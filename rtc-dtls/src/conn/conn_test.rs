@@ -2814,3 +2814,73 @@ fn test_early_application_data_is_bounded() -> Result<()> {
     );
     Ok(())
 }
+
+/// A server whose cipher suite has got its keys.
+fn server_conn_with_keys() -> Result<DTLSConn> {
+    use crate::cipher_suite::CipherSuite;
+    use crate::cipher_suite::cipher_suite_aes_128_gcm_sha256::CipherSuiteAes128GcmSha256;
+
+    let mut suite = CipherSuiteAes128GcmSha256::new(false);
+    suite.init(
+        crypto::default_provider().expect("a built-in crypto provider is enabled for tests"),
+        &[1; 48],
+        &[2; 32],
+        &[3; 32],
+        false,
+    )?;
+    let mut conn = server_conn();
+    conn.state.cipher_suite = Some(Box::new(suite));
+    Ok(conn)
+}
+
+/// Only the ChangeCipherSpec of the handshake changes the epoch, and only once.
+#[test]
+fn test_change_cipher_spec_advances_the_epoch_once() -> Result<()> {
+    let mut conn = server_conn_with_keys()?;
+
+    // One of the next epoch isn't queued either.
+    conn.read(&record_with_epoch(0x14, 1, 0, &[1]))?;
+    assert!(conn.incoming_encrypted_packets.is_empty());
+
+    conn.read(&plaintext_record(0x14, 0, &[1]))?;
+    assert_eq!(conn.state.remote_epoch, 1);
+
+    for completed in [false, true] {
+        if completed {
+            conn.set_handshake_completed();
+        }
+        for epoch in 0..300 {
+            for (sequence, body) in [(1000, &[1][..]), (1001, &[1; 40])] {
+                conn.read(&record_with_epoch(0x14, epoch, sequence, body))?;
+            }
+        }
+        assert_eq!(conn.state.remote_epoch, 1, "completed: {completed}");
+        assert_eq!(conn.replay_detector.len(), 1, "completed: {completed}");
+    }
+    assert!(conn.outgoing_packets.is_empty());
+
+    // Nor does one change the epoch that the handshake has ended with.
+    let mut conn = server_conn_with_keys()?;
+    conn.set_handshake_completed();
+    conn.read(&plaintext_record(0x14, 0, &[1]))?;
+    assert_eq!(conn.state.remote_epoch, 0);
+    Ok(())
+}
+
+/// The last epoch has no next one.
+#[test]
+fn test_last_epoch_does_not_overflow() -> Result<()> {
+    for completed in [false, true] {
+        let mut conn = server_conn_with_keys()?;
+        conn.state.remote_epoch = u16::MAX;
+        if completed {
+            conn.set_handshake_completed();
+        }
+        for content_type in [0x14, 0x15, 0x16, 0x17] {
+            let record = record_with_epoch(content_type, u16::MAX, 1, &[1; 40]);
+            conn.read(&record)?;
+        }
+        assert_eq!(conn.state.remote_epoch, u16::MAX);
+    }
+    Ok(())
+}

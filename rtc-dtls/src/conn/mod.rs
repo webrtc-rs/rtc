@@ -627,6 +627,21 @@ impl DTLSConn {
             }
         };
 
+        // ChangeCipherSpec isn't authenticated, so anyone can send one. The only one there is, as
+        // renegotiation isn't supported, is that of the handshake, from epoch 0 to epoch 1. Any
+        // other must not change the epoch, take up a replay detector, or be answered by an alert.
+        if h.content_type == ContentType::ChangeCipherSpec
+            && (h.epoch != 0 || self.is_handshake_completed())
+        {
+            debug!(
+                "{}: discarded unexpected ChangeCipherSpec (epoch: {}, seq: {})",
+                srv_cli_str(self.is_client),
+                h.epoch,
+                h.sequence_number,
+            );
+            return (false, None, None);
+        }
+
         // Validate epoch
         let epoch = self.state.remote_epoch;
         if h.epoch > epoch {
@@ -856,15 +871,14 @@ impl DTLSConn {
                     return (false, None, None);
                 }
 
-                let new_remote_epoch = h.epoch + 1;
                 debug!(
                     "{}: <- ChangeCipherSpec (epoch: {})",
                     srv_cli_str(self.is_client),
-                    new_remote_epoch
+                    h.epoch
                 );
 
-                if epoch + 1 == new_remote_epoch {
-                    self.state.remote_epoch = new_remote_epoch;
+                if epoch == 0 {
+                    self.state.remote_epoch = 1;
                     self.replay_detector[h.epoch as usize].accept();
                 }
             }

@@ -639,6 +639,147 @@ mod tests {
         Ok((client, server))
     }
 
+    /// Exchanges a message in each direction over a completed association.
+    #[cfg(feature = "crypto-ring")]
+    fn exchange_data(client: &mut Endpoint, server: &mut Endpoint) -> Result<()> {
+        let now = Instant::now();
+        client.write(now, server_addr(), b"to the server")?;
+        let events = transfer(client, server, client_addr())?;
+        assert!(
+            matches!(&events[..], [EndpointEvent::ApplicationData(data)] if data == &b"to the server"[..]),
+            "the server received {} events",
+            events.len()
+        );
+        server.write(now, client_addr(), b"to the client")?;
+        let events = transfer(server, client, server_addr())?;
+        assert!(
+            matches!(&events[..], [EndpointEvent::ApplicationData(data)] if data == &b"to the client"[..]),
+            "the client received {} events",
+            events.len()
+        );
+        Ok(())
+    }
+
+    /// ChangeCipherSpec records anyone could send: proper and malformed ones, in the epoch of the
+    /// association and in others.
+    #[cfg(feature = "crypto-ring")]
+    fn forged_change_cipher_specs() -> Vec<Vec<u8>> {
+        let mut records = vec![];
+        for epoch in [1u16, 2, 3, u16::MAX] {
+            for sequence in [0, 1, 100] {
+                for body in [&[1][..], &[2], &[1; 64], &[0; 64]] {
+                    let mut record = vec![20, 254, 253];
+                    record.extend_from_slice(&epoch.to_be_bytes());
+                    record.extend_from_slice(&[0, 0, 0, 0, 0, sequence, 0, body.len() as u8]);
+                    record.extend_from_slice(body);
+                    records.push(record);
+                }
+            }
+        }
+        records
+    }
+
+    /// ChangeCipherSpec isn't authenticated, so it must not affect an association beyond what the
+    /// handshake needs. A forged one used to advance the epoch, after which nothing the peer sent
+    /// was accepted any more, and a malformed one was answered with a fatal alert.
+    #[cfg(feature = "crypto-ring")]
+    #[test]
+    fn forged_change_cipher_spec_is_ignored() -> Result<()> {
+        for suite in [
+            CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Ccm,
+            CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Ccm_8,
+            CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
+            CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_256_Cbc_Sha,
+            CipherSuiteId::Tls_Ecdhe_Ecdsa_With_ChaCha20_Poly1305_Sha256,
+            CipherSuiteId::Tls_Psk_With_Aes_128_Ccm,
+            CipherSuiteId::Tls_Psk_With_Aes_128_Ccm_8,
+            CipherSuiteId::Tls_Psk_With_Aes_128_Gcm_Sha256,
+        ] {
+            let (mut client, mut server) = completed_client_and_server_with(&[suite])?;
+            for record in forged_change_cipher_specs() {
+                for (endpoint, from) in [(&mut client, server_addr()), (&mut server, client_addr())]
+                {
+                    let events =
+                        endpoint.read(Instant::now(), from, None, BytesMut::from(&record[..]));
+                    assert!(
+                        matches!(&events, Ok(events) if events.is_empty()),
+                        "{suite}: {record:?}: {:?}",
+                        events.map(|events| events.len())
+                    );
+                    assert!(
+                        endpoint.poll_transmit().is_none(),
+                        "{suite}: {record:?} was answered"
+                    );
+                }
+            }
+            exchange_data(&mut client, &mut server)?;
+        }
+        Ok(())
+    }
+
+    /// A single forged record used to make a completed association send a fatal alert, and fail.
+    #[cfg(feature = "crypto-ring")]
+    #[test]
+    fn malformed_change_cipher_spec_does_not_end_the_association() -> Result<()> {
+        let (mut client, mut server) = completed_client_and_server()?;
+        let malformed = [20, 254, 253, 0, 1, 0, 0, 0, 0, 0, 100, 0, 1, 2];
+        server.read(
+            Instant::now(),
+            client_addr(),
+            None,
+            BytesMut::from(&malformed[..]),
+        )?;
+        assert!(server.poll_transmit().is_none());
+        exchange_data(&mut client, &mut server)
+    }
+
+    /// As above, while the handshake is running.
+    #[cfg(feature = "crypto-ring")]
+    #[test]
+    fn forged_change_cipher_spec_does_not_disturb_the_handshake() -> Result<()> {
+        for suite in [
+            CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
+            CipherSuiteId::Tls_Psk_With_Aes_128_Ccm_8,
+        ] {
+            let provider: Arc<dyn RTCCryptoProvider> =
+                Arc::new(crypto::providers::RingProvider::new());
+            let mut client = Endpoint::new(client_addr(), TransportProtocol::UDP, None);
+            let mut server = Endpoint::new(
+                server_addr(),
+                TransportProtocol::UDP,
+                Some(config(provider.clone(), false, &[suite])?),
+            );
+            let mut now = Instant::now();
+            client.connect(now, server_addr(), config(provider, true, &[suite])?, None)?;
+
+            // Every datagram is followed by forged ones, on both sides.
+            let mut complete = [false; 2];
+            for _ in 0..40 {
+                for receiver in [1, 0] {
+                    let endpoints = [&mut client, &mut server];
+                    let from = [server_addr(), client_addr()][receiver];
+                    let Some(datagram) = endpoints[1 - receiver].poll_transmit() else {
+                        continue;
+                    };
+                    let forged = forged_change_cipher_specs();
+                    let forged = forged.iter().map(|record| BytesMut::from(&record[..]));
+                    for datagram in std::iter::once(datagram.message).chain(forged) {
+                        for event in endpoints[receiver].read(now, from, None, datagram)? {
+                            assert!(matches!(event, EndpointEvent::HandshakeComplete));
+                            complete[receiver] = true;
+                        }
+                    }
+                }
+                now += std::time::Duration::from_millis(400);
+                client.handle_timeout(server_addr(), now)?;
+                server.handle_timeout(client_addr(), now)?;
+            }
+            assert_eq!(complete, [true; 2], "{suite}");
+            exchange_data(&mut client, &mut server)?;
+        }
+        Ok(())
+    }
+
     /// A handshake over tiny fragments, against a server whose reassembly buffer and early record
     /// queue have been filled with junk first. The limits on both must not lock the genuine peer
     /// out: at worst it has to retransmit.
