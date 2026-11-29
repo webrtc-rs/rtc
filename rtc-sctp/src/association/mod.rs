@@ -36,7 +36,7 @@ use crate::param::{
     param_supported_extensions::ParamSupportedExtensions,
 };
 use crate::queue::{
-    payload_queue::PayloadQueue,
+    payload_queue::{MAX_TSN_AHEAD, PayloadQueue},
     pending_queue::{PendingQueue, ResetMarker},
 };
 use crate::shared::{AssociationEventInner, AssociationId, EndpointEvent, EndpointEventInner};
@@ -307,8 +307,8 @@ impl Default for Association {
 
             source_port: 0,
             destination_port: 0,
-            my_max_num_inbound_streams: 0,
-            my_max_num_outbound_streams: 0,
+            my_max_num_inbound_streams: u16::MAX,
+            my_max_num_outbound_streams: u16::MAX,
             my_cookie: None,
 
             payload_queue: PayloadQueue::default(),
@@ -1088,10 +1088,7 @@ impl Association {
         }
 
         // Should we be setting any of these permanently until we've ACKed further?
-        self.my_max_num_inbound_streams =
-            std::cmp::min(i.num_inbound_streams, self.my_max_num_inbound_streams);
-        self.my_max_num_outbound_streams =
-            std::cmp::min(i.num_outbound_streams, self.my_max_num_outbound_streams);
+        self.limit_streams(i);
         self.peer_verification_tag = i.initiate_tag;
         self.source_port = p.common_header.destination_port;
         self.destination_port = p.common_header.source_port;
@@ -1168,6 +1165,15 @@ impl Association {
         Ok(vec![outbound])
     }
 
+    /// Limits the number of streams in each direction to what its receiver takes, and its sender
+    /// asks for (RFC 9260 section 5.1.1).
+    fn limit_streams(&mut self, peer: &ChunkInit) {
+        self.my_max_num_inbound_streams =
+            std::cmp::min(peer.num_outbound_streams, self.my_max_num_inbound_streams);
+        self.my_max_num_outbound_streams =
+            std::cmp::min(peer.num_inbound_streams, self.my_max_num_outbound_streams);
+    }
+
     fn handle_init_ack(
         &mut self,
         p: &Packet,
@@ -1186,10 +1192,7 @@ impl Association {
             return Ok(vec![]);
         }
 
-        self.my_max_num_inbound_streams =
-            std::cmp::min(i.num_inbound_streams, self.my_max_num_inbound_streams);
-        self.my_max_num_outbound_streams =
-            std::cmp::min(i.num_outbound_streams, self.my_max_num_outbound_streams);
+        self.limit_streams(i);
         self.peer_verification_tag = i.initiate_tag;
         self.peer_last_tsn = if i.initial_tsn == 0 {
             u32::MAX
@@ -1372,9 +1375,32 @@ impl Association {
         );
         self.stats.inc_datas();
 
+        // The receiver window only bounds how much DATA is held, not how far apart it is.
+        if sna32gt(d.tsn, self.peer_last_tsn)
+            && d.tsn.wrapping_sub(self.peer_last_tsn) > MAX_TSN_AHEAD
+        {
+            debug!("[{}] discard DATA too far ahead: {}", self.side, d.tsn);
+            return self.handle_peer_last_tsn_and_acknowledgement(true);
+        }
+
         let can_push = self.payload_queue.can_push(d, self.peer_last_tsn);
         let mut stream_handle_data = false;
-        if can_push {
+        if can_push && !self.is_acceptable_data(d) {
+            debug!(
+                "[{}] discard invalid DATA: tsn={} si={} len={}",
+                self.side,
+                d.tsn,
+                d.stream_identifier,
+                d.user_data.len()
+            );
+            // Acknowledged all the same (RFC 9260 section 6.5), or its sender would repeat it, and
+            // whatever follows it would be held back.
+            let acknowledged = ChunkPayloadData {
+                user_data: Bytes::new(),
+                ..d.clone()
+            };
+            self.payload_queue.push(acknowledged, self.peer_last_tsn);
+        } else if can_push {
             if self.get_or_create_stream(d.stream_identifier).is_some() {
                 if self.get_my_receiver_window_credit() > 0 {
                     // Pass the new chunk to stream level as soon as it arrives
@@ -1459,6 +1485,15 @@ impl Association {
         }
 
         self.handle_peer_last_tsn_and_acknowledgement(immediate_sack)
+    }
+
+    /// Whether DATA may be passed to its stream, creating it if there is none.
+    fn is_acceptable_data(&self, d: &ChunkPayloadData) -> bool {
+        // The streams that were agreed on, so that their number is bounded as well.
+        d.stream_identifier < self.my_max_num_inbound_streams
+            // There has to be some user data (RFC 9260 section 3.3.1). As the receiver window is
+            // counted in bytes of it, any amount of DATA without would fit.
+            && !d.user_data.is_empty()
     }
 
     fn handle_sack(&mut self, d: &ChunkSelectiveAck, now: Instant) -> Result<Vec<Packet>> {
@@ -1614,7 +1649,7 @@ impl Association {
             "[{}] should send ack? newCumTSN={} peer_last_tsn={}",
             self.side, c.new_cumulative_tsn, self.peer_last_tsn
         );
-        if sna32lte(c.new_cumulative_tsn, self.peer_last_tsn) {
+        if !sna32lt(self.peer_last_tsn, c.new_cumulative_tsn) {
             trace!("[{}] sending ack on Forward TSN", self.side);
             self.ack_state = AckState::Immediate;
             self.timers.stop(Timer::Ack);
@@ -1632,18 +1667,31 @@ impl Association {
         //   its cumulative TSN point to the value carried in the FORWARD TSN
         //   chunk,
 
-        // Advance peer_last_tsn
-        while sna32lt(self.peer_last_tsn, c.new_cumulative_tsn) {
-            self.payload_queue.pop(self.peer_last_tsn + 1); // may not exist
-            self.peer_last_tsn += 1;
+        // Advance peer_last_tsn at once. The peer says how far, so counting up to it could take
+        // 2^31 steps.
+        self.payload_queue.pop_up_to(c.new_cumulative_tsn);
+        self.peer_last_tsn = c.new_cumulative_tsn;
+
+        // The largest SSN of each stream is all that counts, so one that is listed over and over
+        // takes no longer than one that isn't.
+        let mut largest_sequences: FxHashMap<StreamId, u16> = FxHashMap::default();
+        for forwarded in &c.streams {
+            largest_sequences
+                .entry(forwarded.identifier)
+                .and_modify(|largest| {
+                    if sna16lt(*largest, forwarded.sequence) {
+                        *largest = forwarded.sequence;
+                    }
+                })
+                .or_insert(forwarded.sequence);
         }
 
         // Report new peer_last_tsn value and abandoned largest SSN value to
         // corresponding streams so that the abandoned chunks can be removed
         // from the reassemblyQueue.
-        for forwarded in &c.streams {
-            if let Some(s) = self.streams.get_mut(&forwarded.identifier) {
-                s.handle_forward_tsn_for_ordered(forwarded.sequence);
+        for (identifier, sequence) in largest_sequences {
+            if let Some(s) = self.streams.get_mut(&identifier) {
+                s.handle_forward_tsn_for_ordered(sequence);
                 if s.reassembly_queue.is_readable() {
                     self.events.push_back(Event::Stream(StreamEvent::Readable {
                         id: s.stream_identifier,
@@ -1730,8 +1778,12 @@ impl Association {
         // Meaning, if peer_last_tsn+1 points to a chunk that is received,
         // advance peer_last_tsn until peer_last_tsn+1 points to unreceived chunk.
         //debug!("[{}] peer_last_tsn = {}", self.side, self.peer_last_tsn);
-        while self.payload_queue.pop(self.peer_last_tsn + 1).is_some() {
-            self.peer_last_tsn += 1;
+        while self
+            .payload_queue
+            .pop(self.peer_last_tsn.wrapping_add(1))
+            .is_some()
+        {
+            self.peer_last_tsn = self.peer_last_tsn.wrapping_add(1);
             //debug!("[{}] peer_last_tsn = {}", self.side, self.peer_last_tsn);
 
             let sequences: Vec<u32> = self.reconfig_requests.keys().copied().collect();

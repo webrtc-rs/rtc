@@ -8,6 +8,10 @@ use std::collections::{VecDeque, hash_map::Entry};
 /// Repeats kept between SACKs, as Chrome's dcSCTP and usrsctp keep.
 pub(crate) const MAX_DUPLICATE_TSNS: usize = 20;
 
+/// How far ahead of the cumulative TSN received DATA is kept. The gap blocks of a SACK can't
+/// acknowledge any further ahead (RFC 9260 section 3.3.4).
+pub(crate) const MAX_TSN_AHEAD: u32 = u16::MAX as u32;
+
 /// A fragmented message may have only one retained DATA chunk. Store that TSN
 /// inline until another fragment is queued.
 #[derive(Debug)]
@@ -100,6 +104,15 @@ impl PayloadQueue {
 
     pub(crate) fn can_push(&self, p: &ChunkPayloadData, cumulative_tsn: u32) -> bool {
         !(self.chunk_map.contains_key(&p.tsn) || sna32lte(p.tsn, cumulative_tsn))
+    }
+
+    /// Removes everything up to `tsn`, in the time it takes to remove what there is.
+    pub(crate) fn pop_up_to(&mut self, tsn: u32) {
+        while let Some(&front) = self.sorted.front() {
+            if sna32gt(front, tsn) || self.pop(front).is_none() {
+                break;
+            }
+        }
     }
 
     fn abandonment_id(p: &ChunkPayloadData) -> Option<MessageId> {
@@ -203,16 +216,13 @@ impl PayloadQueue {
         let mut b = GapAckBlock::default();
         let mut gap_ack_blocks = vec![];
         for (i, tsn) in self.sorted.iter().enumerate() {
-            let diff = if *tsn >= cumulative_tsn {
-                (*tsn - cumulative_tsn) as u16
-            } else {
-                0
-            };
+            // At most MAX_TSN_AHEAD
+            let diff = tsn.wrapping_sub(cumulative_tsn) as u16;
 
             if i == 0 {
                 b.start = diff;
                 b.end = b.start;
-            } else if b.end + 1 == diff {
+            } else if b.end.checked_add(1) == Some(diff) {
                 b.end += 1;
             } else {
                 gap_ack_blocks.push(b);
