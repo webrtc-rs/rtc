@@ -260,3 +260,54 @@ fn test_rtp_extension_past_its_block_is_an_error() -> Result<()> {
     }
     Ok(())
 }
+
+/// A packet that doesn't authenticate leaves nothing behind: neither state for its SSRC, nor a
+/// replay window that keeps genuine packets out.
+#[test]
+fn test_forged_rtp_is_rejected_without_a_trace() -> Result<()> {
+    let packet = |ssrc, sequence_number| {
+        rtp::Packet {
+            header: rtp::Header {
+                version: 2,
+                ssrc,
+                sequence_number,
+                ..Default::default()
+            },
+            payload: Bytes::from_static(&[0; 40]),
+        }
+        .marshal()
+    };
+    for profile in ALL_PROFILES {
+        let mut decrypt_context = Context::new(
+            &vec![1; profile.key_len()],
+            &vec![2; profile.salt_len()],
+            profile,
+            Some(srtp_replay_protection(64)),
+            None,
+            test_crypto_provider().crypto(),
+        )?;
+        for ssrc in 0..1000 {
+            let forged = packet(ssrc, 0x4000)?;
+            assert!(decrypt_context.decrypt_rtp(&forged).is_err());
+        }
+        assert!(decrypt_context.srtp_ssrc_states.is_empty(), "{profile:?}");
+
+        let mut encrypt_context = context_for(profile)?;
+        // Across a rollover, so that the rollover count has to be tracked too.
+        for i in 65_000..66_500u32 {
+            let genuine = packet(1, i as u16)?;
+            let encrypted = encrypt_context.encrypt_rtp(&genuine)?;
+            if i % 100 == 0 {
+                let forged = packet(1, (i as u16).wrapping_add(0x7000))?;
+                assert!(decrypt_context.decrypt_rtp(&forged).is_err());
+            }
+            assert_eq!(decrypt_context.decrypt_rtp(&encrypted)?, genuine);
+            if i % 100 == 0 {
+                assert!(decrypt_context.decrypt_rtp(&encrypted).is_err(), "replayed");
+            }
+        }
+        assert_eq!(decrypt_context.get_roc(1), Some(1));
+        assert_eq!(decrypt_context.srtp_ssrc_states.len(), 1);
+    }
+    Ok(())
+}

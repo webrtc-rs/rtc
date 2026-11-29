@@ -285,3 +285,23 @@ fn test_replay_detector() {
         }
     }
 }
+
+/// `check` only tests: whatever is not accepted must not influence later checks. The first check
+/// used to position the window.
+#[test]
+fn check_without_accept_leaves_no_trace() {
+    const MAX: u64 = 0x7fff_ffff;
+    for forged in [0, 1, 100, MAX / 4, MAX / 2, MAX / 2 + 1, MAX - 1, MAX] {
+        for genuine in [0, 1, 100, MAX / 2, MAX] {
+            let mut detector = WrappedSlidingWindowDetector::new(64, MAX);
+            detector.check(forged);
+            assert!(detector.check(genuine), "{genuine} after {forged}");
+            detector.accept();
+            detector.check(forged);
+            assert!(!detector.check(genuine), "{genuine} replayed");
+            assert!(detector.check((genuine + 1) & MAX));
+            detector.accept();
+            assert!(!detector.check(genuine), "{genuine} replayed");
+        }
+    }
+}
