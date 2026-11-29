@@ -34,6 +34,21 @@ pub(crate) enum TransactionType {
     ChannelBindRequest(RelayedAddr, SocketAddr),
 }
 
+impl TransactionType {
+    /// The method of the request, which its response has to have too.
+    pub(crate) fn method(&self) -> Method {
+        match self {
+            TransactionType::BindingRequest => METHOD_BINDING,
+            TransactionType::AllocateAttempt | TransactionType::AllocateRequest { .. } => {
+                METHOD_ALLOCATE
+            }
+            TransactionType::CreatePermissionRequest(..) => METHOD_CREATE_PERMISSION,
+            TransactionType::RefreshRequest(_) => METHOD_REFRESH,
+            TransactionType::ChannelBindRequest(..) => METHOD_CHANNEL_BIND,
+        }
+    }
+}
+
 // TransactionConfig is a set of config params used by NewTransaction
 pub(crate) struct TransactionConfig {
     /// The instant the transaction starts, from which its first retransmit deadline is computed.
@@ -45,6 +60,8 @@ pub(crate) struct TransactionConfig {
     pub(crate) peer_addr: SocketAddr,
     pub(crate) transport_protocol: TransportProtocol,
     pub(crate) interval: u64,
+    /// The key the request was signed with, if it was.
+    pub(crate) integrity_key: Option<Vec<u8>>,
 }
 
 // Transaction represents a transaction
@@ -59,6 +76,9 @@ pub(crate) struct Transaction {
     pub(crate) interval: u64,
     pub(crate) timeout: Instant,
     pub(crate) transmits: VecDeque<TransportMessage<BytesMut>>,
+    /// The key the request was signed with, if it was. Kept for each request, as the credentials
+    /// may be replaced before it is answered.
+    pub(crate) integrity_key: Option<Vec<u8>>,
 }
 
 impl Transaction {
@@ -79,6 +99,7 @@ impl Transaction {
                 config.now.add(Duration::from_millis(config.interval))
             },
             transmits: VecDeque::new(),
+            integrity_key: config.integrity_key,
         }
     }
 
@@ -147,6 +168,12 @@ impl Transaction {
 /// retransmitted over it. Anything that is not UDP is a stream.
 fn is_reliable(transport_protocol: TransportProtocol) -> bool {
     transport_protocol != TransportProtocol::UDP
+}
+
+/// Whether two transport addresses are the same, also if one is an IPv4-mapped IPv6 address, as a
+/// dual-stack socket reports it.
+pub(crate) fn same_addr(a: SocketAddr, b: SocketAddr) -> bool {
+    a.port() == b.port() && a.ip().to_canonical() == b.ip().to_canonical()
 }
 
 // TransactionMap is a thread-safe transaction map
@@ -222,6 +249,11 @@ impl TransactionMap {
     // Find looks up a transaction by its key
     pub(crate) fn find(&self, tid: &TransactionId) -> Option<&Transaction> {
         self.tr_map.get(tid)
+    }
+
+    /// Whether a request to `addr` is waiting for its response.
+    pub(crate) fn is_waiting_for(&self, addr: SocketAddr) -> bool {
+        self.tr_map.values().any(|tr| same_addr(tr.peer_addr, addr))
     }
 
     pub(crate) fn get(&mut self, tid: &TransactionId) -> Option<&mut Transaction> {

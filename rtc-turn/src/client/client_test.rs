@@ -1042,6 +1042,12 @@ fn test_the_authenticated_retry_carries_a_fresh_id_and_reports_under_the_one_all
                         port: 40000,
                     }),
                     Box::new(Lifetime(Duration::from_secs(600))),
+                    Box::new(MessageIntegrity::new_long_term_integrity_with_provider(
+                        "user".to_owned(),
+                        "realm".to_owned(),
+                        "pass".to_owned(),
+                        test_crypto_provider().crypto(),
+                    )?),
                     Box::new(FINGERPRINT),
                 ])?;
                 client.handle_read(from_server(&success))?;
@@ -1086,5 +1092,508 @@ fn test_the_authenticated_retry_carries_a_fresh_id_and_reports_under_the_one_all
             "{answer:?}: the event must name the allocation its caller knows"
         );
     }
+    Ok(())
+}
+
+const TURN_SERVER: &str = "192.0.2.1:3478";
+const STUN_SERVER: &str = "192.0.2.2:3478";
+const STRANGER: &str = "192.0.2.3:3478";
+const RELAYED: &str = "192.0.2.1:50000";
+const PEER: &str = "198.51.100.1:6000";
+
+fn addr(addr: &str) -> SocketAddr {
+    addr.parse().unwrap()
+}
+
+/// A client, and what its servers, or others, send to it.
+struct TestClient {
+    now: Instant,
+    client: Client,
+}
+
+impl TestClient {
+    fn new() -> Result<Self> {
+        let client = Client::new(
+            ClientConfig {
+                stun_serv_addr: STUN_SERVER.to_owned(),
+                turn_serv_addr: TURN_SERVER.to_owned(),
+                local_addr: addr("192.0.2.9:50000"),
+                username: "user".to_owned(),
+                password: "pass".to_owned(),
+                ..Default::default()
+            },
+            test_crypto_provider(),
+        )?;
+        Ok(Self {
+            now: Instant::now(),
+            client,
+        })
+    }
+
+    /// With an allocation, a permission for `PEER` and a channel bound to it.
+    fn established() -> Result<Self> {
+        let mut test = Self::new()?;
+        test.client.allocate(test.now)?;
+        test.challenge()?;
+        for _ in 0..3 {
+            // Allocate, CreatePermission and ChannelBind
+            let request = test.request();
+            test.receive(TURN_SERVER, &genuine(&request))?;
+            match request.typ.method {
+                METHOD_ALLOCATE => {
+                    let mut relay = test.client.relay(addr(RELAYED))?;
+                    relay.create_permission(test.now, addr(PEER))?;
+                }
+                METHOD_CREATE_PERMISSION => {
+                    let mut relay = test.client.relay(addr(RELAYED))?;
+                    relay.send_to(test.now, b"binds a channel", addr(PEER))?;
+                }
+                _ => {}
+            }
+        }
+        while test.client.poll_write().is_some() {}
+        while test.client.poll_event().is_some() {}
+        assert_eq!(test.client.tr_map.size(), 0);
+        Ok(test)
+    }
+
+    /// Answers the anonymous Allocate.
+    fn challenge(&mut self) -> Result<()> {
+        let request = self.request();
+        let mut challenge = Message::new();
+        challenge.build(&[
+            Box::new(request.transaction_id),
+            Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_ERROR_RESPONSE)),
+            Box::new(ErrorCodeAttribute {
+                code: stun::error_code::CODE_UNAUTHORIZED,
+                reason: vec![],
+            }),
+            Box::new(Nonce::new(ATTR_NONCE, "nonce".to_owned())),
+            Box::new(Realm::new(ATTR_REALM, "realm".to_owned())),
+        ])?;
+        self.receive(TURN_SERVER, &challenge.raw)
+    }
+
+    /// The next request the client sends.
+    fn request(&mut self) -> Message {
+        while let Some(transmit) = self.client.poll_write() {
+            let mut message = Message::new();
+            message.raw = transmit.message.to_vec();
+            if message.decode().is_ok() && message.typ.class == CLASS_REQUEST {
+                return message;
+            }
+        }
+        panic!("no request was sent");
+    }
+
+    fn receive(&mut self, from: &str, data: &[u8]) -> Result<()> {
+        self.client.handle_read(TransportMessage {
+            now: self.now,
+            transport: TransportContext {
+                local_addr: self.client.local_addr,
+                peer_addr: addr(from),
+                transport_protocol: TransportProtocol::UDP,
+                ecn: None,
+            },
+            message: BytesMut::from(data),
+        })
+    }
+
+    /// Everything a forged response could have changed.
+    fn state(&mut self) -> String {
+        let relays: Vec<_> = self
+            .client
+            .relays
+            .iter()
+            .map(|(relayed, relay)| (*relayed, relay.lifetime, relay.nonce.text.clone()))
+            .collect();
+        let binding = self.client.binding_mgr.find_by_addr(&addr(PEER)).copied();
+        format!("{:?} {relays:?} {binding:?}", self.client.poll_event())
+    }
+}
+
+/// The attributes of a successful response to `request`.
+fn granted(request: &Message, relayed: &str, lifetime: u64) -> Vec<Box<dyn Setter>> {
+    let mut attributes: Vec<Box<dyn Setter>> = vec![
+        Box::new(request.transaction_id),
+        Box::new(MessageType::new(request.typ.method, CLASS_SUCCESS_RESPONSE)),
+    ];
+    if request.typ.method == METHOD_ALLOCATE {
+        attributes.push(Box::new(RelayedAddress {
+            ip: addr(relayed).ip(),
+            port: addr(relayed).port(),
+        }));
+    }
+    if matches!(request.typ.method, METHOD_ALLOCATE | METHOD_REFRESH) {
+        attributes.push(Box::new(Lifetime(Duration::from_secs(lifetime))));
+    }
+    attributes
+}
+
+fn build(attributes: &[Box<dyn Setter>], password: Option<&str>) -> Vec<u8> {
+    let provider = test_crypto_provider();
+    let mut message = Message::new();
+    message.build(attributes).unwrap();
+    if let Some(password) = password {
+        MessageIntegrity::new_long_term_integrity_with_provider(
+            "user".to_owned(),
+            "realm".to_owned(),
+            password.to_owned(),
+            provider.crypto(),
+        )
+        .unwrap()
+        .add_to(&mut message)
+        .unwrap();
+    }
+    FINGERPRINT.add_to(&mut message).unwrap();
+    message.raw
+}
+
+fn genuine(request: &Message) -> Vec<u8> {
+    build(&granted(request, RELAYED, 600), Some("pass"))
+}
+
+/// Starts the request of each kind that is signed.
+fn signed_requests() -> Result<Vec<(TestClient, Message)>> {
+    let mut requests = vec![];
+    for method in [
+        METHOD_ALLOCATE,
+        METHOD_REFRESH,
+        METHOD_CREATE_PERMISSION,
+        METHOD_CHANNEL_BIND,
+    ] {
+        let mut test = if method == METHOD_ALLOCATE {
+            let mut test = TestClient::new()?;
+            test.client.allocate(test.now)?;
+            test.challenge()?;
+            test
+        } else {
+            TestClient::established()?
+        };
+        let now = test.now;
+        match method {
+            METHOD_REFRESH => test.client.refresh_allocations(now)?,
+            METHOD_CREATE_PERMISSION => {
+                let mut relay = test.client.relay(addr(RELAYED))?;
+                relay.create_permission(now, addr("198.51.100.2:6000"))?;
+            }
+            METHOD_CHANNEL_BIND => {
+                // Overdue, so it is refreshed.
+                let mut relay = test.client.relay(addr(RELAYED))?;
+                relay.send_to(now + Duration::from_secs(301), b"", addr(PEER))?;
+            }
+            _ => {}
+        }
+        let request = test.request();
+        assert_eq!(request.typ.method, method);
+        assert!(request.contains(ATTR_MESSAGE_INTEGRITY));
+        requests.push((test, request));
+    }
+    Ok(requests)
+}
+
+/// A response that grants something is only believed if it is signed with the key of the request.
+/// A forged one leaves the transaction waiting for the genuine one.
+#[test]
+fn test_forged_success_responses_are_discarded() -> Result<()> {
+    for (mut test, request) in signed_requests()? {
+        let method = request.typ.method;
+        let before = test.state();
+
+        let forged = |lifetime| granted(&request, "203.0.113.1:1", lifetime);
+        let mut altered = build(&forged(600), Some("pass"));
+        altered[MESSAGE_HEADER_SIZE + 5] ^= 1;
+        let mut binding = forged(600);
+        binding[1] = Box::new(BINDING_SUCCESS);
+        binding.push(Box::new(XorMappedAddress {
+            ip: addr("203.0.113.1:1").ip(),
+            port: 1,
+        }));
+        let mut binding_error = forged(600);
+        binding_error[1] = Box::new(MessageType::new(METHOD_BINDING, CLASS_ERROR_RESPONSE));
+        for (name, forged) in [
+            ("unsigned", build(&forged(600), None)),
+            ("unsigned, lifetime 0", build(&forged(0), None)),
+            ("signed with another key", build(&forged(600), Some("word"))),
+            ("altered", altered),
+            ("of another method", build(&binding, None)),
+            ("of another method, signed", build(&binding, Some("pass"))),
+            ("error of another method", build(&binding_error, None)),
+        ] {
+            test.receive(TURN_SERVER, &forged)?;
+            assert_eq!(test.state(), before, "{method}: {name}");
+            assert!(
+                test.client.has_transaction(&request.transaction_id),
+                "{method}: {name}"
+            );
+        }
+
+        test.receive(TURN_SERVER, &genuine(&request))?;
+        assert!(!test.client.has_transaction(&request.transaction_id));
+        match method {
+            METHOD_ALLOCATE => assert!(matches!(
+                test.client.poll_event(),
+                Some(Event::AllocateResponse(_, relayed)) if relayed == addr(RELAYED)
+            )),
+            METHOD_CREATE_PERMISSION => assert!(matches!(
+                test.client.poll_event(),
+                Some(Event::CreatePermissionResponse(..))
+            )),
+            METHOD_CHANNEL_BIND => assert_eq!(
+                test.client
+                    .binding_mgr
+                    .find_by_addr(&addr(PEER))
+                    .map(Binding::state),
+                Some(BindingState::Ready)
+            ),
+            _ => assert!(test.client.relays.contains_key(&addr(RELAYED))),
+        }
+    }
+    Ok(())
+}
+
+/// Servers can't sign all of their errors. One that is signed has to be signed right, though.
+#[test]
+fn test_error_responses_may_be_unsigned() -> Result<()> {
+    for (password, accepted) in [(None, true), (Some("pass"), true), (Some("word"), false)] {
+        for (mut test, request) in signed_requests()? {
+            let error = build(
+                &[
+                    Box::new(request.transaction_id),
+                    Box::new(MessageType::new(request.typ.method, CLASS_ERROR_RESPONSE)),
+                    Box::new(ErrorCodeAttribute {
+                        code: stun::error_code::CODE_FORBIDDEN,
+                        reason: vec![],
+                    }),
+                ],
+                password,
+            );
+            // A refresh that fails is an error of handle_read as well.
+            let _ = test.receive(TURN_SERVER, &error);
+            assert_eq!(
+                !test.client.has_transaction(&request.transaction_id),
+                accepted,
+                "{} {password:?}",
+                request.typ.method
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Attributes after MESSAGE-INTEGRITY aren't covered by it, and have to be ignored.
+#[test]
+fn test_attributes_after_the_integrity_are_ignored() -> Result<()> {
+    let mut test = TestClient::new()?;
+    test.client.allocate(test.now)?;
+    test.challenge()?;
+    let request = test.request();
+
+    // Without a relayed address, until somebody adds one.
+    let mut attributes = granted(&request, RELAYED, 600);
+    attributes.remove(2);
+    let mut message = Message::new();
+    message.raw = build(&attributes, Some("pass"));
+    message.decode()?;
+    RelayedAddress {
+        ip: addr("203.0.113.1:1").ip(),
+        port: 1,
+    }
+    .add_to(&mut message)?;
+
+    assert!(test.receive(TURN_SERVER, &message.raw).is_err());
+    assert!(test.client.relays.is_empty());
+    assert!(test.client.poll_event().is_none());
+    Ok(())
+}
+
+/// A request that was signed before the credentials were replaced is answered with the key it was
+/// signed with.
+#[test]
+fn test_response_to_a_request_signed_with_replaced_credentials() -> Result<()> {
+    let mut test = TestClient::established()?;
+    test.client.refresh_allocations(test.now)?;
+    let request = test.request();
+    test.client
+        .update_credentials("user".to_owned(), "new".to_owned())?;
+
+    let response = granted(&request, RELAYED, 300);
+    test.receive(TURN_SERVER, &build(&response, Some("new")))?;
+    assert!(test.client.has_transaction(&request.transaction_id));
+    test.receive(TURN_SERVER, &build(&response, Some("pass")))?;
+    assert!(!test.client.has_transaction(&request.transaction_id));
+    assert_eq!(
+        test.client.relays[&addr(RELAYED)].lifetime,
+        Duration::from_secs(300)
+    );
+
+    test.client.refresh_allocations(test.now)?;
+    let request = test.request();
+    let response = granted(&request, RELAYED, 300);
+    test.receive(TURN_SERVER, &build(&response, Some("new")))?;
+    assert!(!test.client.has_transaction(&request.transaction_id));
+    Ok(())
+}
+
+/// Relayed data isn't authenticated, so only the TURN server is believed to relay any.
+#[test]
+fn test_relayed_data_is_only_accepted_from_the_turn_server() -> Result<()> {
+    let mut test = TestClient::established()?;
+    let indication = build(
+        &[
+            Box::new(TransactionId::new()),
+            Box::new(MessageType::new(METHOD_DATA, CLASS_INDICATION)),
+            Box::new(PeerAddress {
+                ip: addr(PEER).ip(),
+                port: addr(PEER).port(),
+            }),
+            Box::new(Data(b"hello".to_vec())),
+        ],
+        None,
+    );
+    let number = test
+        .client
+        .binding_mgr
+        .find_by_addr(&addr(PEER))
+        .unwrap()
+        .number;
+    let mut channel_data = ChannelData {
+        number: ChannelNumber(number),
+        data: b"hello".to_vec(),
+        ..Default::default()
+    };
+    channel_data.encode();
+
+    for data in [&indication, &channel_data.raw] {
+        for (from, accepted) in [
+            (STRANGER, false),
+            (STUN_SERVER, false),
+            ("192.0.2.1:3479", false),
+            (TURN_SERVER, true),
+            // as a dual-stack socket reports it
+            ("[::ffff:192.0.2.1]:3478", true),
+        ] {
+            test.receive(from, data)?;
+            match test.client.poll_event() {
+                Some(Event::DataIndicationOrChannelData(_, peer, data)) => {
+                    assert!(accepted, "from {from}");
+                    assert_eq!((peer, &data[..]), (addr(PEER), &b"hello"[..]));
+                }
+                other => assert!(!accepted && other.is_none(), "from {from}: {other:?}"),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A multi-homed server may answer from another address. Once it has proved to be the server by
+/// signing a response, what it relays from there is accepted as well.
+#[test]
+fn test_server_may_answer_from_another_address() -> Result<()> {
+    const ALIAS: &str = "192.0.2.5:3478";
+    let indication = build(
+        &[
+            Box::new(TransactionId::new()),
+            Box::new(MessageType::new(METHOD_DATA, CLASS_INDICATION)),
+            Box::new(PeerAddress {
+                ip: addr(PEER).ip(),
+                port: addr(PEER).port(),
+            }),
+            Box::new(Data(b"hello".to_vec())),
+        ],
+        None,
+    );
+    for (mut test, request) in signed_requests()? {
+        let relays = |test: &mut TestClient, from| -> Result<bool> {
+            while test.client.poll_event().is_some() {}
+            test.receive(from, &indication)?;
+            Ok(test.client.poll_event().is_some())
+        };
+        let tid = request.transaction_id;
+
+        // Neither a forged response, nor an unsigned error, is a proof.
+        test.receive(STRANGER, &build(&granted(&request, RELAYED, 600), None))?;
+        test.receive(
+            STRANGER,
+            &build(&granted(&request, RELAYED, 600), Some("word")),
+        )?;
+        assert!(test.client.has_transaction(&tid));
+        assert!(!relays(&mut test, STRANGER)?);
+
+        assert!(!relays(&mut test, ALIAS)?);
+        test.receive(ALIAS, &genuine(&request))?;
+        assert!(!test.client.has_transaction(&tid));
+        assert!(relays(&mut test, ALIAS)?);
+        assert!(relays(&mut test, TURN_SERVER)?);
+        assert!(!relays(&mut test, STRANGER)?);
+
+        // Nor is a repetition of the response.
+        test.receive(STRANGER, &genuine(&request))?;
+        assert!(!relays(&mut test, STRANGER)?);
+    }
+
+    let (mut test, request) = signed_requests()?.swap_remove(1);
+    let error = build(
+        &[
+            Box::new(request.transaction_id),
+            Box::new(MessageType::new(request.typ.method, CLASS_ERROR_RESPONSE)),
+            Box::new(ErrorCodeAttribute {
+                code: stun::error_code::CODE_STALE_NONCE,
+                reason: vec![],
+            }),
+        ],
+        None,
+    );
+    test.receive(STRANGER, &error)?;
+    test.receive(STRANGER, &indication)?;
+    assert!(test.client.poll_event().is_none());
+    Ok(())
+}
+
+/// A response to a request that isn't signed isn't either.
+#[test]
+fn test_unsigned_responses_need_the_transaction() -> Result<()> {
+    let mut test = TestClient::new()?;
+    let tid = test.client.send_binding_request(test.now)?;
+    let binding = |tid| {
+        build(
+            &[
+                Box::new(tid),
+                Box::new(BINDING_SUCCESS),
+                Box::new(XorMappedAddress {
+                    ip: addr("203.0.113.1:1").ip(),
+                    port: 1,
+                }),
+            ],
+            None,
+        )
+    };
+    test.receive(STUN_SERVER, &binding(TransactionId::new()))?;
+    assert!(test.client.poll_event().is_none());
+    test.receive(STUN_SERVER, &binding(tid))?;
+    assert!(matches!(
+        test.client.poll_event(),
+        Some(Event::BindingResponse(id, _)) if id == tid
+    ));
+    Ok(())
+}
+
+/// What a stranger sends is not even an error, which its sender could cause at will.
+#[test]
+fn test_messages_from_strangers_are_silently_discarded() -> Result<()> {
+    let mut test = TestClient::established()?;
+    let mut malformed = build(&[Box::new(BINDING_REQUEST)], None);
+    malformed.pop();
+    let request = build(&[Box::new(BINDING_REQUEST)], None);
+    for data in [&malformed[..], &request, &[0x4f, 0xff, 0, 1, 0, 0, 0, 0]] {
+        assert_eq!(test.receive(STRANGER, data), Ok(()));
+        assert!(test.receive(TURN_SERVER, data).is_err());
+    }
+    assert!(test.client.poll_event().is_none());
+
+    // Who was asked something is no stranger.
+    assert_eq!(test.receive(STUN_SERVER, &malformed), Ok(()));
+    test.client.send_binding_request(test.now)?;
+    assert!(test.receive(STUN_SERVER, &malformed).is_err());
     Ok(())
 }
