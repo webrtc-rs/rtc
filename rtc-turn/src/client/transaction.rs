@@ -33,7 +33,8 @@ pub(crate) enum TransactionType {
     AllocateAttempt,
     AllocateRequest(TextAttribute),
     CreatePermissionRequest(RelayedAddr, Option<SocketAddr>),
-    RefreshRequest(RelayedAddr),
+    /// With the LIFETIME it asked for: zero is a deallocation, not a keep-alive.
+    RefreshRequest(RelayedAddr, Duration),
     ChannelBindRequest(RelayedAddr, SocketAddr),
 }
 
@@ -182,7 +183,9 @@ impl TransactionMap {
         eto
     }
 
-    pub(crate) fn handle_timeout(&mut self, now: Instant) {
+    /// Retransmits what is due, and removes and returns the transactions that ran out of
+    /// retransmissions, so the client can undo the state that was waiting on their answers.
+    pub(crate) fn handle_timeout(&mut self, now: Instant) -> Vec<Transaction> {
         let mut keys = vec![];
         for (key, tr) in self.tr_map.iter_mut() {
             tr.handle_timeout(now);
@@ -191,20 +194,22 @@ impl TransactionMap {
             }
         }
 
+        let mut timed_out = vec![];
         for key in keys {
-            let exhausted = self.tr_map.remove(&key);
+            let Some(tr) = self.tr_map.remove(&key) else {
+                continue;
+            };
             // An Allocate nobody answers is the one case where the request on the wire and
             // the allocation its caller knows have different ids.
-            let timed_out = if matches!(
-                exhausted.as_ref().map(|tr| &tr.transaction_type),
-                Some(TransactionType::AllocateAttempt)
-            ) {
+            let id = if matches!(tr.transaction_type, TransactionType::AllocateAttempt) {
                 authenticated_allocate_id(key)
             } else {
                 key
             };
-            self.events.push_back(Event::TransactionTimeout(timed_out));
+            self.events.push_back(Event::TransactionTimeout(id));
+            timed_out.push(tr);
         }
+        timed_out
     }
 
     pub(crate) fn poll_transmit(&mut self) -> Option<TransportMessage<BytesMut>> {
