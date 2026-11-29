@@ -83,9 +83,6 @@ crc32c = "0.6"
 rustc-hash = "2"
 memchr = "2.1.1"
 socket2 = { version = "0.6", features = ["all"] }
-proc-macro2 = "1"
-quote = "1"
-syn = { version = "2", features = ["full", "parsing", "extra-traits"] }
 uuid = { version = "1", features = ["v4"] }
 unicase = "2.8"
 substring = "1.4.5"
@@ -155,7 +152,6 @@ bytes.workspace = true
 rustc-hash.workspace = true
 log.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 url.workspace = true
@@ -182,6 +178,7 @@ log.workspace = true
 ctrlc.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
+serde_json.workspace = true
 
 # integration test with old webrtc crate
 webrtc = "0.14.0"
