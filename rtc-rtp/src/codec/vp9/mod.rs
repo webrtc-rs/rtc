@@ -222,6 +222,9 @@ impl Depacketizer for Vp9Packet {
 
         let mut payload_index = 1;
 
+        // These are the current picture's only.
+        self.pdiff.clear();
+
         if self.i {
             payload_index = self.parse_picture_id(reader, payload_index)?;
         }
@@ -373,10 +376,10 @@ impl Vp9Packet {
             b = reader.get_u8();
             payload_index += 1;
 
-            self.pdiff.push(b >> 1);
             if self.pdiff.len() >= MAX_VP9REF_PICS {
                 return Err(Error::ErrTooManyPDiff);
             }
+            self.pdiff.push(b >> 1);
         }
 
         Ok(payload_index)
@@ -416,6 +419,11 @@ impl Vp9Packet {
 
         let ns = (self.ns + 1) as usize;
         self.ng = 0;
+
+        // The new structure replaces the one before.
+        self.pgtid.clear();
+        self.pgu.clear();
+        self.pgpdiff.clear();
 
         if self.y {
             if reader.remaining() < 4 * ns {

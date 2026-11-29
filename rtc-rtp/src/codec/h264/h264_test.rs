@@ -293,3 +293,60 @@ fn test_h264_payloader_payload_sps_and_pps_handling() -> Result<()> {
 
     Ok(())
 }
+
+fn fua(header: u8, data: &[u8]) -> Bytes {
+    Bytes::from([&[FUA_NALU_TYPE | 0x60, header | 0x05], data].concat())
+}
+
+#[test]
+fn test_h264_fua_reassembly_is_bounded() -> Result<()> {
+    let mut pkt = H264Packet::default();
+    let chunk = vec![0xaa; 60_000];
+    pkt.depacketize(&fua(FU_START_BITMASK, &chunk))?;
+    let mut buffered = chunk.len();
+    while buffered + chunk.len() <= MAX_REASSEMBLED_UNIT_SIZE {
+        assert!(pkt.depacketize(&fua(0, &chunk))?.is_empty());
+        buffered += chunk.len();
+        assert_eq!(pkt.fua_buffer.as_ref().map(BytesMut::len), Some(buffered));
+    }
+    // Too much is an error once; after that fragments are skipped until the next NAL unit.
+    assert_eq!(
+        pkt.depacketize(&fua(0, &chunk)),
+        Err(Error::ErrReassembledUnitTooLarge)
+    );
+    for _ in 0..100 {
+        assert!(pkt.depacketize(&fua(0, &chunk))?.is_empty());
+        assert!(pkt.fua_buffer.is_none());
+    }
+    assert!(pkt.depacketize(&fua(FU_END_BITMASK, &chunk))?.is_empty());
+
+    pkt.depacketize(&fua(FU_START_BITMASK, &[1]))?;
+    let nalu = pkt.depacketize(&fua(FU_END_BITMASK, &[2]))?;
+    assert_eq!(nalu, Bytes::from_static(&[0, 0, 0, 1, 0x65, 1, 2]));
+    Ok(())
+}
+
+/// The largest NAL unit that is accepted comes out whole.
+#[test]
+fn test_h264_fua_reassembles_up_to_the_limit() -> Result<()> {
+    let mut pkt = H264Packet::default();
+    let half = vec![0xaa; MAX_REASSEMBLED_UNIT_SIZE / 2];
+    pkt.depacketize(&fua(FU_START_BITMASK, &half))?;
+    let nalu = pkt.depacketize(&fua(FU_END_BITMASK, &half))?;
+    assert_eq!(nalu.len(), 4 + 1 + MAX_REASSEMBLED_UNIT_SIZE);
+    Ok(())
+}
+
+/// A NAL unit whose first fragment was lost can't be reassembled (RFC 6184 section 5.8).
+#[test]
+fn test_h264_fua_needs_a_start_fragment() -> Result<()> {
+    let mut pkt = H264Packet::default();
+    assert!(pkt.depacketize(&fua(0, &[1, 2, 3]))?.is_empty());
+    assert!(pkt.fua_buffer.is_none());
+    assert!(
+        pkt.depacketize(&fua(FU_END_BITMASK, &[1, 2, 3]))?
+            .is_empty()
+    );
+    assert!(pkt.fua_buffer.is_none());
+    Ok(())
+}

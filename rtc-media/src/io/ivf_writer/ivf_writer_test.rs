@@ -184,3 +184,63 @@ fn test_ivf_writer_add_packet_and_close() -> Result<()> {
 
     Ok(())
 }
+
+/// A frame that never ends is given up on, and recording resumes with the next key frame.
+#[test]
+fn test_ivf_writer_frame_is_bounded() -> Result<()> {
+    let packet = |header: &[u8], len: usize, marker| rtp::Packet {
+        header: rtp::Header {
+            marker,
+            ..Default::default()
+        },
+        payload: [header, &vec![0; len]].concat().into(),
+    };
+    const LEN: usize = 60_000;
+    // The headers of the first packet of a key frame, one that continues a frame, and the first of
+    // an inter frame.
+    for (four_cc, key, middle, inter) in [
+        (
+            b"VP80",
+            &[0x10, 0x00][..],
+            &[0x00, 0x00][..],
+            &[0x10, 0x01][..],
+        ),
+        (b"VP90", &[0x08], &[0x00], &[0x48]),
+        (b"AV01", &[0x18, 0x0a], &[0x10, 0x22], &[0x10, 0x32]),
+    ] {
+        let header = IVFFileHeader {
+            signature: *b"DKIF",
+            header_size: 32,
+            four_cc: *four_cc,
+            ..Default::default()
+        };
+        // The AV1 element has a size field; make it match.
+        let packet = |header: &[u8], len: usize, marker| {
+            let header = if four_cc == b"AV01" {
+                let size = [len as u8 | 0x80, (len >> 7) as u8 | 0x80, (len >> 14) as u8];
+                [header, &size[..]].concat()
+            } else {
+                header.to_vec()
+            };
+            packet(&header, len, marker)
+        };
+        let mut writer = IVFWriter::new(Cursor::new(Vec::<u8>::new()), &header)?;
+        writer.write_rtp(&packet(key, LEN, false))?;
+        assert!(writer.current_frame_len() >= LEN);
+        let mut errors = 0;
+        for _ in 0..3 * MAX_FRAME_SIZE / LEN {
+            errors += usize::from(writer.write_rtp(&packet(middle, LEN, false)).is_err());
+            assert!(writer.current_frame_len() <= MAX_FRAME_SIZE);
+        }
+        assert_eq!(errors, 1, "{four_cc:?}");
+        assert_eq!(writer.current_frame_len(), 0);
+
+        writer.write_rtp(&packet(middle, LEN, true))?;
+        writer.write_rtp(&packet(inter, LEN, true))?;
+        assert_eq!(writer.count, 0, "{four_cc:?}");
+        writer.write_rtp(&packet(key, LEN, true))?;
+        writer.write_rtp(&packet(inter, LEN, true))?;
+        assert_eq!(writer.count, 2, "{four_cc:?}");
+    }
+    Ok(())
+}

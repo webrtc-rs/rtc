@@ -362,3 +362,52 @@ fn test_vp9_partition_head_checker_is_partition_head() -> Result<()> {
 
     Ok(())
 }
+
+/// What describes one picture must not add to what was parsed from the packets before.
+#[test]
+fn test_vp9_state_does_not_accumulate() -> Result<()> {
+    let mut p = Vp9Packet::default();
+    for i in 0..10u8 {
+        // flexible mode, with 1 to 3 reference indices
+        for (packet, pdiff) in [
+            (&[0xD0, i, 0x02, 0xAA][..], vec![1]),
+            (&[0xD0, i, 0x03, 0x04, 0xAA], vec![1, 2]),
+            (&[0xD0, i, 0x03, 0x05, 0x06, 0xAA], vec![1, 2, 3]),
+            // not predicted
+            (&[0x90, i, 0xAA], vec![]),
+        ] {
+            let payload = p.depacketize(&Bytes::copy_from_slice(packet))?;
+            assert_eq!(payload, Bytes::from_static(&[0xAA]));
+            assert_eq!(p.pdiff, pdiff);
+        }
+
+        // scalability structure with a picture group of two
+        p.depacketize(&Bytes::from_static(&[
+            0x0A,
+            (1 << 5) | (1 << 3),
+            2,
+            (1 << 4),
+            (2 << 5) | (1 << 2),
+            33,
+        ]))?;
+        assert_eq!(p.pgtid, [0, 2]);
+        assert_eq!(p.pgu, [true, false]);
+        assert_eq!(p.pgpdiff, [vec![], vec![33]]);
+
+        // It stays in effect until it is replaced, here by one without a picture group.
+        p.depacketize(&Bytes::from_static(&[0x00, 0xAA]))?;
+        assert_eq!(p.pgtid, [0, 2]);
+        p.depacketize(&Bytes::from_static(&[0x02, 0x00, 0xAA]))?;
+        assert!(p.pgtid.is_empty() && p.pgu.is_empty() && p.pgpdiff.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn test_vp9_too_many_pdiff() {
+    let mut p = Vp9Packet::default();
+    for _ in 0..3 {
+        let packet = Bytes::from_static(&[0xD0, 0x02, 0x03, 0x05, 0x07, 0x08, 0xAA]);
+        assert_eq!(p.depacketize(&packet), Err(Error::ErrTooManyPDiff));
+    }
+}
