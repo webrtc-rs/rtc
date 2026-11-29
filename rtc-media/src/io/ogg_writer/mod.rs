@@ -178,10 +178,19 @@ impl<W: Write> Writer for OggWriter<W> {
 
         // Should be equivalent to sample_rate * duration
         if self.previous_timestamp != 1 {
-            let increment = packet.header.timestamp - self.previous_timestamp;
-            self.previous_granule_position += increment as u64;
+            // Timestamps wrap around, and a packet may be late. The granule position can't go
+            // back, and goes on from the latest timestamp.
+            let increment = packet
+                .header
+                .timestamp
+                .wrapping_sub(self.previous_timestamp);
+            if (increment as i32) >= 0 {
+                self.previous_granule_position += increment as u64;
+                self.previous_timestamp = packet.header.timestamp;
+            }
+        } else {
+            self.previous_timestamp = packet.header.timestamp;
         }
-        self.previous_timestamp = packet.header.timestamp;
 
         self.write_page(
             &payload,

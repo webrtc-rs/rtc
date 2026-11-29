@@ -872,3 +872,27 @@ fn test_chunk_heartbeat_ack_roundtrip() -> Result<()> {
     assert_eq!(raw, parsed.marshal()?);
     Ok(())
 }
+
+/// The length of a FORWARD-TSN is what its header says, not what is left of the buffer.
+#[test]
+fn test_chunk_forward_tsn_length() -> Result<()> {
+    for len in 0..8 {
+        let mut raw = vec![0xc0, 0, 0, len, 1, 2, 3, 4, 5, 6, 7, 8];
+        assert!(ChunkForwardTsn::unmarshal(&Bytes::from(raw.clone())).is_err());
+        raw.truncate(len as usize);
+        assert!(ChunkForwardTsn::unmarshal(&Bytes::from(raw)).is_err());
+    }
+    let mut raw = vec![0xc0, 0, 0, 12, 0, 0, 0, 9, 0, 1, 0, 2];
+    for _ in 0..4 {
+        let chunk = ChunkForwardTsn::unmarshal(&Bytes::from(raw.clone()))?;
+        assert_eq!(chunk.new_cumulative_tsn, 9);
+        assert_eq!(chunk.streams.len(), 1);
+        assert_eq!(
+            (chunk.streams[0].identifier, chunk.streams[0].sequence),
+            (1, 2)
+        );
+        // padding
+        raw.push(0);
+    }
+    Ok(())
+}
