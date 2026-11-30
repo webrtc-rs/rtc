@@ -172,19 +172,21 @@ impl IceTransport {
         Ok(())
     }
 
-    /// Adds a new remote candidate.
-    pub(crate) fn add_remote_candidate(&mut self, c: Candidate) -> Result<()> {
+    /// Adds a new remote candidate. Returns whether the agent took it, be it to use or to resolve
+    /// over mDNS first: it ignores duplicates, what it cannot use, and what it has no room for.
+    pub(crate) fn add_remote_candidate(&mut self, c: Candidate) -> Result<bool> {
         // cannot check for network yet because it might not be applied
         // when mDNS hostame is used.
         if c.tcp_type() == TcpType::Active {
             // TCP Candidates with tcptype active will probe server passive ones, so
             // no need to do anything with them.
             log::info!("Ignoring remote candidate with tcpType active: {c}");
-            return Ok(());
+            return Ok(false);
         }
 
-        let _ = self.agent.add_remote_candidate(c)?;
-        Ok(())
+        let count = self.agent.remote_candidate_count();
+        self.agent.add_remote_candidate(c)?;
+        Ok(self.agent.remote_candidate_count() > count)
     }
 
     pub(crate) fn add_local_candidate(&mut self, c: Candidate) -> Result<bool> {

@@ -192,6 +192,10 @@ pub struct Candidate {
     pub(crate) last_sent: Option<Instant>,
     /// When traffic was last received on this candidate, or `None` if none ever has been.
     pub(crate) last_received: Option<Instant>,
+    /// When the remote agent last proved that it is at this (remote) candidate: the time of its
+    /// last authenticated STUN request, or response to one of ours. This is what consent freshness
+    /// goes by.
+    pub(crate) last_authenticated: Option<Instant>,
 
     pub(crate) foundation_override: String,
     pub(crate) priority_override: u32,
@@ -218,6 +222,7 @@ impl Default for Candidate {
 
             last_sent: None,
             last_received: None,
+            last_authenticated: None,
 
             foundation_override: String::new(),
             priority_override: 0,
@@ -413,7 +418,7 @@ impl Candidate {
 
     /// Records traffic on this candidate, updating its last-sent or last-received time.
     ///
-    /// Feeds consent freshness — a pair that stops seeing traffic is eventually abandoned.
+    /// This is bookkeeping for any traffic at all; consent freshness goes by authenticated STUN only.
     pub fn seen(&mut self, now: Instant, outbound: bool) {
         if outbound {
             self.set_last_sent(now);

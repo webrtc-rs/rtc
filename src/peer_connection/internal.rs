@@ -1355,16 +1355,18 @@ impl RTCPeerConnection {
     pub(super) fn add_ice_remote_candidate(&mut self, candidate_value: &str) -> Result<()> {
         let candidate: Candidate = unmarshal_candidate(candidate_value)?;
 
+        let rtc_candidate: RTCIceCandidate = (&candidate).into();
+        if !self.ice_transport_mut().add_remote_candidate(candidate)? {
+            return Ok(());
+        }
+
         // Register remote candidate with stats accumulator
         // Per W3C spec, URL must NOT be present for remote candidates
-        let rtc_candidate: RTCIceCandidate = (&candidate).into();
         let candidate_id = format!("RTCRemoteIceCandidate_{}", rtc_candidate.id);
         let (ufrag, _) = self.ice_transport().get_remote_user_credentials();
         let accumulator = self.candidate_to_accumulator(&rtc_candidate, ufrag, None);
         self.stats_mut()
             .register_remote_candidate(candidate_id, accumulator);
-
-        self.ice_transport_mut().add_remote_candidate(candidate)?;
         Ok(())
     }
 
