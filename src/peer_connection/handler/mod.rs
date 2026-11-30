@@ -130,18 +130,6 @@ pub(crate) struct PipelineContext {
 
     // Statistics accumulator
     pub(crate) stats: RTCStatsAccumulator,
-
-    /// The newest instant the pipeline has been given, through a datagram, a write or a timeout.
-    ///
-    /// `close()` takes no time of its own, and this crate reads no clock, so the `close_notify`
-    /// it sends is stamped with this.
-    pub(crate) now: Instant,
-}
-
-impl PipelineContext {
-    fn observe(&mut self, now: Instant) {
-        self.now = self.now.max(now);
-    }
 }
 
 impl RTCPeerConnection {
@@ -416,7 +404,6 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
     type Time = Instant;
 
     fn handle_read(&mut self, msg: TaggedBytesMut) -> Result<(), Self::Error> {
-        self.pipeline_context.observe(msg.now);
         let msg = TaggedRTCMessageInternal {
             now: msg.now,
             transport: msg.transport,
@@ -447,7 +434,6 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
 
     fn handle_write(&mut self, msg: TaggedRTCMessage) -> Result<(), Self::Error> {
         let now = msg.now;
-        self.pipeline_context.observe(now);
         let rtc_message_internal = match msg.message {
             RTCMessage::DataChannelMessage(data_channel_id, data_channel_message) => {
                 RTCMessageInternal::Dtls(DTLSMessage::DataChannel(ApplicationMessage {
@@ -505,7 +491,6 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
     }
 
     fn handle_timeout(&mut self, now: Instant) -> Result<(), Self::Error> {
-        self.pipeline_context.observe(now);
         for_each_handler!(forward: process_handler!(self, handler, {
             handler.handle_timeout(now)?;
         }));
@@ -522,7 +507,7 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
         eto
     }
 
-    fn close(&mut self) -> Result<(), Self::Error> {
+    fn close(&mut self, now: Instant) -> Result<(), Self::Error> {
         // https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-close (step #1)
         if self.peer_connection_state == RTCPeerConnectionState::Closed {
             return Ok(());
@@ -539,8 +524,7 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
         // after it. They are routed now because closing the ICE handler below forgets the
         // selected candidate pair every outbound packet is addressed with; the packets wait in
         // `write_outs` for the caller's next `poll_write`.
-        let now = self.pipeline_context.now;
-        self.get_sctp_handler().request_abort();
+        self.get_sctp_handler().request_abort(now);
         self.get_dtls_handler().request_close(now);
         self.flush_writes();
 
@@ -551,7 +535,7 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
         //    Conn if one of the endpoints is closed down. To
         //    continue the chain the Mux has to be closed.
         for_each_handler!(forward: process_handler!(self, handler, {
-            handler.close()?;
+            handler.close(now)?;
         }));
 
         let close_errs: Vec<Error> = vec![];

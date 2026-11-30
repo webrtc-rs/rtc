@@ -499,8 +499,8 @@ async fn test_one_media_section_rtc_to_rtc_unicast() -> Result<()> {
         packets_received
     );
 
-    offerer_pc.close()?;
-    answerer_pc.close()?;
+    offerer_pc.close(Instant::now())?;
+    answerer_pc.close(Instant::now())?;
 
     Ok(())
 }

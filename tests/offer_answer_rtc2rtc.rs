@@ -402,8 +402,8 @@ async fn test_offer_answer_rtc_to_rtc() -> Result<()> {
     log::info!("Offer-answer test completed successfully!");
 
     // Clean up
-    offer_pc.close()?;
-    answer_pc.close()?;
+    offer_pc.close(Instant::now())?;
+    answer_pc.close(Instant::now())?;
 
     Ok(())
 }

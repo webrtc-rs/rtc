@@ -117,7 +117,7 @@ fn test_renegotiation_no_duplicate_mids() -> Result<(), Box<dyn std::error::Erro
         mids,
     );
 
-    offerer.close()?;
-    answerer.close()?;
+    offerer.close(Instant::now())?;
+    answerer.close(Instant::now())?;
     Ok(())
 }

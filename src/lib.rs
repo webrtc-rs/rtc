@@ -219,7 +219,7 @@
 //!     }
 //! }
 //!
-//! pc.close()?;
+//! pc.close(Instant::now())?;
 //! # Ok(())
 //! # }
 //! ```
@@ -241,6 +241,7 @@
 //!
 //! - **`handle_write()`** - Queue application messages (RTP/RTCP/data) for sending
 //! - **`handle_event()`** - Inject external events into the connection
+//! - **`close()`** - Shut the connection down, at the instant given
 //!
 //! ### Signaling with Complete Example
 //!

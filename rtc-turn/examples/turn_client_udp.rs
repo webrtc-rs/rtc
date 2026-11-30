@@ -220,7 +220,7 @@ fn main() -> Result<()> {
         client.handle_timeout(Instant::now())?;
     }
 
-    client.close()
+    client.close(Instant::now())
 }
 
 fn read_socket_input(socket: &UdpSocket, buf: &mut [u8]) -> Option<TransportMessage<BytesMut>> {

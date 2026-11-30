@@ -164,12 +164,12 @@ impl sansio::Protocol<TaggedBytesMut, (), ()> for Agent {
         [mdns_timeout, ice_timeout].into_iter().flatten().min()
     }
 
-    fn close(&mut self) -> std::result::Result<(), Self::Error> {
-        self.set_selected_pair(None, None);
+    fn close(&mut self, now: Self::Time) -> std::result::Result<(), Self::Error> {
+        self.set_selected_pair(now, None);
         self.delete_all_candidates(false);
-        self.update_connection_state(None, ConnectionState::Closed);
+        self.update_connection_state(now, ConnectionState::Closed);
         if let Some(mdns_conn) = &mut self.mdns {
-            mdns_conn.close()?;
+            mdns_conn.close(now)?;
         }
         Ok(())
     }

@@ -454,7 +454,7 @@ impl sansio::Protocol<DataChannelMessage, DataChannelMessage, ()> for DataChanne
     }
 
     /// Close closes the DataChannel and the underlying SCTP stream.
-    fn close(&mut self) -> Result<()> {
+    fn close(&mut self, _now: ()) -> Result<()> {
         // https://tools.ietf.org/html/draft-ietf-rtcweb-data-channel-13#section-6.7
         // Closing of a data channel MUST be signaled by resetting the
         // corresponding outgoing streams [RFC6525].  This means that if one

@@ -223,7 +223,7 @@ fn first_message_sent_on_open_reaches_the_peer_that_comes_up_last() -> Result<()
         "the offerer must get the message the answerer sent the moment its channel opened"
     );
 
-    offerer.pc.close()?;
-    answerer.pc.close()?;
+    offerer.pc.close(Instant::now())?;
+    answerer.pc.close(Instant::now())?;
     Ok(())
 }

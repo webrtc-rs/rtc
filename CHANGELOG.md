@@ -42,6 +42,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`sansio` 2.0: `Protocol::close` takes the time**
+  ([#341](https://github.com/webrtc-rs/rtc/issues/341)). `RTCPeerConnection`, `Interceptor` and the
+  ICE, STUN, TURN and mDNS types are closed with `close(now)`, and an implementation of
+  `Interceptor` that overrides `close` takes the parameter. The final SCTP data and ABORT and the
+  DTLS `close_notify` are stamped with it, instead of with the last instant the peer connection had
+  been given, which it no longer retains. `DataChannel` in `rtc-datachannel`, whose time is `()`, is
+  closed with `close(())`.
+- Closing an ICE agent emits `Event::ConnectionStateChange(Closed)` again, so a peer connection that
+  is closed raises `OnIceConnectionStateChangeEvent(Closed)`. The event had been dropped since 0.21,
+  as `close` had no time to stamp it with.
 - `rtp::Packet::unmarshal` returns `Error::WrongPadding` for a packet whose padding bit is set and
   whose padding count is 0 ([#327](https://github.com/webrtc-rs/rtc/issues/327)). The count includes
   the octet that holds it (RFC 3550 section 5.1), so such a packet is malformed; its last octet used

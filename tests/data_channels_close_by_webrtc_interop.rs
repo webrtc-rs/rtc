@@ -330,7 +330,7 @@ async fn test_data_channel_close_by_webrtc_interop() -> Result<()> {
             );
 
             webrtc_pc.close().await?;
-            rtc_pc.close()?;
+            rtc_pc.close(Instant::now())?;
             return Ok(());
         }
 
@@ -383,7 +383,7 @@ async fn test_data_channel_close_by_webrtc_interop() -> Result<()> {
 
     // If we get here, close the connections anyway
     webrtc_pc.close().await?;
-    rtc_pc.close()?;
+    rtc_pc.close(Instant::now())?;
 
     Err(anyhow::anyhow!(
         "Test timeout - data channel close not detected by RTC in time"

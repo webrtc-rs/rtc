@@ -342,7 +342,7 @@ async fn test_custom_interceptor_registry_with_rtcp_reports() -> Result<()> {
                 packets_sent,
                 count
             );
-            rtc_pc.close()?;
+            rtc_pc.close(Instant::now())?;
             webrtc_pc.close().await?;
             return Ok(());
         }
@@ -624,7 +624,7 @@ async fn test_sender_report_generation_on_rtp_send() -> Result<()> {
                 packets_sent,
                 rtcp_packets_sent
             );
-            rtc_pc.close()?;
+            rtc_pc.close(Instant::now())?;
             webrtc_pc.close().await?;
             return Ok(());
         }
@@ -908,7 +908,7 @@ async fn test_register_default_interceptors_helper() -> Result<()> {
         let count = received_packets.load(Ordering::SeqCst);
         if count >= 5 {
             log::info!("✅ Test completed successfully!");
-            rtc_pc.close()?;
+            rtc_pc.close(Instant::now())?;
             webrtc_pc.close().await?;
             return Ok(());
         }

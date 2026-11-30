@@ -142,8 +142,8 @@ async fn handshake_between(offer_key: KeyType, answer_key: KeyType) -> Result<bo
 
     let connected = offer.connect(&mut answer).await?;
 
-    offer.pc.close().ok();
-    answer.pc.close().ok();
+    offer.pc.close(Instant::now()).ok();
+    answer.pc.close(Instant::now()).ok();
 
     Ok(connected)
 }

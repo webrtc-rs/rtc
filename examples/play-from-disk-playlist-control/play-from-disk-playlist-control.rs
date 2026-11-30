@@ -683,7 +683,7 @@ async fn run_peer_connection(
                         || state == RTCPeerConnectionState::Closed
                     {
                         println!("Connection closed/failed, exiting...");
-                        peer_connection.close()?;
+                        peer_connection.close(Instant::now())?;
                         return Ok(());
                     }
                 }
@@ -838,7 +838,7 @@ async fn run_peer_connection(
         }
     }
 
-    peer_connection.close()?;
+    peer_connection.close(Instant::now())?;
     Ok(())
 }
 

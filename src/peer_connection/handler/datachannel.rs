@@ -116,7 +116,7 @@ impl<'a> DataChannelHandler<'a> {
             .ok_or(Error::ErrDataChannelNotExisted)?;
         // The DATA_CHANNEL_ACK
         while data_channel.poll_write().is_some() {}
-        data_channel.close()?;
+        data_channel.close(())?;
         while let Some(data_channel_message) = data_channel.poll_write() {
             self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
                 now,
@@ -589,7 +589,7 @@ impl<'a>
                 dc.handshake_deadline = None;
                 dc.ready_state = RTCDataChannelState::Closed;
                 if let Some(data_channel) = dc.data_channel.as_mut() {
-                    data_channel.close()?;
+                    data_channel.close(())?;
                 }
 
                 self.stats.peer_connection.on_data_channel_closed();
@@ -623,7 +623,7 @@ impl<'a>
             .min()
     }
 
-    fn close(&mut self) -> Result<()> {
+    fn close(&mut self, _now: Instant) -> Result<()> {
         Ok(())
     }
 }

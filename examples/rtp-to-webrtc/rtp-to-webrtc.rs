@@ -352,7 +352,7 @@ async fn run_peer_connection(offer: RTCSessionDescription, rtp_listener: UdpSock
         }
     }
 
-    peer_connection.close()?;
+    peer_connection.close(Instant::now())?;
     println!("Event loop exited");
     Ok(())
 }

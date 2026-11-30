@@ -210,7 +210,7 @@ async fn send_larger_than_max_message_size_is_rejected() -> Result<()> {
         "a message of exactly max_message_size must be delivered"
     );
 
-    offer.pc.close()?;
-    answer.pc.close()?;
+    offer.pc.close(Instant::now())?;
+    answer.pc.close(Instant::now())?;
     Ok(())
 }

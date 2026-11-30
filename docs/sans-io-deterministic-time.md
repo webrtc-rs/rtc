@@ -18,11 +18,11 @@ In order of preference:
 
 | You are in | Use |
 |---|---|
-| `handle_timeout(now)` | the `now` parameter |
+| `handle_timeout(now)` / `close(now)` | the `now` parameter |
 | `handle_read(msg)` / `handle_write(msg)` | `msg.now` — `TaggedRTCMessageInternal` and `TaggedBytesMut` both carry one |
 | `handle_event(evt)` | `evt.now` — `TaggedRTCEventInternal` carries one |
 | an internal helper | a `now: Instant` parameter, threaded down from whichever of the above called you |
-| `poll_*` or `close` | the instant retained from the last `handle_*`, seeded at construction |
+| `poll_*` | the instant retained from the last `handle_*`, seeded at construction |
 | a constructor | a `now` from the config; do not implement `Default` on a clock-bearing type |
 
 The retained instant is a last resort, not a shortcut. Inside a `handle_*` the caller's instant is

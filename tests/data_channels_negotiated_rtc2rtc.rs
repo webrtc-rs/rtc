@@ -356,8 +356,8 @@ async fn test_negotiated_data_channel_bidirectional_messaging() -> Result<()> {
         "offer should receive all answer->offer messages"
     );
 
-    runner.offer_pc.close()?;
-    runner.answer_pc.close()?;
+    runner.offer_pc.close(Instant::now())?;
+    runner.answer_pc.close(Instant::now())?;
 
     Ok(())
 }
@@ -579,8 +579,8 @@ async fn test_data_channel_outstanding_bytes_tracks_send_and_drains() -> Result<
         "outstanding_bytes should drain to 0 after SCTP acks (peak={peak_outstanding})"
     );
 
-    runner.offer_pc.close()?;
-    runner.answer_pc.close()?;
+    runner.offer_pc.close(Instant::now())?;
+    runner.answer_pc.close(Instant::now())?;
 
     Ok(())
 }

@@ -420,7 +420,7 @@ async fn main() -> Result<()> {
 
     http_server.abort();
     if let Some(mut pc) = peer_connection {
-        pc.close()?;
+        pc.close(Instant::now())?;
     }
 
     Ok(())

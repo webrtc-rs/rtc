@@ -689,10 +689,10 @@ async fn run_main_loop(
     }
 
     if let Some(mut pc) = peer_connection {
-        pc.close()?;
+        pc.close(Instant::now())?;
     }
 
-    turn_client.close()?;
+    turn_client.close(Instant::now())?;
 
     Ok(())
 }

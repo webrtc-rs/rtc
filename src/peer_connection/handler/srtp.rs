@@ -195,7 +195,7 @@ impl<'a>
         None
     }
 
-    fn close(&mut self) -> Result<()> {
+    fn close(&mut self, _now: Instant) -> Result<()> {
         Ok(())
     }
 }

@@ -351,7 +351,7 @@ fn test_close_clears_all_state() {
     assert!(conn.poll_write().is_some());
 
     // Close
-    conn.close().unwrap();
+    conn.close(Instant::now()).unwrap();
 
     // All state should be cleared
     assert_eq!(conn.pending_query_count(), 0);
@@ -365,7 +365,7 @@ fn test_closed_connection_rejects_operations() {
     let now = Instant::now();
     let mut conn = Mdns::new(now, MdnsConfig::default());
 
-    conn.close().unwrap();
+    conn.close(Instant::now()).unwrap();
 
     // handle_read should fail
     let msg = create_message(

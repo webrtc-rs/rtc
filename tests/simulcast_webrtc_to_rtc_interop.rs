@@ -608,7 +608,7 @@ async fn test_simulcast_webrtc_to_rtc() -> Result<()> {
     );
 
     // Close connections
-    rtc_pc.close()?;
+    rtc_pc.close(Instant::now())?;
     webrtc_pc.close().await?;
 
     log::info!("Test completed successfully!");

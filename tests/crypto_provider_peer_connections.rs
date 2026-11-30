@@ -517,8 +517,8 @@ async fn exercise_pair(
         received_rtcp,
         "offerer did not receive provider-encrypted SRTCP"
     );
-    offer.pc.close()?;
-    answer.pc.close()?;
+    offer.pc.close(Instant::now())?;
+    answer.pc.close(Instant::now())?;
     Ok(())
 }
 

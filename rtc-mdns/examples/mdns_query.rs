@@ -149,12 +149,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 MdnsEvent::QueryAnswered(id, addr) => {
                     log::info!("Query answered!");
                     println!("query_id = {}, addr = {}", id, addr);
-                    conn.close()?;
+                    conn.close(Instant::now())?;
                     return Ok(());
                 }
                 MdnsEvent::QueryTimeout(id) => {
                     log::error!("Query {} timed out after {} seconds", id, args.timeout);
-                    conn.close()?;
+                    conn.close(Instant::now())?;
                     return Err(format!("Query timed out after {} seconds", args.timeout).into());
                 }
                 _ => {}
@@ -162,6 +162,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    conn.close()?;
+    conn.close(Instant::now())?;
     Ok(())
 }

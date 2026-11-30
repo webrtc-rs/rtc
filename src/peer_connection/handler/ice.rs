@@ -246,7 +246,7 @@ impl<'a>
         self.ctx.ice_transport.agent.poll_timeout()
     }
 
-    fn close(&mut self) -> Result<()> {
-        self.ctx.ice_transport.agent.close()
+    fn close(&mut self, now: Instant) -> Result<()> {
+        self.ctx.ice_transport.agent.close(now)
     }
 }

@@ -360,7 +360,7 @@ async fn test_video_only_webrtc_offerer_rtc_answerer() -> Result<()> {
             log::info!("Test passed!");
             log::info!("  Video track opened: {}", video_track_opened);
             log::info!("  Video packets received: {}", video_packets_received);
-            rtc_pc.close()?;
+            rtc_pc.close(Instant::now())?;
             webrtc_pc.close().await?;
             return Ok(());
         }
@@ -525,7 +525,7 @@ a=ssrc:22222 cname:test
         // However, implementation may vary - the key is port=0 for audio
     }
 
-    rtc_pc.close()?;
+    rtc_pc.close(Instant::now())?;
     log::info!("Test passed: Audio correctly rejected with port=0 in SDP answer");
     Ok(())
 }

@@ -333,7 +333,7 @@ async fn test_trickle_ice_webrtc_offerer_rtc_answerer() -> Result<()> {
             {
                 log::info!("Test passed: Trickle ICE working correctly!");
                 webrtc_pc.close().await?;
-                rtc_pc.close()?;
+                rtc_pc.close(Instant::now())?;
                 return Ok(());
             }
         }
@@ -609,7 +609,7 @@ async fn test_trickle_ice_rtc_offerer_webrtc_answerer() -> Result<()> {
             if rtc_msgs.iter().any(|m| m == test_message) {
                 log::info!("Test passed: Trickle ICE (RTC offerer) working correctly!");
                 webrtc_pc.close().await?;
-                rtc_pc.close()?;
+                rtc_pc.close(Instant::now())?;
                 return Ok(());
             }
         }

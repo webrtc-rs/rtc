@@ -438,7 +438,7 @@ async fn test_reflect_webrtc_to_rtc() -> Result<()> {
             );
 
             webrtc_pc.close().await?;
-            rtc_pc.close()?;
+            rtc_pc.close(Instant::now())?;
             return Ok(());
         }
 

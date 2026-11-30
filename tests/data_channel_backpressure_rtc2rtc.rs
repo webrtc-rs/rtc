@@ -317,7 +317,7 @@ async fn test_slow_consumer_throttles_the_peer_without_losing_data() -> Result<(
     );
     assert_eq!(received, expected, "ordered channel delivered out of order");
 
-    p.offer_pc.close()?;
-    p.answer_pc.close()?;
+    p.offer_pc.close(Instant::now())?;
+    p.answer_pc.close(Instant::now())?;
     Ok(())
 }
