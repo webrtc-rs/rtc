@@ -226,3 +226,18 @@ fn test_full_intra_request_unmarshal_header() {
         }
     }
 }
+
+/// All entries are read, however many there are.
+#[test]
+fn test_full_intra_request_unmarshal_longest_length() -> Result<()> {
+    // Of 8 octets each, after the SSRCs
+    for entries in [1, 8190, 8191, 20_000, (0xffff - 2) / 2] {
+        let length = 2 + 2 * entries;
+        let mut raw = vec![1; 4 + 4 * length];
+        raw[..2].copy_from_slice(&[0x84, 206]);
+        raw[2..4].copy_from_slice(&(length as u16).to_be_bytes());
+        let fir = FullIntraRequest::unmarshal(&mut &raw[..])?;
+        assert_eq!(fir.fir.len(), entries);
+    }
+    Ok(())
+}

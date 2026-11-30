@@ -82,3 +82,45 @@ fn test_h26x_writer_h265_fragmentation_preserves_layer_and_tid_bits() {
 
     assert_eq!(header, [0x28, 0x09]);
 }
+
+/// An H.265 fragmentation unit of an IDR slice.
+fn h265_fu(flags: u8, data: &[u8]) -> Packet {
+    Packet {
+        payload: [&[0x62, 0x01, flags | 19], data].concat().into(),
+        ..Default::default()
+    }
+}
+
+const H265_FU_START: u8 = 0x80;
+const H265_FU_END: u8 = 0x40;
+
+#[test]
+fn test_h26x_writer_h265_fragments_are_bounded() {
+    let mut writer = H26xWriter::new(Vec::<u8>::new(), true);
+    let chunk = vec![0xaa; 60_000];
+    writer.write_rtp(&h265_fu(H265_FU_START, &chunk)).unwrap();
+    let mut errors = 0;
+    for _ in 0..3 * MAX_REASSEMBLED_UNIT_SIZE / chunk.len() {
+        errors += usize::from(writer.write_rtp(&h265_fu(0, &chunk)).is_err());
+        assert!(writer.buffer.len() <= MAX_REASSEMBLED_UNIT_SIZE);
+    }
+    assert_eq!(errors, 1);
+    writer.write_rtp(&h265_fu(H265_FU_END, &chunk)).unwrap();
+    assert!(writer.writer.is_empty());
+
+    // The next NAL unit is written.
+    writer.write_rtp(&h265_fu(H265_FU_START, &[1])).unwrap();
+    writer.write_rtp(&h265_fu(H265_FU_END, &[2])).unwrap();
+    assert_eq!(writer.writer, [0, 0, 0, 1, 19 << 1, 1, 1, 2]);
+}
+
+/// Fragments whose NAL unit's start was lost used to be written without a header.
+#[test]
+fn test_h26x_writer_h265_needs_a_start_fragment() {
+    let mut writer = H26xWriter::new(Vec::<u8>::new(), true);
+    writer.write_rtp(&h265_fu(0, &[1])).unwrap();
+    assert!(writer.buffer.is_empty());
+    writer.write_rtp(&h265_fu(H265_FU_END, &[2])).unwrap();
+    writer.close().unwrap();
+    assert!(writer.writer.is_empty());
+}

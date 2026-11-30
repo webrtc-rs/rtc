@@ -13,6 +13,7 @@
 #[cfg(test)]
 mod data_channel_test;
 
+use crate::message::message_type::{MESSAGE_TYPE_CLOSE, MESSAGE_TYPE_THRESHOLD};
 use crate::message::{
     message_channel_ack::*, message_channel_close::*, message_channel_open::*,
     message_channel_threshold::*, *,
@@ -153,7 +154,7 @@ impl DataChannel {
         }
 
         let mut read_buf = buf;
-        let msg = Message::unmarshal(&mut read_buf)?;
+        let msg = unmarshal_from_peer(&mut read_buf)?;
 
         if let Message::DataChannelOpen(dco) = msg {
             config.channel_type = dco.channel_type;
@@ -224,7 +225,7 @@ impl DataChannel {
     where
         B: Buf,
     {
-        let msg = Message::unmarshal(data)?;
+        let msg = unmarshal_from_peer(data)?;
 
         match msg {
             Message::DataChannelOpen(_) => {
@@ -469,4 +470,17 @@ impl sansio::Protocol<DataChannelMessage, DataChannelMessage, ()> for DataChanne
         self.handshake_complete = false;
         self.write_data_channel_close()
     }
+}
+
+/// Parses a DCEP message from the peer.
+///
+/// Types 0x00 (threshold) and 0x01 (close) only pass between a data channel and the SCTP layer, and
+/// are never sent, so one from the peer is refused before any of it is parsed.
+fn unmarshal_from_peer<B: Buf>(buf: &mut B) -> Result<Message> {
+    if let Some(&message_type) = buf.chunk().first()
+        && (message_type == MESSAGE_TYPE_THRESHOLD || message_type == MESSAGE_TYPE_CLOSE)
+    {
+        return Err(Error::InvalidMessageType(message_type));
+    }
+    Message::unmarshal(buf)
 }

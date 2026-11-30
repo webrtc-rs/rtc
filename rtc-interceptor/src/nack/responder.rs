@@ -5,11 +5,26 @@ use super::stream_supports_nack;
 use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{Attribute, AttributedPacket, Packet, TaggedPacket};
+use log::debug;
 use sansio::Protocol;
 use shared::TransportContext;
 use shared::error::Error;
+use shared::marshal::MarshalSize;
 use std::collections::{HashMap, VecDeque};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// A packet is sent again at most this often, however often it is NACKed. What was sent again can't
+/// have been missed much earlier.
+const MIN_RETRANSMIT_INTERVAL: Duration = Duration::from_millis(20);
+
+/// What the budget for retransmissions holds for each packet of the send buffer.
+const BUDGET_PER_PACKET: usize = 1500;
+
+/// What an RTX packet has in front of the original payload (RFC 4588 section 4).
+const RTX_PREFIX_LENGTH: usize = 2;
+
+/// The smallest send buffer that the budget for retransmissions is made for.
+const MIN_BUDGET_PACKETS: usize = 64;
 
 /// Builder for the NackResponderInterceptor.
 ///
@@ -66,6 +81,20 @@ struct LocalStream {
     payload_type_rtx: Option<u8>,
     /// Sequence number counter for RTX packets.
     rtx_sequence_number: u16,
+    /// How many bytes may be sent again.
+    ///
+    /// A NACK is small, but names many packets, and can be repeated, so that a peer could have us
+    /// send far more than it does. What is sent earns as much to be sent again, which is enough if
+    /// half of it is lost, retransmissions as well. Up to a whole buffer may be sent at once, after
+    /// an outage.
+    budget: usize,
+    max_budget: usize,
+}
+
+impl LocalStream {
+    fn earn_budget(&mut self, packet: &rtp::Packet) {
+        self.budget = (self.budget + packet.marshal_size()).min(self.max_budget);
+    }
 }
 
 /// Interceptor that responds to NACK requests by retransmitting packets.
@@ -101,31 +130,30 @@ impl NackResponderInterceptor {
         now: Instant,
         nack: &rtcp::transport_feedbacks::transport_layer_nack::TransportLayerNack,
     ) {
-        // Collect sequence numbers to retransmit
-        let mut seqs_to_retransmit = Vec::new();
-
-        for nack_pair in &nack.nacks {
-            // Check the base packet ID
-            seqs_to_retransmit.push(nack_pair.packet_id);
-
-            // Check each bit in lost_packets bitmap
-            for i in 0..16 {
-                if nack_pair.lost_packets & (1 << i) != 0 {
-                    let seq = nack_pair.packet_id.wrapping_add(i + 1);
-                    seqs_to_retransmit.push(seq);
-                }
-            }
-        }
-
         let Some(stream) = self.streams.get_mut(&nack.media_ssrc) else {
             return;
         };
 
         // Queue retransmissions
-        for seq in seqs_to_retransmit {
-            let Some(original_packet) = stream.send_buffer.get(seq) else {
+        for seq in nack.nacks.iter().flat_map(|nack_pair| *nack_pair) {
+            let Some(original_packet) =
+                stream
+                    .send_buffer
+                    .get_to_retransmit(seq, now, MIN_RETRANSMIT_INTERVAL)
+            else {
                 continue;
             };
+
+            // As an RTX packet it has the original sequence number as well.
+            let size = original_packet.marshal_size() + RTX_PREFIX_LENGTH;
+            let Some(budget) = stream.budget.checked_sub(size) else {
+                debug!(
+                    "not retransmitting {} of {}, as too much has been",
+                    seq, nack.media_ssrc
+                );
+                break;
+            };
+            stream.budget = budget;
 
             let packet = if let (Some(ssrc_rtx), Some(pt_rtx)) =
                 (stream.ssrc_rtx, stream.payload_type_rtx)
@@ -163,6 +191,8 @@ impl NackResponderInterceptor {
                 // No RTX: retransmit original packet as-is
                 original_packet.clone()
             };
+
+            stream.send_buffer.set_retransmitted(seq, now);
 
             // Tagged so a send history downstream counts it as new bytes on the wire rather
             // than as the original transmission. A bandwidth estimator that cannot tell the two
@@ -211,6 +241,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for NackResponderInterceptor {
         if let Packet::Rtp(ref rtp_packet) = msg.message.packet
             && let Some(stream) = self.streams.get_mut(&rtp_packet.header.ssrc)
         {
+            stream.earn_budget(rtp_packet);
             stream.send_buffer.add(rtp_packet.clone());
         }
 
@@ -238,6 +269,7 @@ impl Interceptor for NackResponderInterceptor {
         if stream_supports_nack(info)
             && let Some(send_buffer) = SendBuffer::new(self.size)
         {
+            let max_budget = MIN_BUDGET_PACKETS.max(self.size.into()) * BUDGET_PER_PACKET;
             self.streams.insert(
                 info.ssrc,
                 LocalStream {
@@ -245,6 +277,8 @@ impl Interceptor for NackResponderInterceptor {
                     ssrc_rtx: info.ssrc_rtx,
                     payload_type_rtx: info.payload_type_rtx,
                     rtx_sequence_number: 0,
+                    budget: max_budget,
+                    max_budget,
                 },
             );
         }

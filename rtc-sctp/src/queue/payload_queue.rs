@@ -5,6 +5,13 @@ use crate::util::*;
 use rustc_hash::FxHashMap;
 use std::collections::{VecDeque, hash_map::Entry};
 
+/// Repeats kept between SACKs, as Chrome's dcSCTP and usrsctp keep.
+pub(crate) const MAX_DUPLICATE_TSNS: usize = 20;
+
+/// How far ahead of the cumulative TSN received DATA is kept. The gap blocks of a SACK can't
+/// acknowledge any further ahead (RFC 9260 section 3.3.4).
+pub(crate) const MAX_TSN_AHEAD: u32 = u16::MAX as u32;
+
 /// A fragmented message may have only one retained DATA chunk. Store that TSN
 /// inline until another fragment is queued.
 #[derive(Debug)]
@@ -99,6 +106,15 @@ impl PayloadQueue {
         !(self.chunk_map.contains_key(&p.tsn) || sna32lte(p.tsn, cumulative_tsn))
     }
 
+    /// Removes everything up to `tsn`, in the time it takes to remove what there is.
+    pub(crate) fn pop_up_to(&mut self, tsn: u32) {
+        while let Some(&front) = self.sorted.front() {
+            if sna32gt(front, tsn) || self.pop(front).is_none() {
+                break;
+            }
+        }
+    }
+
     fn abandonment_id(p: &ChunkPayloadData) -> Option<MessageId> {
         if p.beginning_fragment && p.ending_fragment {
             return None;
@@ -128,8 +144,7 @@ impl PayloadQueue {
     pub(crate) fn push(&mut self, p: ChunkPayloadData, cumulative_tsn: u32) -> bool {
         let ok = self.chunk_map.contains_key(&p.tsn);
         if ok || sna32lte(p.tsn, cumulative_tsn) {
-            // Found the packet, log in dups
-            self.dup_tsn.push(p.tsn);
+            self.record_duplicate(p.tsn);
             return false;
         }
 
@@ -181,6 +196,13 @@ impl PayloadQueue {
         self.chunk_map.get_mut(&tsn)
     }
 
+    /// Lists a TSN received again for the next SACK, once per repeat (RFC 9260 section 3.3.4).
+    pub(crate) fn record_duplicate(&mut self, tsn: u32) {
+        if self.dup_tsn.len() < MAX_DUPLICATE_TSNS {
+            self.dup_tsn.push(tsn);
+        }
+    }
+
     /// popDuplicates returns an array of TSN values that were found duplicate.
     pub(crate) fn pop_duplicates(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.dup_tsn)
@@ -194,16 +216,13 @@ impl PayloadQueue {
         let mut b = GapAckBlock::default();
         let mut gap_ack_blocks = vec![];
         for (i, tsn) in self.sorted.iter().enumerate() {
-            let diff = if *tsn >= cumulative_tsn {
-                (*tsn - cumulative_tsn) as u16
-            } else {
-                0
-            };
+            // At most MAX_TSN_AHEAD
+            let diff = tsn.wrapping_sub(cumulative_tsn) as u16;
 
             if i == 0 {
                 b.start = diff;
                 b.end = b.start;
-            } else if b.end + 1 == diff {
+            } else if b.end.checked_add(1) == Some(diff) {
                 b.end += 1;
             } else {
                 gap_ack_blocks.push(b);

@@ -1,3 +1,9 @@
+/// Most bytes of a NAL unit or OBU that are reassembled from fragments.
+///
+/// Without a bound, a peer that never sends the last fragment could make the buffer grow forever.
+/// Browsers don't accept frames even close to this size.
+pub const MAX_REASSEMBLED_UNIT_SIZE: usize = 4 * 1024 * 1024;
+
 /// AV1 payload format ([RFC 9628]).
 pub mod av1;
 /// G.711 and G.722 payload formats, which need no fragmentation.

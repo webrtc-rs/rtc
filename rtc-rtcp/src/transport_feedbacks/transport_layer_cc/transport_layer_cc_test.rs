@@ -924,3 +924,20 @@ fn test_transport_layer_cc_marshal() -> Result<()> {
 
     Ok(())
 }
+
+/// The longest length there is doesn't overflow.
+#[test]
+fn test_transport_layer_cc_unmarshal_longest_length() {
+    for len in [8, 20, 262_140] {
+        let mut raw = vec![0; len];
+        raw[..4].copy_from_slice(&[0x8f, 205, 0xff, 0xff]);
+        assert_eq!(
+            TransportLayerCc::unmarshal(&mut &raw[..]).unwrap_err(),
+            Error::PacketTooShort,
+            "{len}"
+        );
+    }
+    let mut raw = vec![0; 262_144];
+    raw[..4].copy_from_slice(&[0x8f, 205, 0xff, 0xff]);
+    assert!(TransportLayerCc::unmarshal(&mut &raw[..]).is_ok());
+}

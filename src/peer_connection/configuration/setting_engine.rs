@@ -374,6 +374,8 @@ pub struct SettingEngine {
     /// budget via rtc-sctp's `max_payload_size_for_mtu`. `None` uses the rtc-sctp
     /// default (`INITIAL_MTU`, 1191 — the TURN-relayed IPv6 minimum-MTU budget).
     pub(crate) sctp_mtu: Option<u32>,
+    /// SCTP streams share the bytes sent by weight (RFC 8260 section 3.6), off by default.
+    pub(crate) sctp_weighted_fair_queueing: bool,
     pub(crate) ignore_rid_pause_for_recv: bool,
     pub(crate) write_ssrc_attributes_for_simulcast: bool,
 }
@@ -424,6 +426,24 @@ impl SettingEngine {
     /// rebinds them, rather than exposing a second switch the two halves could disagree on.
     pub fn discard_local_candidates_during_ice_restart(&self) -> bool {
         self.candidates.discard_local_candidates_during_ice_restart
+    }
+
+    /// The ICE credentials configured on this engine.
+    ///
+    /// Both empty (the default) means every peer connection generates fresh random
+    /// credentials when its ICE agent is created.
+    pub fn ice_credentials(&self) -> (&str, &str) {
+        (
+            self.candidates.username_fragment.as_str(),
+            self.candidates.password.as_str(),
+        )
+    }
+
+    /// Set ICE credentials on this engine.
+    #[doc(hidden)]
+    pub fn set_ice_credentials(&mut self, username_fragment: String, password: String) {
+        self.candidates.username_fragment = username_fragment;
+        self.candidates.password = password;
     }
 }
 
@@ -1380,9 +1400,9 @@ impl SettingEngineBuilder {
     }
 
     /// Overrides the SCTP MTU: the size budget, in bytes, for each outbound DATA packet
-    /// (common header plus bundled DATA chunks) this endpoint emits. Control packets
-    /// (INIT, INIT ACK, SACK, RECONFIG, FORWARD TSN, shutdown) marshal without consulting
-    /// this value.
+    /// (common header plus bundled DATA chunks) this endpoint emits. A SACK keeps within it
+    /// too, carrying the gap blocks and duplicate TSNs that fit. Other control packets
+    /// (INIT, INIT ACK, RECONFIG, FORWARD TSN, shutdown) marshal without consulting this value.
     ///
     /// Each SCTP packet becomes one DTLS record carried in one UDP datagram, so the wire
     /// size is roughly this value + ~37 bytes of DTLS record overhead + IP/UDP headers
@@ -1400,6 +1420,13 @@ impl SettingEngineBuilder {
     /// default, leave this unset.
     pub fn with_sctp_mtu(mut self, mtu: u32) -> Self {
         self.0.sctp_mtu = Some(mtu);
+        self
+    }
+
+    /// Has SCTP send from its data channels by weighted fair queueing (RFC 8260 section 3.6,
+    /// RFC 8831 section 6.4), each channel's share of the bytes in proportion to its weight.
+    pub fn with_sctp_weighted_fair_queueing(mut self, enabled: bool) -> Self {
+        self.0.sctp_weighted_fair_queueing = enabled;
         self
     }
 
@@ -1467,6 +1494,24 @@ mod tests {
         assert_eq!(
             setting_engine.turn_allocation_refresh_interval_cap(),
             Some(cap)
+        );
+    }
+
+    #[test]
+    fn test_ice_credentials_roundtrip() {
+        let setting_engine = SettingEngine::default();
+        assert_eq!(setting_engine.ice_credentials(), ("", ""));
+
+        let setting_engine = SettingEngineBuilder::new()
+            .with_ice_credentials("ufrag".to_owned(), "password".to_owned())
+            .build();
+        assert_eq!(setting_engine.ice_credentials(), ("ufrag", "password"));
+
+        let mut setting_engine = SettingEngine::default();
+        setting_engine.set_ice_credentials("other_ufrag".to_owned(), "other_password".to_owned());
+        assert_eq!(
+            setting_engine.ice_credentials(),
+            ("other_ufrag", "other_password")
         );
     }
 }

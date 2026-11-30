@@ -219,3 +219,39 @@ fn test_ogg_writer_add_large_packet_with_multiple_of_255() -> Result<()> {
 
     Ok(())
 }
+
+/// Timestamps wrap around, and packets arrive out of order. The granule position goes on with the
+/// latest one, and doesn't go back.
+#[test]
+fn test_ogg_writer_timestamps_that_wrap_or_go_back() -> Result<()> {
+    for start in [1000, u32::MAX - 1500, u32::MAX - 960, u32::MAX] {
+        let mut writer = OggWriter::new(Cursor::new(Vec::<u8>::new()), 48000, 2)?;
+        let mut expected = None;
+        for (offset, granule_position) in [
+            (0, 0),
+            (960, 960),
+            (2880, 2880),
+            // late, as 1920 was
+            (1920, 2880),
+            (0, 2880),
+            (2880, 2880),
+            (3840, 3840),
+        ] {
+            let packet = rtp::Packet {
+                header: rtp::Header {
+                    timestamp: start.wrapping_add(offset),
+                    ..Default::default()
+                },
+                payload: Bytes::from_static(&[0x45; 10]),
+            };
+            writer.write_rtp(&packet)?;
+            let base = *expected.get_or_insert(writer.previous_granule_position);
+            assert_eq!(
+                writer.previous_granule_position - base,
+                granule_position,
+                "{offset} from {start}"
+            );
+        }
+    }
+    Ok(())
+}

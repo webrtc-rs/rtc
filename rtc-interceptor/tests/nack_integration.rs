@@ -7,11 +7,12 @@
 //! - Properly tracks stream binding/unbinding
 
 use rtc_interceptor::{
-    AttributedPacket, Interceptor, NackGeneratorBuilder, NackResponderBuilder, Packet,
+    Attribute, AttributedPacket, Interceptor, NackGeneratorBuilder, NackResponderBuilder, Packet,
     RTCPFeedback, Registry, Slot, StreamInfo, TaggedPacket,
 };
 use sansio::Protocol;
 use shared::TransportContext;
+use shared::marshal::MarshalSize;
 use std::time::{Duration, Instant};
 
 // =============================================================================
@@ -1322,4 +1323,295 @@ fn a_retransmission_is_tagged_and_an_original_is_not() {
         1, retransmissions,
         "the responder should have retransmitted exactly the packet that was asked for"
     );
+}
+
+// =============================================================================
+// Limits on retransmissions
+// =============================================================================
+
+type NackPair = rtcp::transport_feedbacks::transport_layer_nack::NackPair;
+
+/// NACK pairs for `count` packets from `first` on.
+fn nack_pairs(first: u16, count: u16) -> Vec<NackPair> {
+    (0..count)
+        .step_by(17)
+        .map(|offset| NackPair {
+            packet_id: first.wrapping_add(offset),
+            lost_packets: u16::MAX,
+        })
+        .collect()
+}
+
+/// A sender whose packets have 1000 bytes of payload, and what it has sent.
+struct NackSender<C> {
+    chain: C,
+    start: Instant,
+    ssrc: u32,
+    next: u16,
+    media_bytes: usize,
+    retransmitted_bytes: usize,
+    rtx_sequence_numbers: Vec<u16>,
+}
+
+impl<C: Interceptor> NackSender<C> {
+    fn new(chain: C, rtx: bool) -> Self {
+        let ssrc = 0x1000;
+        let mut sender = Self {
+            chain,
+            start: Instant::now(),
+            ssrc,
+            next: 0xff00,
+            media_bytes: 0,
+            retransmitted_bytes: 0,
+            rtx_sequence_numbers: vec![],
+        };
+        sender.chain.bind_local_stream(&if rtx {
+            nack_rtx_stream_info(ssrc, ssrc + 1, 97)
+        } else {
+            nack_stream_info(ssrc)
+        });
+        sender
+    }
+
+    fn at(&self, millis: u64) -> Instant {
+        self.start + Duration::from_millis(millis)
+    }
+
+    /// Sends a media packet, and returns its sequence number.
+    fn send(&mut self, millis: u64, payload_len: usize) -> u16 {
+        let sequence_number = self.next;
+        self.next = self.next.wrapping_add(1);
+        let packet = create_rtp_packet_with_time(
+            self.at(millis),
+            self.ssrc,
+            sequence_number,
+            0,
+            payload_len,
+        );
+        self.chain.handle_write(packet).unwrap();
+        assert!(self.poll().is_empty(), "media caused retransmissions");
+        sequence_number
+    }
+
+    /// Receives a NACK, and returns the sequence numbers that are sent again because of it.
+    fn nack(&mut self, millis: u64, pairs: Vec<NackPair>) -> Vec<u16> {
+        let nack = create_nack_packet(self.at(millis), 1, self.ssrc, pairs);
+        self.chain.handle_read(nack).unwrap();
+        while self.chain.poll_read().is_some() {}
+        self.poll()
+    }
+
+    fn nack_one(&mut self, millis: u64, packet_id: u16) -> Vec<u16> {
+        self.nack(
+            millis,
+            vec![NackPair {
+                packet_id,
+                lost_packets: 0,
+            }],
+        )
+    }
+
+    fn poll(&mut self) -> Vec<u16> {
+        let mut retransmitted = vec![];
+        while let Some(packet) = self.chain.poll_write() {
+            let is_retransmission = packet.message.has(&Attribute::Retransmission);
+            let Packet::Rtp(rtp) = packet.message.packet else {
+                continue;
+            };
+            let size = rtp.marshal_size();
+            if !is_retransmission {
+                self.media_bytes += size;
+            } else {
+                self.retransmitted_bytes += size;
+                retransmitted.push(if rtp.header.ssrc == self.ssrc {
+                    rtp.header.sequence_number
+                } else {
+                    self.rtx_sequence_numbers.push(rtp.header.sequence_number);
+                    u16::from_be_bytes([rtp.payload[0], rtp.payload[1]])
+                });
+            }
+        }
+        retransmitted
+    }
+}
+
+fn nack_sender(size: u16, rtx: bool) -> NackSender<impl Interceptor> {
+    let responder = NackResponderBuilder::new().with_size(size).build();
+    let chain = Registry::new().with(Slot::NackResponder, responder).build();
+    NackSender::new(chain, rtx)
+}
+
+/// A packet is sent again once, however often it is NACKed at a time.
+#[test]
+fn test_nack_responder_does_not_repeat_retransmissions() {
+    for rtx in [false, true] {
+        let mut sender = nack_sender(512, rtx);
+        let packets: Vec<u16> = (0..10).map(|i| sender.send(i, 500)).collect();
+        let pair = NackPair {
+            packet_id: packets[3],
+            lost_packets: 0b101,
+        };
+        // within a NACK, and in further ones
+        let mut first = sender.nack(100, vec![pair; 50]);
+        first.sort_unstable();
+        assert_eq!(first, [packets[3], packets[4], packets[6]]);
+        for millis in [100, 101, 110, 119] {
+            assert!(sender.nack(millis, vec![pair; 50]).is_empty());
+        }
+        // Others aren't affected.
+        assert_eq!(sender.nack_one(110, packets[5]), [packets[5]]);
+
+        // The retransmission may have been lost too.
+        assert_eq!(sender.nack(120, vec![pair; 50]).len(), 3);
+        assert!(sender.nack(139, vec![pair; 50]).is_empty());
+        assert_eq!(sender.nack_one(140, packets[3]), [packets[3]]);
+
+        // Time that goes back doesn't change that.
+        assert!(sender.nack_one(50, packets[3]).is_empty());
+    }
+}
+
+/// The slot of a packet is reused for a later one, which was never sent again.
+#[test]
+fn test_nack_responder_reused_slot_starts_over() {
+    let mut sender = nack_sender(8, false);
+    let first = sender.send(0, 100);
+    assert_eq!(sender.nack_one(1, first), [first]);
+    for _ in 0..7 {
+        sender.send(2, 100);
+    }
+    let reusing = sender.send(2, 100);
+    assert_eq!(reusing, first.wrapping_add(8));
+    assert!(sender.nack_one(3, first).is_empty());
+    assert_eq!(sender.nack_one(3, reusing), [reusing]);
+}
+
+/// However much is NACKed, not much more is sent again than was sent. Limiting how often each of
+/// the packets is sent again isn't enough, as there are many.
+#[test]
+fn test_nack_responder_does_not_amplify() {
+    for rtx in [false, true] {
+        let mut sender = nack_sender(1024, rtx);
+        for _ in 0..1024 {
+            sender.send(0, 1000);
+        }
+        // Everything is NACKed, all the time, while nothing new is sent.
+        let mut nacked_bytes = 0;
+        for millis in (1000..11_000).step_by(20) {
+            let pairs = nack_pairs(sender.next.wrapping_sub(1024), 1024);
+            nacked_bytes += 12 + 4 * pairs.len();
+            sender.nack(millis, pairs);
+        }
+        println!(
+            "rtx {rtx}: {} bytes of media, {nacked_bytes} bytes of NACKs, {} bytes sent again",
+            sender.media_bytes, sender.retransmitted_bytes
+        );
+        assert!(sender.retransmitted_bytes <= 2 * sender.media_bytes);
+
+        // At 1 Mbit/s of media, which includes packets of any size, of which the large ones are
+        // NACKed.
+        let (media_before, retransmitted_before) = (sender.media_bytes, sender.retransmitted_bytes);
+        let mut large = vec![];
+        for millis in (20_000u64..30_000).step_by(8) {
+            let is_large = millis % 80 == 0;
+            let packet = sender.send(millis, if is_large { 1200 } else { 900 });
+            if is_large {
+                large.push(packet);
+            }
+            for packet in large.iter().rev().take(50).copied().collect::<Vec<_>>() {
+                sender.nack_one(millis, packet);
+            }
+        }
+        let media = sender.media_bytes - media_before;
+        let retransmitted = sender.retransmitted_bytes - retransmitted_before;
+        assert!(
+            retransmitted <= media + 2000,
+            "{retransmitted} of {media} bytes"
+        );
+        assert!(
+            retransmitted >= media / 2,
+            "{retransmitted} of {media} bytes"
+        );
+
+        // What isn't sent again doesn't leave a gap.
+        let expected = 0..sender.rtx_sequence_numbers.len() as u16;
+        assert!(sender.rtx_sequence_numbers.iter().copied().eq(expected));
+    }
+}
+
+/// Streams don't use up the retransmissions of each other.
+#[test]
+fn test_nack_responder_limits_each_stream() {
+    let mut sender = nack_sender(64, false);
+    let other = 0x2000;
+    sender.chain.bind_local_stream(&nack_stream_info(other));
+    let first = sender.next;
+    for _ in 0..64 {
+        sender.send(0, 1000);
+    }
+    for millis in (0..100_000).step_by(20) {
+        sender.nack(millis, nack_pairs(first, 64));
+    }
+    assert!(sender.nack_one(200_000, first).is_empty());
+
+    sender.ssrc = other;
+    let packet = sender.send(200_000, 1000);
+    assert_eq!(sender.nack_one(200_001, packet), [packet]);
+}
+
+/// Every packet is repaired even if many are lost, retransmissions as well.
+#[test]
+fn test_nack_responder_repairs_heavy_loss() {
+    let mut seed = 1u32;
+    let mut is_lost = |percent: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) % 100 < percent
+    };
+    for percent in [5, 20, 40] {
+        let mut sender = nack_sender(1024, true);
+        let mut missing = vec![];
+        let mut unrepaired = 0;
+        for round in 0..1000u64 {
+            let millis = round * 25;
+            // Nothing arrives for half a second.
+            let is_outage = (400..420).contains(&round);
+            for _ in 0..5 {
+                let packet = sender.send(millis, 1000);
+                if is_outage || is_lost(percent) {
+                    missing.push((packet, round));
+                }
+            }
+            if is_outage {
+                continue;
+            }
+            let pairs = missing
+                .iter()
+                .map(|(packet_id, _)| NackPair {
+                    packet_id: *packet_id,
+                    lost_packets: 0,
+                })
+                .collect();
+            for packet in sender.nack(millis + 10, pairs) {
+                if !is_lost(percent) {
+                    missing.retain(|(missing, _)| *missing != packet);
+                }
+            }
+            // As long as there is any use in it.
+            unrepaired += missing.iter().filter(|(_, sent)| sent + 40 < round).count();
+            missing.retain(|(_, sent)| sent + 40 >= round);
+        }
+        assert_eq!(unrepaired, 0, "{percent}%");
+    }
+}
+
+/// A packet that is lost again and again is repaired even if it was the last one.
+#[test]
+fn test_nack_responder_repairs_the_last_packet() {
+    for size in [1, 16, 1024] {
+        let mut sender = nack_sender(size, true);
+        let packet = sender.send(0, 1200);
+        for retry in 1..=20 {
+            assert_eq!(sender.nack_one(retry * 100, packet), [packet]);
+        }
+    }
 }

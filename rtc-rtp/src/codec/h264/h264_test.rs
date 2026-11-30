@@ -4,6 +4,38 @@
 use super::*;
 
 #[test]
+fn fua_start_after_loss_boundary_discards_the_unfinished_nal() -> Result<()> {
+    let old = Bytes::from([vec![0x65], vec![0x11; 400]].concat());
+    let next = Bytes::from([vec![0x65], vec![0x22; 400]].concat());
+    let mut payloader = H264Payloader::default();
+    let fragments = payloader.payload(100, &old)?;
+    assert!(fragments.len() > 2);
+    let mut packet = H264Packet::default();
+    for fragment in &fragments[..fragments.len() - 1] {
+        assert!(packet.depacketize(fragment)?.is_empty());
+    }
+    let mut actual = Bytes::new();
+    for fragment in payloader.payload(100, &next)? {
+        actual = packet.depacketize(&fragment)?;
+    }
+    let expected = Bytes::from([ANNEXB_NALUSTART_CODE.as_ref(), next.as_ref()].concat());
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "old fragments must not prefix the next IDR"
+    );
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[test]
+fn stapa_truncated_length_boundary_returns_an_error() {
+    // A complete two-byte AUD NAL followed by only one byte of the next length.
+    let payload = Bytes::from_static(&[0x78, 0, 2, 0x09, 0xf0, 0xff]);
+    assert!(H264Packet::default().depacketize(&payload).is_err());
+}
+
+#[test]
 fn test_h264_payload() -> Result<()> {
     let empty = Bytes::from_static(&[]);
     let small_payload = Bytes::from_static(&[0x90, 0x90, 0x90]);
@@ -259,5 +291,62 @@ fn test_h264_payloader_payload_sps_and_pps_handling() -> Result<()> {
     let actual = pck.payload(1500, &Bytes::from_static(&[0x05, 0x04, 0x05]))?;
     assert_eq!(actual, expected, "SPS and PPS aren't packed together");
 
+    Ok(())
+}
+
+fn fua(header: u8, data: &[u8]) -> Bytes {
+    Bytes::from([&[FUA_NALU_TYPE | 0x60, header | 0x05], data].concat())
+}
+
+#[test]
+fn test_h264_fua_reassembly_is_bounded() -> Result<()> {
+    let mut pkt = H264Packet::default();
+    let chunk = vec![0xaa; 60_000];
+    pkt.depacketize(&fua(FU_START_BITMASK, &chunk))?;
+    let mut buffered = chunk.len();
+    while buffered + chunk.len() <= MAX_REASSEMBLED_UNIT_SIZE {
+        assert!(pkt.depacketize(&fua(0, &chunk))?.is_empty());
+        buffered += chunk.len();
+        assert_eq!(pkt.fua_buffer.as_ref().map(BytesMut::len), Some(buffered));
+    }
+    // Too much is an error once; after that fragments are skipped until the next NAL unit.
+    assert_eq!(
+        pkt.depacketize(&fua(0, &chunk)),
+        Err(Error::ErrReassembledUnitTooLarge)
+    );
+    for _ in 0..100 {
+        assert!(pkt.depacketize(&fua(0, &chunk))?.is_empty());
+        assert!(pkt.fua_buffer.is_none());
+    }
+    assert!(pkt.depacketize(&fua(FU_END_BITMASK, &chunk))?.is_empty());
+
+    pkt.depacketize(&fua(FU_START_BITMASK, &[1]))?;
+    let nalu = pkt.depacketize(&fua(FU_END_BITMASK, &[2]))?;
+    assert_eq!(nalu, Bytes::from_static(&[0, 0, 0, 1, 0x65, 1, 2]));
+    Ok(())
+}
+
+/// The largest NAL unit that is accepted comes out whole.
+#[test]
+fn test_h264_fua_reassembles_up_to_the_limit() -> Result<()> {
+    let mut pkt = H264Packet::default();
+    let half = vec![0xaa; MAX_REASSEMBLED_UNIT_SIZE / 2];
+    pkt.depacketize(&fua(FU_START_BITMASK, &half))?;
+    let nalu = pkt.depacketize(&fua(FU_END_BITMASK, &half))?;
+    assert_eq!(nalu.len(), 4 + 1 + MAX_REASSEMBLED_UNIT_SIZE);
+    Ok(())
+}
+
+/// A NAL unit whose first fragment was lost can't be reassembled (RFC 6184 section 5.8).
+#[test]
+fn test_h264_fua_needs_a_start_fragment() -> Result<()> {
+    let mut pkt = H264Packet::default();
+    assert!(pkt.depacketize(&fua(0, &[1, 2, 3]))?.is_empty());
+    assert!(pkt.fua_buffer.is_none());
+    assert!(
+        pkt.depacketize(&fua(FU_END_BITMASK, &[1, 2, 3]))?
+            .is_empty()
+    );
+    assert!(pkt.fua_buffer.is_none());
     Ok(())
 }

@@ -1,5 +1,24 @@
 //! Send buffer for storing RTP packets for NACK retransmission.
 
+use std::time::{Duration, Instant};
+
+/// A packet that was sent, and may have to be sent again.
+#[derive(Clone)]
+struct SentPacket {
+    packet: rtp::Packet,
+    /// When it was last sent again.
+    retransmitted_at: Option<Instant>,
+}
+
+impl SentPacket {
+    fn new(packet: rtp::Packet) -> Self {
+        Self {
+            packet,
+            retransmitted_at: None,
+        }
+    }
+}
+
 /// Half of u16 max value, used for sequence number wraparound detection.
 const UINT16_SIZE_HALF: u16 = 1 << 15;
 
@@ -10,7 +29,7 @@ const UINT16_SIZE_HALF: u16 = 1 << 15;
 /// number for retransmission.
 pub(crate) struct SendBuffer {
     /// Circular buffer of packets.
-    packets: Vec<Option<rtp::Packet>>,
+    packets: Vec<Option<SentPacket>>,
     /// Size of the buffer (must be power of 2).
     size: u16,
     /// `size - 1`, used to index the circular buffer with `& mask` instead of
@@ -49,7 +68,7 @@ impl SendBuffer {
         let seq = packet.header.sequence_number;
 
         if !self.started {
-            self.packets[(seq & self.mask) as usize] = Some(packet);
+            self.packets[(seq & self.mask) as usize] = Some(SentPacket::new(packet));
             self.highest_added = seq;
             self.started = true;
             return;
@@ -73,14 +92,43 @@ impl SendBuffer {
         // For negative diff (out of order), we still store but don't update highest_added
 
         let idx = (seq & self.mask) as usize;
-        self.packets[idx] = Some(packet);
+        self.packets[idx] = Some(SentPacket::new(packet));
+    }
+
+    /// Get a packet that is to be sent again, unless that was done less than `min_interval` ago.
+    pub(crate) fn get_to_retransmit(
+        &self,
+        seq: u16,
+        now: Instant,
+        min_interval: Duration,
+    ) -> Option<&rtp::Packet> {
+        let sent = self.get_sent(seq)?;
+        match sent.retransmitted_at {
+            Some(at) if now.saturating_duration_since(at) < min_interval => None,
+            _ => Some(&sent.packet),
+        }
+    }
+
+    /// Records that a packet was sent again.
+    pub(crate) fn set_retransmitted(&mut self, seq: u16, now: Instant) {
+        let idx = (seq & self.mask) as usize;
+        if let Some(sent) = &mut self.packets[idx]
+            && sent.packet.header.sequence_number == seq
+        {
+            sent.retransmitted_at = Some(now);
+        }
     }
 
     /// Get a packet by sequence number.
     ///
     /// Returns `None` if the packet is not in the buffer (either too old,
     /// never received, or was cleared).
+    #[cfg(test)]
     pub(crate) fn get(&self, seq: u16) -> Option<&rtp::Packet> {
+        self.get_sent(seq).map(|sent| &sent.packet)
+    }
+
+    fn get_sent(&self, seq: u16) -> Option<&SentPacket> {
         if !self.started {
             return None;
         }
@@ -96,14 +144,14 @@ impl SendBuffer {
         }
 
         let idx = (seq & self.mask) as usize;
-        let packet = self.packets[idx].as_ref()?;
+        let sent = self.packets[idx].as_ref()?;
 
         // Verify the sequence number matches (handle wraparound collisions)
-        if packet.header.sequence_number != seq {
+        if sent.packet.header.sequence_number != seq {
             return None;
         }
 
-        Some(packet)
+        Some(sent)
     }
 }
 

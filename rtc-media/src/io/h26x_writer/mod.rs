@@ -4,12 +4,13 @@ mod h26x_writer_test;
 use std::io::Write;
 
 use bytes::{Bytes, BytesMut};
+use rtp::codec::MAX_REASSEMBLED_UNIT_SIZE;
 use rtp::codec::h264::H264Packet;
 use rtp::codec::h265::{H265Packet, H265Payload};
 use rtp::packetizer::Depacketizer;
 
 use crate::io::Writer;
-use shared::error::Result;
+use shared::error::{Error, Result};
 
 const NALU_TTYPE_STAP_A: u32 = 24;
 const NALU_TTYPE_SPS: u32 = 7;
@@ -172,8 +173,19 @@ impl<W: Write> H26xWriter<W> {
                         ));
                     }
 
+                    // Without its start, the NAL unit can't be reassembled, and the rest of it is
+                    // skipped.
+                    if self.buffer.is_empty() {
+                        return Ok(());
+                    }
+
                     // Accumulate payload
-                    self.buffer.extend_from_slice(&p.payload());
+                    let fragment = p.payload();
+                    if self.buffer.len() + fragment.len() > MAX_REASSEMBLED_UNIT_SIZE {
+                        self.buffer = BytesMut::new();
+                        return Err(Error::ErrReassembledUnitTooLarge);
+                    }
+                    self.buffer.extend_from_slice(&fragment);
 
                     if p.fu_header().e() {
                         // End of fragmented NAL unit - flush to writer

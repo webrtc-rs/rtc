@@ -74,13 +74,23 @@ impl<'a>
                 transport: msg.transport,
                 message,
             })?;
-        } else if self
-            .ctx
-            .ice_transport
-            .agent
-            .get_selected_candidate_pair()
-            .is_some()
+        } else if let Some((_, remote)) = self.ctx.ice_transport.agent.get_selected_candidate_pair()
         {
+            // Only an address the peer has authenticated itself from may reach DTLS and SRTP.
+            let from_selected = remote.addr() == msg.transport.peer_addr;
+            if !self
+                .ctx
+                .ice_transport
+                .agent
+                .is_authenticated_remote(msg.transport.peer_addr)
+            {
+                trace!(
+                    "drop message from {:?} to {:?}: not an authenticated remote address",
+                    msg.transport.peer_addr, msg.transport.local_addr
+                );
+                return Ok(());
+            }
+
             // only ICE connection is ready and bypass it
             debug!("bypass ice read {:?}", msg.transport.peer_addr);
 
@@ -88,7 +98,8 @@ impl<'a>
             // the accumulator up via the cached key (set on the last
             // SelectedCandidatePairChange) to avoid allocating the key per packet.
             let bytes = msg.message.len();
-            if let Some(key) = &self.ctx.selected_pair_key
+            if from_selected
+                && let Some(key) = &self.ctx.selected_pair_key
                 && let Some(pair) = self.stats.ice_candidate_pairs.get_mut(key)
             {
                 pair.on_packet_received(bytes, msg.now);

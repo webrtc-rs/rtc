@@ -336,6 +336,9 @@ pub enum Error {
     /// Too many PDiff.
     #[error("too many PDiff")]
     ErrTooManyPDiff,
+    /// A unit fragmented across packets is larger than what is reassembled.
+    #[error("reassembled unit is too large")]
+    ErrReassembledUnitTooLarge,
     /// Too many spatial layers.
     #[error("too many spatial layers")]
     ErrTooManySpatialLayers,
