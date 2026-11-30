@@ -468,7 +468,7 @@ pub(crate) fn resolve_rtx_primary(
 /// the 2-byte OSN header is stripped from the payload. The timestamp, marker and
 /// CSRC list are already carried "as is" by the RTX packet per RFC 4588 §4 and
 /// are left untouched; any original RTP padding was removed by the sender before
-/// retransmission, so the padding flag is cleared.
+/// retransmission, so the padding flag and size are cleared.
 ///
 /// Returns `false` without modifying the packet when the payload is shorter than
 /// the 2-byte OSN header (e.g. a padding-only bandwidth-probe packet).
@@ -486,6 +486,7 @@ fn deencapsulate_rtx(
     packet.header.payload_type = primary_payload_type;
     packet.header.sequence_number = original_sequence_number;
     packet.header.padding = false;
+    packet.header.padding_size = 0;
     packet.payload = packet.payload.slice(2..);
 
     true
@@ -594,6 +595,7 @@ mod rtx_test {
                 timestamp: 9000,     // already the original timestamp (RFC 4588 §4)
                 ssrc: 0xDEAD_BEEF,   // RTX SSRC
                 padding: true,
+                padding_size: 4,
                 ..Default::default()
             },
             // OSN = 0x1234, followed by the original media payload.
@@ -611,6 +613,7 @@ mod rtx_test {
         assert!(packet.header.marker);
         // Original padding was removed by the sender before retransmission.
         assert!(!packet.header.padding);
+        assert_eq!(packet.header.padding_size, 0);
         // OSN header stripped, original payload preserved.
         assert_eq!(&packet.payload[..], &[0xAA, 0xBB, 0xCC]);
     }

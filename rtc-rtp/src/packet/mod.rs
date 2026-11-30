@@ -43,25 +43,30 @@ impl Unmarshal for Packet {
         Self: Sized,
         B: Buf,
     {
-        let header = Header::unmarshal(raw_packet)?;
+        let mut header = Header::unmarshal(raw_packet)?;
         let payload_len = raw_packet.remaining();
-        let payload = raw_packet.copy_to_bytes(payload_len);
+        let mut payload = raw_packet.copy_to_bytes(payload_len);
         if header.padding {
-            if payload_len > 0 {
-                let padding_len = payload[payload_len - 1] as usize;
-                if padding_len <= payload_len {
-                    Ok(Packet {
-                        header,
-                        payload: payload.slice(..payload_len - padding_len),
-                    })
-                } else {
-                    Err(Error::ErrShortPacket)
-                }
-            } else {
-                Err(Error::ErrShortPacket)
-            }
+            let padding_size = *payload.last().ok_or(Error::ErrShortPacket)?;
+            let media_len = payload_len
+                .checked_sub(padding_size as usize)
+                .ok_or(Error::ErrShortPacket)?;
+            payload.truncate(media_len);
+            header.padding_size = padding_size;
+        }
+        Ok(Packet { header, payload })
+    }
+}
+
+impl Packet {
+    /// The number of padding octets the packet is marshaled with, see [`Header::padding_size`].
+    fn padding_len(&self) -> usize {
+        if !self.header.padding {
+            0
+        } else if self.header.padding_size != 0 {
+            self.header.padding_size as usize
         } else {
-            Ok(Packet { header, payload })
+            4 - self.payload.len() % 4
         }
     }
 }
@@ -69,14 +74,7 @@ impl Unmarshal for Packet {
 impl MarshalSize for Packet {
     /// MarshalSize returns the size of the packet once marshaled.
     fn marshal_size(&self) -> usize {
-        let payload_len = self.payload.len();
-        let padding_len = if self.header.padding {
-            let padding_len = get_padding(payload_len);
-            if padding_len == 0 { 4 } else { padding_len }
-        } else {
-            0
-        };
-        self.header.marshal_size() + payload_len + padding_len
+        self.header.marshal_size() + self.payload.len() + self.padding_len()
     }
 }
 
@@ -90,32 +88,12 @@ impl Marshal for Packet {
         let n = self.header.marshal_to(buf)?;
         buf = &mut buf[n..];
         buf.put(&*self.payload);
-        let padding_len = if self.header.padding {
-            let mut padding_len = get_padding(self.payload.len());
-            if padding_len == 0 {
-                padding_len = 4;
-            }
-            for i in 0..padding_len {
-                if i != padding_len - 1 {
-                    buf.put_u8(0);
-                } else {
-                    buf.put_u8(padding_len as u8);
-                }
-            }
-            padding_len
-        } else {
-            0
-        };
+        let padding_len = self.padding_len();
+        if padding_len > 0 {
+            buf.put_bytes(0, padding_len - 1);
+            buf.put_u8(padding_len as u8);
+        }
 
         Ok(n + self.payload.len() + padding_len)
-    }
-}
-
-/// getPadding Returns the padding required to make the length a multiple of 4
-fn get_padding(len: usize) -> usize {
-    if len.is_multiple_of(4) {
-        0
-    } else {
-        4 - (len % 4)
     }
 }

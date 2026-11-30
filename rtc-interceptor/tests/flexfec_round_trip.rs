@@ -11,7 +11,7 @@
 //! worse than losing it.
 
 use rtc_interceptor::{FlexFec03Decoder, FlexFec03Encoder};
-use shared::marshal::{Marshal, MarshalSize};
+use shared::marshal::{Marshal, MarshalSize, Unmarshal};
 
 const MEDIA_SSRC: u32 = 476_325_762;
 const REPAIR_SSRC: u32 = 867_589_674;
@@ -100,6 +100,24 @@ fn a_single_loss_is_recovered_byte_identically() {
     assert_eq!(2, repair.len());
 
     assert_every_packet_is_recoverable(&media, &repair);
+}
+
+/// The decoder XORs the packets it received out of the repair data as they were on the wire, which
+/// takes padding of the size the sender chose.
+#[test]
+fn padded_media_is_recovered_byte_identically() {
+    let mut media = block(100, 5);
+    for (packet, padding_size) in media.iter_mut().zip([0u8, 1, 4, 100, 255]) {
+        packet.header.padding = padding_size != 0;
+        packet.header.padding_size = padding_size;
+    }
+    let repair = encode(&media, 2);
+
+    let received: Vec<_> = media
+        .iter()
+        .map(|packet| rtp::Packet::unmarshal(&mut &bytes_of(packet)[..]).expect("unmarshal"))
+        .collect();
+    assert_every_packet_is_recoverable(&received, &repair);
 }
 
 #[test]

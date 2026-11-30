@@ -86,6 +86,14 @@ pub struct Header {
     pub version: u8,
     /// Whether the payload is followed by padding octets, the last giving the padding length.
     pub padding: bool,
+    /// The number of padding octets after the payload, the count octet included.
+    ///
+    /// It is not part of the header on the wire, but the last octet of the packet, so only
+    /// [`Packet`](crate::packet::Packet) reads and writes it; [`Header::unmarshal`] leaves it at 0.
+    /// It has no effect unless [`Header::padding`] is set. With `padding` set, 0 leaves the size
+    /// to [`Packet`](crate::packet::Packet), which pads the payload to a multiple of four octets,
+    /// adding four when it already is one.
+    pub padding_size: u8,
     /// Whether a header-extension block follows the fixed header.
     pub extension: bool,
     /// The marker bit: the last packet of a video frame, or the start of a talk spurt for audio.
@@ -258,6 +266,7 @@ impl Unmarshal for Header {
         Ok(Header {
             version,
             padding,
+            padding_size: 0,
             extension,
             marker,
             payload_type,

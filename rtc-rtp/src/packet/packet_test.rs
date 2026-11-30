@@ -140,6 +140,105 @@ fn test_padding() -> Result<()> {
     Ok(())
 }
 
+/// A padded packet with `payload`, and padding of `padding_size` octets.
+fn raw_with_padding(payload: &[u8], padding_size: u8) -> Vec<u8> {
+    let mut raw = vec![0xa0, 0x60, 0, 1, 0, 0, 0, 2, 0x12, 0x34, 0x56, 0x78];
+    raw.extend_from_slice(payload);
+    raw.resize(raw.len() + padding_size as usize - 1, 0);
+    raw.push(padding_size);
+    raw
+}
+
+#[test]
+fn test_padding_size_round_trip() -> Result<()> {
+    for payload in [&[][..], &[1], &[1, 2, 3, 4], &[1, 2, 3, 4, 5]] {
+        for padding_size in 1..=u8::MAX {
+            let raw = raw_with_padding(payload, padding_size);
+            let packet = Packet::unmarshal(&mut &raw[..])?;
+            assert!(packet.header.padding);
+            assert_eq!(packet.header.padding_size, padding_size);
+            assert_eq!(packet.payload, payload);
+            assert_eq!(packet.marshal_size(), raw.len());
+
+            // Whatever the buffer held before is not sent as padding.
+            let mut buf = vec![0xff; raw.len() + 1];
+            assert_eq!(packet.marshal_to(&mut buf)?, raw.len());
+            assert_eq!(buf[..raw.len()], raw);
+            assert_eq!(buf[raw.len()], 0xff);
+
+            assert_eq!(
+                packet.marshal_to(&mut vec![0; raw.len() - 1]),
+                Err(Error::ErrBufferTooSmall)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Without a `padding_size`, the payload is padded to a multiple of four octets.
+#[test]
+fn test_padding_without_size_pads_to_words() -> Result<()> {
+    for (len, padding_size) in [(0, 4), (1, 3), (2, 2), (3, 1), (4, 4), (5, 3)] {
+        let payload = vec![0xAA; len];
+        let mut packet = Packet {
+            header: Header {
+                version: 2,
+                padding: true,
+                ..Default::default()
+            },
+            payload: payload.into(),
+        };
+        let raw = packet.marshal()?;
+        assert_eq!(raw.len(), 12 + len + padding_size as usize);
+        assert_eq!(raw.len(), packet.marshal_size());
+
+        packet.header.padding_size = padding_size;
+        assert_eq!(Packet::unmarshal(&mut raw.clone())?, packet);
+    }
+    Ok(())
+}
+
+#[test]
+fn test_padding_size_without_padding_is_ignored() -> Result<()> {
+    let packet = Packet {
+        header: Header {
+            version: 2,
+            padding_size: 255,
+            ..Default::default()
+        },
+        payload: Bytes::from_static(&[1, 2, 3]),
+    };
+    let raw = packet.marshal()?;
+    assert_eq!(packet.marshal_size(), 15);
+    assert_eq!(raw.len(), 15);
+
+    let again = Packet::unmarshal(&mut raw.clone())?;
+    assert_eq!(again.header.padding_size, 0);
+    assert_eq!(again.payload, packet.payload);
+    Ok(())
+}
+
+#[test]
+fn test_padding_longer_than_the_payload_is_rejected() {
+    let mut raw = raw_with_padding(&[], 4);
+    *raw.last_mut().unwrap() = 5;
+    assert_eq!(Packet::unmarshal(&mut &raw[..]), Err(Error::ErrShortPacket));
+    assert_eq!(
+        Packet::unmarshal(&mut &raw[..12]),
+        Err(Error::ErrShortPacket)
+    );
+}
+
+/// The size is the last octet of the packet, which a header alone does not have.
+#[test]
+fn test_header_unmarshal_leaves_padding_size() -> Result<()> {
+    let raw = raw_with_padding(&[1], 7);
+    let header = Header::unmarshal(&mut &raw[..])?;
+    assert!(header.padding);
+    assert_eq!(header.padding_size, 0);
+    Ok(())
+}
+
 #[test]
 fn test_packet_marshal_unmarshal() -> Result<()> {
     let pkt = Packet {

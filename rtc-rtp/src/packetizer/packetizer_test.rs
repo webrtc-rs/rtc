@@ -65,6 +65,7 @@ fn test_packetizer_abs_send_time() -> Result<()> {
         header: Header {
             version: 2,
             padding: false,
+            padding_size: 0,
             extension: true,
             marker: true,
             payload_type: 98,
