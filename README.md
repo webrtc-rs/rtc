@@ -142,7 +142,7 @@ The event loop is the [`sansio::Protocol`] trait implemented by `RTCPeerConnecti
 | `poll_timeout() -> Option<Instant>` | out | Next deadline for retransmissions, keepalives and ICE checks |
 | `handle_timeout(Instant)` | in | Tell the connection a deadline has passed |
 | `handle_write(TaggedRTCMessage)` | in | Queue an outbound RTP/RTCP/data-channel message |
-| `close()` | in | Shut the connection down |
+| `close(Instant)` | in | Shut the connection down |
 
 `handle_event` is also part of the trait, but `RTCEvent` is currently uninhabited: no value of it can be constructed,
 so there is nothing to call it with. It exists so the signature is already right when the first inbound event variant

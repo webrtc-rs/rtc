@@ -32,7 +32,7 @@ fn test_pair_search() -> Result<()> {
     let cp = a.get_best_available_pair();
     assert!(cp.is_none(), "No Candidate pairs should exist");
 
-    a.close()?;
+    a.close(Instant::now())?;
 
     Ok(())
 }
@@ -150,7 +150,7 @@ fn test_pair_priority() -> Result<()> {
         }
     }
 
-    a.close()?;
+    a.close(Instant::now())?;
     Ok(())
 }
 
@@ -218,7 +218,7 @@ fn test_on_selected_candidate_pair_change() -> Result<()> {
     // select the pair
     let (local, remote) = (0, 0);
     a.add_pair(local, remote);
-    a.set_selected_pair(Some(Instant::now()), Some(0));
+    a.set_selected_pair(Instant::now(), Some(0));
 
     // ensure that the callback fired on setting the pair
     let mut is_selected_candidate_pair_change_event_fired = false;
@@ -230,7 +230,7 @@ fn test_on_selected_candidate_pair_change() -> Result<()> {
 
     assert!(is_selected_candidate_pair_change_event_fired);
 
-    a.close()?;
+    a.close(Instant::now())?;
     Ok(())
 }
 
@@ -320,7 +320,7 @@ fn test_handle_peer_reflexive_udp_pflx_candidate() -> Result<()> {
         }
     }
 
-    a.close()?;
+    a.close(Instant::now())?;
     Ok(())
 }
 
@@ -385,7 +385,7 @@ fn test_handle_peer_reflexive_unknown_remote() -> Result<()> {
         "unknown remote was able to create a candidate"
     );
 
-    a.close()?;
+    a.close(Instant::now())?;
     Ok(())
 }
 
@@ -2181,7 +2181,7 @@ fn test_role_conflict_both_controlling_smaller_tiebreaker_switches() -> Result<(
         "Nominated pair should be cleared after role switch"
     );
 
-    agent.close()?;
+    agent.close(Instant::now())?;
     Ok(())
 }
 
@@ -2275,7 +2275,7 @@ fn test_role_conflict_both_controlling_larger_tiebreaker_stays() -> Result<()> {
         );
     }
 
-    agent.close()?;
+    agent.close(Instant::now())?;
     Ok(())
 }
 
@@ -2357,7 +2357,7 @@ fn test_controlling_agent_answers_use_candidate_without_ice_controlling() -> Res
     assert!(agent.nominated_pair.is_none());
     assert!(agent.get_selected_pair().is_none());
 
-    agent.close()?;
+    agent.close(Instant::now())?;
     Ok(())
 }
 
@@ -2459,7 +2459,7 @@ fn test_role_conflict_both_controlled_larger_tiebreaker_switches() -> Result<()>
         "Nominated pair should be cleared after role switch"
     );
 
-    agent.close()?;
+    agent.close(Instant::now())?;
     Ok(())
 }
 
@@ -2555,7 +2555,7 @@ fn test_role_conflict_both_controlled_smaller_tiebreaker_stays() -> Result<()> {
         );
     }
 
-    agent.close()?;
+    agent.close(Instant::now())?;
     Ok(())
 }
 
@@ -2632,7 +2632,7 @@ fn test_candidate_type_filtering() -> Result<()> {
         "Remote host candidate should be stored"
     );
 
-    agent.close()?;
+    agent.close(Instant::now())?;
     Ok(())
 }
 
@@ -2682,7 +2682,7 @@ fn test_keepalive_sent_during_media_flow() -> Result<()> {
     a.is_controlling = true;
 
     a.add_pair(0, 0);
-    a.set_selected_pair(Some(Instant::now()), Some(0));
+    a.set_selected_pair(Instant::now(), Some(0));
 
     // Simulate recent media activity on both candidates
     a.local_candidates[0].seen(Instant::now(), true);
@@ -2721,7 +2721,7 @@ fn test_keepalive_sent_during_media_flow() -> Result<()> {
         "check_keepalive must send again once keepalive_interval has elapsed"
     );
 
-    a.close()?;
+    a.close(Instant::now())?;
     Ok(())
 }
 
@@ -2838,7 +2838,7 @@ fn test_pair_network_type_mismatch() -> Result<()> {
         "TCP4 active local and TCP4 passive remote should form exactly one pair"
     );
 
-    a.close()?;
+    a.close(Instant::now())?;
     Ok(())
 }
 
@@ -2888,11 +2888,11 @@ fn test_transition_to_failed_clears_stale_candidate_pairs() -> Result<()> {
     // A single local/remote pair now exists; mark it selected and nominated so that
     // both index-into-pairs fields are populated.
     assert_eq!(a.candidate_pairs.len(), 1);
-    a.set_selected_pair(Some(Instant::now()), Some(0));
+    a.set_selected_pair(Instant::now(), Some(0));
     a.nominated_pair = Some(0);
 
     // Transition to Failed: this deletes all candidates.
-    a.update_connection_state(Some(Instant::now()), ConnectionState::Failed);
+    a.update_connection_state(Instant::now(), ConnectionState::Failed);
 
     // The pairs and the indices into them must be gone, otherwise they dangle.
     assert!(
@@ -2909,7 +2909,7 @@ fn test_transition_to_failed_clears_stale_candidate_pairs() -> Result<()> {
     assert!(a.get_selected_candidate_pair().is_none());
     assert!(a.get_best_available_candidate_pair().is_none());
 
-    a.close()?;
+    a.close(Instant::now())?;
     Ok(())
 }
 
@@ -3008,7 +3008,7 @@ fn test_handle_inbound_request_defers_failing_connectivity_check() -> Result<()>
     assert!(a.selected_pair.is_none());
     assert!(a.nominated_pair.is_none());
 
-    a.close()?;
+    a.close(Instant::now())?;
     Ok(())
 }
 
@@ -3105,10 +3105,7 @@ fn test_failed_agent_stops_and_restart_resumes_connectivity_check_timer() -> Res
         "remote-ufrag".to_owned(),
         "remote-password".to_owned(),
     )?;
-    agent.update_connection_state(
-        Some(base + Duration::from_secs(190)),
-        ConnectionState::Failed,
-    );
+    agent.update_connection_state(base + Duration::from_secs(190), ConnectionState::Failed);
 
     assert_eq!(
         agent.poll_timeout(),
@@ -3136,7 +3133,7 @@ fn test_failed_agent_stops_and_restart_resumes_connectivity_check_timer() -> Res
         "an ICE restart must resume connectivity-check scheduling"
     );
 
-    agent.close()?;
+    agent.close(Instant::now())?;
     assert_eq!(
         agent.poll_timeout(),
         None,
@@ -3203,7 +3200,7 @@ fn test_send_stun_from_srflx_uses_base_addr() -> Result<()> {
         "10.79.11.1:37983".parse().unwrap()
     );
 
-    a.close()?;
+    a.close(Instant::now())?;
     Ok(())
 }
 
@@ -3314,13 +3311,12 @@ fn test_staged_ice_restart_keeps_live_session_authenticating() -> Result<()> {
         "apply_restart must install exactly the pwd the offer advertised"
     );
 
-    a.close()?;
+    a.close(Instant::now())?;
     Ok(())
 }
 
 /// Agent events carry the instant their condition was observed at, so a consumer draining
-/// `poll_event` is *told* the time rather than having to retain one and guess. `close` has no
-/// caller-supplied instant, so it stamps with the newest one the agent was given.
+/// `poll_event` is *told* the time rather than having to retain one and guess.
 #[test]
 fn test_agent_events_carry_the_instant_they_were_observed_at() -> Result<()> {
     let base = Instant::now();
@@ -3361,7 +3357,7 @@ fn test_agent_events_carry_the_instant_they_were_observed_at() -> Result<()> {
     a.add_remote_candidate(relay_remote)?;
 
     a.add_pair(0, 0);
-    a.set_selected_pair(Some(t(5)), Some(0));
+    a.set_selected_pair(t(5), Some(0));
 
     // Selecting a pair emits Connected *and* SelectedCandidatePairChange; both are stamped
     // with the instant that caused them, not with a reading taken at drain time.
@@ -3379,16 +3375,18 @@ fn test_agent_events_carry_the_instant_they_were_observed_at() -> Result<()> {
     a.handle_timeout(t(30))?;
     while a.poll_event().is_some() {}
 
-    // `close` is a drain with no caller-supplied instant, and the agent retains none, so the
-    // Closed transition is applied to `connection_state` but emits no event — there is no
-    // honest instant to stamp one with. A consumer that needs to observe the close should read
-    // the state rather than wait for an event.
-    a.close()?;
+    a.close(t(40))?;
     assert_eq!(a.connection_state, ConnectionState::Closed);
-    assert!(
-        a.poll_event().is_none(),
-        "close emits no event, having no instant to stamp one with"
-    );
+    let closed = a.poll_event().expect("close emits the Closed transition");
+    assert!(matches!(
+        closed.event,
+        Event::ConnectionStateChange(ConnectionState::Closed)
+    ));
+    assert_eq!(closed.now, t(40), "stamped with the instant of the close");
+
+    // Already closed, so there is no transition to report.
+    a.close(t(50))?;
+    assert!(a.poll_event().is_none());
 
     Ok(())
 }
@@ -3572,7 +3570,7 @@ fn test_controlling_rechecks_failed_pair_on_inbound_binding_request() -> Result<
     a.ping_all_candidates(now);
     assert_eq!(a.candidate_pairs[0].state, CandidatePairState::InProgress);
 
-    a.close()?;
+    a.close(Instant::now())?;
     Ok(())
 }
 
@@ -3768,7 +3766,7 @@ fn test_unauthenticated_traffic_does_not_refresh_consent() -> Result<()> {
     // `feed` is called once a second with the agent; returns the state a minute later.
     let run = |feed: &dyn Fn(&mut Agent, Instant)| -> Result<ConnectionState> {
         let mut agent = agent_with_peer(start, true)?;
-        agent.set_selected_pair(Some(start), Some(0));
+        agent.set_selected_pair(start, Some(0));
         let mut now = start;
         for _ in 0..60 {
             now += step;

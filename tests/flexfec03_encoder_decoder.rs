@@ -560,8 +560,8 @@ async fn flexfec03_recovers_every_dropped_packet() -> Result<()> {
         }
     }
 
-    offerer_pc.close()?;
-    answerer_pc.close()?;
+    offerer_pc.close(Instant::now())?;
+    answerer_pc.close(Instant::now())?;
 
     // ---- collect ----
     let mut dropped = BTreeSet::new();

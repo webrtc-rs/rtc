@@ -468,7 +468,7 @@ async fn test_play_from_disk_vpx_rtc_to_webrtc() -> Result<()> {
             );
 
             webrtc_pc.close().await?;
-            rtc_pc.close()?;
+            rtc_pc.close(Instant::now())?;
             return Ok(());
         }
 

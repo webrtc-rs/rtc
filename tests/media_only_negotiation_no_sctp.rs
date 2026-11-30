@@ -351,8 +351,8 @@ async fn test_media_only_negotiation_does_not_start_sctp() -> Result<()> {
         "media-only negotiation should not produce data-channel messages"
     );
 
-    offerer_pc.close()?;
-    answerer_pc.close()?;
+    offerer_pc.close(Instant::now())?;
+    answerer_pc.close(Instant::now())?;
 
     Ok(())
 }

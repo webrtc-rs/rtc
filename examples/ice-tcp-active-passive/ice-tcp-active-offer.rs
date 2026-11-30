@@ -473,7 +473,7 @@ async fn main() -> Result<()> {
         }
     }
 
-    peer_connection.close()?;
+    peer_connection.close(Instant::now())?;
 
     Ok(())
 }

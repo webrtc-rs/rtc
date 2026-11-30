@@ -204,7 +204,7 @@ impl RTCDataChannelInternal {
 
     pub(crate) fn close(&mut self) -> Result<()> {
         if let Some(data_channel) = self.data_channel.as_mut() {
-            data_channel.close()?;
+            data_channel.close(())?;
         }
         self.handshake_deadline = None;
         self.ready_state = RTCDataChannelState::Closed;

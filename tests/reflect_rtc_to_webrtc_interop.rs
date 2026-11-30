@@ -429,7 +429,7 @@ async fn test_reflect_rtc_to_webrtc() -> Result<()> {
                 "Should have received at least 5 reflected packets"
             );
 
-            rtc_pc.close()?;
+            rtc_pc.close(Instant::now())?;
             webrtc_pc.close().await?;
             return Ok(());
         }

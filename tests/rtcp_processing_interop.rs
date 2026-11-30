@@ -515,7 +515,7 @@ async fn test_rtcp_processing_webrtc_offerer_rtc_answerer() -> Result<()> {
                 rtp_packets_received,
                 rtcp_packets_received
             );
-            rtc_pc.close()?;
+            rtc_pc.close(Instant::now())?;
             webrtc_pc.close().await?;
             return Ok(());
         }
@@ -784,7 +784,7 @@ async fn test_rtcp_processing_rtc_offerer_webrtc_answerer() -> Result<()> {
                 rtp_packets_received,
                 rtcp_packets_received
             );
-            rtc_pc.close()?;
+            rtc_pc.close(Instant::now())?;
             webrtc_pc.close().await?;
             return Ok(());
         }
@@ -1028,7 +1028,7 @@ async fn test_rtcp_processing_rtc_sender_receives_feedback() -> Result<()> {
                 rtp_packets_sent,
                 rtcp_packets_received
             );
-            rtc_pc.close()?;
+            rtc_pc.close(Instant::now())?;
             webrtc_pc.close().await?;
             return Ok(());
         }

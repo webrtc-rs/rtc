@@ -158,7 +158,7 @@ impl<'a>
         None
     }
 
-    fn close(&mut self) -> Result<(), Self::Error> {
+    fn close(&mut self, _now: Instant) -> Result<(), Self::Error> {
         Ok(())
     }
 }

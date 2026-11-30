@@ -226,7 +226,7 @@ RUST_LOG=info cargo test --test data_channels_close_by_rtc_interop -- --nocaptur
 The RTC sansio API doesn't expose an explicit `close()` method on `RTCDataChannel`. Instead:
 
 - When RTC finishes sending messages, it **exits the event loop**
-- This triggers `rtc_pc.close()` which closes the peer connection
+- This triggers `rtc_pc.close(now)` which closes the peer connection
 - The data channel is implicitly closed as part of the peer connection closure
 - WebRTC detects this via its `on_close` handler
 

@@ -398,8 +398,8 @@ async fn test_ice_tcp_active_passive_connection() -> Result<()> {
     );
 
     // Clean up
-    runner.offer_pc.close()?;
-    runner.answer_pc.close()?;
+    runner.offer_pc.close(Instant::now())?;
+    runner.answer_pc.close(Instant::now())?;
 
     log::info!("ICE TCP active/passive test passed!");
     Ok(())
@@ -762,8 +762,8 @@ async fn test_ice_tcp_bidirectional_data_channel() -> Result<()> {
         "Answer should receive messages"
     );
 
-    runner.offer_pc.close()?;
-    runner.answer_pc.close()?;
+    runner.offer_pc.close(Instant::now())?;
+    runner.answer_pc.close(Instant::now())?;
 
     log::info!("Bidirectional TCP data channel test passed!");
     Ok(())

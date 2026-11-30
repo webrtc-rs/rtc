@@ -440,7 +440,7 @@ async fn test_save_to_disk_vpx_webrtc_to_rtc() -> Result<()> {
             );
 
             webrtc_pc.close().await?;
-            rtc_pc.close()?;
+            rtc_pc.close(Instant::now())?;
 
             assert!(
                 video_received >= 20,

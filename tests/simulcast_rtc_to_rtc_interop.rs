@@ -634,8 +634,8 @@ async fn test_simulcast_rtc_to_rtc() -> Result<()> {
         packets_received.len()
     );
 
-    offerer_pc.close()?;
-    answerer_pc.close()?;
+    offerer_pc.close(Instant::now())?;
+    answerer_pc.close(Instant::now())?;
 
     Ok(())
 }

@@ -596,7 +596,7 @@ async fn run(
     video_writer.close()?;
     println!("Done writing {video_file}");
 
-    peer_connection.close()?;
+    peer_connection.close(Instant::now())?;
 
     Ok(())
 }

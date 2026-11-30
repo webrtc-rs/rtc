@@ -145,8 +145,8 @@ async fn handshake_with_mismatched_fingerprint(disable_verification: bool) -> Re
 
     let connected = offer.connect(&mut answer).await?;
 
-    offer.pc.close().ok();
-    answer.pc.close().ok();
+    offer.pc.close(Instant::now()).ok();
+    answer.pc.close(Instant::now()).ok();
 
     Ok(connected)
 }

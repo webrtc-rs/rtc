@@ -348,7 +348,7 @@ async fn run(
                         close_after -= 1;
                         if close_after <=  0 {
                             println!("Sent times out. Closing data channel '{}'-'{}'.", dc.label(), dc.id());
-                            let _ = dc.close();
+                            let _ = dc.close(Instant::now());
                         }
                     }
                 }
@@ -377,7 +377,7 @@ async fn run(
         }
     }
 
-    peer_connection.close()?;
+    peer_connection.close(Instant::now())?;
 
     Ok(())
 }

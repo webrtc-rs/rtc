@@ -323,8 +323,8 @@ async fn connect(offer_cfg: RTCDtlsRole, answer_cfg: RTCDtlsRole) -> Result<Outc
         .map(|h| answer_pc.data_channel(*h).and_then(|dc| dc.stream_id()))
         .collect();
 
-    offer_pc.close().ok();
-    answer_pc.close().ok();
+    offer_pc.close(Instant::now()).ok();
+    answer_pc.close(Instant::now()).ok();
 
     Ok(Outcome {
         offer_ids,

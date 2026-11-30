@@ -469,7 +469,7 @@ async fn test_play_from_disk_rtc_set_remote_before_add_track() -> Result<()> {
             );
 
             webrtc_pc.close().await?;
-            rtc_pc.close()?;
+            rtc_pc.close(Instant::now())?;
             return Ok(());
         }
 

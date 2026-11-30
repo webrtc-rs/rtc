@@ -532,7 +532,7 @@ async fn test_simulcast_rtc_to_webrtc() -> Result<()> {
         final_counts.len()
     );
 
-    rtc_pc.close()?;
+    rtc_pc.close(Instant::now())?;
     webrtc_pc.close().await?;
 
     Ok(())

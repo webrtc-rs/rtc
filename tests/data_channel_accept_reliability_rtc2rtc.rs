@@ -329,7 +329,7 @@ async fn test_accepted_unreliable_channel_is_not_blocked_by_a_lost_message() -> 
         "each message arrives once: {lossy_at_control:?}"
     );
 
-    offer_pc.close()?;
-    answer_pc.close()?;
+    offer_pc.close(Instant::now())?;
+    answer_pc.close(Instant::now())?;
     Ok(())
 }

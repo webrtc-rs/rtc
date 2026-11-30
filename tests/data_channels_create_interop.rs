@@ -332,7 +332,7 @@ async fn test_data_channel_create_rtc_to_webrtc() -> Result<()> {
                 );
 
                 webrtc_pc.close().await?;
-                rtc_pc.close()?;
+                rtc_pc.close(Instant::now())?;
                 return Ok(());
             }
         }

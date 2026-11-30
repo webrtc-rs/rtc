@@ -201,8 +201,8 @@ fn test_data_channel_channel_type_reliable_ordered() -> Result<()> {
         "data should match"
     );
 
-    dc0.close()?;
-    dc1.close()?;
+    dc0.close(())?;
+    dc1.close(())?;
 
     close_association_pair(a0, a1);
 
@@ -367,7 +367,7 @@ fn test_data_channel_close_resets_handshake_complete_flag() -> Result<()> {
         "an out-of-band negotiated channel is open immediately (no DCEP handshake)"
     );
 
-    dc.close()?;
+    dc.close(())?;
     assert!(
         !dc.is_handshake_complete(),
         "closing an open channel must clear the handshake-complete flag"

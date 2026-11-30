@@ -20,6 +20,7 @@ use rtc::peer_connection::configuration::RTCConfigurationBuilder;
 use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
 use rtc::peer_connection::message::{RTCMessage, TaggedRTCMessage};
+use rtc::peer_connection::state::RTCIceConnectionState;
 use rtc::peer_connection::transport::{
     CandidateConfig, CandidateHostConfig, RTCDtlsRole, RTCIceCandidate,
 };
@@ -202,11 +203,25 @@ async fn close_is_noticed_by_the_remote(closer_is_dtls_server: bool) -> Result<(
         .data_channel(closer_dc)
         .expect("the closer's channel is open")
         .send(Instant::now(), BytesMut::from(LAST_WORDS))?;
-    closer.pc.close()?;
+    // Later than any input the closer was given, so that nothing else can carry it.
+    let close_time = Instant::now() + Duration::from_secs(1);
+    closer.pc.close(close_time)?;
     let closed_at = Instant::now();
 
     let mut sent_after_close = 0;
+    while let Some(msg) = closer.pc.poll_write() {
+        assert_eq!(
+            msg.now, close_time,
+            "what close() sends is stamped with the instant it was given"
+        );
+        closer
+            .socket
+            .send_to(&msg.message, msg.transport.peer_addr)
+            .await?;
+        sent_after_close += 1;
+    }
     let mut closer_closes = 0;
+    let mut closer_ice_closed = false;
     let mut remote_channel_closed = false;
     let mut last_words_received = false;
     let mut last_words_before_close = false;
@@ -219,8 +234,14 @@ async fn close_is_noticed_by_the_remote(closer_is_dtls_server: bool) -> Result<(
     {
         sent_after_close += pump(closer, remote).await?;
         while let Some(event) = closer.pc.poll_event() {
-            if let RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnClose(_)) = event {
-                closer_closes += 1;
+            match event {
+                RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnClose(_)) => {
+                    closer_closes += 1;
+                }
+                RTCPeerConnectionEvent::OnIceConnectionStateChangeEvent(
+                    RTCIceConnectionState::Closed,
+                ) => closer_ice_closed = true,
+                _ => {}
             }
         }
         while closer.pc.poll_read().is_some() {}
@@ -252,6 +273,10 @@ async fn close_is_noticed_by_the_remote(closer_is_dtls_server: bool) -> Result<(
     assert!(
         sent_after_close > 0,
         "close() must send the close_notify (closer_is_dtls_server={closer_is_dtls_server})"
+    );
+    assert!(
+        closer_ice_closed,
+        "the closer's ICE connection state change to closed is raised"
     );
     assert!(
         remote_channel_closed,
@@ -314,8 +339,8 @@ async fn close_is_noticed_by_the_remote(closer_is_dtls_server: bool) -> Result<(
         "remote noticed the close after {noticed_after:?} \
          (closer_is_dtls_server={closer_is_dtls_server})"
     );
-    closer.pc.close()?;
-    remote.pc.close()?;
+    closer.pc.close(Instant::now())?;
+    remote.pc.close(Instant::now())?;
     Ok(())
 }
 

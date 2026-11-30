@@ -461,7 +461,7 @@ async fn main() -> Result<()> {
     }
 
     if let Some(mut pc) = peer_connection {
-        pc.close()?;
+        pc.close(Instant::now())?;
     }
 
     Ok(())

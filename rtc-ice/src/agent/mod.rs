@@ -398,7 +398,7 @@ impl Agent {
             config.local_pwd.clone(),
             false,
         ) {
-            let _ = agent.close();
+            let _ = agent.close(now);
             return Err(err);
         }
 
@@ -727,7 +727,7 @@ impl Agent {
         self.is_controlling = is_controlling;
         self.start(now);
 
-        self.update_connection_state(Some(now), ConnectionState::Checking);
+        self.update_connection_state(now, ConnectionState::Checking);
         self.request_connectivity_check();
 
         Ok(())
@@ -790,14 +790,14 @@ impl Agent {
 
         self.candidate_pairs = vec![];
 
-        self.set_selected_pair(Some(now), None);
+        self.set_selected_pair(now, None);
         self.delete_all_candidates(keep_local_candidates);
         self.start(now);
 
         // Restart is used by NewAgent. Accept/Connect should be used to move to checking
         // for new Agents
         if self.connection_state != ConnectionState::New {
-            self.update_connection_state(Some(now), ConnectionState::Checking);
+            self.update_connection_state(now, ConnectionState::Checking);
         }
 
         Ok(())
@@ -855,7 +855,7 @@ impl Agent {
                     .unwrap_or_else(|| Duration::from_secs(0))
                     > self.disconnected_timeout + self.failed_timeout
             {
-                self.update_connection_state(Some(now), ConnectionState::Failed);
+                self.update_connection_state(now, ConnectionState::Failed);
                 self.last_connection_state = self.connection_state;
                 return;
             }
@@ -867,11 +867,7 @@ impl Agent {
         self.last_checking_time = now;
     }
 
-    pub(crate) fn update_connection_state(
-        &mut self,
-        now: Option<Instant>,
-        new_state: ConnectionState,
-    ) {
+    pub(crate) fn update_connection_state(&mut self, now: Instant, new_state: ConnectionState) {
         if self.connection_state != new_state {
             // Connection has gone to failed, release all gathered candidates
             if new_state == ConnectionState::Failed {
@@ -885,16 +881,14 @@ impl Agent {
                 new_state
             );
             self.connection_state = new_state;
-            if let Some(now) = now {
-                self.event_outs.push_back(TaggedEvent {
-                    now,
-                    event: Event::ConnectionStateChange(new_state),
-                });
-            }
+            self.event_outs.push_back(TaggedEvent {
+                now,
+                event: Event::ConnectionStateChange(new_state),
+            });
         }
     }
 
-    pub(crate) fn set_selected_pair(&mut self, now: Option<Instant>, selected_pair: Option<usize>) {
+    pub(crate) fn set_selected_pair(&mut self, now: Instant, selected_pair: Option<usize>) {
         if let Some(pair_index) = selected_pair {
             trace!(
                 "[{}]: Set selected candidate pair: {:?}",
@@ -909,15 +903,13 @@ impl Agent {
 
             // Notify when the selected pair changes
             let candidate_pair = &self.candidate_pairs[pair_index];
-            if let Some(now) = now {
-                self.event_outs.push_back(TaggedEvent {
-                    now,
-                    event: Event::SelectedCandidatePairChange(
-                        Box::new(self.local_candidates[candidate_pair.local_index].clone()),
-                        Box::new(self.remote_candidates[candidate_pair.remote_index].clone()),
-                    ),
-                });
-            }
+            self.event_outs.push_back(TaggedEvent {
+                now,
+                event: Event::SelectedCandidatePairChange(
+                    Box::new(self.local_candidates[candidate_pair.local_index].clone()),
+                    Box::new(self.remote_candidates[candidate_pair.remote_index].clone()),
+                ),
+            });
         } else {
             self.selected_pair = None;
         }
@@ -1024,13 +1016,13 @@ impl Agent {
             if total_time_to_failure != Duration::from_secs(0)
                 && disconnected_time > total_time_to_failure
             {
-                self.update_connection_state(Some(now), ConnectionState::Failed);
+                self.update_connection_state(now, ConnectionState::Failed);
             } else if self.disconnected_timeout != Duration::from_secs(0)
                 && disconnected_time > self.disconnected_timeout
             {
-                self.update_connection_state(Some(now), ConnectionState::Disconnected);
+                self.update_connection_state(now, ConnectionState::Disconnected);
             } else {
-                self.update_connection_state(Some(now), ConnectionState::Connected);
+                self.update_connection_state(now, ConnectionState::Connected);
             }
         }
 
