@@ -49,8 +49,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   DTLS `close_notify` are stamped with it, instead of with the last instant the peer connection had
   been given, which it no longer retains. `DataChannel` in `rtc-datachannel`, whose time is `()`, is
   closed with `close(())`.
-- `RTCDataChannel::close` takes the time, as `send` does. The reset of the channel's stream is stamped
-  with it ([#341](https://github.com/webrtc-rs/rtc/issues/341)).
 - Closing an ICE agent emits `Event::ConnectionStateChange(Closed)` again, so a peer connection that
   is closed raises `OnIceConnectionStateChangeEvent(Closed)`. The event had been dropped since 0.21,
   as `close` had no time to stamp it with.

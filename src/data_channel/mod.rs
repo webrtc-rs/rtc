@@ -408,22 +408,16 @@ impl RTCDataChannel<'_> {
     /// Moves the channel to `Closing` and starts the DCEP/SCTP teardown. Closing a channel that
     /// is already `Closed` is a no-op and succeeds.
     ///
-    /// `now` is when the channel is closed, which the reset of its stream is stamped with.
-    ///
     /// # Errors
     ///
     /// Returns [`Error::ErrDataChannelClosed`] if no channel with this id is registered on the
     /// peer connection any more.
-    pub fn close(&mut self, now: Instant) -> Result<()> {
+    pub fn close(&mut self) -> Result<()> {
         if let Some(dc) = self.peer_connection.data_channels.get_mut(&self.id) {
             if dc.ready_state == RTCDataChannelState::Closed {
                 return Ok(());
             }
             dc.ready_state = RTCDataChannelState::Closing;
-            self.peer_connection
-                .pipeline_context
-                .datachannel_handler_context
-                .observe(now);
             dc.close()
         } else {
             Err(Error::ErrDataChannelClosed)

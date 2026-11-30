@@ -348,7 +348,7 @@ async fn run(
                         close_after -= 1;
                         if close_after <=  0 {
                             println!("Sent times out. Closing data channel '{}'-'{}'.", dc.label(), dc.id());
-                            let _ = dc.close(Instant::now());
+                            let _ = dc.close();
                         }
                     }
                 }

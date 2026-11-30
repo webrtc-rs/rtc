@@ -45,7 +45,7 @@ impl DataChannelHandlerContext {
 
     /// Records the newest instant a caller has supplied. See the design's §9.3 for why there is
     /// no monotonicity assert alongside the `max`.
-    pub(crate) fn observe(&mut self, now: Instant) {
+    fn observe(&mut self, now: Instant) {
         self.now = now.max(self.now);
     }
 }
@@ -718,38 +718,6 @@ mod tests {
                 _ => None,
             })
             .collect()
-    }
-
-    /// The reset a close queues arms SCTP's retransmission timer, so it has to carry the instant of
-    /// the close, not the last one the handler was given before it.
-    #[test]
-    fn closing_a_channel_stamps_its_reset_with_the_close() {
-        let base = Instant::now();
-        let mut pc = crate::peer_connection::RTCPeerConnectionBuilder::new()
-            .build(base)
-            .expect("a default peer connection builds");
-        let id = pc
-            .create_data_channel("close", None)
-            .expect("create a data channel")
-            .id();
-
-        let dc = pc.data_channels.get_mut(&id).expect("registered");
-        dc.stream_id = Some(1);
-        dc.dial(0).expect("dial");
-        // What dialing queued is not what this is about.
-        while pc.get_datachannel_handler().poll_write().is_some() {}
-
-        let closed_at = base + Duration::from_secs(7);
-        pc.data_channel(id)
-            .expect("the handle")
-            .close(closed_at)
-            .expect("close");
-
-        let reset = pc
-            .get_datachannel_handler()
-            .poll_write()
-            .expect("closing queues the stream reset");
-        assert_eq!(reset.now, closed_at);
     }
 
     /// An in-band channel is dialed at `SCTPHandshakeComplete` but stays

@@ -72,7 +72,7 @@ fn send_on_a_closed_channel_reports_closed() -> Result<()> {
 
     let mut dc = pc.create_data_channel("probe", Some(RTCDataChannelInit::default()))?;
     let id = dc.id();
-    dc.close(Instant::now())?;
+    dc.close()?;
 
     let mut dc = pc.data_channel(id).expect("handle survives close");
     assert_ne!(

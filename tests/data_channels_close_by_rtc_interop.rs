@@ -289,7 +289,7 @@ async fn test_data_channel_close_interop() -> Result<()> {
                         messages_to_send -= 1;
                     } else {
                         log::info!("RTC finished sending messages, exiting to close connection");
-                        dc.close(Instant::now())?;
+                        dc.close()?;
                     }
                 }
             }
