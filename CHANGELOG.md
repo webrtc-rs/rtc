@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `rtp::Packet::unmarshal` returns `Error::WrongPadding` for a packet whose padding bit is set and
+  whose padding count is 0 ([#327](https://github.com/webrtc-rs/rtc/issues/327)). The count includes
+  the octet that holds it (RFC 3550 section 5.1), so such a packet is malformed; its last octet used
+  to be taken for payload. A peer connection drops such a packet with a warning.
 - **No library code resolves a default crypto provider.** `crypto::default_provider()` is now
   called in exactly one place — peer-connection construction — where the application either
   supplied one via `SettingEngine::set_crypto_provider` or gets the feature-selected built-in.

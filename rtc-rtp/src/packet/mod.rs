@@ -48,6 +48,10 @@ impl Unmarshal for Packet {
         let mut payload = raw_packet.copy_to_bytes(payload_len);
         if header.padding {
             let padding_size = *payload.last().ok_or(Error::ErrShortPacket)?;
+            // RFC 3550 section 5.1: the count includes the octet that holds it.
+            if padding_size == 0 {
+                return Err(Error::WrongPadding);
+            }
             let media_len = payload_len
                 .checked_sub(padding_size as usize)
                 .ok_or(Error::ErrShortPacket)?;

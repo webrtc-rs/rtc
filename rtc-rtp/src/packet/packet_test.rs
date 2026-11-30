@@ -229,6 +229,25 @@ fn test_padding_longer_than_the_payload_is_rejected() {
     );
 }
 
+/// The count includes the octet that holds it, so it is never 0.
+#[test]
+fn test_padding_count_of_zero_is_rejected() {
+    for payload in [&[0][..], &[1, 2, 3, 0], &[1, 2, 3, 4, 0]] {
+        let mut raw = vec![0xa0, 0x60, 0, 1, 0, 0, 0, 2, 0x12, 0x34, 0x56, 0x78];
+        raw.extend_from_slice(payload);
+        assert_eq!(
+            Packet::unmarshal(&mut &raw[..]),
+            Err(Error::WrongPadding),
+            "{payload:?}"
+        );
+
+        // Without the padding bit, the last octet is payload.
+        raw[0] = 0x80;
+        let packet = Packet::unmarshal(&mut &raw[..]).unwrap();
+        assert_eq!(packet.payload, payload);
+    }
+}
+
 /// The size is the last octet of the packet, which a header alone does not have.
 #[test]
 fn test_header_unmarshal_leaves_padding_size() -> Result<()> {
