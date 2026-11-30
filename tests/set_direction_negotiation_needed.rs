@@ -103,7 +103,7 @@ fn test_set_direction_updates_negotiation_needed_flag() -> Result<(), Box<dyn st
         "setting the same direction must not trigger negotiation-needed",
     );
 
-    offerer.close()?;
-    answerer.close()?;
+    offerer.close(Instant::now())?;
+    answerer.close(Instant::now())?;
     Ok(())
 }

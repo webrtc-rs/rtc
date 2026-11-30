@@ -283,7 +283,7 @@ async fn run_requester(
         }
     }
 
-    requester.close()?;
+    requester.close(Instant::now())?;
 
     Ok(())
 }
@@ -451,7 +451,7 @@ async fn run_responder(
         }
     }
 
-    responder.close()?;
+    responder.close(Instant::now())?;
 
     Ok(())
 }

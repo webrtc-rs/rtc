@@ -417,7 +417,7 @@ async fn run(
         }
     }
 
-    peer_connection.close()?;
+    peer_connection.close(Instant::now())?;
 
     Ok(())
 }

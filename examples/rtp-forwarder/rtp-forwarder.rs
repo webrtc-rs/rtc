@@ -526,7 +526,7 @@ async fn run_peer_connection(
         }
     }
 
-    peer_connection.close()?;
+    peer_connection.close(Instant::now())?;
     println!("Event loop exited");
     Ok(())
 }

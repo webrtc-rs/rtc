@@ -438,7 +438,7 @@ async fn test_mdns_query_only_webrtc_offerer_rtc_answerer() -> Result<()> {
             {
                 log::info!("Test passed: mDNS QueryOnly mode working correctly");
                 webrtc_pc.close().await?;
-                rtc_pc.close()?;
+                rtc_pc.close(Instant::now())?;
                 return Ok(());
             }
         }
@@ -595,7 +595,7 @@ async fn test_mdns_query_and_gather_webrtc_offerer_rtc_answerer() -> Result<()> 
             {
                 log::info!("Test passed: mDNS QueryAndGather mode working correctly");
                 webrtc_pc.close().await?;
-                rtc_pc.close()?;
+                rtc_pc.close(Instant::now())?;
                 return Ok(());
             }
         }
@@ -770,7 +770,7 @@ async fn test_mdns_query_only_rtc_offerer_webrtc_answerer() -> Result<()> {
             {
                 log::info!("Test passed: RTC offerer with QueryOnly mode working correctly");
                 webrtc_pc.close().await?;
-                rtc_pc.close()?;
+                rtc_pc.close(Instant::now())?;
                 return Ok(());
             }
         }
@@ -945,7 +945,7 @@ async fn test_mdns_query_and_gather_rtc_offerer_webrtc_answerer() -> Result<()> 
             {
                 log::info!("Test passed: RTC offerer with QueryAndGather mode working correctly");
                 webrtc_pc.close().await?;
-                rtc_pc.close()?;
+                rtc_pc.close(Instant::now())?;
                 return Ok(());
             }
         }

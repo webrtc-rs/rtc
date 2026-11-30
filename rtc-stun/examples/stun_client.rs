@@ -70,7 +70,7 @@ fn main() -> Result<(), Error> {
         }
     }
 
-    client.close()?;
+    client.close(Instant::now())?;
 
     Ok(())
 }

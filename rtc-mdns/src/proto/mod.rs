@@ -1012,14 +1012,14 @@ impl sansio::Protocol<TaggedBytesMut, (), ()> for Mdns {
     ///
     /// assert_eq!(mdns.pending_query_count(), 1);
     ///
-    /// mdns.close().unwrap();
+    /// mdns.close(Instant::now()).unwrap();
     ///
     /// // All state is cleared
     /// assert_eq!(mdns.pending_query_count(), 0);
     /// assert!(mdns.poll_write().is_none());
     /// assert!(mdns.poll_timeout().is_none());
     /// ```
-    fn close(&mut self) -> Result<()> {
+    fn close(&mut self, _now: Self::Time) -> Result<()> {
         self.closed = true;
         self.queries.clear();
         self.scheduled_queries.clear();

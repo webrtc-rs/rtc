@@ -413,7 +413,10 @@ impl<'a> SctpHandler<'a> {
     ///
     /// Done at this handler's next `poll_write`, not here, so the data still pending in the
     /// associations goes out first: [`Association::abort`] would discard it.
-    pub(crate) fn request_abort(&mut self) {
+    ///
+    /// `now` is when the connection is closed, which that flush and the ABORTs are stamped with.
+    pub(crate) fn request_abort(&mut self, now: Instant) {
+        self.ctx.observe(now);
         self.ctx.abort_requested = true;
     }
 
@@ -975,7 +978,7 @@ impl<'a>
         eto
     }
 
-    fn close(&mut self) -> Result<()> {
+    fn close(&mut self, _now: Instant) -> Result<()> {
         Ok(())
     }
 }
@@ -1907,14 +1910,19 @@ mod tests {
             .expect("queue DATA");
 
         let mut ctx = client_ctx(now, e.client_ep, e.client_ch, client_conn);
+        let closed_at = now + Duration::from_secs(7);
         let mut sent = vec![];
         {
             let mut handler = SctpHandler::new(&mut ctx, 0);
-            handler.request_abort();
+            handler.request_abort(closed_at);
             while let Some(msg) = handler.poll_write() {
                 sent.push(msg);
             }
         }
+        assert!(
+            sent.iter().all(|msg| msg.now == closed_at),
+            "what the abort sends is stamped with the close, not with the last input before it"
+        );
         let types: Vec<u8> = sent
             .iter()
             .filter_map(|m| match &m.message {
@@ -3105,10 +3113,10 @@ mod tests {
 
     #[test]
     fn aborting_forgets_peer_opened_streams() {
-        let (_, mut ctx, _) = parked_peer_open();
+        let (now, mut ctx, _) = parked_peer_open();
         {
             let mut handler = SctpHandler::new(&mut ctx, SCTP_PIPELINE_READ_BACKLOG_LIMIT);
-            handler.request_abort();
+            handler.request_abort(now);
             while handler.poll_write().is_some() {}
         }
         assert!(

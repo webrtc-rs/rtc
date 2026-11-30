@@ -434,7 +434,7 @@ async fn run(input_sdp_file: String) -> Result<()> {
         }
     }
 
-    peer_connection.close()?;
+    peer_connection.close(Instant::now())?;
     println!("Event loop exited");
     Ok(())
 }

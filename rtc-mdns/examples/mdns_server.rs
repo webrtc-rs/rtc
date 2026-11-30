@@ -145,6 +145,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    conn.close()?;
+    conn.close(Instant::now())?;
     Ok(())
 }

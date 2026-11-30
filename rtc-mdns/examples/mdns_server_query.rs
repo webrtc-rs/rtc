@@ -250,8 +250,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 MdnsEvent::QueryTimeout(id) => {
                     log::error!("Query {} timed out after {} seconds", id, args.timeout);
-                    mdns_server.close()?;
-                    mdns_client.close()?;
+                    mdns_server.close(Instant::now())?;
+                    mdns_client.close(Instant::now())?;
                     return Err(
                         format!("Query {} timed out after {} seconds", id, args.timeout).into(),
                     );
@@ -261,8 +261,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    mdns_server.close()?;
-    mdns_client.close()?;
+    mdns_server.close(Instant::now())?;
+    mdns_client.close(Instant::now())?;
 
     Ok(())
 }

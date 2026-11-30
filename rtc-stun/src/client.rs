@@ -316,7 +316,7 @@ impl sansio::Protocol<TaggedBytesMut, TaggedMessage, ()> for Client {
         self.agent.handle_event(ClientAgent::Collect(now))
     }
 
-    fn close(&mut self) -> Result<()> {
+    fn close(&mut self, _now: Instant) -> Result<()> {
         if self.settings.closed {
             return Err(Error::ErrClientClosed);
         }
@@ -401,6 +401,6 @@ mod client_test {
         // The second attempt backs off to two RTOs from the instant it was scheduled at.
         assert_eq!(client.poll_timeout(), Some(t(311)));
 
-        client.close()
+        client.close(Instant::now())
     }
 }

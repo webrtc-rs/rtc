@@ -453,7 +453,7 @@ async fn run_main_loop() -> Result<()> {
     }
 
     if let Some(mut pc) = peer_connection {
-        pc.close()?;
+        pc.close(Instant::now())?;
     }
 
     Ok(())
@@ -509,7 +509,7 @@ async fn gather_srflx_candidate(
         return Err(Error::ErrStunQuery);
     };
 
-    client.close()?;
+    client.close(Instant::now())?;
     Ok(xor_addr)
 }
 

@@ -924,8 +924,8 @@ impl<'a>
         }
     }
 
-    fn close(&mut self) -> Result<()> {
-        self.interceptor.close()
+    fn close(&mut self, now: Instant) -> Result<()> {
+        self.interceptor.close(now)
     }
 }
 
@@ -989,7 +989,7 @@ mod boundary_tests {
         fn poll_timeout(&mut self) -> Option<Instant> {
             None
         }
-        fn close(&mut self) -> Result<()> {
+        fn close(&mut self, _now: Instant) -> Result<()> {
             Ok(())
         }
     }

@@ -119,7 +119,7 @@ fn test_client_with_stun_send_binding_request() -> Result<()> {
 
     assert_eq!(0, client.tr_map.size(), "should be no transaction left");
 
-    client.close()
+    client.close(Instant::now())
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn test_client_with_stun_send_binding_request_to_parallel() -> Result<()> {
     assert!(tids.contains(&tid1));
     assert!(tids.contains(&tid2));
 
-    client.close()
+    client.close(Instant::now())
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn test_client_with_stun_send_binding_request_to_timeout() -> Result<()> {
         assert!(false);
     }
 
-    client.close()
+    client.close(Instant::now())
 }
 
 /// The allocation-refresh timer is seeded from the instant passed to `RelayState::new` and
@@ -280,7 +280,7 @@ fn test_relay_refresh_timers_run_on_injected_time() -> Result<()> {
         .expect("the allocation must be refreshed again a half-lifetime later");
     assert_eq!(transmit.now, t(600));
 
-    client.close()
+    client.close(Instant::now())
 }
 
 /// Applications may refresh an otherwise idle allocation more frequently than half its server
@@ -345,7 +345,7 @@ fn test_allocation_refresh_interval_cap_is_applied() -> Result<()> {
 
     assert_eq!(client.relay(relayed_addr)?.poll_timeout(), Some(t(210)));
 
-    client.close()
+    client.close(Instant::now())
 }
 
 /// Handling an overdue relay timer once must put every refreshed deadline back in the future.
@@ -395,7 +395,7 @@ fn test_overdue_relay_refreshes_are_rescheduled_from_now() -> Result<()> {
         "one timeout pass must move the permission and allocation deadlines past now"
     );
 
-    client.close()
+    client.close(Instant::now())
 }
 
 /// A relay whose lifetime has gone to zero must not hand the caller a deadline that never

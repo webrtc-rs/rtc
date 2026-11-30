@@ -299,8 +299,8 @@ async fn large_message_is_delivered_when_it_exceeds_the_receive_buffer() -> Resu
     );
     assert_eq!(received, payload, "delivered message is corrupted");
 
-    offer_pc.close()?;
-    answer_pc.close()?;
+    offer_pc.close(Instant::now())?;
+    answer_pc.close(Instant::now())?;
 
     Ok(())
 }

@@ -445,7 +445,7 @@ impl<'a>
         }
     }
 
-    fn close(&mut self) -> Result<()> {
+    fn close(&mut self, _now: Instant) -> Result<()> {
         self.ctx.dtls_transport.stop()
     }
 }

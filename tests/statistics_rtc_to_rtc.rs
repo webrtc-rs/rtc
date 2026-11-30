@@ -376,8 +376,8 @@ async fn test_data_channel_statistics_collection() -> Result<()> {
     );
 
     // Clean up
-    runner.offer_pc.close()?;
-    runner.answer_pc.close()?;
+    runner.offer_pc.close(Instant::now())?;
+    runner.answer_pc.close(Instant::now())?;
 
     log::info!("Data channel statistics test passed!");
     Ok(())
@@ -571,8 +571,8 @@ async fn test_transport_statistics_collection() -> Result<()> {
     );
 
     // Clean up
-    runner.offer_pc.close()?;
-    runner.answer_pc.close()?;
+    runner.offer_pc.close(Instant::now())?;
+    runner.answer_pc.close(Instant::now())?;
 
     log::info!("Transport statistics test passed!");
     Ok(())
@@ -776,8 +776,8 @@ async fn test_stats_report_completeness() -> Result<()> {
     );
 
     // Clean up
-    runner.offer_pc.close()?;
-    runner.answer_pc.close()?;
+    runner.offer_pc.close(Instant::now())?;
+    runner.answer_pc.close(Instant::now())?;
 
     log::info!("Stats report completeness test passed!");
     Ok(())
@@ -957,8 +957,8 @@ async fn test_stats_json_serialization() -> Result<()> {
     }
 
     // Clean up
-    runner.offer_pc.close()?;
-    runner.answer_pc.close()?;
+    runner.offer_pc.close(Instant::now())?;
+    runner.answer_pc.close(Instant::now())?;
 
     log::info!("Stats JSON serialization test passed!");
     Ok(())
@@ -1124,8 +1124,8 @@ async fn test_get_stats_selector_none_complete() -> Result<()> {
     );
 
     // Clean up
-    runner.offer_pc.close()?;
-    runner.answer_pc.close()?;
+    runner.offer_pc.close(Instant::now())?;
+    runner.answer_pc.close(Instant::now())?;
 
     log::info!("get_stats selector None test passed!");
     Ok(())
@@ -1275,8 +1275,8 @@ async fn test_get_stats_selector_sender_filtering() -> Result<()> {
 
     // Skip sender-specific assertions if we don't have a sender
     if sender_id.is_none() {
-        runner.offer_pc.close()?;
-        runner.answer_pc.close()?;
+        runner.offer_pc.close(Instant::now())?;
+        runner.answer_pc.close(Instant::now())?;
         log::info!("get_stats selector Sender test passed (no senders to test)!");
         return Ok(());
     }
@@ -1322,8 +1322,8 @@ async fn test_get_stats_selector_sender_filtering() -> Result<()> {
     }
 
     // Clean up
-    runner.offer_pc.close()?;
-    runner.answer_pc.close()?;
+    runner.offer_pc.close(Instant::now())?;
+    runner.answer_pc.close(Instant::now())?;
 
     log::info!("get_stats selector Sender test passed!");
     Ok(())
@@ -1463,8 +1463,8 @@ async fn test_get_stats_selector_receiver_filtering() -> Result<()> {
 
     // If there's no receiver, we can't meaningfully test receiver filtering
     if receiver_id.is_none() {
-        runner.offer_pc.close()?;
-        runner.answer_pc.close()?;
+        runner.offer_pc.close(Instant::now())?;
+        runner.answer_pc.close(Instant::now())?;
         log::info!("get_stats selector Receiver test passed (no receivers to test)!");
         return Ok(());
     }
@@ -1510,8 +1510,8 @@ async fn test_get_stats_selector_receiver_filtering() -> Result<()> {
     }
 
     // Clean up
-    runner.offer_pc.close()?;
-    runner.answer_pc.close()?;
+    runner.offer_pc.close(Instant::now())?;
+    runner.answer_pc.close(Instant::now())?;
 
     log::info!("get_stats selector Receiver test passed!");
     Ok(())
@@ -1608,8 +1608,8 @@ async fn test_get_stats_selector_filtering_behavior() -> Result<()> {
     }
 
     // Clean up
-    runner.offer_pc.close()?;
-    runner.answer_pc.close()?;
+    runner.offer_pc.close(Instant::now())?;
+    runner.answer_pc.close(Instant::now())?;
 
     log::info!("get_stats selector filtering behavior test passed!");
     Ok(())
@@ -1703,8 +1703,8 @@ async fn test_get_stats_selector_subset_property() -> Result<()> {
     );
 
     // Clean up
-    runner.offer_pc.close()?;
-    runner.answer_pc.close()?;
+    runner.offer_pc.close(Instant::now())?;
+    runner.answer_pc.close(Instant::now())?;
 
     log::info!("get_stats selector subset test passed!");
     Ok(())

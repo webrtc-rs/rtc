@@ -369,7 +369,7 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
             }
 
             if close_stun {
-                client.close()?;
+                client.close(Instant::now())?;
                 stun_client = None;
             }
         }
@@ -970,11 +970,11 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
     }
 
     if let Some(mut pc) = peer_connection {
-        pc.close()?;
+        pc.close(Instant::now())?;
     }
 
     if let Some(mut client) = turn_client {
-        client.close()?;
+        client.close(Instant::now())?;
     }
 
     Ok(())

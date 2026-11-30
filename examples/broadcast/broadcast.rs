@@ -413,7 +413,7 @@ async fn run_broadcaster(
         }
     }
 
-    peer_connection.close()?;
+    peer_connection.close(Instant::now())?;
     println!(
         "[Receiver] Event loop exited, broadcasted {} packets",
         packet_count
@@ -774,7 +774,7 @@ async fn run_viewer(
         }
     }
 
-    peer_connection.close()?;
+    peer_connection.close(Instant::now())?;
     println!(
         "[Viewer {}] Event loop exited, sent {} packets",
         viewer_id, sent_count

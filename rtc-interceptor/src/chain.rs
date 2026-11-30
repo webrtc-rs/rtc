@@ -198,9 +198,9 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Chain {
             .min()
     }
 
-    fn close(&mut self) -> Result<(), Self::Error> {
+    fn close(&mut self, now: Self::Time) -> Result<(), Self::Error> {
         for interceptor in self.interceptors.iter_mut() {
-            interceptor.close()?;
+            interceptor.close(now)?;
         }
         Ok(())
     }

@@ -260,8 +260,8 @@ async fn offerer_pinned_to_client_connects_to_answerer_configured_auto() -> Resu
          both peers taking the same role deadlocks it"
     );
 
-    offer_pc.close()?;
-    answer_pc.close()?;
+    offer_pc.close(Instant::now())?;
+    answer_pc.close(Instant::now())?;
 
     Ok(())
 }

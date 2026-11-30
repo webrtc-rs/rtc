@@ -58,7 +58,7 @@ fn test_multiple_close() {
     let mut conn = Mdns::new(now, config);
 
     // First close should succeed
-    let result = conn.close();
+    let result = conn.close(Instant::now());
     assert!(result.is_ok());
 
     // After close, handle_read should return ErrConnectionClosed
@@ -213,7 +213,7 @@ fn test_close_clears_state() {
     assert!(conn.poll_timeout().is_some());
 
     // Close
-    conn.close().unwrap();
+    conn.close(Instant::now()).unwrap();
 
     // State should be cleared
     assert_eq!(conn.pending_query_count(), 0);

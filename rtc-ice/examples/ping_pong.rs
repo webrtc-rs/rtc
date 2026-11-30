@@ -370,7 +370,7 @@ async fn main() -> Result<(), Error> {
         };
     }
 
-    ice_agent.close()?;
+    ice_agent.close(Instant::now())?;
 
     Ok(())
 }
