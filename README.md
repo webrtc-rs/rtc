@@ -63,7 +63,7 @@ alt="Recall.ai">
 - [Feeding ICE Candidates](#feeding-ice-candidates)
 - [Back-Pressure](#back-pressure)
 - [Features](#features)
-- [What's New in 0.21](#whats-new-in-021)
+- [What's New in 0.22](#whats-new-in-022)
 - [Examples](#examples)
 - [Architecture](#architecture)
 - [Common Use Cases](#common-use-cases)
@@ -102,7 +102,7 @@ whole session reproducible in a test without a socket or a sleep.
 
 ```toml
 [dependencies]
-rtc = "0.21"
+rtc = "0.22"
 ```
 
 RTC requires Rust edition 2024.
@@ -114,10 +114,10 @@ Cargo features are **additive** — enabling both builds successfully, and `ring
 
 ```toml
 # Default: the ring provider, no C toolchain required.
-rtc = "0.21"
+rtc = "0.22"
 
 # aws-lc-rs instead (pulls in the aws-lc-sys C toolchain).
-rtc = { version = "0.21", default-features = false, features = ["crypto-aws-lc-rs"] }
+rtc = { version = "0.22", default-features = false, features = ["crypto-aws-lc-rs"] }
 ```
 
 There is **no process-global provider to install**. The provider is selected per peer connection through
@@ -331,37 +331,19 @@ over SRTP and is subject to none of SCTP's flow control.
 - ✅ **Interceptors** - Composable RTP/RTCP pipeline (NACK, TWCC, reports, bandwidth estimation)
 - ✅ **Pluggable crypto** - `ring` or `aws-lc-rs` built in, or bring your own provider
 
-## What's New in 0.21
+## What's New in 0.22
 
-**A provider-neutral cryptographic API.** Every cryptographic operation in the stack now goes through the new
-`rtc-crypto` crate rather than a hard-wired backend:
+**RTP padding is kept.** `rtp::Header` has a `padding_size`, the number of padding octets after the payload. A received
+packet says how much padding it carried and keeps it when it is sent on, and an application can send bandwidth probes of
+the size it chooses, up to 255 octets.
 
-- `RTCCryptoProvider` bundles an `RTCCrypto` operations trait and an `RTCRandom` CSPRNG. `RingProvider` and
-  `AwsLcRsProvider` ship built in, and an application can supply its own — OpenSSL, a FIPS-validated module, an HSM, a
-  platform backend — by implementing the public traits.
-- **No library code resolves a default provider.** `crypto::default_provider()` is called in exactly one place, at
-  peer-connection construction, where the application either supplied one via `SettingEngine::set_crypto_provider` or
-  gets the feature-selected built-in. A `--no-default-features` build now fails at configuration time instead of deep
-  inside a handshake.
-- **`crypto-ring` and `crypto-aws-lc-rs` are additive.** Enabling both builds and is covered in CI; previously the
-  combination was a `compile_error!`, which broke otherwise valid builds whenever Cargo feature unification pulled in
-  both.
-- A reusable conformance suite (`rtc_crypto::conformance::assert_provider`) validates any implementation against the
-  same RFC vectors the built-ins pass.
-- Certificates are provider-neutral: `RTCCertificate::generate`, `generate_from_signing_key` and `from_pkcs8`.
-  Non-exportable HSM/KMS keys are supported.
+**Breaking changes.**
 
-**Performance.** Key schedules moved off the per-packet path: SRTP keys its MACs once per context (~40% faster per
-RTCP packet), DTLS CBC keys its record MACs at epoch setup (~4-7% faster), AES-CTR is batched (~9-10% faster on a
-1200-byte payload), and the built-in `RTCRandom` no longer reads the OS per record (DTLS GCM record encryption went
-from 1.015 µs to 262 ns). Every per-packet benchmark is at parity with or faster than the pre-migration baseline.
+- A `Header` struct literal that names every field needs `padding_size: 0`, or `..Default::default()`. With `padding`
+  set and a `padding_size` of 0, the payload is padded to a multiple of four octets as before.
+- `Packet::unmarshal` rejects a packet with the padding bit set and a padding count of 0, which RFC 3550 does not allow.
 
-**Behaviour change.** `MediaEngine::register_default_codecs` no longer registers `video/ulpfec`, because the receive
-path does not recover media from ULPFEC packets. **This changes the default offer's SDP**: payload type 116 is gone.
-Register it explicitly with `MIME_TYPE_ULP_FEC` if you need it.
-
-See [CHANGELOG.md](CHANGELOG.md) for the full list, and
-[docs/crypto-provider-migration.md](docs/crypto-provider-migration.md) for before/after migration examples.
+See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
 ## Examples
 
