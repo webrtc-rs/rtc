@@ -142,6 +142,20 @@ pub(crate) fn select_srtp_profile(
     }
 }
 
+pub(crate) fn find_matching_cipher_suite(
+    a: &[CipherSuiteId],
+    b: &[CipherSuiteId],
+) -> Result<CipherSuiteId, ()> {
+    for a_suite in a {
+        for b_suite in b {
+            if a_suite == b_suite {
+                return Ok(*a_suite);
+            }
+        }
+    }
+    Err(())
+}
+
 #[cfg(test)]
 mod srtp_selection_tests {
     use super::*;
@@ -193,18 +207,4 @@ mod srtp_selection_tests {
             select_srtp_profile(SrtpProfileSelection::ClientPreference, &client, &server).is_err()
         );
     }
-}
-
-pub(crate) fn find_matching_cipher_suite(
-    a: &[CipherSuiteId],
-    b: &[CipherSuiteId],
-) -> Result<CipherSuiteId, ()> {
-    for a_suite in a {
-        for b_suite in b {
-            if a_suite == b_suite {
-                return Ok(*a_suite);
-            }
-        }
-    }
-    Err(())
 }

@@ -206,6 +206,7 @@ impl ConfigBuilder {
     /// profiles. The default is [`SrtpProfileSelection::ClientPreference`]
     /// (historical behavior); [`SrtpProfileSelection::ServerPreference`]
     /// makes the server pick by its own configured order.
+    /// Only affects the server; a client accepts the single profile the server selects.
     pub fn with_srtp_profile_selection(
         mut self,
         srtp_profile_selection: SrtpProfileSelection,
@@ -384,7 +385,8 @@ pub enum ExtendedMasterSecretType {
 
 /// SrtpProfileSelection declares whose preference order wins when the server
 /// intersects the client's `use_srtp` offer with the server's configured
-/// protection profiles.
+/// protection profiles. Only affects the server; a client accepts the single
+/// profile the server selects.
 ///
 /// [RFC 5764, §4.1.1] requires only that the server select a single profile
 /// the client offered; the selection policy within the offered set is the

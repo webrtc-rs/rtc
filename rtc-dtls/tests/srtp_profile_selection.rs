@@ -36,13 +36,13 @@ fn handshake(selection: SrtpProfileSelection) -> HandshakeResult {
     let server_profiles = vec![SHA1_32, SHA1_80];
 
     let client_config = ConfigBuilder::default()
-        .with_crypto_provider(provider.clone().into())
+        .with_crypto_provider(provider.clone())
         .with_certificates(vec![client_cert])
         .with_insecure_skip_verify(true)
         .with_client_auth(ClientAuthType::RequireAnyClientCert)
         .with_srtp_protection_profiles(client_profiles);
     let server_config = ConfigBuilder::default()
-        .with_crypto_provider(provider.into())
+        .with_crypto_provider(provider)
         .with_certificates(vec![server_cert])
         .with_insecure_skip_verify(true)
         .with_client_auth(ClientAuthType::RequireAnyClientCert)
@@ -92,13 +92,13 @@ fn handshake(selection: SrtpProfileSelection) -> HandshakeResult {
 
     Ok((
         client
-            .connection(server_addr)
-            .expect("client connection")
-            .selected_srtp_protection_profile(),
+            .get_connection_state(server_addr)
+            .expect("client connection state")
+            .srtp_protection_profile(),
         server
-            .connection(client_addr)
-            .expect("server connection")
-            .selected_srtp_protection_profile(),
+            .get_connection_state(client_addr)
+            .expect("server connection state")
+            .srtp_protection_profile(),
     ))
 }
 
