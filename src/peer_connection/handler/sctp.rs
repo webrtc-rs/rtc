@@ -734,6 +734,11 @@ impl<'a>
                             );
                             let mut stream = conn.stream(message.stream_id)?;
                             stream.close(now)?;
+                            // Closing drops what was left unread, so nothing parked remains.
+                            self.ctx.pending_readable.remove(&(
+                                AssociationHandle(message.association_handle),
+                                message.stream_id,
+                            ));
 
                             // The stream reset is asynchronous. Keep the RTC channel's
                             // stream ID reserved until SCTP reports AssociationLost.
@@ -759,14 +764,18 @@ impl<'a>
                     }
                 }
 
-                let mut stream = conn.stream(message.stream_id)?;
-                if !is_dcep_internal_control_message && stream.is_writable() {
-                    // The payload is owned end-to-end (the DataChannel `send` API
-                    // takes the buffer by value), so hand it to SCTP zero-copy:
-                    // `freeze()` is O(1) and the enqueued chunks are refcounted
-                    // slices, eliminating a per-message alloc + full-payload memcpy.
-                    let payload = std::mem::take(&mut message.payload).freeze();
-                    stream.write_chunk_with_ppi(now, &payload, message.ppi)?;
+                // Closing can retire the stream at once, when the peer's reset
+                // was only waiting for its unread messages.
+                if !is_dcep_internal_control_message {
+                    let mut stream = conn.stream(message.stream_id)?;
+                    if stream.is_writable() {
+                        // The payload is owned end-to-end (the DataChannel `send` API
+                        // takes the buffer by value), so hand it to SCTP zero-copy:
+                        // `freeze()` is O(1) and the enqueued chunks are refcounted
+                        // slices, eliminating a per-message alloc + full-payload memcpy.
+                        let payload = std::mem::take(&mut message.payload).freeze();
+                        stream.write_chunk_with_ppi(now, &payload, message.ppi)?;
+                    }
                 }
 
                 // Transmit flush is deferred to poll_write (batch-drain).
@@ -3357,6 +3366,104 @@ mod tests {
             handler.poll_event().is_none(),
             "requesting reset must not release the RTC stream reservation"
         );
+    }
+
+    #[test]
+    fn local_close_with_parked_data_completes_when_the_peer_resets() {
+        use datachannel::message::message_channel_close::DataChannelClose;
+        let now = Instant::now();
+        let mut e = establish();
+        let data = server_datagrams_carrying(&mut e, 1, 1, now);
+        let mut ctx = client_ctx(now, e.client_ep, e.client_ch, e.client_conn);
+        // A full pipeline leaves the message in SCTP.
+        client_read(&mut ctx, SCTP_PIPELINE_READ_BACKLOG_LIMIT, data, now);
+        assert!(ctx.read_outs.is_empty());
+        assert!(!ctx.pending_readable.is_empty());
+        // The channel is closed before the message is read.
+        let close = Message::DataChannelClose(DataChannelClose)
+            .marshal()
+            .unwrap();
+        client_write(
+            &mut ctx,
+            now,
+            e.client_ch,
+            1,
+            PayloadProtocolIdentifier::Dcep,
+            &close,
+        );
+        let reset = flush(&mut ctx);
+        assert!(!reset.is_empty());
+        deliver_to_server(&mut e.server_ep, &mut e.server_conn, reset, now);
+        // The peer answers and resets its own direction.
+        let answer = drain_transmits(&mut e.server_conn, now);
+        client_read(&mut ctx, SCTP_PIPELINE_READ_BACKLOG_LIMIT, answer, now);
+        let mut handler = SctpHandler::new(&mut ctx, SCTP_PIPELINE_READ_BACKLOG_LIMIT);
+        let mut closed = 0;
+        while let Some(event) = handler.poll_event() {
+            if let RTCEventInternal::SCTPStreamClosed(association, 1) = event.event {
+                assert_eq!(e.client_ch.0, association);
+                closed += 1;
+            }
+        }
+        assert_eq!(
+            1, closed,
+            "the unread message must not hold the stream reserved"
+        );
+        assert!(
+            handler
+                .ctx
+                .sctp_transport
+                .sctp_associations
+                .get_mut(&e.client_ch)
+                .unwrap()
+                .stream(1)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn local_close_after_peer_reset_with_parked_data_closes_at_once() {
+        use datachannel::message::message_channel_close::DataChannelClose;
+        let now = Instant::now();
+        let mut e = establish();
+        let data = server_datagrams_carrying(&mut e, 1, 1, now);
+        e.server_conn
+            .stream(1)
+            .expect("server stream")
+            .close(now)
+            .expect("peer reset");
+        let reset = drain_transmits(&mut e.server_conn, now);
+        let mut ctx = client_ctx(now, e.client_ep, e.client_ch, e.client_conn);
+        // The peer's reset waits for the message parked by a full pipeline.
+        let datagrams = data.into_iter().chain(reset).collect();
+        client_read(&mut ctx, SCTP_PIPELINE_READ_BACKLOG_LIMIT, datagrams, now);
+        assert!(ctx.read_outs.is_empty());
+        assert!(!ctx.pending_readable.is_empty());
+        let close = Message::DataChannelClose(DataChannelClose)
+            .marshal()
+            .unwrap();
+        client_write(
+            &mut ctx,
+            now,
+            e.client_ch,
+            1,
+            PayloadProtocolIdentifier::Dcep,
+            &close,
+        );
+        assert!(ctx.pending_readable.is_empty());
+        let mut handler = SctpHandler::new(&mut ctx, 0);
+        assert!(
+            handler.poll_read().is_none(),
+            "the dropped message is not read"
+        );
+        let mut closed = 0;
+        while let Some(event) = handler.poll_event() {
+            if let RTCEventInternal::SCTPStreamClosed(association, 1) = event.event {
+                assert_eq!(e.client_ch.0, association);
+                closed += 1;
+            }
+        }
+        assert_eq!(1, closed, "closing completes the peer's waiting reset");
     }
 
     #[test]
