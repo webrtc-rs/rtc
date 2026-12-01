@@ -3134,8 +3134,8 @@ mod tests {
 
     /// An accepted unordered channel must also *receive* as one: when the peer abandons a
     /// fragmented message and sends FORWARD TSN, the fragments already here are dropped, or they
-    /// hold receive window for good. The association drops unordered fragments on FORWARD TSN
-    /// only for a stream marked unordered, which is the accept-side configuration.
+    /// hold receive window for good. FORWARD TSN applies to both kinds of reassembly whatever
+    /// the stream sends, so this checks the window is given back end to end.
     #[test]
     fn an_accepted_unordered_stream_drops_abandoned_fragments_on_forward_tsn() {
         let mut a = accept_peer_open(ChannelType::PartialReliableRexmitUnordered, 0);
