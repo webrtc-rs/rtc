@@ -262,7 +262,16 @@ impl<'a> SctpHandler<'a> {
             return Ok(());
         }
 
-        let mut stream = conn.stream(id)?;
+        let mut stream = match conn.stream(id) {
+            Ok(stream) => stream,
+            Err(Error::ErrStreamNotExisted) => {
+                // Draining an earlier `Readable` of this stream can complete a deferred
+                // reset and remove the stream, which leaves this event stale.
+                ctx_pending.remove(&(ch, id));
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
         loop {
             if *budget == 0 {
                 // Leave the rest in the reassembly queue: that is what shrinks `a_rwnd`.
@@ -325,11 +334,16 @@ impl<'a> SctpHandler<'a> {
                 ::datachannel::data_channel::DataChannel::get_reliability_params(
                     data_channel_open.channel_type,
                 );
-            stream.set_reliability_params(
+            match stream.set_reliability_params(
                 unordered,
                 reliability_type,
                 data_channel_open.reliability_parameter,
-            )?;
+            ) {
+                // Reading the OPEN can complete a deferred reset and remove the stream, which
+                // leaves nothing to configure.
+                Ok(()) | Err(Error::ErrStreamClosed) => {}
+                Err(err) => return Err(err),
+            }
         }
         Ok(())
     }
@@ -1011,6 +1025,7 @@ mod tests {
     use super::*;
     use crate::data_channel::registry::DataChannelRegistry;
     use crate::peer_connection::configuration::setting_engine::SctpMaxMessageSize;
+    use crate::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
     use crate::peer_connection::handler::datachannel::{
         DataChannelHandler, DataChannelHandlerContext,
     };
@@ -2243,17 +2258,20 @@ mod tests {
     /// The stream the server (the peer) opens its data channel on.
     const PEER_STREAM: StreamId = 1;
 
-    // RFC 9260 §3.3.1 DATA chunk flags, and the RFC 3758 §3.2 FORWARD TSN chunk type.
+    // RFC 9260 §3.3.1 DATA chunk flags, and the RFC 3758 §3.2 FORWARD TSN and RFC 6525 §3.1
+    // RE-CONFIG chunk types.
     const DATA_FLAG_UNORDERED: u8 = 0x04;
     const DATA_FLAG_BEGINNING: u8 = 0x02;
     const DATA_FLAG_ENDING: u8 = 0x01;
     const CT_FORWARD_TSN: u8 = 192;
+    const CT_RECONFIG: u8 = 130;
 
     // RFC 8831 §8 payload protocol identifiers, as they appear on the wire.
     const PPID_DCEP: u32 = 50;
     const PPID_BINARY: u32 = 53;
 
-    /// RFC 8832 §5.2 message type of a DATA_CHANNEL_ACK.
+    /// RFC 8832 §5.1 and §5.2 message types of a DATA_CHANNEL_OPEN and a DATA_CHANNEL_ACK.
+    const DCEP_OPEN: u8 = 0x03;
     const DCEP_ACK: u8 = 0x02;
 
     /// How far the timer-driven tests advance the clock. Long enough for T3-rtx to fire three
@@ -2377,6 +2395,49 @@ mod tests {
         }
         while server_conn.poll().is_some() {}
         drain_transmits(server_conn, now)
+    }
+
+    /// Close the server's `stream_id` and return the datagrams that carry the reset. They must
+    /// not carry DATA, so that a test can deliver them ahead of the data.
+    fn server_reset(
+        server_conn: &mut Association,
+        stream_id: StreamId,
+        now: Instant,
+    ) -> Vec<Bytes> {
+        server_conn
+            .stream(stream_id)
+            .expect("server stream")
+            .close(now)
+            .expect("peer reset");
+        let reset = drain_transmits(server_conn, now);
+        assert!(
+            reset
+                .iter()
+                .any(|p| wire_chunks(p).iter().any(|c| c.kind == CT_RECONFIG)),
+            "precondition: the peer sends its reset"
+        );
+        assert!(
+            reset.iter().all(|p| wire_data(p).is_empty()),
+            "precondition: the reset is sent without the data"
+        );
+        reset
+    }
+
+    /// Take the client handler's close event for `stream_id`, which must be its only event.
+    fn poll_only_close(
+        ctx: &mut SctpHandlerContext,
+        ch: AssociationHandle,
+        stream_id: StreamId,
+    ) -> TaggedRTCEventInternal {
+        let mut handler = SctpHandler::new(ctx, 0);
+        let event = handler.poll_event().expect("a close event");
+        assert!(matches!(
+            event.event,
+            RTCEventInternal::SCTPStreamClosed(association, id)
+                if association == ch.0 && id == stream_id
+        ));
+        assert!(handler.poll_event().is_none());
+        event
     }
 
     fn deliver_to_server(
@@ -3272,6 +3333,215 @@ mod tests {
             }) if observed_at == now && association == e.client_ch.0
         ));
         assert!(handler.poll_event().is_none());
+    }
+
+    #[test]
+    fn a_stale_readable_after_a_deferred_reset_keeps_the_drained_messages() {
+        let now = Instant::now();
+        let mut e = establish();
+        let data = server_datagrams_carrying(&mut e, 1, 2, now);
+        // Both messages in one datagram queue two `Readable` events before either is polled.
+        assert_eq!(data.len(), 1, "precondition: one datagram");
+        let chunks = wire_data(&data[0]);
+        assert_eq!(chunks.len(), 2, "precondition: two messages: {chunks:?}");
+        assert!(
+            chunks.iter().all(|c| c.stream_id == 1
+                && c.flags & DATA_FLAG_BEGINNING != 0
+                && c.flags & DATA_FLAG_ENDING != 0),
+            "precondition: both are complete messages of stream 1: {chunks:?}"
+        );
+        let reset = server_reset(&mut e.server_conn, 1, now);
+
+        // The datagrams are reordered: the reset arrives first and has to wait for the data.
+        let mut ctx = client_ctx(now, e.client_ep, e.client_ch, e.client_conn);
+        client_read(&mut ctx, 0, reset, now);
+        assert!(ctx.read_outs.is_empty());
+        assert!(ctx.event_outs.is_empty(), "precondition: the reset waits");
+
+        // The first `Readable` drains both messages, which completes the reset and removes the
+        // stream, so the second one names a stream that no longer exists.
+        let result = SctpHandler::new(&mut ctx, 0).handle_read(raw_read(now, data[0].clone()));
+        let payloads: Vec<&[u8]> = ctx
+            .read_outs
+            .iter()
+            .filter_map(|m| match &m.message {
+                RTCMessageInternal::Dtls(DTLSMessage::Sctp(m)) if m.stream_id == 1 => {
+                    Some(m.payload.as_ref())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            result.is_ok() && payloads == [[0; 64], [1; 64]],
+            "both messages must be delivered once and in order: {result:?}, {} delivered",
+            payloads.len()
+        );
+        assert!(ctx.pending_readable.is_empty());
+        assert!(ctx.peer_opened_streams.is_empty());
+        assert!(
+            ctx.sctp_transport
+                .sctp_associations
+                .get_mut(&e.client_ch)
+                .unwrap()
+                .stream(1)
+                .is_err(),
+            "draining the last message must complete the deferred reset"
+        );
+        poll_only_close(&mut ctx, e.client_ch, 1);
+    }
+
+    #[test]
+    fn a_stale_readable_after_a_deferred_reset_keeps_another_streams_message() {
+        let now = Instant::now();
+        let mut e = establish();
+        // Queued before anything is sent, so that all three messages share a datagram.
+        for (id, fills) in [(3, vec![7u8]), (1, vec![0, 1])] {
+            let mut stream = e
+                .server_conn
+                .open_stream(id, PayloadProtocolIdentifier::Binary)
+                .expect("open server stream");
+            for fill in fills {
+                stream
+                    .write_sctp(
+                        now,
+                        &Bytes::from(vec![fill; 64]),
+                        PayloadProtocolIdentifier::Binary,
+                    )
+                    .expect("server write");
+            }
+        }
+        let data = drain_transmits(&mut e.server_conn, now);
+        assert_eq!(data.len(), 1, "precondition: one datagram");
+        let order: Vec<StreamId> = wire_data(&data[0]).iter().map(|c| c.stream_id).collect();
+        assert_eq!(
+            order,
+            [3, 1, 1],
+            "precondition: stream 3 is drained before stream 1's stale event"
+        );
+        let reset = server_reset(&mut e.server_conn, 1, now);
+
+        let mut ctx = client_ctx(now, e.client_ep, e.client_ch, e.client_conn);
+        client_read(&mut ctx, 0, reset, now);
+        assert!(ctx.read_outs.is_empty());
+        assert!(ctx.event_outs.is_empty(), "precondition: the reset waits");
+
+        let result = SctpHandler::new(&mut ctx, 0).handle_read(raw_read(now, data[0].clone()));
+        let delivered: Vec<(StreamId, u8)> = ctx
+            .read_outs
+            .iter()
+            .filter_map(|m| match &m.message {
+                RTCMessageInternal::Dtls(DTLSMessage::Sctp(m)) => Some((m.stream_id, m.payload[0])),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            result.is_ok() && delivered == [(3, 7), (1, 0), (1, 1)],
+            "closing stream 1 must not lose stream 3's message: {result:?}, {delivered:?}"
+        );
+        let conn = ctx
+            .sctp_transport
+            .sctp_associations
+            .get_mut(&e.client_ch)
+            .unwrap();
+        assert!(conn.stream(1).is_err(), "stream 1 is reset");
+        assert!(conn.stream(3).is_ok(), "stream 3 stays open");
+        poll_only_close(&mut ctx, e.client_ch, 1);
+    }
+
+    /// The peer opens a channel and closes it without sending on it, so its OPEN is the last
+    /// message of the stream, and reading it completes the deferred reset.
+    #[test]
+    fn an_open_whose_read_removes_the_stream_keeps_the_drained_messages() {
+        let now = Instant::now();
+        let mut e = establish();
+        // Queued before anything is sent, so that both messages share a datagram.
+        let binary = PayloadProtocolIdentifier::Binary;
+        let dcep = PayloadProtocolIdentifier::Dcep;
+        let open = dcep_open(ChannelType::PartialReliableRexmitUnordered, 0);
+        for (id, ppi, payload) in [
+            (3, binary, Bytes::from(vec![7; 64])),
+            (PEER_STREAM, dcep, open),
+        ] {
+            e.server_conn
+                .open_stream(id, ppi)
+                .expect("open server stream")
+                .write_sctp(now, &payload, ppi)
+                .expect("server write");
+        }
+        let data = drain_transmits(&mut e.server_conn, now);
+        assert_eq!(data.len(), 1, "precondition: one datagram");
+        let order: Vec<(StreamId, u32)> = wire_data(&data[0])
+            .iter()
+            .map(|c| (c.stream_id, c.ppid))
+            .collect();
+        assert_eq!(
+            order,
+            [(3, PPID_BINARY), (PEER_STREAM, PPID_DCEP)],
+            "precondition: stream 3 is drained before the OPEN"
+        );
+        let reset = server_reset(&mut e.server_conn, PEER_STREAM, now);
+
+        let mut ctx = client_ctx(now, e.client_ep, e.client_ch, e.client_conn);
+        client_read(&mut ctx, 0, reset, now);
+        assert!(ctx.read_outs.is_empty());
+        assert!(ctx.event_outs.is_empty(), "precondition: the reset waits");
+
+        let result = SctpHandler::new(&mut ctx, 0).handle_read(raw_read(now, data[0].clone()));
+        let delivered: Vec<(StreamId, u8)> = ctx
+            .read_outs
+            .iter()
+            .filter_map(|m| match &m.message {
+                RTCMessageInternal::Dtls(DTLSMessage::Sctp(m)) => Some((m.stream_id, m.payload[0])),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            result.is_ok() && delivered == [(3, 7), (PEER_STREAM, DCEP_OPEN)],
+            "both the OPEN and stream 3's message must be delivered: {result:?}, {delivered:?}"
+        );
+        assert!(ctx.pending_readable.is_empty());
+        let conn = ctx
+            .sctp_transport
+            .sctp_associations
+            .get_mut(&e.client_ch)
+            .unwrap();
+        assert!(conn.stream(PEER_STREAM).is_err(), "the stream is reset");
+        assert!(conn.stream(3).is_ok(), "stream 3 stays open");
+
+        // The channel still opens and closes, although its ACK can't be sent any more.
+        let mut data_channel_ctx = DataChannelHandlerContext::new(now);
+        let mut data_channels = DataChannelRegistry::new();
+        let mut stats = RTCStatsAccumulator::new();
+        let mut handler = DataChannelHandler::new(
+            &mut data_channel_ctx,
+            &mut data_channels,
+            &mut stats,
+            None,
+            RTCDtlsRole::Client,
+            None,
+        );
+        let open = ctx.read_outs.pop_back().expect("the OPEN");
+        handler.handle_read(open).expect("accept the channel");
+        assert!(matches!(
+            handler.poll_read().map(|m| m.message),
+            Some(RTCMessageInternal::Dtls(DTLSMessage::DataChannel(app)))
+                if matches!(app.data_channel_event, DataChannelEvent::Open)
+        ));
+        let ack = handler.poll_write().expect("the ACK");
+        assert!(matches!(
+            SctpHandler::new(&mut ctx, 0).handle_write(ack),
+            Err(Error::ErrStreamNotExisted)
+        ));
+        let close = poll_only_close(&mut ctx, e.client_ch, PEER_STREAM);
+        handler.handle_event(close).expect("close the channel");
+        assert!(matches!(
+            handler.poll_event().map(|e| e.event),
+            Some(RTCEventInternal::RTCPeerConnectionEvent(
+                RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnClose(_))
+            ))
+        ));
+        assert!(handler.poll_event().is_none());
+        assert!(data_channels.get_by_stream_mut(&PEER_STREAM).is_none());
     }
 
     #[test]
