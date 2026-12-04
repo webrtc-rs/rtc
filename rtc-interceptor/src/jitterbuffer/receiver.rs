@@ -122,6 +122,8 @@ impl JitterBufferBuilder {
 struct Anchor {
     arrived: Instant,
     timestamp: u64,
+    /// Most recently received media timestamp, rather than the age of the playout anchor.
+    previous_timestamp: u64,
 }
 
 /// Everything tracked for one remote stream.
@@ -164,7 +166,11 @@ impl Stream {
     fn restart(&mut self, arrived: Instant, timestamp: u64) {
         self.buffer.reset();
         self.deadlines.clear();
-        self.anchor = Some(Anchor { arrived, timestamp });
+        self.anchor = Some(Anchor {
+            arrived,
+            timestamp,
+            previous_timestamp: timestamp,
+        });
     }
 }
 
@@ -242,10 +248,11 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
                 stream.anchor = Some(Anchor {
                     arrived,
                     timestamp: extended_timestamp,
+                    previous_timestamp: extended_timestamp,
                 })
             }
             Some(anchor) => {
-                let ticks = extended_timestamp.abs_diff(anchor.timestamp);
+                let ticks = extended_timestamp.abs_diff(anchor.previous_timestamp);
                 let elapsed = Duration::from_secs_f64(ticks as f64 / f64::from(stream.clock_rate));
                 if elapsed > DISCONTINUITY {
                     stream.restart(arrived, extended_timestamp);
@@ -253,6 +260,9 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
             }
         }
 
+        if let Some(anchor) = stream.anchor.as_mut() {
+            anchor.previous_timestamp = extended_timestamp;
+        }
         let anchor = stream.anchor.expect("just anchored");
         let deadline =
             anchor.arrived + self.depth + stream.offset_from_anchor(&anchor, extended_timestamp);
@@ -357,4 +367,134 @@ impl Interceptor for JitterBufferInterceptor {
     fn bind_local_stream(&mut self, _info: &StreamInfo) {}
 
     fn unbind_local_stream(&mut self, _info: &StreamInfo) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AttributedPacket;
+    use shared::TransportContext;
+
+    const FRAMES: u16 = 165;
+    const PACKETS_PER_FRAME: u16 = 2;
+    const PACKETS: u16 = FRAMES * PACKETS_PER_FRAME;
+    const CLOCK_RATE: u32 = 90_000;
+
+    fn packet(now: Instant, sequence_number: u16, timestamp: u32) -> TaggedPacket {
+        TaggedPacket {
+            now,
+            transport: TransportContext::default(),
+            message: AttributedPacket::new(Packet::Rtp(rtp::packet::Packet {
+                header: rtp::header::Header {
+                    ssrc: 1,
+                    sequence_number,
+                    timestamp,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })),
+        }
+    }
+
+    fn receiver() -> JitterBufferInterceptor {
+        let mut receiver = JitterBufferBuilder::new().build();
+        receiver.bind_remote_stream(&StreamInfo {
+            ssrc: 1,
+            clock_rate: CLOCK_RATE,
+            ..Default::default()
+        });
+        receiver
+    }
+
+    fn drain(receiver: &mut JitterBufferInterceptor, released: &mut Vec<u16>) {
+        for _ in 0..=PACKETS {
+            let Some(packet) = receiver.poll_read() else {
+                return;
+            };
+            let Packet::Rtp(rtp) = packet.message.packet else {
+                panic!("test: receiver emitted an unexpected non-RTP packet");
+            };
+            released.push(rtp.header.sequence_number);
+        }
+        panic!("test: receiver output exceeded the bounded packet input");
+    }
+
+    #[test]
+    fn continuous_frames_cross_ten_seconds_without_discarding_buffered_packets() {
+        // Both a plain timeline and one whose timestamp wraps before the ten-second boundary.
+        for origin in [0, u32::MAX - 5 * CLOCK_RATE] {
+            let mut receiver = receiver();
+            let epoch = Instant::now();
+            let mut released = Vec::with_capacity(usize::from(PACKETS));
+            for frame in 0..FRAMES {
+                let at = epoch + Duration::from_micros(u64::from(frame) * 1_000_000 / 15);
+                receiver
+                    .handle_timeout(at)
+                    .expect("test: advance explicit clock");
+                drain(&mut receiver, &mut released);
+                let timestamp = origin.wrapping_add(u32::from(frame) * (CLOCK_RATE / 15));
+                for part in 0..PACKETS_PER_FRAME {
+                    receiver
+                        .handle_read(packet(at, frame * PACKETS_PER_FRAME + part, timestamp))
+                        .expect("test: enqueue frame packet");
+                }
+                let stream = receiver.streams.get(&1).expect("test: bound stream exists");
+                assert!(
+                    stream.buffer.len() <= DEFAULT_CAPACITY,
+                    "packet capacity must remain bounded"
+                );
+                assert_eq!(
+                    stream.buffer.len(),
+                    stream.deadlines.len(),
+                    "every held packet needs one deadline"
+                );
+            }
+            receiver
+                .handle_timeout(epoch + Duration::from_secs(12))
+                .expect("test: final playout");
+            drain(&mut receiver, &mut released);
+            assert_eq!(
+                released,
+                (0..PACKETS).collect::<Vec<_>>(),
+                "continuous frames must survive the ten-second anchor age in order, including timestamp wrap"
+            );
+        }
+    }
+
+    #[test]
+    fn a_real_timestamp_jump_still_restarts_the_bounded_receiver() {
+        let mut receiver = receiver();
+        let epoch = Instant::now();
+        receiver
+            .handle_read(packet(epoch, 10, 0))
+            .expect("test: first packet");
+        receiver
+            .handle_read(packet(
+                epoch + Duration::from_millis(1),
+                11,
+                10 * CLOCK_RATE + 1,
+            ))
+            .expect("test: genuine discontinuity");
+        let stream = receiver.streams.get(&1).expect("test: bound stream exists");
+        assert_eq!(
+            stream.buffer.len(),
+            1,
+            "a genuine timestamp jump must discard the old timeline"
+        );
+        assert_eq!(
+            stream.deadlines.len(),
+            1,
+            "restart must discard stale deadlines"
+        );
+        receiver
+            .handle_timeout(epoch + Duration::from_millis(121))
+            .expect("test: restarted playout");
+        let mut released = Vec::new();
+        drain(&mut receiver, &mut released);
+        assert_eq!(
+            released,
+            vec![11],
+            "only the restarted timeline may be emitted"
+        );
+    }
 }
