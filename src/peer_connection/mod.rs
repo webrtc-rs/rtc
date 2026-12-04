@@ -317,6 +317,7 @@ use ice::candidate::{Candidate, unmarshal_candidate};
 use interceptor::{Interceptor, Registry};
 use shared::error::{Error, Result};
 use shared::util::math_rand_alpha;
+use std::collections::HashSet;
 use std::time::Instant;
 
 /// Builder for creating RTCPeerConnection instances.
@@ -805,6 +806,11 @@ impl RTCPeerConnection {
 
         // include unmatched local transceivers
         // update the greater mid if the remote description provides a greater one
+        let mut used_mids: HashSet<String> = self
+            .rtp_transceivers
+            .iter()
+            .filter_map(|transceiver| transceiver.mid().clone())
+            .collect();
         if let Some(d) = self.current_remote_description.as_ref()
             && let Some(parsed) = &d.parsed
         {
@@ -813,6 +819,7 @@ impl RTCPeerConnection {
                     if mid.is_empty() {
                         continue;
                     }
+                    used_mids.insert(mid.to_owned());
                     let numeric_mid = match mid.parse::<isize>() {
                         Ok(n) => n,
                         Err(_) => continue,
@@ -833,8 +840,20 @@ impl RTCPeerConnection {
                     self.greater_mid = numeric_mid;
                 }
             } else {
-                self.greater_mid += 1;
-                transceiver.set_mid(format!("{}", self.greater_mid))?;
+                // The remote description can have any mids. If there is none left above them, there
+                // is one below.
+                let mid = match self.greater_mid.checked_add(1) {
+                    Some(mid) => {
+                        self.greater_mid = mid;
+                        mid.to_string()
+                    }
+                    None => (0..isize::MAX)
+                        .map(|mid| mid.to_string())
+                        .find(|mid| !used_mids.contains(mid))
+                        .ok_or_else(|| Error::Other("no mid is left".to_owned()))?,
+                };
+                used_mids.insert(mid.clone());
+                transceiver.set_mid(mid)?;
             }
         }
 

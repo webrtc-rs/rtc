@@ -10,7 +10,11 @@ use rtp::packetizer::Depacketizer;
 
 use crate::io::Writer;
 use crate::io::ivf_reader::IVFFileHeader;
-use shared::error::Result;
+use shared::error::{Error, Result};
+
+/// Most bytes of a frame that are collected before it is written. Without a bound, a peer that
+/// never ends a frame could make it grow forever.
+const MAX_FRAME_SIZE: usize = 16 * 1024 * 1024;
 
 /// Codec type for IVF writer
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -109,7 +113,7 @@ impl<W: Write + Seek> IVFWriter<W> {
         }
 
         self.seen_key_frame = true;
-        self.append_to_frame(payload);
+        self.append_to_frame(payload)?;
 
         if !packet.header.marker {
             return Ok(());
@@ -134,7 +138,7 @@ impl<W: Write + Seek> IVFWriter<W> {
         }
 
         self.seen_key_frame = true;
-        self.append_to_frame(payload);
+        self.append_to_frame(payload)?;
 
         if !packet.header.marker {
             return Ok(());
@@ -164,7 +168,7 @@ impl<W: Write + Seek> IVFWriter<W> {
             self.seen_key_frame = true;
         }
 
-        self.append_to_frame(payload);
+        self.append_to_frame(payload)?;
 
         if !packet.header.marker {
             return Ok(());
@@ -185,12 +189,22 @@ impl<W: Write + Seek> IVFWriter<W> {
     }
 
     /// Append payload to current frame
-    fn append_to_frame(&mut self, payload: Bytes) {
+    ///
+    /// A frame that gets too large is dropped. The frames after it depend on it, so recording
+    /// resumes with the next key frame.
+    fn append_to_frame(&mut self, payload: Bytes) -> Result<()> {
+        if self.current_frame_len() + payload.len() > MAX_FRAME_SIZE {
+            self.current_frame = None;
+            self.seen_key_frame = false;
+            return Err(Error::ErrReassembledUnitTooLarge);
+        }
+
         // `extend_from_slice` bulk-copies; `BytesMut`'s `Extend` impl resolves to
         // `Extend<u8>` for `Bytes`, which would copy one byte at a time.
         self.current_frame
             .get_or_insert_with(BytesMut::new)
             .extend_from_slice(&payload);
+        Ok(())
     }
 
     /// Get current frame length

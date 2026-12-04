@@ -702,3 +702,23 @@ fn test_handshake_cache_session_hash() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn handshake_cache_is_bounded_per_sender() {
+    let mut cache = HandshakeCache::new();
+    let mut push = |data: usize, seq: usize, is_client| {
+        cache.push(
+            vec![0; data],
+            0,
+            seq as u16,
+            HandshakeType::Certificate,
+            is_client,
+        )
+    };
+    for seq in 0..MAX_CACHED_MESSAGES_PER_SENDER + 10 {
+        assert_eq!(push(16, seq, true), seq < MAX_CACHED_MESSAGES_PER_SENDER);
+    }
+    // The other sender has a budget of its own.
+    assert!(push(MAX_CACHED_BYTES_PER_SENDER, 0, false));
+    assert!(!push(1, 1, false));
+}

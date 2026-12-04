@@ -10,7 +10,6 @@ use crypto::{CbcAlgorithm, CbcCipher, HmacAlgorithm, Mac, RTCCryptoProvider, con
 use std::io::Cursor;
 use std::sync::Arc;
 
-use crate::content::*;
 use crate::crypto::{authentication_error, crypto_error};
 use crate::prf::*;
 use crate::record_layer::record_layer_header::*;
@@ -117,10 +116,6 @@ impl CryptoCbc {
     pub fn decrypt(&mut self, r: &[u8]) -> Result<Vec<u8>> {
         let mut reader = Cursor::new(r);
         let h = RecordLayerHeader::unmarshal(&mut reader)?;
-        if h.content_type == ContentType::ChangeCipherSpec {
-            // Nothing to encrypt with ChangeCipherSpec
-            return Ok(r.to_vec());
-        }
 
         if r.len() < RECORD_LAYER_HEADER_SIZE + Self::BLOCK_SIZE {
             return Err(Error::ErrInvalidPacketLength);
@@ -179,6 +174,7 @@ impl CryptoCbc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content::ContentType;
 
     fn cipher_pair() -> (CryptoCbc, CryptoCbc) {
         let provider = crypto::default_provider().unwrap();

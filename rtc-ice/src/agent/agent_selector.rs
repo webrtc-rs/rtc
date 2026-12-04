@@ -22,7 +22,7 @@ trait ControllingSelector {
         local_index: usize,
         remote_index: usize,
         remote_addr: SocketAddr,
-    );
+    ) -> bool;
     fn handle_binding_request(
         &mut self,
         now: Instant,
@@ -43,7 +43,7 @@ trait ControlledSelector {
         local_index: usize,
         remote_index: usize,
         remote_addr: SocketAddr,
-    );
+    ) -> bool;
     fn handle_binding_request(
         &mut self,
         now: Instant,
@@ -163,6 +163,8 @@ impl Agent {
         }
     }
 
+    /// Processes a Binding success response whose MESSAGE-INTEGRITY is valid. Returns whether it
+    /// answers, from where it was sent, a request of ours.
     pub(crate) fn handle_success_response(
         &mut self,
         now: Instant,
@@ -170,7 +172,7 @@ impl Agent {
         local_index: usize,
         remote_index: usize,
         remote_addr: SocketAddr,
-    ) {
+    ) -> bool {
         if self.is_controlling {
             ControllingSelector::handle_success_response(
                 self,
@@ -179,7 +181,7 @@ impl Agent {
                 local_index,
                 remote_index,
                 remote_addr,
-            );
+            )
         } else {
             ControlledSelector::handle_success_response(
                 self,
@@ -188,7 +190,7 @@ impl Agent {
                 local_index,
                 remote_index,
                 remote_addr,
-            );
+            )
         }
     }
 
@@ -297,7 +299,7 @@ impl ControllingSelector for Agent {
         local_index: usize,
         remote_index: usize,
         remote_addr: SocketAddr,
-    ) {
+    ) -> bool {
         if let Some(pending_request) = self.handle_inbound_binding_success(now, m.transaction_id) {
             let transaction_addr = pending_request.destination;
 
@@ -308,7 +310,7 @@ impl ControllingSelector for Agent {
                     "discard message: transaction source and destination does not match expected({}), actual({})",
                     transaction_addr, remote_index
                 );
-                return;
+                return false;
             }
 
             trace!(
@@ -342,11 +344,13 @@ impl ControllingSelector for Agent {
                 // This shouldn't happen
                 error!("Success response from invalid candidate pair");
             }
+            true
         } else {
             warn!(
                 "discard message from ({}), unknown TransactionID 0x{:?}",
                 self.remote_candidates[remote_index], m.transaction_id
             );
+            false
         }
     }
 
@@ -478,7 +482,7 @@ impl ControlledSelector for Agent {
         local_index: usize,
         remote_index: usize,
         remote_addr: SocketAddr,
-    ) {
+    ) -> bool {
         // https://tools.ietf.org/html/rfc8445#section-7.3.1.5
         // If the controlled agent does not accept the request from the
         // controlling agent, the controlled agent MUST reject the nomination
@@ -495,7 +499,7 @@ impl ControlledSelector for Agent {
                     "discard message: transaction source and destination does not match expected({}), actual({})",
                     transaction_addr, remote_index
                 );
-                return;
+                return false;
             }
 
             trace!(
@@ -522,11 +526,13 @@ impl ControlledSelector for Agent {
                 // This shouldn't happen
                 error!("Success response from invalid candidate pair");
             }
+            true
         } else {
             warn!(
                 "discard message from ({}), unknown TransactionID 0x{:?}",
                 self.remote_candidates[remote_index], m.transaction_id
             );
+            false
         }
     }
 

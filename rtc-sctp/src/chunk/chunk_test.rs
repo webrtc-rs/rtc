@@ -68,6 +68,22 @@ fn test_abort_chunk_one_error_cause() -> Result<()> {
 }
 
 #[test]
+fn test_error_cause_length_past_end_is_an_error() {
+    // A cause header claiming 16 bytes, followed by only 4 more.
+    let raw = Bytes::from_static(&[0x00, 0x0d, 0x00, 0x10, 1, 2, 3, 4]);
+    assert!(ErrorCause::unmarshal(&raw).is_err());
+
+    // The same inside an ABORT chunk: the chunk's own length is consistent,
+    // the cause's is not.
+    let chunk = Bytes::from_static(&[
+        0x06, 0x00, 0x00, 0x0c, // ABORT, flags, length 12
+        0x00, 0x0d, 0x00, 0x40, // cause: protocol violation, length 64
+        1, 2, 3, 4,
+    ]);
+    assert!(ChunkAbort::unmarshal(&chunk).is_err());
+}
+
+#[test]
 fn test_abort_chunk_many_error_causes() -> Result<()> {
     let abort1 = ChunkAbort {
         error_causes: vec![
@@ -854,5 +870,29 @@ fn test_chunk_heartbeat_ack_roundtrip() -> Result<()> {
     let parsed = ChunkHeartbeatAck::unmarshal(&raw)?;
     assert_eq!(parsed.params.len(), 1);
     assert_eq!(raw, parsed.marshal()?);
+    Ok(())
+}
+
+/// The length of a FORWARD-TSN is what its header says, not what is left of the buffer.
+#[test]
+fn test_chunk_forward_tsn_length() -> Result<()> {
+    for len in 0..8 {
+        let mut raw = vec![0xc0, 0, 0, len, 1, 2, 3, 4, 5, 6, 7, 8];
+        assert!(ChunkForwardTsn::unmarshal(&Bytes::from(raw.clone())).is_err());
+        raw.truncate(len as usize);
+        assert!(ChunkForwardTsn::unmarshal(&Bytes::from(raw)).is_err());
+    }
+    let mut raw = vec![0xc0, 0, 0, 12, 0, 0, 0, 9, 0, 1, 0, 2];
+    for _ in 0..4 {
+        let chunk = ChunkForwardTsn::unmarshal(&Bytes::from(raw.clone()))?;
+        assert_eq!(chunk.new_cumulative_tsn, 9);
+        assert_eq!(chunk.streams.len(), 1);
+        assert_eq!(
+            (chunk.streams[0].identifier, chunk.streams[0].sequence),
+            (1, 2)
+        );
+        // padding
+        raw.push(0);
+    }
     Ok(())
 }

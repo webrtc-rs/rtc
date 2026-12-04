@@ -2,10 +2,21 @@
 mod handshake_cache_test;
 
 use crate::cipher_suite::*;
+use crate::fragment_buffer::MAX_HANDSHAKE_MESSAGE_LENGTH;
 use crate::handshake::*;
 
 use std::collections::HashMap;
 use std::io::BufReader;
+
+// The cache holds messages from an unauthenticated peer, so what it keeps for each sender is
+// bounded. The bounds are per sender so that a peer can't displace our own flights.
+
+/// Most messages cached per sender. A DTLS 1.2 handshake has at most 7.
+pub(crate) const MAX_CACHED_MESSAGES_PER_SENDER: usize = 32;
+
+/// Most bytes of messages cached per sender: the longest message accepted, and as much again for
+/// the rest of the handshake.
+pub(crate) const MAX_CACHED_BYTES_PER_SENDER: usize = 2 * MAX_HANDSHAKE_MESSAGE_LENGTH;
 
 #[derive(Clone, Debug)]
 pub(crate) struct HandshakeCacheItem {
@@ -34,6 +45,8 @@ impl HandshakeCache {
         HandshakeCache { cache: vec![] }
     }
 
+    /// Caches a message. Returns false if its sender already has one under this sequence number,
+    /// or has reached its limits.
     pub(crate) fn push(
         &mut self,
         data: Vec<u8>,
@@ -42,10 +55,17 @@ impl HandshakeCache {
         typ: HandshakeType,
         is_client: bool,
     ) -> bool {
-        for i in &self.cache {
-            if i.message_sequence == message_sequence && i.is_client == is_client {
+        let mut messages = 0;
+        let mut bytes = data.len();
+        for i in self.cache.iter().filter(|i| i.is_client == is_client) {
+            if i.message_sequence == message_sequence {
                 return false;
             }
+            messages += 1;
+            bytes += i.data.len();
+        }
+        if messages >= MAX_CACHED_MESSAGES_PER_SENDER || bytes > MAX_CACHED_BYTES_PER_SENDER {
+            return false;
         }
 
         self.cache.push(HandshakeCacheItem {
