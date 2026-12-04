@@ -267,8 +267,16 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
         let deadline =
             anchor.arrived + self.depth + stream.offset_from_anchor(&anchor, extended_timestamp);
 
+        let previous_front = stream.buffer.front_sequence();
         match stream.buffer.push(msg) {
             Ok(extended) => {
+                // The packet cap may evict the oldest held packet. Its deadline must not
+                // survive indefinitely now that a continuous timeline keeps its anchor.
+                if let Some(sequence) = previous_front
+                    && stream.buffer.find(sequence).is_none()
+                {
+                    stream.deadlines.remove(&sequence);
+                }
                 stream.deadlines.insert(extended, deadline);
                 // Held: it leaves later, from `poll_read`, at its playout instant.
                 Ok(())
@@ -459,6 +467,35 @@ mod tests {
                 "continuous frames must survive the ten-second anchor age in order, including timestamp wrap"
             );
         }
+    }
+
+    #[test]
+    fn overflow_keeps_deadline_storage_within_the_packet_capacity() {
+        const INPUT_PACKETS: u16 = 1024;
+        let mut receiver = receiver();
+        let epoch = Instant::now();
+        // No playout advances: each accepted packet beyond the cap displaces one packet.
+        for sequence in 0..INPUT_PACKETS {
+            receiver
+                .handle_read(packet(epoch, sequence, u32::from(sequence) * 90))
+                .expect("test: bounded overflow input");
+            let stream = receiver.streams.get(&1).expect("test: bound stream exists");
+            assert!(
+                stream.buffer.len() <= DEFAULT_CAPACITY,
+                "overflow must retain the packet cap"
+            );
+            assert_eq!(
+                stream.deadlines.len(),
+                stream.buffer.len(),
+                "evicted packets must not leave unbounded deadline entries"
+            );
+        }
+        let stream = receiver.streams.get(&1).expect("test: bound stream exists");
+        assert_eq!(
+            stream.deadlines.len(),
+            DEFAULT_CAPACITY,
+            "a full receiver stores only one deadline per held packet"
+        );
     }
 
     #[test]
