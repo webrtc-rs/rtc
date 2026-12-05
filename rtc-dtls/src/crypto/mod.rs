@@ -33,7 +33,7 @@ use crypto::{
     PublicKey, PublicKeyEncoding, RTCCrypto, SignatureScheme as CryptoSignatureScheme, SigningKey,
 };
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
-use rcgen::{CertifiedKey, KeyPair, generate_simple_self_signed};
+use rcgen::KeyPair;
 
 use crate::curve::named_curve::*;
 use crate::record_layer::record_layer_header::*;
@@ -72,12 +72,13 @@ impl Certificate {
         subject_alt_names: impl Into<Vec<String>>,
         crypto: &dyn RTCCrypto,
     ) -> Result<Self> {
-        let CertifiedKey { cert, signing_key } = generate_simple_self_signed(subject_alt_names)
-            .map_err(|error| Error::Other(error.to_string()))?;
-        Ok(Certificate {
-            certificate: vec![cert.der().to_owned()],
-            private_key: CryptoPrivateKey::from_key_pair(&signing_key, crypto)?,
-        })
+        // Pin the algorithm: rcgen's default changed from P-256 to P-384 in 0.14.11,
+        // and `from_key_pair` only imports Ed25519, P-256 and RSA keys.
+        Self::generate_self_signed_with_alg(
+            subject_alt_names,
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+            crypto,
+        )
     }
 
     #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
