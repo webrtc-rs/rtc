@@ -448,3 +448,18 @@ fn test_decrypt_authenticates_every_content_type() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_generate_self_signed_uses_ecdsa_p256() -> Result<()> {
+    // rcgen 0.14.11 changed its default key from P-256 to P-384, which `from_key_pair`
+    // cannot import. `generate_self_signed` must not depend on that default.
+    let certificate = Certificate::generate_self_signed(
+        vec!["localhost".to_owned()],
+        crypto::default_provider().map_err(crypto_error)?.crypto(),
+    )?;
+    let public_key = certificate.private_key.signing_key.public_key();
+    assert_eq!(public_key.encoding, PublicKeyEncoding::EcUncompressedPoint);
+    // A SEC1 uncompressed P-256 point is 1 + 32 + 32 bytes; P-384 would be 97.
+    assert_eq!(public_key.bytes.len(), 65);
+    Ok(())
+}
