@@ -400,29 +400,15 @@ pub fn assert_key_exchange(crypto: &dyn RTCCrypto) {
 /// Checks signing, verification, key import/export, and invalid signatures and encodings.
 pub fn assert_signatures(crypto: &dyn RTCCrypto) {
     for scheme in [SignatureScheme::Ed25519, SignatureScheme::EcdsaP256Sha256] {
-        let key = crypto.generate_signing_key(scheme).unwrap();
-        let message = b"rtc-crypto provider conformance";
-        let signature = key.sign(scheme, message).unwrap();
-        crypto
-            .verify_signature(scheme, key.public_key(), message, &signature)
-            .unwrap();
-        assert_eq!(
-            crypto.verify_signature(scheme, key.public_key(), b"changed", &signature),
-            Err(CryptoError::InvalidSignature)
-        );
-
-        let exported = key.to_pkcs8_der().unwrap().unwrap();
-        let imported = crypto
-            .import_signing_key(scheme, exported.as_ref())
-            .unwrap();
-        let imported_signature = imported.sign(scheme, message).unwrap();
-        crypto
-            .verify_signature(scheme, imported.public_key(), message, &imported_signature)
-            .unwrap();
-        assert!(matches!(
-            imported.sign(SignatureScheme::RsaPkcs1Sha256, message),
-            Err(CryptoError::UnsupportedAlgorithm(_))
-        ));
+        assert_signing_key_round_trip(crypto, scheme);
+    }
+    // Optional: providers are not required to hold P-384 signing keys, but one that advertises
+    // them must generate, sign, export and re-import them correctly.
+    let p384 = SignatureScheme::EcdsaP384Sha384;
+    if crypto.supports(CryptoAlgorithm::SigningKeyGeneration(p384))
+        && crypto.supports(CryptoAlgorithm::SigningKeyImport(p384))
+    {
+        assert_signing_key_round_trip(crypto, p384);
     }
 
     assert_eq!(
@@ -439,6 +425,32 @@ pub fn assert_signatures(crypto: &dyn RTCCrypto) {
     );
 
     assert_verification_only_schemes(crypto);
+}
+
+fn assert_signing_key_round_trip(crypto: &dyn RTCCrypto, scheme: SignatureScheme) {
+    let key = crypto.generate_signing_key(scheme).unwrap();
+    let message = b"rtc-crypto provider conformance";
+    let signature = key.sign(scheme, message).unwrap();
+    crypto
+        .verify_signature(scheme, key.public_key(), message, &signature)
+        .unwrap();
+    assert_eq!(
+        crypto.verify_signature(scheme, key.public_key(), b"changed", &signature),
+        Err(CryptoError::InvalidSignature)
+    );
+
+    let exported = key.to_pkcs8_der().unwrap().unwrap();
+    let imported = crypto
+        .import_signing_key(scheme, exported.as_ref())
+        .unwrap();
+    let imported_signature = imported.sign(scheme, message).unwrap();
+    crypto
+        .verify_signature(scheme, imported.public_key(), message, &imported_signature)
+        .unwrap();
+    assert!(matches!(
+        imported.sign(SignatureScheme::RsaPkcs1Sha256, message),
+        Err(CryptoError::UnsupportedAlgorithm(_))
+    ));
 }
 
 fn assert_verification_only_schemes(crypto: &dyn RTCCrypto) {
