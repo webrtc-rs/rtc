@@ -451,8 +451,8 @@ fn test_decrypt_authenticates_every_content_type() -> Result<()> {
 
 #[test]
 fn test_generate_self_signed_uses_ecdsa_p256() -> Result<()> {
-    // rcgen 0.14.11 changed its default key from P-256 to P-384, which `from_key_pair`
-    // cannot import. `generate_self_signed` must not depend on that default.
+    // rcgen 0.14.11 changed its default key from P-256 to P-384. `generate_self_signed` must
+    // keep producing the P-256 key WebRTC peers conventionally use, whatever that default is.
     let certificate = Certificate::generate_self_signed(
         vec!["localhost".to_owned()],
         crypto::default_provider().map_err(crypto_error)?.crypto(),
@@ -461,5 +461,60 @@ fn test_generate_self_signed_uses_ecdsa_p256() -> Result<()> {
     assert_eq!(public_key.encoding, PublicKeyEncoding::EcUncompressedPoint);
     // A SEC1 uncompressed P-256 point is 1 + 32 + 32 bytes; P-384 would be 97.
     assert_eq!(public_key.bytes.len(), 65);
+    Ok(())
+}
+
+#[test]
+fn test_p384_certificate_signs_and_verifies_certificate_verify() -> Result<()> {
+    let provider = crypto::default_provider().map_err(crypto_error)?;
+    let certificate = Certificate::generate_self_signed_with_alg(
+        vec!["localhost".to_owned()],
+        &rcgen::PKCS_ECDSA_P384_SHA384,
+        provider.crypto(),
+    )?;
+    let public_key = certificate.private_key.signing_key.public_key();
+    assert_eq!(public_key.encoding, PublicKeyEncoding::EcUncompressedPoint);
+    // A SEC1 uncompressed P-384 point is 1 + 48 + 48 bytes.
+    assert_eq!(public_key.bytes.len(), 97);
+
+    let ecdsa_sha384 = SignatureHashAlgorithm {
+        hash: HashAlgorithm::Sha384,
+        signature: SignatureAlgorithm::Ecdsa,
+    };
+    // The handshake picks the scheme a key supports, so a P-384 key must select ECDSA/SHA-384.
+    assert!(ecdsa_sha384.is_compatible(&certificate.private_key));
+    let ecdsa_sha256 = SignatureHashAlgorithm {
+        hash: HashAlgorithm::Sha256,
+        signature: SignatureAlgorithm::Ecdsa,
+    };
+    assert!(!ecdsa_sha256.is_compatible(&certificate.private_key));
+
+    let handshake_bodies = b"handshake bodies signed with a P-384 certificate key";
+    let signature =
+        generate_certificate_verify(handshake_bodies, &ecdsa_sha384, &certificate.private_key)?;
+    let raw_certificates: Vec<Vec<u8>> = certificate
+        .certificate
+        .iter()
+        .map(|der| der.as_ref().to_vec())
+        .collect();
+    verify_certificate_verify(
+        provider.crypto(),
+        handshake_bodies,
+        &ecdsa_sha384,
+        &signature,
+        &raw_certificates,
+        false,
+    )?;
+    assert!(
+        verify_certificate_verify(
+            provider.crypto(),
+            b"tampered handshake bodies",
+            &ecdsa_sha384,
+            &signature,
+            &raw_certificates,
+            false,
+        )
+        .is_err()
+    );
     Ok(())
 }

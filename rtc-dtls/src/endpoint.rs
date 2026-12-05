@@ -1431,4 +1431,69 @@ mod tests {
         assert_eq!(alert.message.first(), Some(&(ContentType::Alert as u8)));
         Ok(())
     }
+
+    /// A server whose certificate key is ECDSA P-384, rather than the P-256 key `config` makes.
+    #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+    fn p384_server(provider: Arc<dyn RTCCryptoProvider>) -> Result<Endpoint> {
+        let certificate = Certificate::generate_self_signed_with_alg(
+            vec!["localhost".to_owned()],
+            &rcgen::PKCS_ECDSA_P384_SHA384,
+            provider.crypto(),
+        )?;
+        let server_config = ConfigBuilder::default()
+            .with_crypto_provider(provider)
+            .with_cipher_suites(vec![CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256])
+            .with_insecure_skip_verify(true)
+            .with_certificates(vec![certificate])
+            .build(false, None)?;
+        Ok(Endpoint::new(
+            server_addr(),
+            TransportProtocol::UDP,
+            Some(Arc::new(server_config)),
+        ))
+    }
+
+    /// The server can only sign its key exchange with ECDSA/SHA-384, the one scheme its P-384 key
+    /// supports, so a completed handshake shows that path end to end.
+    #[cfg(feature = "crypto-ring")]
+    #[test]
+    fn ring_provider_completes_handshake_with_a_p384_certificate() -> Result<()> {
+        let provider: Arc<dyn RTCCryptoProvider> = Arc::new(crypto::providers::RingProvider::new());
+        let mut server = p384_server(provider.clone())?;
+        exchange_with_server(
+            &mut server,
+            provider,
+            client_addr(),
+            CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
+        )
+    }
+
+    #[cfg(feature = "crypto-aws-lc-rs")]
+    #[test]
+    fn aws_lc_rs_provider_completes_handshake_with_a_p384_certificate() -> Result<()> {
+        let provider: Arc<dyn RTCCryptoProvider> =
+            Arc::new(crypto::providers::AwsLcRsProvider::new());
+        let mut server = p384_server(provider.clone())?;
+        exchange_with_server(
+            &mut server,
+            provider,
+            client_addr(),
+            CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
+        )
+    }
+
+    #[cfg(all(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+    #[test]
+    fn ring_and_aws_lc_rs_complete_cross_provider_p384_handshakes() -> Result<()> {
+        let ring: Arc<dyn RTCCryptoProvider> = Arc::new(crypto::providers::RingProvider::new());
+        let aws: Arc<dyn RTCCryptoProvider> = Arc::new(crypto::providers::AwsLcRsProvider::new());
+        let suite = CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256;
+        exchange_with_server(
+            &mut p384_server(ring.clone())?,
+            aws.clone(),
+            client_addr(),
+            suite,
+        )?;
+        exchange_with_server(&mut p384_server(aws)?, ring, client_addr(), suite)
+    }
 }

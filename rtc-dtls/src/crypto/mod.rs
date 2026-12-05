@@ -72,8 +72,8 @@ impl Certificate {
         subject_alt_names: impl Into<Vec<String>>,
         crypto: &dyn RTCCrypto,
     ) -> Result<Self> {
-        // Pin the algorithm: rcgen's default changed from P-256 to P-384 in 0.14.11,
-        // and `from_key_pair` only imports Ed25519, P-256 and RSA keys.
+        // Pin P-256, the curve WebRTC peers conventionally use, rather than rely on rcgen's
+        // default, which changed from P-256 to P-384 in 0.14.11.
         Self::generate_self_signed_with_alg(
             subject_alt_names,
             &rcgen::PKCS_ECDSA_P256_SHA256,
@@ -134,6 +134,7 @@ impl Certificate {
         let schemes = [
             CryptoSignatureScheme::Ed25519,
             CryptoSignatureScheme::EcdsaP256Sha256,
+            CryptoSignatureScheme::EcdsaP384Sha384,
             CryptoSignatureScheme::RsaPkcs1Sha256,
         ];
         let signing_key = schemes
@@ -233,6 +234,8 @@ impl CryptoPrivateKey {
             CryptoSignatureScheme::Ed25519
         } else if key_pair.is_compatible(&rcgen::PKCS_ECDSA_P256_SHA256) {
             CryptoSignatureScheme::EcdsaP256Sha256
+        } else if key_pair.is_compatible(&rcgen::PKCS_ECDSA_P384_SHA384) {
+            CryptoSignatureScheme::EcdsaP384Sha384
         } else if key_pair.is_compatible(&rcgen::PKCS_RSA_SHA256) {
             CryptoSignatureScheme::RsaPkcs1Sha256
         } else {
@@ -485,6 +488,29 @@ mod test {
         let loaded_cert = Certificate::from_pem(&pem, provider.crypto())?;
 
         assert_eq!(loaded_cert, cert);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_p384_certificate_serialize_pem_and_from_pem() -> Result<()> {
+        let provider = crypto::default_provider().map_err(crypto_error)?;
+        let cert = Certificate::generate_self_signed_with_alg(
+            vec!["webrtc.rs".to_owned()],
+            &rcgen::PKCS_ECDSA_P384_SHA384,
+            provider.crypto(),
+        )?;
+
+        let pem = cert.serialize_pem()?;
+        let loaded_cert = Certificate::from_pem(&pem, provider.crypto())?;
+
+        assert_eq!(loaded_cert, cert);
+        assert!(
+            loaded_cert
+                .private_key
+                .signing_key
+                .supports(CryptoSignatureScheme::EcdsaP384Sha384)
+        );
 
         Ok(())
     }
