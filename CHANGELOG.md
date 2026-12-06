@@ -112,6 +112,12 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- An ICE-lite agent follows the controlling peer's latest nomination
+  ([#348](https://github.com/webrtc-rs/rtc/issues/348)). It kept the first pair it selected, so when
+  a browser, which keeps USE-CANDIDATE on its checks against a lite agent, moved to another pair, the
+  lite agent went on sending to the old one and failed its consent checks about 30 s later. A
+  nomination on a pair whose check back has not yet succeeded now selects it too, instead of only
+  being answered by a check back (RFC 8445 section 7.3.2). Full agents are unchanged.
 - SCTP stream resets no longer stall against a peer that has more than one reset request in flight,
   as pion, webrtc-rs 0.17 and rtc 0.21.1 do ([#349](https://github.com/webrtc-rs/rtc/issues/349)).
   When one of its requests was lost or overtaken, the next one was answered "Error - Bad Sequence

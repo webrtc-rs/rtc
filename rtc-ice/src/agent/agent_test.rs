@@ -4200,3 +4200,137 @@ fn test_get_timeout_interval_respects_state_and_zero_fallbacks() -> Result<()> {
 
     Ok(())
 }
+
+/// A controlled agent with one host candidate and the remote credentials.
+fn controlled_agent(now: Instant, lite: bool) -> Result<Agent> {
+    let mut agent = Agent::new(
+        now,
+        Arc::new(AgentConfig {
+            lite,
+            candidate_types: vec![CandidateType::Host],
+            multicast_dns_mode: crate::mdns::MulticastDnsMode::Disabled,
+            ..Default::default()
+        }),
+        test_crypto_provider(),
+    )?;
+    agent.add_local_candidate(host_candidate("192.168.0.2", 7777)?)?;
+    agent.ufrag_pwd.remote_credentials = Some(Credentials {
+        ufrag: "remote_ufrag".to_string(),
+        pwd: "remote_pwd".to_string(),
+    });
+    Ok(agent)
+}
+
+/// Delivers a check from `from`, with USE-CANDIDATE when `nominate`, and returns the classes of
+/// what the agent sent.
+fn check_from(
+    agent: &mut Agent,
+    now: Instant,
+    from: &str,
+    nominate: bool,
+) -> Result<Vec<MessageClass>> {
+    let pwd = agent.ufrag_pwd.local_credentials.pwd.clone();
+    let extra: Box<dyn Setter> = if nominate {
+        Box::new(UseCandidateAttr::new())
+    } else {
+        Box::new(AttrControlling(1))
+    };
+    let mut msg = request_to(agent, &pwd, extra)?;
+    agent.write_outs.clear();
+    agent.handle_inbound(now, &mut msg, 0, from.parse()?)?;
+    let mut sent = vec![];
+    while let Some(transmit) = agent.write_outs.pop_front() {
+        let mut m = Message::new();
+        m.unmarshal_binary(&transmit.message)?;
+        sent.push(m.typ.class);
+    }
+    Ok(sent)
+}
+
+fn selected_remote(agent: &Agent) -> Option<SocketAddr> {
+    agent
+        .get_selected_candidate_pair()
+        .map(|(_, remote)| remote.addr())
+}
+
+fn selection_changes(agent: &mut Agent) -> Vec<SocketAddr> {
+    std::iter::from_fn(|| agent.poll_event())
+        .filter_map(|e| match e.event {
+            Event::SelectedCandidatePairChange(_, remote) => Some(remote.addr()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// rtc#348: a browser against a lite agent moves its nomination to another pair, and the lite
+/// agent must follow it, or it keeps sending to, and checking consent on, a pair the browser has
+/// left. RFC 8445 Section 7.3.2: an accepted nomination makes its pair valid and nominated, so it
+/// does not wait for a check of the lite agent's own on that pair either.
+#[test]
+fn test_lite_controlled_agent_follows_the_latest_nomination() -> Result<()> {
+    let now = Instant::now();
+    let mut agent = controlled_agent(now, true)?;
+    let (a, b) = ("172.17.0.3:9999", "172.17.0.4:9999");
+
+    // Checks without USE-CANDIDATE are answered and select nothing.
+    for from in [a, b] {
+        let sent = check_from(&mut agent, now, from, false)?;
+        assert!(sent.contains(&CLASS_SUCCESS_RESPONSE), "{sent:?}");
+    }
+    assert_eq!(None, selected_remote(&agent));
+    assert!(selection_changes(&mut agent).is_empty());
+
+    // Each nomination selects its pair, though no check of the agent's own on it has been
+    // answered, and a repeated one changes nothing.
+    for (from, changes) in [(a, 1), (a, 0), (b, 1), (b, 0), (a, 1)] {
+        assert_eq!(
+            vec![CLASS_SUCCESS_RESPONSE],
+            check_from(&mut agent, now, from, true)?
+        );
+        assert_eq!(
+            Some(from.parse()?),
+            selected_remote(&agent),
+            "nominated from {from}"
+        );
+        assert_eq!(
+            changes,
+            selection_changes(&mut agent).len(),
+            "nominated from {from}"
+        );
+    }
+    assert_eq!(ConnectionState::Connected, agent.connection_state);
+
+    agent.close()?;
+    Ok(())
+}
+
+/// A full controlled agent keeps the first nomination: RFC 8445 Section 8.1.1 lets a full
+/// controlling agent nominate only once per session.
+#[test]
+fn test_full_controlled_agent_keeps_the_first_nomination() -> Result<()> {
+    let now = Instant::now();
+    let mut agent = controlled_agent(now, false)?;
+    let (a, b) = ("172.17.0.3:9999", "172.17.0.4:9999");
+
+    for from in [a, b] {
+        let sent = check_from(&mut agent, now, from, false)?;
+        assert!(
+            sent.contains(&CLASS_REQUEST),
+            "a full agent checks back: {sent:?}"
+        );
+    }
+    for pair in &mut agent.candidate_pairs {
+        pair.state = CandidatePairState::Succeeded;
+    }
+    for from in [a, b] {
+        check_from(&mut agent, now, from, true)?;
+        assert_eq!(
+            Some(a.parse()?),
+            selected_remote(&agent),
+            "nominated from {from}"
+        );
+    }
+
+    agent.close()?;
+    Ok(())
+}
