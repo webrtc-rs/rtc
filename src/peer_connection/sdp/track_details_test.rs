@@ -80,3 +80,20 @@ fn malformed_msid_is_ignored() {
         assert!(tracks(media).is_empty(), "{media:?}");
     }
 }
+
+#[test]
+fn ssrc_msid_without_appdata_keeps_the_track_id_of_its_stream() {
+    let same = tracks("a=msid:stream track\r\na=ssrc:1000 msid:stream\r\n");
+    assert_eq!(vec![("stream", "track")], ids(&same));
+    assert!(!same[0].generated_track_id);
+
+    // Another stream's track id is not taken over.
+    let other = tracks("a=msid:stream track\r\na=ssrc:1000 msid:other\r\n");
+    assert_eq!(vec![("other", "other-1")], ids(&other));
+}
+
+#[test]
+fn only_a_made_up_track_id_is_marked_generated() {
+    assert!(tracks("a=msid:stream\r\n")[0].generated_track_id);
+    assert!(!tracks("a=msid:stream track\r\n")[0].generated_track_id);
+}

@@ -194,6 +194,9 @@ pub(crate) struct TrackDetails {
     pub(crate) kind: RtpCodecKind,
     pub(crate) stream_id: MediaStreamId,
     pub(crate) track_id: MediaStreamTrackId,
+    /// Whether `track_id` was made up for the media section, because its "a=msid" has no
+    /// appdata. A track the section already has keeps its id instead (RFC 8830 Section 3.2.2).
+    pub(crate) generated_track_id: bool,
     pub(crate) ssrc: Option<SSRC>,
     pub(crate) rtx_ssrc: Option<SSRC>,
     pub(crate) fec_ssrc: Option<SSRC>,
@@ -370,8 +373,13 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
                             && let Some(sid) = split[1].strip_prefix("msid:")
                             && !sid.is_empty()
                         {
+                            // Without appdata, the track id already known for this stream stands.
+                            track_id = match split.get(2) {
+                                Some(tid) => tid,
+                                None if sid == stream_id => track_id,
+                                None => "",
+                            };
                             stream_id = sid;
-                            track_id = split.get(2).copied().unwrap_or("");
                         }
 
                         let mut track_idx = tracks_in_media_section.len();
@@ -425,11 +433,13 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
         // senders write, still gets a track, created for the media section and kept for it. Its
         // id is derived from the section, so that a later offer finds the same track.
         let default_track_id;
-        let track_id = if track_id.is_empty() && !stream_id.is_empty() {
+        let generated_track_id = track_id.is_empty() && !stream_id.is_empty();
+        let track_id = if generated_track_id {
             default_track_id = format!("{stream_id}-{mid_value}");
             for track in &mut tracks_in_media_section {
                 if track.track_id.is_empty() && !track.stream_id.is_empty() {
                     track.track_id.clone_from(&default_track_id);
+                    track.generated_track_id = true;
                 }
             }
             default_track_id.as_str()
@@ -449,6 +459,7 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
                     kind: codec_type,
                     stream_id: stream_id.to_owned(),
                     track_id: track_id.to_owned(),
+                    generated_track_id,
                     rids: rids.iter().map(|r| r.id.clone()).collect(),
                     ..Default::default()
                 };
@@ -461,6 +472,7 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
                     kind: codec_type,
                     stream_id: stream_id.to_owned(),
                     track_id: track_id.to_owned(),
+                    generated_track_id,
                     ..Default::default()
                 };
 

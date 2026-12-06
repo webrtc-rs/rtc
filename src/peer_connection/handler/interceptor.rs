@@ -261,7 +261,7 @@ impl<'a> InterceptorHandler<'a> {
         {
             return;
         }
-        if self.bind_undeclared_ssrc(now, ssrc, payload_type) {
+        if self.bind_undeclared_ssrc(now, ssrc, payload_type, rtp_header) {
             return;
         }
         self.bind_by_rid(now, ssrc, payload_type, rtp_header);
@@ -434,23 +434,46 @@ impl<'a> InterceptorHandler<'a> {
         now: Instant,
         ssrc: SSRC,
         payload_type: PayloadType,
+        rtp_header: &rtp::Header,
     ) -> bool {
-        if self.rtp_transceivers.len() != 1 {
-            // it is multi-media-section case, let's use the rid path
-            return false;
-        }
+        let id = if self.rtp_transceivers.len() == 1 {
+            0
+        } else {
+            // RFC 8843 Section 9.2: the MID header extension names the media section of a stream
+            // whose SSRC the SDP did not declare. With a RID too, it is a simulcast layer, for the
+            // rid path.
+            let Some((mid, rid, rrid)) = self.get_rtp_header_extension_ids(rtp_header) else {
+                return false;
+            };
+            if mid.is_empty() || !rid.is_empty() || !rrid.is_empty() {
+                return false;
+            }
+            let Some(id) = self
+                .rtp_transceivers
+                .iter()
+                .position(|t| t.mid().as_deref() == Some(mid.as_str()))
+            else {
+                return false;
+            };
+            // Only a section the remote description gave a track to, waiting for its stream.
+            if self.rtp_transceivers[id]
+                .receiver()
+                .as_ref()
+                .is_none_or(|r| r.track().track_id().is_empty())
+            {
+                return false;
+            }
+            id
+        };
 
-        if let Some(transceiver) = self.rtp_transceivers.first()
-            && let Some(receiver) = transceiver.receiver()
+        if let Some(receiver) = self.rtp_transceivers[id].receiver()
             && !receiver.track().codings().is_empty()
         {
-            // it is rid-based, let's use the rid path
+            // it is rid-based, or already has its stream
             return false;
         }
 
-        let Some(transceiver) = self.rtp_transceivers.first_mut() else {
-            return false;
-        };
+        let transceiver = &mut self.rtp_transceivers[id];
         // Get kind and mid before borrowing receiver mutably
         let kind = transceiver.kind();
         let mid = transceiver.mid().clone().unwrap_or_default();
@@ -501,12 +524,10 @@ impl<'a> InterceptorHandler<'a> {
 
         // Create inbound stream accumulator before firing OnOpen event
         // Note: undeclared SSRC case doesn't have RTX/FEC info
-        self.stats.get_or_create_inbound_rtp_streams(
-            ssrc, kind, &track_id, &mid, None, None,
-            0, // Undeclared SSRC is always for the first transceiver
-        );
+        self.stats
+            .get_or_create_inbound_rtp_streams(ssrc, kind, &track_id, &mid, None, None, id);
 
-        self.emit_on_open(now, 0, track_id, stream_id, ssrc, None);
+        self.emit_on_open(now, id, track_id, stream_id, ssrc, None);
         true
     }
 
@@ -704,40 +725,27 @@ impl<'a> InterceptorHandler<'a> {
             return None;
         }
 
-        // Get RID extension ID
-        let (rid_extension_id, audio_supported, video_supported) = self
-            .media_engine
-            .get_header_extension_id(RTCRtpHeaderExtensionCapability {
-                uri: ::sdp::extmap::SDES_RTP_STREAM_ID_URI.to_owned(),
-            });
-        if !audio_supported && !video_supported {
-            return None;
-        }
-
-        // Get RRID extension ID
-        let (rrid_extension_id, _, _) =
-            self.media_engine
-                .get_header_extension_id(RTCRtpHeaderExtensionCapability {
-                    uri: ::sdp::extmap::SDES_REPAIR_RTP_STREAM_ID_URI.to_owned(),
-                });
+        // The RID extensions are optional: without them, a stream is named by its MID alone.
+        let value_of = |uri: &str| {
+            let (id, audio_supported, video_supported) =
+                self.media_engine
+                    .get_header_extension_id(RTCRtpHeaderExtensionCapability {
+                        uri: uri.to_owned(),
+                    });
+            (audio_supported || video_supported)
+                .then(|| rtp_header.get_extension(id as u8))
+                .flatten()
+                .map(|payload| String::from_utf8(payload.to_vec()).unwrap_or_default())
+                .unwrap_or_default()
+        };
 
         let mid = if let Some(payload) = rtp_header.get_extension(mid_extension_id as u8) {
             String::from_utf8(payload.to_vec()).unwrap_or_default()
         } else {
             String::new()
         };
-
-        let rid = if let Some(payload) = rtp_header.get_extension(rid_extension_id as u8) {
-            String::from_utf8(payload.to_vec()).unwrap_or_default()
-        } else {
-            String::new()
-        };
-
-        let rrid = if let Some(payload) = rtp_header.get_extension(rrid_extension_id as u8) {
-            String::from_utf8(payload.to_vec()).unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let rid = value_of(::sdp::extmap::SDES_RTP_STREAM_ID_URI);
+        let rrid = value_of(::sdp::extmap::SDES_REPAIR_RTP_STREAM_ID_URI);
 
         Some((mid, rid, rrid))
     }

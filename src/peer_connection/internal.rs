@@ -847,15 +847,19 @@ impl RTCPeerConnection {
             vec![]
         };
 
-        let only_one_rtp_transceiver = self.rtp_transceivers.len() == 1;
-
-        for incoming_track in incoming_tracks.into_iter() {
+        for mut incoming_track in incoming_tracks.into_iter() {
             if let Some(transceiver) = self.rtp_transceivers.iter_mut().find(|transceiver| {
                 transceiver.mid().as_ref() == Some(&incoming_track.mid)
                     && incoming_track.kind == transceiver.kind()
                     && transceiver.direction().has_recv()
             }) && let Some(receiver) = transceiver.receiver_mut()
             {
+                // RFC 8830 Section 3.2.2: without appdata, the track already associated with the
+                // media section stays associated with it.
+                if incoming_track.generated_track_id && !receiver.track().track_id().is_empty() {
+                    incoming_track.track_id = receiver.track().track_id().clone();
+                }
+
                 if is_same_remote_track(receiver, &incoming_track) {
                     // Keep SSRCs and codecs learned from RTP; the sender may no longer attach
                     // the MID/RID header extension needed to learn them again.
@@ -927,10 +931,11 @@ impl RTCPeerConnection {
                     //
                     // The bind happens once the codec is known, in the endpoint handler's
                     // `find_track_id_by_ssrc`.
-                } else if only_one_rtp_transceiver {
-                    // If the remote SDP has only one media rtp transceiver, the ssrc doesn't have to be explicitly declared
-                    // here, we should add a track but with 0 ssrc. The reason is to provide stream_id and track_id information for later usage
-                    // when received the first RTP packet. So, it is placeholder here.
+                } else {
+                    // The SDP declares no SSRC for the section: its stream is found by the MID header
+                    // extension (RFC 8843 Section 9.2), or, with a single media section, by being the
+                    // only one. So add a track with no ssrc as a placeholder, to provide stream_id and
+                    // track_id when the first RTP packet arrives.
                     receiver.set_track(MediaStreamTrack::new(
                         incoming_track.stream_id,
                         incoming_track.track_id,
@@ -938,8 +943,6 @@ impl RTCPeerConnection {
                         incoming_track.kind,
                         vec![], // Defer receiver's track's codec until received the first RTP packet with payload_type in endpoint handler
                     ));
-                } else {
-                    return Err(Error::ErrRTPReceiverForSSRCTrackStreamNotFound);
                 }
 
                 receiver.set_coding_parameters(receive_codings);
@@ -1625,6 +1628,8 @@ fn is_same_remote_track(
     }
 
     match (codings, incoming_track.ssrc) {
+        // A section without SSRCs or RIDs: the stream found from RTP is still the one it describes.
+        (_, None) => true,
         ([coding], Some(ssrc)) => {
             coding.rid.is_empty()
                 && coding.ssrc == Some(ssrc)

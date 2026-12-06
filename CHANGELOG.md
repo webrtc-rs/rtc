@@ -115,8 +115,14 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 - A remote media section whose `a=msid` has only a stream id, as RFC 9429 section 5.2.1 has senders
   write it, now gets an incoming track ([#339](https://github.com/webrtc-rs/rtc/issues/339)). The
   appdata is optional (RFC 8830 section 2), but the line was read only with it, so a simulcast
-  section, or one without `a=ssrc` lines, got no track and its RTP was never delivered. Such a track
-  gets the id `<stream id>-<mid>`, the same in every offer, so renegotiation keeps it.
+  section, or one without `a=ssrc` lines, got no track and its RTP was never delivered. A section
+  that already has a track keeps it (RFC 8830 section 3.2.2); a new one gets the id
+  `<stream id>-<mid>`.
+- A remote description with more than one media section and no `a=ssrc` lines no longer fails
+  `set_local_description` with `ErrRTPReceiverForSSRCTrackStreamNotFound`. Each section's stream is
+  found by its MID header extension (RFC 8843 section 9.2), which no longer needs the RID extension
+  to be registered. A renegotiation keeps such a track, and what it learned from RTP, instead of
+  replacing it.
 - An ICE-lite agent follows the controlling peer's latest nomination
   ([#348](https://github.com/webrtc-rs/rtc/issues/348)). It kept the first pair it selected, so when
   a browser, which keeps USE-CANDIDATE on its checks against a lite agent, moved to another pair, the

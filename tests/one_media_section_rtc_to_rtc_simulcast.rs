@@ -619,7 +619,7 @@ async fn simulcast(strip_msid_appdata: bool) -> Result<()> {
 
         // Check if we've received enough packets
         let total_received: u16 = packets_received.values().sum();
-        if total_received >= total_threshold && packets_received.len() >= 3 {
+        if total_received >= total_threshold && packets_received.values().all(|n| *n > 0) {
             log::info!("Received sufficient packets from all tracks, ending test");
             break;
         }
@@ -632,11 +632,13 @@ async fn simulcast(strip_msid_appdata: bool) -> Result<()> {
     }
 
     // Verify we received packets on all 3 simulcast layers
-    assert!(
-        packets_received.len() >= 3,
-        "Should have received packets on 3 tracks, got {}",
-        packets_received.len()
-    );
+    // Every layer, not just three entries: the map is seeded with all three RIDs.
+    for rid in ["low", "mid", "high"] {
+        assert!(
+            packets_received.get(rid).copied().unwrap_or(0) > 0,
+            "no packets received for RID {rid}: {packets_received:?}"
+        );
+    }
 
     let total_packets: u16 = packets_received.values().sum();
     assert!(
