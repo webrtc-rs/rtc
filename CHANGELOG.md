@@ -112,6 +112,12 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- SCTP stream resets no longer stall against a peer that has more than one reset request in flight,
+  as pion, webrtc-rs 0.17 and rtc 0.21.1 do ([#349](https://github.com/webrtc-rs/rtc/issues/349)).
+  When one of its requests was lost or overtaken, the next one was answered "Error - Bad Sequence
+  Number". Such a peer drops a request on any response, so that request and every later one were
+  lost, and data channels it closed stayed open on this side. A request up to 16 ahead of the next
+  expected one is now held unanswered, and processed once the missing request arrives.
 - `rtc_shared::ifaces::ifaces()` reports link-layer interfaces on tvOS, as on iOS and macOS. They
   were skipped there ([webrtc#984](https://github.com/webrtc-rs/webrtc/pull/984)).
 - A message that reaches a peer in the same read sweep as the COOKIE-ACK (or COOKIE-ECHO) that
