@@ -268,27 +268,35 @@ async fn stream(
     }
 }
 
-async fn run(first_offer_keeps_appdata: bool) -> Result<()> {
+fn track(kind: RtpCodecKind, ssrc: u32) -> MediaStreamTrack {
+    MediaStreamTrack::new(
+        "stream".to_owned(),
+        format!("{kind}-track"),
+        format!("{kind}"),
+        kind,
+        vec![RTCRtpEncodingParameters {
+            rtp_coding_parameters: RTCRtpCodingParameters {
+                ssrc: Some(ssrc),
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+    )
+}
+
+async fn connected_pair() -> Result<(Peer, Peer, Vec<(RTCRtpSenderId, u32)>)> {
     let mut offer = Peer::new().await?;
-    let mut answer = Peer::new().await?;
+    let answer = Peer::new().await?;
     let mut senders = vec![];
     for kind in [RtpCodecKind::Audio, RtpCodecKind::Video] {
         let ssrc = rand::random::<u32>();
-        let track = MediaStreamTrack::new(
-            "stream".to_owned(),
-            format!("{kind}-track"),
-            format!("{kind}"),
-            kind,
-            vec![RTCRtpEncodingParameters {
-                rtp_coding_parameters: RTCRtpCodingParameters {
-                    ssrc: Some(ssrc),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }],
-        );
-        senders.push((offer.pc.add_track(track)?, ssrc));
+        senders.push((offer.pc.add_track(track(kind, ssrc))?, ssrc));
     }
+    Ok((offer, answer, senders))
+}
+
+async fn run(first_offer_keeps_appdata: bool) -> Result<()> {
+    let (mut offer, mut answer, senders) = connected_pair().await?;
 
     negotiate(&mut offer, &mut answer, first_offer_keeps_appdata).await?;
     let (mut seen, mut seq) = (Seen::default(), 0u16);
@@ -318,4 +326,35 @@ async fn audio_and_video_sections_without_appdata_or_ssrc() -> Result<()> {
 #[tokio::test]
 async fn appdata_dropped_in_a_later_offer_keeps_the_tracks() -> Result<()> {
     run(true).await
+}
+
+/// The sender of a section without SSRCs restarts its stream with another SSRC, as after a
+/// replaced track: the MID still names the section, so the new SSRC takes over the track.
+#[tokio::test]
+async fn a_new_ssrc_in_a_section_without_ssrcs_takes_over_its_track() -> Result<()> {
+    let (mut offer, mut answer, mut senders) = connected_pair().await?;
+    negotiate(&mut offer, &mut answer, false).await?;
+    let (mut seen, mut seq) = (Seen::default(), 0u16);
+    let tracks: HashSet<String> = stream(&mut offer, &mut answer, &senders, &mut seen, &mut seq)
+        .await?
+        .into_keys()
+        .collect();
+
+    // The same transceiver, and so the same MID, sends from a new SSRC.
+    let (video, old) = senders[1];
+    let new = old.wrapping_add(1);
+    offer.pc.remove_track(video)?;
+    let readded = offer.pc.add_track(track(RtpCodecKind::Video, new))?;
+    assert_eq!(
+        RTCRtpTransceiverId::from(video),
+        RTCRtpTransceiverId::from(readded),
+        "the transceiver is reused"
+    );
+    senders[1] = (readded, new);
+    negotiate(&mut offer, &mut answer, false).await?;
+
+    let after = stream(&mut offer, &mut answer, &senders, &mut seen, &mut seq).await?;
+    assert_eq!(tracks, after.into_keys().collect::<HashSet<_>>());
+    assert!(seen.closed.is_empty(), "closed: {:?}", seen.closed);
+    Ok(())
 }

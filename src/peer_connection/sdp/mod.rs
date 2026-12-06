@@ -431,11 +431,12 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
 
         // RFC 8830 Section 3.2.2: an "a=msid" without appdata, which RFC 9429 Section 5.2.1 has
         // senders write, still gets a track, created for the media section and kept for it. Its
-        // id is derived from the section, so that a later offer finds the same track.
+        // id is the section's MID, which RFC 5888 Section 4 makes unique in a description, so no
+        // two made-up ids are the same.
         let default_track_id;
         let generated_track_id = track_id.is_empty() && !stream_id.is_empty();
         let track_id = if generated_track_id {
-            default_track_id = format!("{stream_id}-{mid_value}");
+            default_track_id = mid_value.to_string();
             for track in &mut tracks_in_media_section {
                 if track.track_id.is_empty() && !track.stream_id.is_empty() {
                     track.track_id.clone_from(&default_track_id);

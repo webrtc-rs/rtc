@@ -40,6 +40,9 @@ pub(crate) struct RTCRtpReceiverInternal {
     receive_codings: Vec<RTCRtpCodingParameters>,
     receive_codecs: Vec<RTCRtpCodecParameters>,
 
+    /// Whether the SSRC in `receive_codings` was learned from RTP, the SDP having declared none.
+    ssrc_from_rtp: bool,
+
     last_returned_parameters: Option<RTCRtpReceiveParameters>,
 }
 
@@ -54,6 +57,7 @@ impl RTCRtpReceiverInternal {
             receive_codings,
 
             receive_codecs: vec![],
+            ssrc_from_rtp: false,
             last_returned_parameters: None,
         }
     }
@@ -209,6 +213,16 @@ impl RTCRtpReceiverInternal {
 
     pub(crate) fn set_track(&mut self, track: MediaStreamTrack) {
         self.track = track;
+        self.ssrc_from_rtp = false;
+    }
+
+    /// Whether the receiving SSRC was learned from RTP rather than declared by the SDP.
+    pub(crate) fn ssrc_from_rtp(&self) -> bool {
+        self.ssrc_from_rtp
+    }
+
+    pub(crate) fn set_ssrc_from_rtp(&mut self, ssrc_from_rtp: bool) {
+        self.ssrc_from_rtp = ssrc_from_rtp;
     }
 
     pub(crate) fn stop(

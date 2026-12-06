@@ -1628,8 +1628,9 @@ fn is_same_remote_track(
     }
 
     match (codings, incoming_track.ssrc) {
-        // A section without SSRCs or RIDs: the stream found from RTP is still the one it describes.
-        (_, None) => true,
+        // A section without SSRCs or RIDs: the stream found from RTP is still the one it describes,
+        // unless the receiver still has the layers of a simulcast section.
+        (codings, None) => codings.iter().all(|coding| coding.rid.is_empty()),
         ([coding], Some(ssrc)) => {
             coding.rid.is_empty()
                 && coding.ssrc == Some(ssrc)
@@ -1637,5 +1638,52 @@ fn is_same_remote_track(
                 && coding.fec.as_ref().map(|f| f.ssrc) == incoming_track.fec_ssrc
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod same_remote_track_test {
+    use super::*;
+    use crate::rtp_transceiver::rtp_sender::RTCRtpCodingParameters;
+
+    fn receiver(codings: Vec<RTCRtpCodingParameters>) -> RTCRtpReceiverInternal {
+        let mut receiver = RTCRtpReceiverInternal::new(RtpCodecKind::Video, vec![]);
+        receiver.set_track(MediaStreamTrack::new(
+            "stream".to_owned(),
+            "1".to_owned(),
+            "label".to_owned(),
+            RtpCodecKind::Video,
+            vec![],
+        ));
+        receiver.set_coding_parameters(codings);
+        receiver
+    }
+
+    fn coding(rid: &str, ssrc: Option<u32>) -> RTCRtpCodingParameters {
+        RTCRtpCodingParameters {
+            rid: rid.to_owned(),
+            ssrc,
+            ..Default::default()
+        }
+    }
+
+    /// A section with neither SSRCs nor RIDs in the SDP: the track is kept, with the SSRC it
+    /// learned from RTP, unless the receiver still has a simulcast section's layers.
+    #[test]
+    fn a_section_without_ssrcs_or_rids_keeps_only_a_non_simulcast_track() {
+        let incoming = sdp::TrackDetails {
+            stream_id: "stream".to_owned(),
+            track_id: "1".to_owned(),
+            ..Default::default()
+        };
+        assert!(is_same_remote_track(&receiver(vec![]), &incoming));
+        assert!(is_same_remote_track(
+            &receiver(vec![coding("", Some(1000))]),
+            &incoming
+        ));
+        assert!(!is_same_remote_track(
+            &receiver(vec![coding("low", Some(1000)), coding("high", Some(2000))]),
+            &incoming
+        ));
     }
 }

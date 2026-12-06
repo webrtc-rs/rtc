@@ -8,7 +8,9 @@ use crate::peer_connection::message::internal::{
     RTCMessageInternal, RTPMessage, TaggedRTCMessageInternal,
 };
 use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
-use crate::rtp_transceiver::rtp_sender::rtp_codec::{find_fec_payload_type, find_rtx_payload_type};
+use crate::rtp_transceiver::rtp_sender::rtp_codec::{
+    find_fec_payload_type, find_rtx_payload_type, is_repair_codec,
+};
 use crate::rtp_transceiver::rtp_sender::rtp_coding_parameters::RTCRtpCodingParameters;
 use crate::rtp_transceiver::rtp_sender::rtp_header_extension_capability::RTCRtpHeaderExtensionCapability;
 use crate::rtp_transceiver::{
@@ -466,11 +468,22 @@ impl<'a> InterceptorHandler<'a> {
             id
         };
 
+        // A stream the SDP declared no SSRC for can restart with another SSRC: the MID, or the
+        // single media section, still names the section. Only an SSRC learned from RTP gives way;
+        // one the SDP declared, or simulcast layers, keep their track.
+        let mut replaced = None;
         if let Some(receiver) = self.rtp_transceivers[id].receiver()
             && !receiver.track().codings().is_empty()
         {
-            // it is rid-based, or already has its stream
-            return false;
+            match receiver.get_coding_parameters() {
+                [coding] if receiver.ssrc_from_rtp() && coding.rid.is_empty() => {
+                    replaced = coding.ssrc.filter(|old| *old != ssrc);
+                    if replaced.is_none() {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
         }
 
         let transceiver = &mut self.rtp_transceivers[id];
@@ -489,6 +502,37 @@ impl<'a> InterceptorHandler<'a> {
         else {
             return false;
         };
+        // A repair stream (RTX, FEC) without an `a=ssrc-group` to place it is not the media.
+        if is_repair_codec(&codec.rtp_codec) {
+            return false;
+        }
+
+        let parameters = receiver.get_parameters(self.media_engine).clone();
+        if let Some(old) = replaced
+            && let Some(old_codec) = receiver.track().get_codec_by_ssrc(old).cloned()
+            && let Some(old_payload_type) = receiver
+                .get_codec_preferences()
+                .iter()
+                .find(|c| {
+                    c.rtp_codec
+                        .mime_type
+                        .eq_ignore_ascii_case(&old_codec.mime_type)
+                })
+                .map(|c| c.payload_type)
+        {
+            RTCRtpReceiverInternal::interceptor_remote_stream_op(
+                self.interceptor,
+                false,
+                old,
+                None,
+                None,
+                old_payload_type,
+                None,
+                None,
+                &old_codec,
+                &parameters.rtp_parameters.header_extensions,
+            );
+        }
 
         let receive_codings = vec![RTCRtpCodingParameters {
             rid: "".to_string(),
@@ -497,8 +541,8 @@ impl<'a> InterceptorHandler<'a> {
             fec: None,
         }];
         receiver.set_coding_parameters(receive_codings);
+        receiver.set_ssrc_from_rtp(true);
 
-        let parameters = receiver.get_parameters(self.media_engine);
         // An undeclared SSRC arrived without any `a=ssrc-group` to associate it with, so there is
         // no repair flow to report — the codings above are built with `fec: None`.
         RTCRtpReceiverInternal::interceptor_remote_stream_op(

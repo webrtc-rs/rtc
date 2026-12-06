@@ -30,14 +30,14 @@ fn simulcast_section_without_appdata_gets_a_track() {
         "a=msid:stream\r\n\
          a=rid:a send\r\na=rid:b send\r\na=rid:c send\r\na=simulcast:send a;b;c\r\n",
     );
-    assert_eq!(vec![("stream", "stream-1")], ids(&tracks));
+    assert_eq!(vec![("stream", "1")], ids(&tracks));
     assert_eq!(vec!["a", "b", "c"], tracks[0].rids);
 }
 
 #[test]
 fn section_without_appdata_or_ssrc_gets_an_implicit_track() {
     let tracks = tracks("a=msid:stream\r\n");
-    assert_eq!(vec![("stream", "stream-1")], ids(&tracks));
+    assert_eq!(vec![("stream", "1")], ids(&tracks));
     assert_eq!(None, tracks[0].ssrc);
 }
 
@@ -48,7 +48,7 @@ fn ssrc_tracks_without_appdata_get_the_section_track_id() {
         "a=ssrc:1000 msid:stream\r\n",
     ] {
         let tracks = tracks(msid);
-        assert_eq!(vec![("stream", "stream-1")], ids(&tracks), "{msid:?}");
+        assert_eq!(vec![("stream", "1")], ids(&tracks), "{msid:?}");
         assert_eq!(Some(1000), tracks[0].ssrc, "{msid:?}");
     }
 }
@@ -89,11 +89,25 @@ fn ssrc_msid_without_appdata_keeps_the_track_id_of_its_stream() {
 
     // Another stream's track id is not taken over.
     let other = tracks("a=msid:stream track\r\na=ssrc:1000 msid:other\r\n");
-    assert_eq!(vec![("other", "other-1")], ids(&other));
+    assert_eq!(vec![("other", "1")], ids(&other));
 }
 
 #[test]
 fn only_a_made_up_track_id_is_marked_generated() {
     assert!(tracks("a=msid:stream\r\n")[0].generated_track_id);
     assert!(!tracks("a=msid:stream track\r\n")[0].generated_track_id);
+}
+
+/// Made-up ids are the MIDs, unique in a description (RFC 5888 Section 4): sections whose stream
+/// ids and MIDs would join to the same string still get different track ids.
+#[test]
+fn made_up_track_ids_of_different_sections_differ() {
+    let sdp = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n\
+               m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\n\
+               a=mid:1\r\na=sendonly\r\na=rtpmap:96 VP8/90000\r\na=msid:stream-a\r\n\
+               m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\n\
+               a=mid:a-1\r\na=sendonly\r\na=rtpmap:96 VP8/90000\r\na=msid:stream\r\n";
+    let parsed = SessionDescription::unmarshal(&mut Cursor::new(sdp.as_bytes())).unwrap();
+    let tracks = track_details_from_sdp(&parsed);
+    assert_eq!(vec![("stream-a", "1"), ("stream", "a-1")], ids(&tracks));
 }
