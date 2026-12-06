@@ -112,6 +112,8 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `rtc_shared::ifaces::ifaces()` reports link-layer interfaces on tvOS, as on iOS and macOS. They
+  were skipped there ([webrtc#984](https://github.com/webrtc-rs/webrtc/pull/984)).
 - A message that reaches a peer in the same read sweep as the COOKIE-ACK (or COOKIE-ECHO) that
   completes its SCTP handshake is no longer dropped. The data now waits for
   `SCTPHandshakeComplete`, on which negotiated data channels open; it used to reach the data
