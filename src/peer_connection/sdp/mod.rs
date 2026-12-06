@@ -146,6 +146,8 @@
 
 //TODO: #[cfg(test)]
 //TODO: mod sdp_test;
+#[cfg(test)]
+mod track_details_test;
 
 pub(crate) mod sdp_type;
 pub(crate) mod session_description;
@@ -217,6 +219,16 @@ pub(crate) fn track_details_for_rid<'a>(
 
 pub(crate) fn filter_track_with_ssrc(incoming_tracks: &mut Vec<TrackDetails>, ssrc: SSRC) {
     incoming_tracks.retain(|x| x.ssrc != Some(ssrc));
+}
+
+/// Reads an "a=msid" value, `msid-id [SP msid-appdata]` (RFC 8830 Section 2), as its stream id
+/// and its track id, which is empty when there is no appdata.
+fn parse_msid(value: &str) -> Option<(&str, &str)> {
+    let mut split = value.split(' ');
+    match (split.next(), split.next(), split.next()) {
+        (Some(sid), tid, None) if !sid.is_empty() => Some((sid, tid.unwrap_or(""))),
+        _ => None,
+    }
 }
 
 /// extract all TrackDetails from an SDP.
@@ -325,19 +337,13 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
                     }
                 }
 
-                // Handle `a=msid:<stream_id> <track_label>` The first value is the same as MediaStream.id
+                // Handle `a=msid:<stream_id> [<track_id>]`. The first value is the same as MediaStream.id
                 // in the browser and can be used to figure out which tracks belong to the same stream. The browser should
                 // figure this out automatically when an ontrack event is emitted on RTCPeerConnection.
                 ATTR_KEY_MSID => {
-                    if let Some(value) = &attr.value {
-                        let mut split = value.split(' ');
-
-                        if let (Some(sid), Some(tid), None) =
-                            (split.next(), split.next(), split.next())
-                        {
-                            stream_id = sid;
-                            track_id = tid;
-                        }
+                    if let Some((sid, tid)) = attr.value.as_deref().and_then(parse_msid) {
+                        stream_id = sid;
+                        track_id = tid;
                     }
                 }
 
@@ -359,9 +365,13 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
                             continue; // This ssrc is a FEC repair flow, ignore
                         }
 
-                        if split.len() == 3 && split[1].starts_with("msid:") {
-                            stream_id = &split[1]["msid:".len()..];
-                            track_id = split[2];
+                        // `a=ssrc:<ssrc> msid:<stream_id> [<track_id>]` (RFC 5576 Section 4.1)
+                        if (2..=3).contains(&split.len())
+                            && let Some(sid) = split[1].strip_prefix("msid:")
+                            && !sid.is_empty()
+                        {
+                            stream_id = sid;
+                            track_id = split.get(2).copied().unwrap_or("");
                         }
 
                         let mut track_idx = tracks_in_media_section.len();
@@ -410,6 +420,22 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
                 }
             }
         }
+
+        // RFC 8830 Section 3.2.2: an "a=msid" without appdata, which RFC 9429 Section 5.2.1 has
+        // senders write, still gets a track, created for the media section and kept for it. Its
+        // id is derived from the section, so that a later offer finds the same track.
+        let default_track_id;
+        let track_id = if track_id.is_empty() && !stream_id.is_empty() {
+            default_track_id = format!("{stream_id}-{mid_value}");
+            for track in &mut tracks_in_media_section {
+                if track.track_id.is_empty() && !track.stream_id.is_empty() {
+                    track.track_id.clone_from(&default_track_id);
+                }
+            }
+            default_track_id.as_str()
+        } else {
+            track_id
+        };
 
         // If media line is using RTP Stream Identifier Source Description per RFC8851
         // we will need to override tracks, and remove ssrcs.

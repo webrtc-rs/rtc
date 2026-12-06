@@ -112,6 +112,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- A remote media section whose `a=msid` has only a stream id, as RFC 9429 section 5.2.1 has senders
+  write it, now gets an incoming track ([#339](https://github.com/webrtc-rs/rtc/issues/339)). The
+  appdata is optional (RFC 8830 section 2), but the line was read only with it, so a simulcast
+  section, or one without `a=ssrc` lines, got no track and its RTP was never delivered. Such a track
+  gets the id `<stream id>-<mid>`, the same in every offer, so renegotiation keeps it.
 - An ICE-lite agent follows the controlling peer's latest nomination
   ([#348](https://github.com/webrtc-rs/rtc/issues/348)). It kept the first pair it selected, so when
   a browser, which keeps USE-CANDIDATE on its checks against a lite agent, moved to another pair, the

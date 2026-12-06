@@ -20,6 +20,7 @@ use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_VP8, MediaEngi
 use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::{RTCPeerConnectionEvent, RTCTrackEvent};
 use rtc::peer_connection::message::{RTCMessage, TaggedRTCMessage};
+use rtc::peer_connection::sdp::RTCSessionDescription;
 use rtc::peer_connection::state::{RTCIceConnectionState, RTCPeerConnectionState};
 use rtc::peer_connection::transport::RTCDtlsRole;
 use rtc::peer_connection::transport::RTCIceServer;
@@ -43,6 +44,34 @@ const DEFAULT_TIMEOUT_DURATION: Duration = Duration::from_secs(30);
 /// Test simulcast: rtc sends 3 layers with RIDs -> rtc receives all 3 layers
 #[tokio::test]
 async fn test_one_media_section_rtc_to_rtc_simulcast() -> Result<()> {
+    simulcast(false).await
+}
+
+/// The same, with the offer written as RFC 9429 Section 5.2.1 has senders write it: an "a=msid"
+/// line without appdata, and no "a=ssrc" lines to name the track instead (rtc#339).
+#[tokio::test]
+async fn test_one_media_section_rtc_to_rtc_simulcast_msid_without_appdata() -> Result<()> {
+    simulcast(true).await
+}
+
+/// Removes the appdata from every "a=msid" line and drops the "a=ssrc" and "a=ssrc-group" lines.
+fn without_msid_appdata(sdp: &str) -> String {
+    let mut out = String::new();
+    for line in sdp.split("\r\n").filter(|l| !l.is_empty()) {
+        if line.starts_with("a=ssrc:") || line.starts_with("a=ssrc-group:") {
+            continue;
+        }
+        let line = match line.strip_prefix("a=msid:") {
+            Some(value) => format!("a=msid:{}", value.split(' ').next().unwrap_or_default()),
+            None => line.to_owned(),
+        };
+        out.push_str(&line);
+        out.push_str("\r\n");
+    }
+    out
+}
+
+async fn simulcast(strip_msid_appdata: bool) -> Result<()> {
     env_logger::builder()
         .filter_level(log::LevelFilter::Info)
         .is_test(true)
@@ -239,6 +268,19 @@ async fn test_one_media_section_rtc_to_rtc_simulcast() -> Result<()> {
     log::info!("Offerer set local description");
 
     // Set remote description on answerer
+    let offer = if strip_msid_appdata {
+        let sdp = without_msid_appdata(&offer.sdp);
+        assert!(sdp.contains("a=msid:") && !sdp.contains("a=ssrc"), "{sdp}");
+        assert!(
+            sdp.lines()
+                .filter(|l| l.starts_with("a=msid:"))
+                .all(|l| !l.contains(' ')),
+            "{sdp}"
+        );
+        RTCSessionDescription::offer(sdp)?
+    } else {
+        offer
+    };
     answerer_pc.set_remote_description(Instant::now(), offer.clone())?;
     log::info!("Answerer set remote description");
 
