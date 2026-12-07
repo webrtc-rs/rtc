@@ -81,6 +81,8 @@ impl fmt::Display for AttrType {
             ATTR_USER_HASH => "USERHASH",
             ATTR_PASSWORD_ALGORITHMS => "PASSWORD-ALGORITHMS",
             ATTR_ALTERNATE_DOMAIN => "ALTERNATE-DOMAIN",
+            ATTR_DTLS_IN_STUN => "DTLS-IN-STUN",
+            ATTR_DTLS_IN_STUN_ACK => "DTLS-IN-STUN-ACK",
             _ => other.as_str(),
         };
 
@@ -206,6 +208,13 @@ pub const ATTR_USER_HASH: AttrType = AttrType(0x001E);
 pub const ATTR_PASSWORD_ALGORITHMS: AttrType = AttrType(0x8002);
 /// ALTERNATE-DOMAIN.
 pub const ATTR_ALTERNATE_DOMAIN: AttrType = AttrType(0x8003);
+
+/// Attributes from draft-hancke-webrtc-sped, which assigns no codepoints; these are the ones
+/// deployed implementations use.
+/// DTLS-IN-STUN: one embedded DTLS packet.
+pub const ATTR_DTLS_IN_STUN: AttrType = AttrType(0xC070);
+/// DTLS-IN-STUN-ACK: CRC-32 digests of received DTLS packets.
+pub const ATTR_DTLS_IN_STUN_ACK: AttrType = AttrType(0xC071);
 
 /// RawAttribute is a Type-Length-Value (TLV) object that
 /// can be added to a STUN message. Attributes are divided into two
