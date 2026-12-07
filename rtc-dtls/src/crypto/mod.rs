@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use der_parser::oid;
 use der_parser::oid::Oid;
+use x509_parser::x509::SubjectPublicKeyInfo;
 
 use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -37,7 +38,7 @@ use rcgen::KeyPair;
 
 use crate::curve::named_curve::*;
 use crate::record_layer::record_layer_header::*;
-use crate::signature_hash_algorithm::{SignatureAlgorithm, SignatureHashAlgorithm};
+use crate::signature_hash_algorithm::{HashAlgorithm, SignatureAlgorithm, SignatureHashAlgorithm};
 use shared::error::*;
 
 pub(crate) fn crypto_error(error: crypto::CryptoError) -> Error {
@@ -278,6 +279,38 @@ pub(crate) fn generate_key_signature(
 pub const OID_ED25519: Oid<'static> = oid!(1.3.101.112);
 /// The X.509 algorithm OID for ECDSA with a named curve.
 pub const OID_ECDSA: Oid<'static> = oid!(1.2.840.10045.2.1);
+/// The X.509 named-curve OID for NIST P-256.
+const OID_EC_P256: Oid<'static> = oid!(1.2.840.10045.3.1.7);
+/// The X.509 named-curve OID for NIST P-384.
+const OID_EC_P384: Oid<'static> = oid!(1.3.132.0.34);
+
+/// Picks the scheme that verifies an ECDSA signature made with `hash` by the key in
+/// `subject_pki`.
+///
+/// A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246 section 7.4.1.4.1), so the
+/// curve has to come from the peer certificate's key: a P-384 key may sign with SHA-256 and a
+/// P-256 key with SHA-384. BoringSSL takes the curve from the key in the same way.
+fn ecdsa_verification_scheme(
+    subject_pki: &SubjectPublicKeyInfo<'_>,
+    hash: HashAlgorithm,
+) -> Result<CryptoSignatureScheme> {
+    if subject_pki.algorithm.algorithm != OID_ECDSA {
+        return Err(Error::ErrKeySignatureMismatch);
+    }
+    let curve = subject_pki
+        .algorithm
+        .parameters
+        .as_ref()
+        .and_then(|parameters| parameters.as_oid().ok())
+        .ok_or(Error::ErrKeySignatureVerifyUnimplemented)?;
+    match hash {
+        HashAlgorithm::Sha256 if curve == OID_EC_P256 => Ok(CryptoSignatureScheme::EcdsaP256Sha256),
+        HashAlgorithm::Sha384 if curve == OID_EC_P256 => Ok(CryptoSignatureScheme::EcdsaP256Sha384),
+        HashAlgorithm::Sha256 if curve == OID_EC_P384 => Ok(CryptoSignatureScheme::EcdsaP384Sha256),
+        HashAlgorithm::Sha384 if curve == OID_EC_P384 => Ok(CryptoSignatureScheme::EcdsaP384Sha384),
+        _ => Err(Error::ErrKeySignatureVerifyUnimplemented),
+    }
+}
 
 fn verify_signature(
     crypto: &dyn crypto::RTCCrypto,
@@ -306,21 +339,9 @@ fn verify_signature(
     {
         return Err(Error::ErrKeySignatureMismatch);
     }
-    let scheme = match (hash_algorithm.signature, hash_algorithm.hash) {
-        (SignatureAlgorithm::Ecdsa, crate::signature_hash_algorithm::HashAlgorithm::Sha256) => {
-            if certificate
-                .tbs_certificate
-                .subject_pki
-                .subject_public_key
-                .data
-                .len()
-                == 97
-            {
-                crypto::SignatureScheme::EcdsaP384Sha256
-            } else {
-                crypto::SignatureScheme::EcdsaP256Sha256
-            }
-        }
+    let subject_pki = &certificate.tbs_certificate.subject_pki;
+    let scheme = match hash_algorithm.signature {
+        SignatureAlgorithm::Ecdsa => ecdsa_verification_scheme(subject_pki, hash_algorithm.hash)?,
         _ => hash_algorithm.crypto_scheme()?,
     };
 
@@ -329,11 +350,7 @@ fn verify_signature(
             scheme,
             PublicKey {
                 encoding,
-                bytes: &certificate
-                    .tbs_certificate
-                    .subject_pki
-                    .subject_public_key
-                    .data,
+                bytes: &subject_pki.subject_public_key.data,
             },
             message,
             remote_key_signature,

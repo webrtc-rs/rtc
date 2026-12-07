@@ -112,6 +112,14 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- DTLS verifies an ECDSA signature on the curve of the peer certificate's key, whichever hash the
+  signature algorithm names. A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246
+  section 7.4.1.4.1), but the curve was inferred from it, with a key-length exception only for
+  P-384 with SHA-256, so a handshake with a P-256 certificate that signs with SHA-384 failed with
+  `ErrKeySignatureMismatch`. The curve is now read from the certificate, as BoringSSL does, and a
+  certificate on a curve other than P-256 or P-384 is rejected with
+  `ErrKeySignatureVerifyUnimplemented`. `rtc_crypto::SignatureScheme` gains `EcdsaP256Sha384`,
+  which the ring and aws-lc-rs providers verify.
 - An ICE-lite agent follows the controlling peer's latest nomination
   ([#348](https://github.com/webrtc-rs/rtc/issues/348)). It kept the first pair it selected, so when
   a browser, which keeps USE-CANDIDATE on its checks against a lite agent, moved to another pair, the

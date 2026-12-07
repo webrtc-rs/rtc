@@ -105,6 +105,8 @@ pub enum SignatureScheme {
     RsaPkcs1Sha512,
     /// ECDSA P-384 with SHA-256 and ASN.1 DER signatures.
     EcdsaP384Sha256,
+    /// ECDSA P-256 with SHA-384 and ASN.1 DER signatures.
+    EcdsaP256Sha384,
 }
 
 /// The encoding of public-key bytes.
