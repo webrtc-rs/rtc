@@ -256,3 +256,220 @@ fn recover_lost_flight(lost_flight: LostFlight) -> TestResult {
     );
     Ok(())
 }
+
+fn drain_transmits(
+    endpoint: &mut Endpoint,
+) -> Vec<(Option<shared::EcnCodepoint>, bytes::BytesMut)> {
+    let mut out = vec![];
+    while let Some(msg) = endpoint.poll_transmit() {
+        out.push((msg.transport.ecn, msg.message));
+    }
+    out
+}
+
+fn split_dtls_records(
+    datagrams: &[(Option<shared::EcnCodepoint>, bytes::BytesMut)],
+) -> Vec<(Option<shared::EcnCodepoint>, bytes::BytesMut)> {
+    let mut records = vec![];
+    for (ecn, message) in datagrams {
+        let mut slice = message.as_ref();
+        while slice.len() >= 13 {
+            let len = u16::from_be_bytes([slice[11], slice[12]]) as usize;
+            let total = 13 + len;
+            records.push((*ecn, bytes::BytesMut::from(&slice[..total])));
+            slice = &slice[total..];
+        }
+    }
+    records
+}
+
+fn record_seq_numbers(
+    datagrams: &[(Option<shared::EcnCodepoint>, bytes::BytesMut)],
+) -> Vec<(u16, u64)> {
+    let mut seqs = vec![];
+    for (_, message) in datagrams {
+        let mut slice = message.as_ref();
+        while slice.len() >= 13 {
+            let epoch = u16::from_be_bytes([slice[3], slice[4]]);
+            let mut seq_bytes = [0u8; 8];
+            seq_bytes[2..8].copy_from_slice(&slice[5..11]);
+            let seq = u64::from_be_bytes(seq_bytes);
+            let len = u16::from_be_bytes([slice[11], slice[12]]) as usize;
+            seqs.push((epoch, seq));
+            slice = &slice[13 + len..];
+        }
+    }
+    seqs
+}
+
+#[test]
+fn server_retransmits_immediately_on_repeated_client_hello_before_deadline() -> TestResult {
+    let Association {
+        mut client,
+        mut server,
+        client_addr,
+        server_addr,
+        start,
+    } = Association::connect()?;
+
+    // ClientHello -> HelloVerifyRequest -> ClientHello with cookie.
+    transfer(&mut client, &mut server, client_addr, start)?;
+    transfer(&mut server, &mut client, server_addr, start)?;
+    transfer(&mut client, &mut server, client_addr, start)?;
+
+    // Lose the server's Flight 4.
+    let original_server_flight = drain_transmits(&mut server);
+    assert!(!original_server_flight.is_empty());
+
+    let server_deadline = server
+        .poll_timeout(&client_addr)
+        .expect("server waiting for client certificate flight must arm retransmit timer");
+    let before_deadline = start + Duration::from_millis(100);
+    assert!(before_deadline < server_deadline);
+
+    // Client retransmits Flight 3 (ClientHello with cookie) before server's deadline.
+    let client_deadline = client.poll_timeout(&server_addr).expect("client timer");
+    client.handle_timeout(server_addr, client_deadline)?;
+    let client_repeat = drain_transmits(&mut client);
+    assert!(!client_repeat.is_empty());
+
+    for (ecn, message) in client_repeat {
+        server.read(before_deadline, client_addr, ecn, message)?;
+    }
+
+    // Server must immediately retransmit Flight 4 without advancing to `server_deadline`.
+    let immediate_retransmit = drain_transmits(&mut server);
+    assert!(
+        !immediate_retransmit.is_empty(),
+        "waiting server must retransmit immediately on repeated ClientHello before its deadline"
+    );
+    assert_ne!(
+        record_seq_numbers(&original_server_flight),
+        record_seq_numbers(&immediate_retransmit),
+        "immediate retransmission must use fresh record sequence numbers"
+    );
+    assert!(
+        server
+            .poll_timeout(&client_addr)
+            .is_some_and(|d| d > before_deadline),
+        "immediate retransmission must re-arm the server retransmit timer"
+    );
+
+    // Deliver the retransmitted Flight 4 and drive completion.
+    for (ecn, message) in immediate_retransmit {
+        client.read(before_deadline, server_addr, ecn, message)?;
+    }
+    let server_completed = transfer(&mut client, &mut server, client_addr, before_deadline)?;
+    let client_completed = transfer(&mut server, &mut client, server_addr, before_deadline)?;
+    assert!(server_completed && client_completed);
+    Ok(())
+}
+
+#[test]
+fn client_retransmits_immediately_only_after_complete_repeated_server_flight() -> TestResult {
+    let Association {
+        mut client,
+        mut server,
+        client_addr,
+        server_addr,
+        start,
+    } = Association::connect()?;
+
+    // ClientHello -> HelloVerifyRequest -> ClientHello -> ServerHello..ServerHelloDone.
+    transfer(&mut client, &mut server, client_addr, start)?;
+    transfer(&mut server, &mut client, server_addr, start)?;
+    transfer(&mut client, &mut server, client_addr, start)?;
+    transfer(&mut server, &mut client, server_addr, start)?;
+
+    // Lose the client's Flight 5.
+    let original_client_flight = drain_transmits(&mut client);
+    assert!(!original_client_flight.is_empty());
+
+    let client_deadline = client
+        .poll_timeout(&server_addr)
+        .expect("client waiting for server Finished must arm retransmit timer");
+    let before_deadline = start + Duration::from_millis(100);
+    assert!(before_deadline < client_deadline);
+
+    // Server retransmits Flight 4 before client's deadline.
+    let server_deadline = server.poll_timeout(&client_addr).expect("server timer");
+    server.handle_timeout(client_addr, server_deadline)?;
+    let mut server_records = split_dtls_records(&drain_transmits(&mut server));
+    assert!(server_records.len() >= 2, "Flight 4 spans multiple records");
+
+    // Deliver all but the last record: incomplete repeated flight must NOT retransmit.
+    let (last_ecn, last_msg) = server_records.pop().unwrap();
+    for (ecn, message) in server_records {
+        client.read(before_deadline, server_addr, ecn, message)?;
+        assert!(
+            client.poll_transmit().is_none(),
+            "incomplete repeated server flight must not trigger immediate retransmit"
+        );
+    }
+
+    // Deliver the final record completing Flight 4: client must retransmit Flight 5 at once.
+    client.read(before_deadline, server_addr, last_ecn, last_msg)?;
+    let immediate_retransmit = drain_transmits(&mut client);
+    assert!(
+        !immediate_retransmit.is_empty(),
+        "complete repeated server flight must trigger immediate Flight 5 retransmit"
+    );
+    assert_ne!(
+        record_seq_numbers(&original_client_flight),
+        record_seq_numbers(&immediate_retransmit),
+        "immediate Flight 5 retransmission must use fresh record sequence numbers"
+    );
+
+    for (ecn, message) in immediate_retransmit {
+        server.read(before_deadline, client_addr, ecn, message)?;
+    }
+    let client_completed = transfer(&mut server, &mut client, server_addr, before_deadline)?;
+    assert!(client_completed);
+    Ok(())
+}
+
+#[test]
+fn immediate_retransmit_respects_maximum_retransmit_limit() -> TestResult {
+    let Association {
+        mut client,
+        mut server,
+        client_addr,
+        server_addr,
+        start,
+    } = Association::connect()?;
+
+    transfer(&mut client, &mut server, client_addr, start)?;
+    transfer(&mut server, &mut client, server_addr, start)?;
+    transfer(&mut client, &mut server, client_addr, start)?;
+    // Lose Server's Flight 4, and consume 1 server timer retransmit so server hits its limit first.
+    let _ = drain_transmits(&mut server);
+    let server_deadline = server.poll_timeout(&client_addr).expect("server timer");
+    server.handle_timeout(client_addr, server_deadline)?;
+    let _ = drain_transmits(&mut server);
+
+    let now = start + Duration::from_millis(50);
+    // Repeat Client's Flight 3 up to DEFAULT_MAXIMUM_RETRANSMIT_NUMBER + 1 times.
+    let mut hit_limit = false;
+    for i in 0..=10 {
+        let client_deadline = client.poll_timeout(&server_addr).expect("client timer");
+        client.handle_timeout(server_addr, client_deadline)?;
+        let repeat = drain_transmits(&mut client);
+        for (ecn, message) in repeat {
+            if let Err(err) = server.read(now + Duration::from_millis(i), client_addr, ecn, message)
+            {
+                assert!(matches!(err, Error::ErrInvalidFsmTransition));
+                hit_limit = true;
+                break;
+            }
+        }
+        let _ = drain_transmits(&mut server);
+        if hit_limit {
+            break;
+        }
+    }
+    assert!(
+        hit_limit,
+        "repeated peer flights must exhaust maximum_retransmit_number"
+    );
+    Ok(())
+}
