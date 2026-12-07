@@ -190,10 +190,9 @@ impl DTLSConn {
     }
 
     pub(crate) fn has_complete_repeated_peer_flight(&self) -> bool {
-        self.retransmit
-            && self.prev_flight_recv_range.is_some_and(|(start, end)| {
-                start < end && (start..end).all(|seq| self.repeated_flight_seqs.contains(&seq))
-            })
+        self.prev_flight_recv_range.is_some_and(|(start, end)| {
+            start < end && (start..end).all(|seq| self.repeated_flight_seqs.contains(&seq))
+        })
     }
 
     // Read reads data from the connection.
@@ -796,7 +795,7 @@ impl DTLSConn {
         };
         if is_handshake {
             self.replay_detector[h.epoch as usize].accept();
-            if self.current_handshake_state == HandshakeState::Waiting && self.retransmit {
+            if self.current_handshake_state == HandshakeState::Waiting {
                 self.cache.match_repeated_messages(
                     &pkt[RECORD_LAYER_HEADER_SIZE..],
                     h.epoch,

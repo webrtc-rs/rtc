@@ -187,6 +187,9 @@ impl DTLSConn {
         }
     }
     fn trigger_retransmit(&mut self) -> HandshakeState {
+        if !self.retransmit {
+            return HandshakeState::Sending;
+        }
         self.current_retransmit_count += 1;
         if self.current_retransmit_count > self.maximum_retransmit_number {
             warn!(
