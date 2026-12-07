@@ -112,6 +112,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- SCTP takes the peer's parameters from an INIT and from an INIT ACK the same way. An INIT that
+  announces partial reliability with the Forward-TSN-Supported parameter alone (RFC 3758) now
+  enables it, as an INIT ACK already did; an INIT enabled it only when FORWARD-TSN was listed in
+  Supported Extensions. An INIT ACK that arrives for other ports is now ignored before anything is
+  taken from it; it used to replace the peer's verification tag, TSN and stream limits first.
 - DTLS verifies an ECDSA signature on the curve of the peer certificate's key, whichever hash the
   signature algorithm names. A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246
   section 7.4.1.4.1), but the curve was inferred from it, with a key-length exception only for
