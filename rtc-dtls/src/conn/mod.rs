@@ -257,7 +257,9 @@ impl DTLSConn {
         &self.state
     }
 
-    // selected_srtp_protection_profile returns the selected SRTPProtectionProfile
+    /// selected_srtp_protection_profile returns the SRTPProtectionProfile
+    /// negotiated via the `use_srtp` extension
+    /// ([`SrtpProtectionProfile::Unsupported`] when SRTP is not negotiated).
     pub(crate) fn selected_srtp_protection_profile(&self) -> SrtpProtectionProfile {
         self.state.srtp_protection_profile
     }

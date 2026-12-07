@@ -112,6 +112,28 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- DTLS verifies an ECDSA signature on the curve of the peer certificate's key, whichever hash the
+  signature algorithm names. A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246
+  section 7.4.1.4.1), but the curve was inferred from it, with a key-length exception only for
+  P-384 with SHA-256, so a handshake with a P-256 certificate that signs with SHA-384 failed with
+  `ErrKeySignatureMismatch`. The curve is now read from the certificate, as BoringSSL does, and a
+  certificate on a curve other than P-256 or P-384 is rejected with
+  `ErrKeySignatureVerifyUnimplemented`. `rtc_crypto::SignatureScheme` gains `EcdsaP256Sha384`,
+  which the ring and aws-lc-rs providers verify.
+- An ICE-lite agent follows the controlling peer's latest nomination
+  ([#348](https://github.com/webrtc-rs/rtc/issues/348)). It kept the first pair it selected, so when
+  a browser, which keeps USE-CANDIDATE on its checks against a lite agent, moved to another pair, the
+  lite agent went on sending to the old one and failed its consent checks about 30 s later. A
+  nomination on a pair whose check back has not yet succeeded now selects it too, instead of only
+  being answered by a check back (RFC 8445 section 7.3.2). Full agents are unchanged.
+- SCTP stream resets no longer stall against a peer that has more than one reset request in flight,
+  as pion, webrtc-rs 0.17 and rtc 0.21.1 do ([#349](https://github.com/webrtc-rs/rtc/issues/349)).
+  When one of its requests was lost or overtaken, the next one was answered "Error - Bad Sequence
+  Number". Such a peer drops a request on any response, so that request and every later one were
+  lost, and data channels it closed stayed open on this side. A request up to 16 ahead of the next
+  expected one is now held unanswered, and processed once the missing request arrives.
+- `rtc_shared::ifaces::ifaces()` reports link-layer interfaces on tvOS, as on iOS and macOS. They
+  were skipped there ([webrtc#984](https://github.com/webrtc-rs/webrtc/pull/984)).
 - A message that reaches a peer in the same read sweep as the COOKIE-ACK (or COOKIE-ECHO) that
   completes its SCTP handshake is no longer dropped. The data now waits for
   `SCTPHandshakeComplete`, on which negotiated data channels open; it used to reach the data
@@ -128,6 +150,16 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   outbound stream's remote-inbound and feedback counts, and sender reports update the inbound
   stream. The read-side stats hook was lost when the interceptor started consuming RTCP
   ([#310](https://github.com/webrtc-rs/rtc/issues/310)).
+- TURN: a Refresh, CreatePermission or ChannelBind rejected with 438 (Stale Nonce) is now sent
+  again with the new nonce right away, as RFC 8489 §9.2.5 requires, up to three times in a row.
+  With a server that rotates its nonces, a stale Refresh used to wait for the next scheduled one,
+  half a lifetime away, and the allocation expired first; a stale ChannelBind dropped the
+  binding, and binding the peer again on a new number was refused with 400 while the server
+  kept the old one. A retried Refresh keeps its lifetime, so `close()` still releases the
+  allocation, and the outcome of a retried CreatePermission, timeouts included, is reported
+  under the id `create_permission()` returned ([#263](https://github.com/webrtc-rs/rtc/issues/263),
+  [#267](https://github.com/webrtc-rs/rtc/issues/267),
+  [#334](https://github.com/webrtc-rs/rtc/issues/334)).
 
 - Ignore unrelated post-handshake DTLS records without consuming the final-flight
   retry budget or modifying the completed handshake cache.

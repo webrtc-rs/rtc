@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use der_parser::oid;
 use der_parser::oid::Oid;
+use x509_parser::x509::SubjectPublicKeyInfo;
 
 use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -33,11 +34,11 @@ use crypto::{
     PublicKey, PublicKeyEncoding, RTCCrypto, SignatureScheme as CryptoSignatureScheme, SigningKey,
 };
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
-use rcgen::{CertifiedKey, KeyPair, generate_simple_self_signed};
+use rcgen::KeyPair;
 
 use crate::curve::named_curve::*;
 use crate::record_layer::record_layer_header::*;
-use crate::signature_hash_algorithm::{SignatureAlgorithm, SignatureHashAlgorithm};
+use crate::signature_hash_algorithm::{HashAlgorithm, SignatureAlgorithm, SignatureHashAlgorithm};
 use shared::error::*;
 
 pub(crate) fn crypto_error(error: crypto::CryptoError) -> Error {
@@ -72,12 +73,13 @@ impl Certificate {
         subject_alt_names: impl Into<Vec<String>>,
         crypto: &dyn RTCCrypto,
     ) -> Result<Self> {
-        let CertifiedKey { cert, signing_key } = generate_simple_self_signed(subject_alt_names)
-            .map_err(|error| Error::Other(error.to_string()))?;
-        Ok(Certificate {
-            certificate: vec![cert.der().to_owned()],
-            private_key: CryptoPrivateKey::from_key_pair(&signing_key, crypto)?,
-        })
+        // Pin P-256, the curve WebRTC peers conventionally use, rather than rely on rcgen's
+        // default, which changed from P-256 to P-384 in 0.14.11.
+        Self::generate_self_signed_with_alg(
+            subject_alt_names,
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+            crypto,
+        )
     }
 
     #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
@@ -133,6 +135,7 @@ impl Certificate {
         let schemes = [
             CryptoSignatureScheme::Ed25519,
             CryptoSignatureScheme::EcdsaP256Sha256,
+            CryptoSignatureScheme::EcdsaP384Sha384,
             CryptoSignatureScheme::RsaPkcs1Sha256,
         ];
         let signing_key = schemes
@@ -232,6 +235,8 @@ impl CryptoPrivateKey {
             CryptoSignatureScheme::Ed25519
         } else if key_pair.is_compatible(&rcgen::PKCS_ECDSA_P256_SHA256) {
             CryptoSignatureScheme::EcdsaP256Sha256
+        } else if key_pair.is_compatible(&rcgen::PKCS_ECDSA_P384_SHA384) {
+            CryptoSignatureScheme::EcdsaP384Sha384
         } else if key_pair.is_compatible(&rcgen::PKCS_RSA_SHA256) {
             CryptoSignatureScheme::RsaPkcs1Sha256
         } else {
@@ -274,6 +279,38 @@ pub(crate) fn generate_key_signature(
 pub const OID_ED25519: Oid<'static> = oid!(1.3.101.112);
 /// The X.509 algorithm OID for ECDSA with a named curve.
 pub const OID_ECDSA: Oid<'static> = oid!(1.2.840.10045.2.1);
+/// The X.509 named-curve OID for NIST P-256.
+const OID_EC_P256: Oid<'static> = oid!(1.2.840.10045.3.1.7);
+/// The X.509 named-curve OID for NIST P-384.
+const OID_EC_P384: Oid<'static> = oid!(1.3.132.0.34);
+
+/// Picks the scheme that verifies an ECDSA signature made with `hash` by the key in
+/// `subject_pki`.
+///
+/// A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246 section 7.4.1.4.1), so the
+/// curve has to come from the peer certificate's key: a P-384 key may sign with SHA-256 and a
+/// P-256 key with SHA-384. BoringSSL takes the curve from the key in the same way.
+fn ecdsa_verification_scheme(
+    subject_pki: &SubjectPublicKeyInfo<'_>,
+    hash: HashAlgorithm,
+) -> Result<CryptoSignatureScheme> {
+    if subject_pki.algorithm.algorithm != OID_ECDSA {
+        return Err(Error::ErrKeySignatureMismatch);
+    }
+    let curve = subject_pki
+        .algorithm
+        .parameters
+        .as_ref()
+        .and_then(|parameters| parameters.as_oid().ok())
+        .ok_or(Error::ErrKeySignatureVerifyUnimplemented)?;
+    match hash {
+        HashAlgorithm::Sha256 if curve == OID_EC_P256 => Ok(CryptoSignatureScheme::EcdsaP256Sha256),
+        HashAlgorithm::Sha384 if curve == OID_EC_P256 => Ok(CryptoSignatureScheme::EcdsaP256Sha384),
+        HashAlgorithm::Sha256 if curve == OID_EC_P384 => Ok(CryptoSignatureScheme::EcdsaP384Sha256),
+        HashAlgorithm::Sha384 if curve == OID_EC_P384 => Ok(CryptoSignatureScheme::EcdsaP384Sha384),
+        _ => Err(Error::ErrKeySignatureVerifyUnimplemented),
+    }
+}
 
 fn verify_signature(
     crypto: &dyn crypto::RTCCrypto,
@@ -302,21 +339,9 @@ fn verify_signature(
     {
         return Err(Error::ErrKeySignatureMismatch);
     }
-    let scheme = match (hash_algorithm.signature, hash_algorithm.hash) {
-        (SignatureAlgorithm::Ecdsa, crate::signature_hash_algorithm::HashAlgorithm::Sha256) => {
-            if certificate
-                .tbs_certificate
-                .subject_pki
-                .subject_public_key
-                .data
-                .len()
-                == 97
-            {
-                crypto::SignatureScheme::EcdsaP384Sha256
-            } else {
-                crypto::SignatureScheme::EcdsaP256Sha256
-            }
-        }
+    let subject_pki = &certificate.tbs_certificate.subject_pki;
+    let scheme = match hash_algorithm.signature {
+        SignatureAlgorithm::Ecdsa => ecdsa_verification_scheme(subject_pki, hash_algorithm.hash)?,
         _ => hash_algorithm.crypto_scheme()?,
     };
 
@@ -325,11 +350,7 @@ fn verify_signature(
             scheme,
             PublicKey {
                 encoding,
-                bytes: &certificate
-                    .tbs_certificate
-                    .subject_pki
-                    .subject_public_key
-                    .data,
+                bytes: &subject_pki.subject_public_key.data,
             },
             message,
             remote_key_signature,
@@ -484,6 +505,29 @@ mod test {
         let loaded_cert = Certificate::from_pem(&pem, provider.crypto())?;
 
         assert_eq!(loaded_cert, cert);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_p384_certificate_serialize_pem_and_from_pem() -> Result<()> {
+        let provider = crypto::default_provider().map_err(crypto_error)?;
+        let cert = Certificate::generate_self_signed_with_alg(
+            vec!["webrtc.rs".to_owned()],
+            &rcgen::PKCS_ECDSA_P384_SHA384,
+            provider.crypto(),
+        )?;
+
+        let pem = cert.serialize_pem()?;
+        let loaded_cert = Certificate::from_pem(&pem, provider.crypto())?;
+
+        assert_eq!(loaded_cert, cert);
+        assert!(
+            loaded_cert
+                .private_key
+                .signing_key
+                .supports(CryptoSignatureScheme::EcdsaP384Sha384)
+        );
 
         Ok(())
     }
