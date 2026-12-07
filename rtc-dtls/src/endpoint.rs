@@ -7,6 +7,7 @@
 //! [`EndpointEvent::HandshakeComplete`](crate::endpoint::EndpointEvent::HandshakeComplete) is the signal an application waits for: from that point
 //! application data can be written, and the SRTP keying material can be exported from the
 //! completed handshake.
+use crate::carrier::{self, HandshakeRetransmission, Retransmission};
 use crate::conn::DTLSConn;
 use shared::error::{Error, Result};
 use shared::{EcnCodepoint, TransportContext};
@@ -45,6 +46,7 @@ pub struct Endpoint {
     transmits: VecDeque<TransportMessage<BytesMut>>,
     connections: HashMap<SocketAddr, DTLSConn>,
     server_config: Option<Arc<HandshakeConfig>>,
+    retransmission: Retransmission,
 }
 
 impl Endpoint {
@@ -62,7 +64,39 @@ impl Endpoint {
             transmits: VecDeque::new(),
             connections: HashMap::new(),
             server_config,
+            retransmission: Retransmission::Timer,
         }
+    }
+
+    /// Sets who resends unanswered handshake flights, for current and future associations.
+    /// Handing them back to the [`Timer`](HandshakeRetransmission::Timer) arms it from `now` for
+    /// every handshake still waiting for its peer, so a flight the carrier last sent is resent if
+    /// it was lost, and queues for [`Self::poll_transmit`] the flights the carrier has not taken.
+    pub fn set_handshake_retransmission(&mut self, now: Instant, owner: HandshakeRetransmission) {
+        let Some(untaken) = self.retransmission.set(owner) else {
+            return;
+        };
+        for flight in untaken {
+            carrier::route_to(
+                &mut self.transmits,
+                flight.now,
+                flight.transport,
+                flight.message,
+            );
+        }
+        for conn in self.connections.values_mut() {
+            if conn.current_retransmit_timer.is_some() {
+                conn.current_retransmit_timer =
+                    Some(now + conn.handshake_config.retransmit_interval);
+            }
+        }
+    }
+
+    /// Takes the datagrams the next read or connect produced for the carrier, under
+    /// [`HandshakeRetransmission::Carrier`].
+    #[must_use]
+    pub fn poll_handshake_flight(&mut self) -> Option<TransportMessage<Vec<BytesMut>>> {
+        self.retransmission.poll_flight()
     }
 
     /// Replace the server configuration, affecting new incoming associations only
@@ -106,18 +140,15 @@ impl Endpoint {
             let mut conn = DTLSConn::new(client_config, true, initial_state);
             conn.handshake(now)?;
 
-            while let Some(payload) = conn.outgoing_raw_packet() {
-                self.transmits.push_back(TransportMessage {
-                    now,
-                    transport: TransportContext {
-                        local_addr: self.local_addr,
-                        peer_addr: remote,
-                        ecn: None,
-                        transport_protocol: self.transport_protocol,
-                    },
-                    message: payload,
-                });
-            }
+            let transport = TransportContext {
+                local_addr: self.local_addr,
+                peer_addr: remote,
+                ecn: None,
+                transport_protocol: self.transport_protocol,
+            };
+            let datagrams = std::iter::from_fn(|| conn.outgoing_raw_packet()).collect();
+            self.retransmission
+                .route(&mut self.transmits, now, transport, datagrams);
 
             e.insert(conn);
         }
@@ -244,18 +275,15 @@ impl Endpoint {
             while let Some(message) = conn.incoming_application_data() {
                 messages.push(EndpointEvent::ApplicationData(message));
             }
-            while let Some(payload) = conn.outgoing_raw_packet() {
-                self.transmits.push_back(TransportMessage {
-                    now,
-                    transport: TransportContext {
-                        local_addr: self.local_addr,
-                        peer_addr: remote,
-                        ecn,
-                        transport_protocol: self.transport_protocol,
-                    },
-                    message: payload,
-                });
-            }
+            let transport = TransportContext {
+                local_addr: self.local_addr,
+                peer_addr: remote,
+                ecn,
+                transport_protocol: self.transport_protocol,
+            };
+            let datagrams = std::iter::from_fn(|| conn.outgoing_raw_packet()).collect();
+            self.retransmission
+                .route(&mut self.transmits, now, transport, datagrams);
             // A peer's close_notify ends the connection gracefully: report it rather than the
             // error the connection returns for it.
             if conn.closed_by_peer {
@@ -302,7 +330,9 @@ impl Endpoint {
     /// Fails if the handshake has exhausted its retransmissions.
     pub fn handle_timeout(&mut self, remote: SocketAddr, now: Instant) -> Result<()> {
         if let Some(conn) = self.connections.get_mut(&remote) {
-            if let Some(current_retransmit_timer) = &conn.current_retransmit_timer
+            if let Some(current_retransmit_timer) = &self
+                .retransmission
+                .timer_deadline(conn.current_retransmit_timer)
                 && now >= *current_retransmit_timer
             {
                 if conn.current_retransmit_timer.take().is_some() && !conn.is_handshake_completed()
@@ -331,7 +361,8 @@ impl Endpoint {
     /// When `remote`'s association next needs [`Self::handle_timeout`].
     pub fn poll_timeout(&self, remote: &SocketAddr) -> Option<Instant> {
         if let Some(conn) = self.connections.get(remote) {
-            conn.current_retransmit_timer
+            self.retransmission
+                .timer_deadline(conn.current_retransmit_timer)
         } else {
             None
         }

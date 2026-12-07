@@ -64,6 +64,8 @@ pub use ::crypto as crypto_provider;
 pub mod alert;
 /// Application data records — the payload DTLS carries once the handshake completes.
 pub mod application_data;
+/// Handing handshake flights to a carrier outside DTLS, and who then retransmits them.
+pub mod carrier;
 /// The ChangeCipherSpec record, which switches a side over to the negotiated keys.
 pub mod change_cipher_spec;
 /// The negotiable cipher suites and the [`CipherSuite`] trait they
