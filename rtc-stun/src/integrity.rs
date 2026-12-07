@@ -75,7 +75,8 @@ impl<'a> Setter for MessageIntegrity<'a> {
     }
 }
 
-pub(crate) const MESSAGE_INTEGRITY_SIZE: usize = 20;
+/// The `MESSAGE-INTEGRITY` value length in bytes: an HMAC-SHA1.
+pub const MESSAGE_INTEGRITY_SIZE: usize = 20;
 
 impl<'a> MessageIntegrity<'a> {
     /// Creates a raw-key integrity attribute with an explicit crypto provider.

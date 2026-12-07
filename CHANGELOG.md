@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SPED: the DTLS handshake can ride ICE connectivity checks**
+  ([draft-hancke-webrtc-sped](https://datatracker.ietf.org/doc/draft-hancke-webrtc-sped/),
+  [rtc#325](https://github.com/webrtc-rs/rtc/issues/325)). With
+  `SettingEngineBuilder::with_ice_sped(IceSpedMode::Negotiated)` each peer advertises
+  `a=ice-options:sped`, and when both did, the DTLS client starts with ICE and its flights travel
+  in the STUN Binding requests and responses, so the handshake can be complete by the time a pair
+  is selected. `IceSpedMode::InBand` embeds even when the peer's description lacks `sped`, and
+  falls back if the peer's first authenticated reply carries no SPED attribute. The default,
+  `IceSpedMode::Disabled`, leaves the SDP and every datagram unchanged.
+  `RTCDtlsTransport::ice_sped_outcome` reports whether the handshake was carried and, if not, why.
+- The pieces SPED is built from are public for standalone users: `rtc_stun::dtls_in_stun` (the
+  `DTLS-IN-STUN` and `DTLS-IN-STUN-ACK` attributes), `rtc_ice::Agent::start_sped` and the
+  `rtc_ice::sped` types with `rtc_ice::Event::EmbeddedDtlsPacket`, and
+  `rtc_dtls::Endpoint::set_handshake_retransmission` / `poll_handshake_flight` for handing
+  handshake flights to a carrier outside DTLS.
 - `RTCCrypto::new_hmac` returns a keyed `Mac` whose key schedule is derived once, mirroring the
   existing keyed cipher factories. It replaces the removed one-shot `hmac`/`verify_hmac`.
 - **New `rtc-crypto` crate: a provider-neutral cryptographic API**

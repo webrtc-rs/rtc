@@ -173,6 +173,7 @@ pub use ice::parameters::RTCIceParameters;
 pub use ice::protocol::RTCIceProtocol;
 pub use ice::role::RTCIceRole;
 pub use ice::server::RTCIceServer;
+pub use ice::sped::{RTCIceSpedOutcome, RTCIceSpedUnusedReason};
 pub use ice::state::RTCIceTransportState;
 
 pub use sctp::state::RTCSctpTransportState;
@@ -369,6 +370,15 @@ impl<'a> RTCDtlsTransport<'a> {
         self.peer_connection
             .dtls_transport()
             .get_remote_certificates()
+    }
+
+    /// Whether the DTLS handshake rode in ICE connectivity checks. See
+    /// [`IceSpedMode`](crate::peer_connection::configuration::setting_engine::IceSpedMode).
+    pub fn ice_sped_outcome(&self) -> RTCIceSpedOutcome {
+        let ice_transport = self.peer_connection.ice_transport();
+        ice_transport
+            .sped
+            .outcome(ice_transport.agent.sped_status())
     }
 }
 

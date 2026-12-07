@@ -11,11 +11,13 @@ use crate::peer_connection::sdp::{
     rtp_extensions_from_media_description, track_details_from_sdp,
 };
 use crate::peer_connection::state::signaling_state::check_next_signaling_state;
+use crate::peer_connection::transport::dtls::client_start::DtlsClientStart;
 use crate::peer_connection::transport::dtls::state::RTCDtlsTransportState;
 use crate::peer_connection::transport::ice::candidate::{
     RTCIceCandidate, rtc_ice_candidates_from_ice_candidates,
 };
 use crate::peer_connection::transport::ice::candidate_type::RTCIceCandidateType;
+use crate::peer_connection::transport::ice::sped;
 use crate::peer_connection::transport::{RTCTransportId, TransportKind};
 use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
 use crate::rtp_transceiver::rtp_sender::RTCRtpCodec;
@@ -118,8 +120,13 @@ impl RTCPeerConnection {
         let sctp_transport_id = RTCTransportId::new(transport_id_nonce, TransportKind::Sctp);
 
         // Create the ICE transport
-        let ice_transport =
-            IceTransport::new(now, agent_config, crypto_provider.clone(), ice_transport_id)?;
+        let ice_transport = IceTransport::new(
+            now,
+            agent_config,
+            crypto_provider.clone(),
+            ice_transport_id,
+            setting_engine.ice_sped,
+        )?;
 
         // Create the DTLS transport
         let certificates = std::mem::take(&mut configuration.certificates);
@@ -1297,13 +1304,24 @@ impl RTCPeerConnection {
         // Update ICE role (may change after ICE restart if peer roles swap)
         self.pipeline_context.stats.transport.ice_role = local_ice_role;
 
+        // SPED starts on the agent before any check is built.
+        let client_start = sped::start(now, self.ice_transport_mut());
+
         // Start the ice transport
         self.ice_transport_mut()
             .start(now, local_ice_role, remote_ice_parameters)?;
 
         // Start the dtls transport
         self.dtls_transport_mut()
-            .start(local_ice_role, remote_dtls_parameters)?;
+            .start(local_ice_role, remote_dtls_parameters, client_start)?;
+        match client_start {
+            DtlsClientStart::WithIce => sped::start_handshake_with_ice(
+                now,
+                &mut self.pipeline_context.ice_handler_context,
+                &mut self.pipeline_context.dtls_handler_context.dtls_transport,
+            )?,
+            DtlsClientStart::OnSelectedPair => {}
+        }
 
         self.update_connection_state(false);
 
