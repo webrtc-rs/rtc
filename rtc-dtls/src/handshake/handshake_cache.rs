@@ -84,10 +84,25 @@ impl HandshakeCache {
     // ending fragment triggers a reply, so fragmentation does not spend a retry per fragment.
     pub(crate) fn matches_received_finished(
         &self,
-        mut data: &[u8],
+        data: &[u8],
         epoch: u16,
         is_client: bool,
     ) -> bool {
+        self.match_repeated_messages(data, epoch, is_client, Some(HandshakeType::Finished), None)
+    }
+
+    /// Scans a handshake record payload for complete messages (or final fragments) that match
+    /// previously cached messages from `is_client` at `epoch`, recording matched sequence numbers
+    /// into `repeated_seqs` if provided.
+    pub(crate) fn match_repeated_messages(
+        &self,
+        mut data: &[u8],
+        epoch: u16,
+        is_client: bool,
+        filter_type: Option<HandshakeType>,
+        mut repeated_seqs: Option<&mut std::collections::HashSet<u16>>,
+    ) -> bool {
+        let mut matched = false;
         while !data.is_empty() {
             let mut reader = data;
             let Ok(header) = HandshakeHeader::unmarshal(&mut reader) else {
@@ -99,11 +114,12 @@ impl HandshakeCache {
             };
             let fragment_start = header.fragment_offset as usize;
             let fragment_end = fragment_start + fragment_length;
-            if header.handshake_type == HandshakeType::Finished
-                && fragment_length > 0
+            let non_empty_or_zero_msg = fragment_length > 0 || header.length == 0;
+            if filter_type.is_none_or(|t| header.handshake_type == t)
+                && non_empty_or_zero_msg
                 && fragment_end == header.length as usize
                 && self.cache.iter().any(|item| {
-                    item.typ == HandshakeType::Finished
+                    item.typ == header.handshake_type
                         && item.epoch == epoch
                         && item.is_client == is_client
                         && item.message_sequence == header.message_sequence
@@ -114,11 +130,14 @@ impl HandshakeCache {
                         ) == Some(fragment)
                 })
             {
-                return true;
+                if let Some(seqs) = repeated_seqs.as_deref_mut() {
+                    seqs.insert(header.message_sequence);
+                }
+                matched = true;
             }
             data = &reader[fragment_length..];
         }
-        false
+        matched
     }
 
     // returns a list handshakes that match the requested rules

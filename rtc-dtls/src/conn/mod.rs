@@ -111,6 +111,8 @@ pub struct DTLSConn {
     pub(crate) handshake_config: Arc<HandshakeConfig>,
     pub(crate) retransmit: bool,
     pub(crate) handshake_rx: Option<()>,
+    pub(crate) prev_flight_recv_range: Option<(u16, u16)>,
+    pub(crate) repeated_flight_seqs: std::collections::HashSet<u16>,
     /// Whether the datagram most recently passed to [`Self::read`] carried an accepted handshake
     /// record. After completion, only an authenticated repeat of the peer's Finished is accepted.
     /// Reset on every `read`, unlike the sticky `handshake_rx`, so a completed association can tell
@@ -181,8 +183,17 @@ impl DTLSConn {
             handshake_config,
             retransmit: false,
             handshake_rx: None,
+            prev_flight_recv_range: None,
+            repeated_flight_seqs: std::collections::HashSet::new(),
             received_handshake_in_last_datagram: false,
         }
+    }
+
+    pub(crate) fn has_complete_repeated_peer_flight(&self) -> bool {
+        self.retransmit
+            && self.prev_flight_recv_range.is_some_and(|(start, end)| {
+                start < end && (start..end).all(|seq| self.repeated_flight_seqs.contains(&seq))
+            })
     }
 
     // Read reads data from the connection.
@@ -785,6 +796,15 @@ impl DTLSConn {
         };
         if is_handshake {
             self.replay_detector[h.epoch as usize].accept();
+            if self.current_handshake_state == HandshakeState::Waiting && self.retransmit {
+                self.cache.match_repeated_messages(
+                    &pkt[RECORD_LAYER_HEADER_SIZE..],
+                    h.epoch,
+                    !self.is_client,
+                    None,
+                    Some(&mut self.repeated_flight_seqs),
+                );
+            }
             while let Ok((out, epoch)) = self.fragment_buffer.pop() {
                 //log::debug!("Extension Debug: out.len()={}", out.len());
                 let mut reader = out.as_slice();
