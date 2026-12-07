@@ -112,6 +112,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- A data channel delivers the messages sent right before `close()`. A `send()` is queued until the
+  next `poll_write`, but `close()` queued the DCEP close at once, ahead of it, so the SCTP stream
+  was reset first and the messages were dropped after `send()` had returned `Ok`. `close()` now
+  queues the pending messages in SCTP first, as the W3C closing procedure requires, and `send()`
+  on a closing or closed channel returns `ErrDataChannelClosed` instead of being dropped.
 - DTLS verifies an ECDSA signature on the curve of the peer certificate's key, whichever hash the
   signature algorithm names. A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246
   section 7.4.1.4.1), but the curve was inferred from it, with a key-length exception only for
