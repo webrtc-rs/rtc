@@ -75,6 +75,7 @@ impl sansio::Protocol<TaggedBytesMut, (), ()> for Agent {
     }
 
     fn poll_write(&mut self) -> Option<Self::Wout> {
+        self.release_held_sped_responses();
         if let Some(mdns_conn) = &mut self.mdns {
             while let Some(msg) = mdns_conn.poll_write() {
                 self.write_outs.push_back(msg);
@@ -126,6 +127,7 @@ impl sansio::Protocol<TaggedBytesMut, (), ()> for Agent {
             vec![]
         };
         self.trigger_request_connectivity_check(remote_candidates);
+        self.release_held_sped_responses();
 
         if self.ufrag_pwd.remote_credentials.is_some()
             && (self.force_candidate_contact
@@ -161,7 +163,10 @@ impl sansio::Protocol<TaggedBytesMut, (), ()> for Agent {
         };
 
         // This treats the two options as a collection and picks the minimum
-        [mdns_timeout, ice_timeout].into_iter().flatten().min()
+        [mdns_timeout, ice_timeout, self.sped_timeout()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn close(&mut self) -> std::result::Result<(), Self::Error> {
