@@ -4,8 +4,10 @@ use crate::peer_connection::message::internal::{
     RTCMessageInternal, STUNMessage, TaggedRTCMessageInternal,
 };
 use crate::peer_connection::transport::ice::IceTransport;
+use crate::peer_connection::transport::ice::sped;
 use crate::statistics::accumulator::RTCStatsAccumulator;
 use crate::statistics::stats::ice_candidate_pair::RTCStatsIceCandidatePairState;
+use ice::agent::TaggedEvent;
 use log::{debug, trace};
 use shared::error::{Error, Result};
 use shared::{TransportContext, TransportMessage};
@@ -18,6 +20,9 @@ pub(crate) struct IceHandlerContext {
     pub(crate) read_outs: VecDeque<TaggedRTCMessageInternal>,
     pub(crate) write_outs: VecDeque<TaggedRTCMessageInternal>,
     pub(crate) event_outs: VecDeque<TaggedRTCEventInternal>,
+    pub(crate) agent_events: VecDeque<TaggedEvent>,
+    /// DTLS output written before ICE selected a pair, while ICE carries the handshake.
+    pub(crate) held_writes: VecDeque<TaggedRTCMessageInternal>,
 
     /// Cached stats key of the currently selected ICE candidate pair
     /// (`RTCIceCandidatePair_<local>_<remote>`), refreshed only when the selected
@@ -35,6 +40,8 @@ impl IceHandlerContext {
             read_outs: VecDeque::new(),
             write_outs: VecDeque::new(),
             event_outs: VecDeque::new(),
+            agent_events: VecDeque::new(),
+            held_writes: VecDeque::new(),
 
             selected_pair_key: None,
         }
@@ -55,6 +62,39 @@ impl<'a> IceHandler<'a> {
     pub(crate) fn name(&self) -> &'static str {
         "IceHandler"
     }
+
+    /// Sends `msg` on the selected pair, or holds or drops it before selection. Infallible, so
+    /// the writes held until selection are flushed without an error path.
+    fn write(&mut self, mut msg: TaggedRTCMessageInternal) {
+        if let Some((local, remote)) = self.ctx.ice_transport.agent.get_selected_candidate_pair() {
+            // use ICE selected candidate pair to replace local/peer addr and
+            // transport protocol: DTLS/SCTP endpoints run on placeholder
+            // transport contexts, so without the protocol rewrite their
+            // transmits stay stamped UDP even when the selected pair is TCP,
+            // and consumers routing poll_write() output by transport_protocol
+            // send every non-STUN packet down the wrong transport.
+            // Use the local candidate's base address: for (server/peer-)
+            // reflexive candidates the candidate address is the NAT mapping,
+            // not a bound local socket (RFC 8445 §5.1.1).
+            msg.transport.local_addr = local.base_addr();
+            msg.transport.peer_addr = remote.addr();
+            msg.transport.transport_protocol = local.network_type().to_protocol();
+            debug!("Bypass ice write {:?}", msg.transport.peer_addr);
+
+            // Track packets/bytes sent on the selected candidate pair. Look the
+            // accumulator up via the cached key to avoid allocating it per packet.
+            let bytes = msg.message.len();
+            if let Some(key) = &self.ctx.selected_pair_key
+                && let Some(pair) = self.stats.ice_candidate_pairs.get_mut(key)
+            {
+                pair.on_packet_sent(bytes, msg.now);
+            }
+
+            self.ctx.write_outs.push_back(msg);
+        } else {
+            sped::write_before_selection(&self.ctx.ice_transport, &mut self.ctx.held_writes, msg);
+        }
+    }
 }
 
 impl<'a>
@@ -74,6 +114,11 @@ impl<'a>
                 transport: msg.transport,
                 message,
             })?;
+            sped::take_agent_events(
+                &mut self.ctx.ice_transport,
+                &mut self.ctx.read_outs,
+                &mut self.ctx.agent_events,
+            );
         } else if let Some((_, remote)) = self.ctx.ice_transport.agent.get_selected_candidate_pair()
         {
             // Only an address the peer has authenticated itself from may reach DTLS and SRTP.
@@ -105,16 +150,15 @@ impl<'a>
                 pair.on_packet_received(bytes, msg.now);
             }
 
+            sped::read_direct(msg.now, &mut self.ctx.ice_transport, &msg.message);
+
             // When ICE restarts and the selected candidate pair changes,
             // WebRTC treats this as a path migration, and DTLS continues unchanged, bound to the ICE transport, not to a fixed 5-tuple.
             // Use default for transport to make DTLS tunneled
             msg.transport = TransportContext::default();
             self.ctx.read_outs.push_back(msg);
         } else {
-            trace!(
-                "drop message from {:?} to {:?} before ICE connection is connected",
-                msg.transport.peer_addr, msg.transport.local_addr
-            );
+            sped::read_before_selection(&mut self.ctx.ice_transport, &mut self.ctx.read_outs, msg);
         }
 
         Ok(())
@@ -124,39 +168,8 @@ impl<'a>
         self.ctx.read_outs.pop_front()
     }
 
-    fn handle_write(&mut self, mut msg: TaggedRTCMessageInternal) -> Result<()> {
-        if let Some((local, remote)) = self.ctx.ice_transport.agent.get_selected_candidate_pair() {
-            // use ICE selected candidate pair to replace local/peer addr and
-            // transport protocol: DTLS/SCTP endpoints run on placeholder
-            // transport contexts, so without the protocol rewrite their
-            // transmits stay stamped UDP even when the selected pair is TCP,
-            // and consumers routing poll_write() output by transport_protocol
-            // send every non-STUN packet down the wrong transport.
-            // Use the local candidate's base address: for (server/peer-)
-            // reflexive candidates the candidate address is the NAT mapping,
-            // not a bound local socket (RFC 8445 §5.1.1).
-            msg.transport.local_addr = local.base_addr();
-            msg.transport.peer_addr = remote.addr();
-            msg.transport.transport_protocol = local.network_type().to_protocol();
-            debug!("Bypass ice write {:?}", msg.transport.peer_addr);
-
-            // Track packets/bytes sent on the selected candidate pair. Look the
-            // accumulator up via the cached key to avoid allocating it per packet.
-            let bytes = msg.message.len();
-            if let Some(key) = &self.ctx.selected_pair_key
-                && let Some(pair) = self.stats.ice_candidate_pairs.get_mut(key)
-            {
-                pair.on_packet_sent(bytes, msg.now);
-            }
-
-            self.ctx.write_outs.push_back(msg);
-        } else {
-            trace!(
-                "drop message from {:?} to {:?} before ICE connection is connected",
-                msg.transport.local_addr, msg.transport.peer_addr,
-            );
-        }
-
+    fn handle_write(&mut self, msg: TaggedRTCMessageInternal) -> Result<()> {
+        self.write(msg);
         Ok(())
     }
 
@@ -168,6 +181,19 @@ impl<'a>
                 message: RTCMessageInternal::Stun(STUNMessage::Raw(transmit.message)),
             });
         }
+        // After the agent's own writes, so DTLS records follow the handshake flight it sends
+        // direct at selection.
+        if self
+            .ctx
+            .ice_transport
+            .agent
+            .get_selected_candidate_pair()
+            .is_some()
+        {
+            for msg in std::mem::take(&mut self.ctx.held_writes) {
+                self.write(msg);
+            }
+        }
 
         self.ctx.write_outs.pop_front()
     }
@@ -178,7 +204,12 @@ impl<'a>
     }
 
     fn poll_event(&mut self) -> Option<Self::Eout> {
-        if let Some(evt) = self.ctx.ice_transport.agent.poll_event() {
+        if let Some(evt) = self
+            .ctx
+            .agent_events
+            .pop_front()
+            .or_else(|| self.ctx.ice_transport.agent.poll_event())
+        {
             // The agent stamps its own events, so this drain *propagates* that instant rather
             // than retaining one: the condition was observed when the agent saw it, not when
             // the pipeline got round to polling for it.

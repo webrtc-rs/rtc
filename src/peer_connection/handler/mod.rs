@@ -27,6 +27,7 @@ use crate::peer_connection::message::{
 };
 use crate::peer_connection::state::peer_connection_state::RTCPeerConnectionState;
 use crate::peer_connection::state::signaling_state::RTCSignalingState;
+use crate::peer_connection::transport::ice::sped;
 use crate::statistics::accumulator::RTCStatsAccumulator;
 use ::interceptor::Packet;
 use log::warn;
@@ -422,7 +423,13 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
             transport: msg.transport,
             message: RTCMessageInternal::Raw(msg.message),
         };
+        let now = msg.now;
         self.pump_reads(Some(msg));
+        sped::carry_handshake(
+            now,
+            &mut self.pipeline_context.ice_handler_context,
+            &mut self.pipeline_context.dtls_handler_context.dtls_transport,
+        );
         Ok(())
     }
 
