@@ -110,6 +110,7 @@ use std::sync::Arc;
 
 use crypto::RTCCryptoProvider;
 use dtls::cipher_suite::CipherSuiteId;
+use dtls::config::SrtpProfileSelection;
 use dtls::extension::extension_use_srtp::SrtpProtectionProfile;
 //TODO: use ice::agent::agent_config::{InterfaceFilterFn, IpFilterFn};
 //TODO: use ice::mdns::MulticastDnsMode;
@@ -362,6 +363,7 @@ pub struct SettingEngine {
     pub(crate) disable_media_engine_copy: bool,
     pub(crate) disable_media_engine_multiple_codecs: bool,
     pub(crate) srtp_protection_profiles: Vec<SrtpProtectionProfile>,
+    pub(crate) srtp_profile_selection: SrtpProfileSelection,
     pub(crate) dtls_cipher_suites: Vec<CipherSuiteId>,
     pub(crate) receive_mtu: usize,
     pub(crate) mid_generator: Option<Arc<dyn Fn(isize) -> String + Send + Sync>>,
@@ -502,6 +504,19 @@ impl SettingEngineBuilder {
     /// ```
     pub fn with_srtp_protection_profiles(mut self, profiles: Vec<SrtpProtectionProfile>) -> Self {
         self.0.srtp_protection_profiles = profiles;
+        self
+    }
+
+    /// Declares whose preference order wins when the DTLS server intersects the
+    /// client's `use_srtp` offer with the configured protection profiles
+    /// (see [`dtls::config::SrtpProfileSelection`]). Only affects the server
+    /// side of the handshake; the default is [`SrtpProfileSelection::ClientPreference`]
+    /// (historical behavior).
+    pub fn with_srtp_profile_selection(
+        mut self,
+        srtp_profile_selection: SrtpProfileSelection,
+    ) -> Self {
+        self.0.srtp_profile_selection = srtp_profile_selection;
         self
     }
 

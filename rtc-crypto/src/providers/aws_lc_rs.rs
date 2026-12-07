@@ -87,6 +87,7 @@ impl RTCCrypto for AwsLcRsCrypto {
                 | CryptoAlgorithm::Signature(
                     SignatureScheme::Ed25519
                         | SignatureScheme::EcdsaP256Sha256
+                        | SignatureScheme::EcdsaP256Sha384
                         | SignatureScheme::EcdsaP384Sha256
                         | SignatureScheme::EcdsaP384Sha384
                         | SignatureScheme::RsaPkcs1Sha1
@@ -95,11 +96,14 @@ impl RTCCrypto for AwsLcRsCrypto {
                         | SignatureScheme::RsaPkcs1Sha512,
                 )
                 | CryptoAlgorithm::SigningKeyGeneration(
-                    SignatureScheme::Ed25519 | SignatureScheme::EcdsaP256Sha256,
+                    SignatureScheme::Ed25519
+                        | SignatureScheme::EcdsaP256Sha256
+                        | SignatureScheme::EcdsaP384Sha384,
                 )
                 | CryptoAlgorithm::SigningKeyImport(
                     SignatureScheme::Ed25519
                         | SignatureScheme::EcdsaP256Sha256
+                        | SignatureScheme::EcdsaP384Sha384
                         | SignatureScheme::RsaPkcs1Sha256,
                 )
         )
@@ -349,9 +353,17 @@ impl ActiveKeyExchange for AwsLcRsKeyExchange {
     }
 }
 
+/// The ECDSA signing algorithm for `scheme`; callers pass only ECDSA signing schemes.
+fn ecdsa_signing_algorithm(scheme: SignatureScheme) -> &'static signature::EcdsaSigningAlgorithm {
+    match scheme {
+        SignatureScheme::EcdsaP384Sha384 => &signature::ECDSA_P384_SHA384_ASN1_SIGNING,
+        _ => &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
+    }
+}
+
 enum AwsLcRsSigningKeyKind {
     Ed25519(signature::Ed25519KeyPair),
-    EcdsaP256(signature::EcdsaKeyPair),
+    Ecdsa(signature::EcdsaKeyPair),
     Rsa(signature::RsaKeyPair),
 }
 
@@ -368,10 +380,9 @@ impl AwsLcRsSigningKey {
         let rng = SystemRandom::new();
         let pkcs8 = match scheme {
             SignatureScheme::Ed25519 => signature::Ed25519KeyPair::generate_pkcs8(&rng),
-            SignatureScheme::EcdsaP256Sha256 => signature::EcdsaKeyPair::generate_pkcs8(
-                &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
-                &rng,
-            ),
+            SignatureScheme::EcdsaP256Sha256 | SignatureScheme::EcdsaP384Sha384 => {
+                signature::EcdsaKeyPair::generate_pkcs8(ecdsa_signing_algorithm(scheme), &rng)
+            }
             _ => {
                 return Err(CryptoError::UnsupportedAlgorithm(
                     CryptoAlgorithm::SigningKeyGeneration(scheme),
@@ -397,15 +408,13 @@ impl AwsLcRsSigningKey {
                     PublicKeyEncoding::Ed25519Raw,
                 )
             }
-            SignatureScheme::EcdsaP256Sha256 => {
-                let key = signature::EcdsaKeyPair::from_pkcs8(
-                    &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
-                    pkcs8_der,
-                )
-                .map_err(|_| CryptoError::InvalidPrivateKey)?;
+            SignatureScheme::EcdsaP256Sha256 | SignatureScheme::EcdsaP384Sha384 => {
+                let key =
+                    signature::EcdsaKeyPair::from_pkcs8(ecdsa_signing_algorithm(scheme), pkcs8_der)
+                        .map_err(|_| CryptoError::InvalidPrivateKey)?;
                 let public = key.public_key().as_ref().to_vec();
                 (
-                    AwsLcRsSigningKeyKind::EcdsaP256(key),
+                    AwsLcRsSigningKeyKind::Ecdsa(key),
                     public,
                     PublicKeyEncoding::EcUncompressedPoint,
                 )
@@ -456,7 +465,7 @@ impl SigningKey for AwsLcRsSigningKey {
         }
         match &self.kind {
             AwsLcRsSigningKeyKind::Ed25519(key) => Ok(key.sign(message).as_ref().to_vec()),
-            AwsLcRsSigningKeyKind::EcdsaP256(key) => key
+            AwsLcRsSigningKeyKind::Ecdsa(key) => key
                 .sign(&SystemRandom::new(), message)
                 .map(|signature| signature.as_ref().to_vec())
                 .map_err(|_| CryptoError::Provider("signature generation failed".into())),
@@ -493,6 +502,7 @@ fn verification_algorithm(
     match scheme {
         SignatureScheme::Ed25519 => &signature::ED25519,
         SignatureScheme::EcdsaP256Sha256 => &signature::ECDSA_P256_SHA256_ASN1,
+        SignatureScheme::EcdsaP256Sha384 => &signature::ECDSA_P256_SHA384_ASN1,
         SignatureScheme::EcdsaP384Sha256 => &signature::ECDSA_P384_SHA256_ASN1,
         SignatureScheme::EcdsaP384Sha384 => &signature::ECDSA_P384_SHA384_ASN1,
         SignatureScheme::RsaPkcs1Sha1 => &signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY,
@@ -515,6 +525,7 @@ fn verify_public_key_encoding(
         (SignatureScheme::Ed25519, PublicKeyEncoding::Ed25519Raw)
             | (
                 SignatureScheme::EcdsaP256Sha256
+                    | SignatureScheme::EcdsaP256Sha384
                     | SignatureScheme::EcdsaP384Sha256
                     | SignatureScheme::EcdsaP384Sha384,
                 PublicKeyEncoding::EcUncompressedPoint
