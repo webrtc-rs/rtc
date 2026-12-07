@@ -16,6 +16,7 @@ pub mod agent_config;
 mod agent_proto;
 /// Pair selection and nomination — which candidate pair becomes the selected one.
 pub mod agent_selector;
+mod agent_sped;
 /// Snapshot statistics for an agent's candidates and pairs.
 pub mod agent_stats;
 
@@ -44,8 +45,10 @@ use crate::rand::*;
 use crate::state::*;
 use crate::tcp_type::TcpType;
 use crate::url::*;
+use agent_sped::{AgentSped, ResponseTiming};
 use shared::error::*;
 use shared::{TaggedBytesMut, TransportContext, TransportProtocol};
+use stun::dtls_in_stun::DtlsPacket;
 
 const ZERO_DURATION: Duration = Duration::from_secs(0);
 
@@ -136,6 +139,13 @@ pub enum Event {
     /// Emitted when the ICE role switches due to a role conflict (RFC 8445 §7.3.1.1).
     /// The bool is `true` if the agent is now controlling, `false` if now controlled.
     RoleChange(bool),
+    /// A DTLS packet arrived embedded in an authenticated connectivity check
+    /// (see [`crate::sped`]).
+    ///
+    /// If it arrived in a request, the success response to that request is withheld until
+    /// this event is taken; hand the reply flight to [`Agent::send_handshake_flight`] before
+    /// the next `poll_write`, so that the response carries it.
+    EmbeddedDtlsPacket(DtlsPacket),
 }
 
 /// An [`Event`] together with the instant its condition was observed at.
@@ -218,6 +228,7 @@ pub struct Agent {
 
     pub(crate) write_outs: VecDeque<TaggedBytesMut>,
     pub(crate) event_outs: VecDeque<TaggedEvent>,
+    pub(crate) sped: AgentSped,
 }
 
 impl Agent {
@@ -389,6 +400,7 @@ impl Agent {
 
             write_outs: VecDeque::new(),
             event_outs: VecDeque::new(),
+            sped: AgentSped::default(),
         };
 
         // Restart is also used to initialize the agent for the first time
@@ -791,6 +803,7 @@ impl Agent {
         self.ufrag_pwd.remote_credentials = None;
 
         self.pending_binding_requests = vec![];
+        self.sped_restart();
 
         self.candidate_pairs = vec![];
 
@@ -921,6 +934,7 @@ impl Agent {
                         Box::new(self.remote_candidates[candidate_pair.remote_index].clone()),
                     ),
                 });
+                self.sped_pair_selected(now);
             }
         } else {
             self.selected_pair = None;
@@ -1176,6 +1190,20 @@ impl Agent {
         local_index: usize,
         remote_index: usize,
     ) {
+        match self.sped_response_timing(now, m, local_index, remote_index) {
+            ResponseTiming::Now => self.build_binding_success(now, m, local_index, remote_index),
+            ResponseTiming::Held => {}
+        }
+    }
+
+    /// Builds and queues the success response to the Binding request `m`.
+    pub(crate) fn build_binding_success(
+        &mut self,
+        now: Instant,
+        m: &Message,
+        local_index: usize,
+        remote_index: usize,
+    ) {
         let addr = self.remote_candidates[remote_index].addr();
         let (ip, port) = (addr.ip(), addr.port());
         let local_pwd = self.ufrag_pwd.local_credentials.pwd.clone();
@@ -1186,6 +1214,7 @@ impl Agent {
                 Box::new(m.clone()),
                 Box::new(BINDING_SUCCESS),
                 Box::new(XorMappedAddress { ip, port }),
+                Box::new(self.sped.next_attributes()),
                 Box::new(MessageIntegrity::new_short_term_integrity_with_provider(
                     local_pwd,
                     self.crypto_provider.crypto(),
@@ -1574,6 +1603,7 @@ impl Agent {
             );
 
             if let Some(remote_index) = &remote_candidate_index {
+                self.receive_sped(now, m);
                 self.handle_binding_request(now, m, local_index, *remote_index);
                 authenticated = true;
             }
@@ -1613,6 +1643,17 @@ impl Agent {
         local_index: usize,
         remote_index: usize,
     ) {
+        self.send_datagram(now, &msg.raw, local_index, remote_index);
+    }
+
+    /// Queues `datagram` on the pair (`local_index`, `remote_index`).
+    pub(crate) fn send_datagram(
+        &mut self,
+        now: Instant,
+        datagram: &[u8],
+        local_index: usize,
+        remote_index: usize,
+    ) {
         let peer_addr = self.remote_candidates[remote_index].addr();
         // RFC 8445 §6.1.2: checks for a (server/peer-)reflexive candidate must
         // be sent from its base, the bound local socket the candidate was
@@ -1632,7 +1673,7 @@ impl Agent {
                 ecn: None,
                 transport_protocol,
             },
-            message: BytesMut::from(&msg.raw[..]),
+            message: BytesMut::from(datagram),
         });
 
         self.local_candidates[local_index].seen(now, true);
