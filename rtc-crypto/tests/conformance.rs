@@ -40,3 +40,26 @@ fn aws_lc_rs_provider_holds_p384_signing_keys() {
     use rtc_crypto::RTCCryptoProvider;
     assert_p384_signing_keys(rtc_crypto::providers::AwsLcRsProvider::new().crypto());
 }
+
+/// Verifying ECDSA P-256 with SHA-384 is optional in the conformance suite, but the built-in
+/// providers must support it: `rtc-dtls` verifies a P-256 peer certificate that signs with
+/// SHA-384 through them.
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+fn assert_p256_sha384_verification(crypto: &dyn rtc_crypto::RTCCrypto) {
+    use rtc_crypto::{CryptoAlgorithm, SignatureScheme};
+    assert!(crypto.supports(CryptoAlgorithm::Signature(SignatureScheme::EcdsaP256Sha384)));
+}
+
+#[cfg(feature = "crypto-ring")]
+#[test]
+fn ring_provider_verifies_ecdsa_p256_sha384() {
+    use rtc_crypto::RTCCryptoProvider;
+    assert_p256_sha384_verification(rtc_crypto::providers::RingProvider::new().crypto());
+}
+
+#[cfg(feature = "crypto-aws-lc-rs")]
+#[test]
+fn aws_lc_rs_provider_verifies_ecdsa_p256_sha384() {
+    use rtc_crypto::RTCCryptoProvider;
+    assert_p256_sha384_verification(rtc_crypto::providers::AwsLcRsProvider::new().crypto());
+}
