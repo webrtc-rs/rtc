@@ -1,4 +1,5 @@
 use super::{chunk_header::*, chunk_type::*, *};
+use crate::config::TransportConfig;
 use crate::param::param_forward_tsn_supported::ParamForwardTsnSupported;
 use crate::param::param_supported_extensions::ParamSupportedExtensions;
 use crate::param::{param_header::*, *};
@@ -282,6 +283,24 @@ impl Chunk for ChunkInit {
 }
 
 impl ChunkInit {
+    /// The INIT that opens an association with what `config` offers.
+    pub(crate) fn from_transport_config(
+        config: &TransportConfig,
+        initiate_tag: u32,
+        initial_tsn: u32,
+    ) -> Self {
+        let mut init = ChunkInit {
+            initiate_tag,
+            initial_tsn,
+            advertised_receiver_window_credit: config.max_receive_buffer_size(),
+            num_outbound_streams: config.max_num_outbound_streams(),
+            num_inbound_streams: config.max_num_inbound_streams(),
+            ..Default::default()
+        };
+        init.set_supported_extensions();
+        init
+    }
+
     pub(crate) fn set_supported_extensions(&mut self) {
         // RFC5061 https://tools.ietf.org/html/rfc6525#section-5.2
         // An implementation supporting this (Supported Extensions Parameter)
