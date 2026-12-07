@@ -293,6 +293,7 @@ use crate::peer_connection::transport::ice::IceTransport;
 use crate::peer_connection::transport::ice::candidate::RTCIceCandidateInit;
 use crate::peer_connection::transport::ice::parameters::RTCIceParameters;
 use crate::peer_connection::transport::ice::role::RTCIceRole;
+use crate::peer_connection::transport::ice::sped;
 use crate::peer_connection::transport::sctp::SctpTransport;
 use crate::peer_connection::transport::sctp::capabilities::SCTPTransportCapabilities;
 use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
@@ -866,6 +867,7 @@ impl RTCPeerConnection {
                 false,
             )?
         };
+        d = sped::write_local_ice_options(self.ice_transport(), DescriptionRole::Offer, d);
 
         update_sdp_origin(&mut self.sdp_origin, &mut d);
 
@@ -1031,6 +1033,7 @@ impl RTCPeerConnection {
             connection_role,
             self.setting_engine.ignore_rid_pause_for_recv,
         )?;
+        d = sped::write_local_ice_options(self.ice_transport(), DescriptionRole::Answer, d);
 
         update_sdp_origin(&mut self.sdp_origin, &mut d);
 
@@ -1386,6 +1389,7 @@ impl RTCPeerConnection {
             .on_remote_description_applied(remote_sctp_init);
 
         if let Some(parsed_remote_description) = &remote_description.parsed {
+            sped::record_remote_description(self.ice_transport_mut(), parsed_remote_description);
             self.media_engine
                 .update_from_remote_description(parsed_remote_description)?;
 
