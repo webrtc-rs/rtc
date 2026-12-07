@@ -551,12 +551,29 @@ impl ControlledSelector for Agent {
             // Track request received on the candidate pair
             self.candidate_pairs[pair_index].on_request_received();
 
-            let p = &self.candidate_pairs[pair_index];
             let use_candidate = m.contains(ATTR_USE_CANDIDATE);
-            if use_candidate {
+            if use_candidate && self.lite {
+                // https://tools.ietf.org/html/rfc8445#section-7.3.2
+                //
+                // An accepted nomination places its pair in the valid list and nominates
+                // it, without waiting for a check of this agent's own on the pair.
+                //
+                // The peer may nominate another pair later: libwebrtc keeps USE-CANDIDATE
+                // on every check of its selected pair against a lite agent, as with RFC
+                // 5245 aggressive nomination, and changes that pair when another one
+                // becomes better. Section 8.1.1 then has both agents use one of the
+                // nominated pairs, and the pairs of a lite agent have arbitrary
+                // priorities, so the latest nomination stands: it is the pair the peer
+                // is now sending on and checking, and so the one consent can be kept on.
+                self.candidate_pairs[pair_index].state = CandidatePairState::Succeeded;
+                if self.get_selected_pair() != Some(pair_index) {
+                    self.set_selected_pair(Some(now), Some(pair_index));
+                }
+                self.send_binding_success(now, m, local_index, remote_index);
+            } else if use_candidate {
                 // https://tools.ietf.org/html/rfc8445#section-7.3.1.5
 
-                if p.state == CandidatePairState::Succeeded {
+                if self.candidate_pairs[pair_index].state == CandidatePairState::Succeeded {
                     // If the state of this pair is Succeeded, it means that the check
                     // previously sent by this pair produced a successful response and
                     // generated a valid pair (Section 7.2.5.3.2).  The agent sets the

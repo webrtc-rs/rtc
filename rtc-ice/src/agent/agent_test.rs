@@ -4042,3 +4042,293 @@ fn test_pending_mdns_queries_are_capped() -> Result<()> {
     assert!(agent.mdns_queries.is_empty());
     Ok(())
 }
+
+#[test]
+fn test_connected_poll_timeout_uses_keepalive_interval() -> Result<()> {
+    use sansio::Protocol;
+
+    let start = Instant::now();
+    let cfg = |is_controlling: bool| {
+        Arc::new(AgentConfig {
+            is_controlling,
+            multicast_dns_mode: crate::mdns::MulticastDnsMode::Disabled,
+            ..Default::default()
+        })
+    };
+
+    let mut a = Agent::new(start, cfg(true), test_crypto_provider())?;
+    let mut b = Agent::new(start, cfg(false), test_crypto_provider())?;
+
+    let cand_a = host_candidate("192.0.2.1", 5000)?;
+    let cand_b = host_candidate("198.51.100.1", 6000)?;
+
+    a.add_local_candidate(cand_a.clone())?;
+    a.add_remote_candidate(cand_b.clone())?;
+    let b_creds = b.get_local_credentials().clone();
+    a.set_remote_credentials(b_creds.ufrag, b_creds.pwd)?;
+
+    b.add_local_candidate(cand_b)?;
+    b.add_remote_candidate(cand_a)?;
+    let a_creds = a.get_local_credentials().clone();
+    b.set_remote_credentials(a_creds.ufrag, a_creds.pwd)?;
+
+    let mut now = start;
+    for _ in 0..32 {
+        a.handle_timeout(now)?;
+        b.handle_timeout(now)?;
+
+        while let Some(mut msg) = a.poll_write() {
+            std::mem::swap(&mut msg.transport.local_addr, &mut msg.transport.peer_addr);
+            b.handle_read(msg)?;
+        }
+        while let Some(mut msg) = b.poll_write() {
+            std::mem::swap(&mut msg.transport.local_addr, &mut msg.transport.peer_addr);
+            a.handle_read(msg)?;
+        }
+
+        if a.state() == ConnectionState::Connected && b.state() == ConnectionState::Connected {
+            break;
+        }
+        now = [a.poll_timeout(), b.poll_timeout()]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(now + DEFAULT_CHECK_INTERVAL);
+    }
+
+    assert_eq!(a.state(), ConnectionState::Connected);
+    assert_eq!(b.state(), ConnectionState::Connected);
+
+    // Trigger one timeout tick after Connected so `last_connection_state` and `last_checking_time`
+    // advance to the connected state, then check the scheduled wakeup interval.
+    let t_a = a
+        .poll_timeout()
+        .expect("connected agent a must have timeout");
+    let t_b = b
+        .poll_timeout()
+        .expect("connected agent b must have timeout");
+    a.handle_timeout(t_a)?;
+    b.handle_timeout(t_b)?;
+
+    assert_eq!(
+        a.poll_timeout(),
+        Some(t_a + DEFAULT_KEEPALIVE_INTERVAL),
+        "connected controlling agent must wake at keepalive_interval (2s), not DEFAULT_CHECK_INTERVAL (200ms)"
+    );
+    assert_eq!(
+        b.poll_timeout(),
+        Some(t_b + DEFAULT_KEEPALIVE_INTERVAL),
+        "connected controlled agent must wake at keepalive_interval (2s), not DEFAULT_CHECK_INTERVAL (200ms)"
+    );
+
+    a.close()?;
+    b.close()?;
+    Ok(())
+}
+
+#[test]
+fn test_get_timeout_interval_respects_state_and_zero_fallbacks() -> Result<()> {
+    let now = Instant::now();
+
+    // Default config in Connected and Disconnected uses keepalive_interval (2s).
+    let mut agent = agent_with_peer(now, true)?;
+    agent.last_connection_state = ConnectionState::Connected;
+    assert_eq!(agent.get_timeout_interval(), DEFAULT_KEEPALIVE_INTERVAL);
+    agent.last_connection_state = ConnectionState::Disconnected;
+    assert_eq!(agent.get_timeout_interval(), DEFAULT_KEEPALIVE_INTERVAL);
+
+    // Zero keepalive_interval (disabled) falls back to disconnected_timeout / failed_timeout.
+    let mut no_keepalive = Agent::new(
+        now,
+        Arc::new(AgentConfig {
+            keepalive_interval: Some(Duration::ZERO),
+            multicast_dns_mode: crate::mdns::MulticastDnsMode::Disabled,
+            ..Default::default()
+        }),
+        test_crypto_provider(),
+    )?;
+    no_keepalive.last_connection_state = ConnectionState::Connected;
+    assert_eq!(
+        no_keepalive.get_timeout_interval(),
+        DEFAULT_DISCONNECTED_TIMEOUT
+    );
+
+    // Zero keepalive_interval and zero disconnected_timeout falls back to failed_timeout.
+    let mut only_failed = Agent::new(
+        now,
+        Arc::new(AgentConfig {
+            keepalive_interval: Some(Duration::ZERO),
+            disconnected_timeout: Some(Duration::ZERO),
+            multicast_dns_mode: crate::mdns::MulticastDnsMode::Disabled,
+            ..Default::default()
+        }),
+        test_crypto_provider(),
+    )?;
+    only_failed.last_connection_state = ConnectionState::Connected;
+    assert_eq!(only_failed.get_timeout_interval(), DEFAULT_FAILED_TIMEOUT);
+
+    // All timeouts zero falls back to DEFAULT_CHECK_INTERVAL so poll_timeout never returns 0.
+    let mut all_zero = Agent::new(
+        now,
+        Arc::new(AgentConfig {
+            keepalive_interval: Some(Duration::ZERO),
+            disconnected_timeout: Some(Duration::ZERO),
+            failed_timeout: Some(Duration::ZERO),
+            multicast_dns_mode: crate::mdns::MulticastDnsMode::Disabled,
+            ..Default::default()
+        }),
+        test_crypto_provider(),
+    )?;
+    all_zero.last_connection_state = ConnectionState::Connected;
+    assert_eq!(all_zero.get_timeout_interval(), DEFAULT_CHECK_INTERVAL);
+
+    // Custom check_interval longer than DEFAULT_CHECK_INTERVAL is preserved while Checking.
+    let custom_check = Duration::from_millis(500);
+    let mut slow_check = Agent::new(
+        now,
+        Arc::new(AgentConfig {
+            check_interval: custom_check,
+            multicast_dns_mode: crate::mdns::MulticastDnsMode::Disabled,
+            ..Default::default()
+        }),
+        test_crypto_provider(),
+    )?;
+    slow_check.last_connection_state = ConnectionState::Checking;
+    assert_eq!(slow_check.get_timeout_interval(), custom_check);
+
+    Ok(())
+}
+
+/// A controlled agent with one host candidate and the remote credentials.
+fn controlled_agent(now: Instant, lite: bool) -> Result<Agent> {
+    let mut agent = Agent::new(
+        now,
+        Arc::new(AgentConfig {
+            lite,
+            candidate_types: vec![CandidateType::Host],
+            multicast_dns_mode: crate::mdns::MulticastDnsMode::Disabled,
+            ..Default::default()
+        }),
+        test_crypto_provider(),
+    )?;
+    agent.add_local_candidate(host_candidate("192.168.0.2", 7777)?)?;
+    agent.ufrag_pwd.remote_credentials = Some(Credentials {
+        ufrag: "remote_ufrag".to_string(),
+        pwd: "remote_pwd".to_string(),
+    });
+    Ok(agent)
+}
+
+/// Delivers a check from `from`, with USE-CANDIDATE when `nominate`, and returns the classes of
+/// what the agent sent.
+fn check_from(
+    agent: &mut Agent,
+    now: Instant,
+    from: &str,
+    nominate: bool,
+) -> Result<Vec<MessageClass>> {
+    let pwd = agent.ufrag_pwd.local_credentials.pwd.clone();
+    let extra: Box<dyn Setter> = if nominate {
+        Box::new(UseCandidateAttr::new())
+    } else {
+        Box::new(AttrControlling(1))
+    };
+    let mut msg = request_to(agent, &pwd, extra)?;
+    agent.write_outs.clear();
+    agent.handle_inbound(now, &mut msg, 0, from.parse()?)?;
+    let mut sent = vec![];
+    while let Some(transmit) = agent.write_outs.pop_front() {
+        let mut m = Message::new();
+        m.unmarshal_binary(&transmit.message)?;
+        sent.push(m.typ.class);
+    }
+    Ok(sent)
+}
+
+fn selected_remote(agent: &Agent) -> Option<SocketAddr> {
+    agent
+        .get_selected_candidate_pair()
+        .map(|(_, remote)| remote.addr())
+}
+
+fn selection_changes(agent: &mut Agent) -> Vec<SocketAddr> {
+    std::iter::from_fn(|| agent.poll_event())
+        .filter_map(|e| match e.event {
+            Event::SelectedCandidatePairChange(_, remote) => Some(remote.addr()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// rtc#348: a browser against a lite agent moves its nomination to another pair, and the lite
+/// agent must follow it, or it keeps sending to, and checking consent on, a pair the browser has
+/// left. RFC 8445 Section 7.3.2: an accepted nomination makes its pair valid and nominated, so it
+/// does not wait for a check of the lite agent's own on that pair either.
+#[test]
+fn test_lite_controlled_agent_follows_the_latest_nomination() -> Result<()> {
+    let now = Instant::now();
+    let mut agent = controlled_agent(now, true)?;
+    let (a, b) = ("172.17.0.3:9999", "172.17.0.4:9999");
+
+    // Checks without USE-CANDIDATE are answered and select nothing.
+    for from in [a, b] {
+        let sent = check_from(&mut agent, now, from, false)?;
+        assert!(sent.contains(&CLASS_SUCCESS_RESPONSE), "{sent:?}");
+    }
+    assert_eq!(None, selected_remote(&agent));
+    assert!(selection_changes(&mut agent).is_empty());
+
+    // Each nomination selects its pair, though no check of the agent's own on it has been
+    // answered, and a repeated one changes nothing.
+    for (from, changes) in [(a, 1), (a, 0), (b, 1), (b, 0), (a, 1)] {
+        assert_eq!(
+            vec![CLASS_SUCCESS_RESPONSE],
+            check_from(&mut agent, now, from, true)?
+        );
+        assert_eq!(
+            Some(from.parse()?),
+            selected_remote(&agent),
+            "nominated from {from}"
+        );
+        assert_eq!(
+            changes,
+            selection_changes(&mut agent).len(),
+            "nominated from {from}"
+        );
+    }
+    assert_eq!(ConnectionState::Connected, agent.connection_state);
+
+    agent.close()?;
+    Ok(())
+}
+
+/// A full controlled agent keeps the first nomination: RFC 8445 Section 8.1.1 lets a full
+/// controlling agent nominate only once per session.
+#[test]
+fn test_full_controlled_agent_keeps_the_first_nomination() -> Result<()> {
+    let now = Instant::now();
+    let mut agent = controlled_agent(now, false)?;
+    let (a, b) = ("172.17.0.3:9999", "172.17.0.4:9999");
+
+    for from in [a, b] {
+        let sent = check_from(&mut agent, now, from, false)?;
+        assert!(
+            sent.contains(&CLASS_REQUEST),
+            "a full agent checks back: {sent:?}"
+        );
+    }
+    for pair in &mut agent.candidate_pairs {
+        pair.state = CandidatePairState::Succeeded;
+    }
+    for from in [a, b] {
+        check_from(&mut agent, now, from, true)?;
+        assert_eq!(
+            Some(a.parse()?),
+            selected_remote(&agent),
+            "nominated from {from}"
+        );
+    }
+
+    agent.close()?;
+    Ok(())
+}
