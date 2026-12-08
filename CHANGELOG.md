@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - DTLS record-protection benchmarks (`cargo bench --package rtc-dtls --bench record_protection`)
   and SRTP AEAD plus context-construction benchmarks, all reporting each enabled provider under
   identical inputs and separating one-time key-schedule cost from per-packet cost.
+- `H264Payloader::preserve_nalus` sends AUD, filler data, SPS and PPS NAL units on their own and
+  in input order, instead of dropping AUD and filler data and aggregating SPS and PPS into a
+  STAP-A. The depacketized access unit is then the one that was packetized. Off by default.
 
 ### Changed
 
