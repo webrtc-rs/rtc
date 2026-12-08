@@ -120,6 +120,12 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   certificate on a curve other than P-256 or P-384 is rejected with
   `ErrKeySignatureVerifyUnimplemented`. `rtc_crypto::SignatureScheme` gains `EcdsaP256Sha384`,
   which the ring and aws-lc-rs providers verify.
+- A data channel the peer opens on a stream id it has just closed is no longer taken for the old
+  one ([#311](https://github.com/webrtc-rs/rtc/issues/311)). The old channel's close reaches the
+  data channel handler only when events are polled, but the peer can reopen the id as soon as the
+  stream reset response has left. When the next channel's DCEP OPEN was read before that, the old
+  channel answered it and took its messages, or, if it had been closed locally, dropped it. Data
+  on a reused stream id now waits until the old channel's close has been polled.
 - An ICE-lite agent follows the controlling peer's latest nomination
   ([#348](https://github.com/webrtc-rs/rtc/issues/348)). It kept the first pair it selected, so when
   a browser, which keeps USE-CANDIDATE on its checks against a lite agent, moved to another pair, the
