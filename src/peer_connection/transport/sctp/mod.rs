@@ -58,6 +58,9 @@ pub(crate) struct SctpTransport {
 
     // Whether the association starts from INITs exchanged in SDP instead of a handshake.
     pub(crate) snap: SnapNegotiation,
+    // Optional cap on the inbound streams the association accepts. None uses the sctp crate
+    // default (65535).
+    pub(crate) max_inbound_streams: Option<u16>,
 
     pub(crate) internal_buffer: Vec<u8>,
 }
@@ -84,6 +87,7 @@ impl SctpTransport {
             mtu,
             weighted_fair_queueing: false,
             snap: SnapNegotiation::Disabled,
+            max_inbound_streams: None,
             internal_buffer: vec![],
         }
     }
@@ -97,6 +101,12 @@ impl SctpTransport {
     /// Schedules the association `start()` builds by weighted fair queueing.
     pub(crate) fn with_weighted_fair_queueing(mut self, enabled: bool) -> Self {
         self.weighted_fair_queueing = enabled;
+        self
+    }
+
+    /// Caps the inbound streams of the association `start()` builds.
+    pub(crate) fn with_max_inbound_streams(mut self, streams: Option<u16>) -> Self {
+        self.max_inbound_streams = streams;
         self
     }
 
@@ -250,6 +260,10 @@ impl SctpTransport {
             .with_sctp_port(local_port)
             .with_remote_sctp_port(remote_port)
             .with_stream_scheduler(scheduler);
+        let sctp_transport_config = match self.max_inbound_streams {
+            Some(streams) => sctp_transport_config.with_max_num_inbound_streams(streams),
+            None => sctp_transport_config,
+        };
 
         let server_config = match self.snap.on_transport_start(sctp_transport_config) {
             // Neither DTLS role waits for an INIT or sends one: each side creates its
@@ -540,6 +554,32 @@ mod tests {
             ::sctp::StreamScheduler::WeightedFairQueueing,
             scheduler_after_start(transport)
         );
+    }
+
+    #[test]
+    fn start_caps_inbound_streams_when_asked() {
+        let mut transport = SctpTransport::new(
+            SctpMaxMessageSize::default(),
+            None,
+            None,
+            test_transport_id(TransportKind::Sctp),
+            test_transport_id(TransportKind::Dtls),
+        )
+        .with_max_inbound_streams(Some(256));
+        transport
+            .start(
+                RTCDtlsRole::Client,
+                SCTPTransportCapabilities {
+                    max_message_size: 0,
+                },
+                5000,
+                5000,
+            )
+            .expect("start");
+        let config = transport
+            .sctp_transport_config
+            .expect("client transport config");
+        assert_eq!(256, config.max_num_inbound_streams());
     }
 
     #[test]
