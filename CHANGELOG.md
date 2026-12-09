@@ -214,8 +214,9 @@ tables and methodology.
   full and nothing readable, the next in-sequence chunk is taken past the headroom while the
   message it continues is within `max_message_size`, and never past one more message; otherwise
   the association is aborted with an Out of Resource cause (`ErrOutOfResource`) and drained, so
-  what it held is dropped. Undeliverable DATA out of order is no longer held when the buffer is
-  full.
+  what it held is dropped, and `Drained` is emitted once even after `shutdown()`. Undeliverable
+  DATA out of order is no longer held when the buffer is full, and an ordered chunk whose SSN is
+  behind the next one expected is undeliverable, so its bytes are no longer held uncharged.
 
 ## [0.20.0] - 2026-07-31
 

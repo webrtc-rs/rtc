@@ -257,6 +257,8 @@ pub struct Association {
 
     events: VecDeque<Event>,
     endpoint_events: VecDeque<EndpointEventInner>,
+    /// `Drained` has been emitted. Its owner removes the association on it, once.
+    drained: bool,
     error: Option<AssociationError>,
 
     // per inbound packet context
@@ -357,6 +359,7 @@ impl Default for Association {
 
             events: VecDeque::default(),
             endpoint_events: VecDeque::default(),
+            drained: false,
             error: None,
 
             // per inbound packet context
@@ -720,7 +723,7 @@ impl Association {
             self.set_state(AssociationState::ShutdownSent);
         }
 
-        self.endpoint_events.push_back(EndpointEventInner::Drained);
+        self.drain();
 
         Ok(())
     }
@@ -1464,8 +1467,8 @@ impl Association {
                     let held_now = self.bytes_in_reassembly_queues();
                     let buffer = self.max_receive_buffer_size as usize;
                     let message_limit = self.max_message_size as usize + MIN_CHUNK_CHARGE;
-                    let within_headroom =
-                        held_now + chunk_charge(d) <= buffer + self.max_message_size as usize;
+                    let within_headroom = held_now + chunk_charge(d)
+                        <= buffer.saturating_add(self.max_message_size as usize);
 
                     if (fills_gap || unblocks_reassembly) && within_headroom {
                         debug!(
@@ -1491,8 +1494,8 @@ impl Association {
                             .streams
                             .get(&d.stream_identifier)
                             .map_or(0, |s| s.reassembly_queue.charge_of_message_continued_by(d));
-                        let within_ceiling =
-                            held_now + chunk_charge(d) <= buffer + 2 * message_limit;
+                        let within_ceiling = held_now + chunk_charge(d)
+                            <= buffer.saturating_add(message_limit.saturating_mul(2));
                         if message <= message_limit && within_ceiling {
                             debug!(
                                 "[{}] receive buffer full, but accepted tsn={} ssn={} \
@@ -1512,7 +1515,7 @@ impl Association {
                                 self.side, d.tsn, d.stream_identifier, d.stream_sequence_number
                             );
                             self.abort_with(OUT_OF_RESOURCE, AssociationError::TransportError)?;
-                            self.endpoint_events.push_back(EndpointEventInner::Drained);
+                            self.drain();
                             return Err(Error::ErrOutOfResource);
                         }
                     } else {
@@ -1561,6 +1564,15 @@ impl Association {
                 .streams
                 .get(&d.stream_identifier)
                 .is_none_or(StreamState::is_read_open)
+            // An ordered SSN behind the next one expected was delivered or skipped already, so
+            // reassembly would refuse it, and held for its TSN it would be charged to nothing.
+            && (d.unordered
+                || !sna16lt(
+                    d.stream_sequence_number,
+                    self.streams
+                        .get(&d.stream_identifier)
+                        .map_or(0, |s| s.reassembly_queue.next_ssn),
+                ))
     }
 
     fn handle_sack(&mut self, d: &ChunkSelectiveAck, now: Instant) -> Result<Vec<Packet>> {
@@ -3059,7 +3071,16 @@ impl Association {
             error!("[{}] failed to close association: {err}", self.side);
         }
         self.control_queue.clear();
-        self.endpoint_events.push_back(EndpointEventInner::Drained);
+        self.drain();
+    }
+
+    /// Tells the owner to remove the association. Only the first call does: a second `Drained`
+    /// would have the endpoint remove a handle it no longer holds.
+    fn drain(&mut self) {
+        if !self.drained {
+            self.drained = true;
+            self.endpoint_events.push_back(EndpointEventInner::Drained);
+        }
     }
 
     fn on_messages_abandoned(&mut self, now: Instant) {

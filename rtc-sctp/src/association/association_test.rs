@@ -1876,6 +1876,109 @@ fn test_forward_tsn_releases_the_charge() -> Result<()> {
     Ok(())
 }
 
+/// An ordered SSN behind the next one expected (and on a fresh stream, half the SSN space is) is
+/// acknowledged but not held: reassembly refuses it, so its bytes would be charged to nothing.
+#[test]
+fn test_stale_ordered_ssn_is_not_held() -> Result<()> {
+    let mut a = full_buffer_association();
+    let first = a.peer_last_tsn.wrapping_add(1);
+    // `first` never arrives, so what follows waits behind a gap.
+    for (i, ssn) in [40000u16, u16::MAX].into_iter().enumerate() {
+        let tsn = first.wrapping_add(1 + i as u32);
+        a.handle_data(&ChunkPayloadData {
+            stream_sequence_number: ssn,
+            ..ordered_fragment(tsn, true, true)
+        })?;
+        assert!(
+            !a.payload_queue
+                .can_push(&ordered_fragment(tsn, true, true), a.peer_last_tsn),
+            "SSN {ssn} should still be acknowledged"
+        );
+    }
+    assert_eq!(
+        0,
+        a.payload_queue.get_num_bytes(),
+        "a stale SSN's bytes are held"
+    );
+    assert_eq!(0, a.bytes_in_reassembly_queues());
+
+    // An SSN ahead of the next expected one is held and charged.
+    a.handle_data(&ChunkPayloadData {
+        stream_sequence_number: 1,
+        ..ordered_fragment(first.wrapping_add(3), true, true)
+    })?;
+    assert_eq!(FULL_BUFFER_CHUNK, a.bytes_in_reassembly_queues());
+    Ok(())
+}
+
+/// `Drained` is emitted once, even when an abort follows a shutdown: the endpoint removes the
+/// association on each, and a second one would remove a handle it no longer holds.
+#[test]
+fn test_abort_after_shutdown_drains_once() -> Result<()> {
+    let mut a = full_buffer_association();
+    a.set_state(AssociationState::Established);
+    a.shutdown()?;
+    let first = a.peer_last_tsn.wrapping_add(1);
+    let limit = (FULL_BUFFER_RECV_BUFFER + FULL_BUFFER_MAX_MESSAGE) as usize;
+    let mut aborted = false;
+    for i in 0..=limit / FULL_BUFFER_CHUNK {
+        let tsn = first.wrapping_add(i as u32);
+        if a.handle_data(&ordered_fragment(tsn, i == 0, false))
+            .is_err()
+        {
+            aborted = true;
+            break;
+        }
+    }
+    assert!(aborted);
+    assert_eq!(
+        1,
+        a.endpoint_events
+            .iter()
+            .filter(|e| **e == EndpointEventInner::Drained)
+            .count()
+    );
+    Ok(())
+}
+
+/// With the buffer full, undeliverable DATA out of order is dropped: neither held nor reported
+/// in a gap block. The next in-sequence one is still acknowledged, or the peer would repeat it.
+#[test]
+fn test_full_buffer_drops_undeliverable_data_out_of_order() -> Result<()> {
+    let mut a = full_buffer_association();
+    let first = a.peer_last_tsn.wrapping_add(1);
+    let n = FULL_BUFFER_RECV_BUFFER as usize / FULL_BUFFER_CHUNK;
+    for i in 0..n {
+        a.handle_data(&ordered_fragment(
+            first.wrapping_add(i as u32),
+            i == 0,
+            false,
+        ))?;
+    }
+    assert_eq!(0, a.get_my_receiver_window_credit());
+
+    // No user data makes DATA undeliverable (RFC 9260 section 3.3.1).
+    let empty = |tsn: u32| ChunkPayloadData {
+        user_data: Bytes::new(),
+        stream_identifier: 0,
+        ..ordered_fragment(tsn, true, true)
+    };
+    let next = a.peer_last_tsn.wrapping_add(1);
+    let ahead = empty(next.wrapping_add(1));
+    a.handle_data(&ahead)?;
+    assert!(
+        a.payload_queue.can_push(&ahead, a.peer_last_tsn),
+        "out of order, it should be neither held nor gap-acked"
+    );
+
+    a.handle_data(&empty(next))?;
+    assert_eq!(
+        next, a.peer_last_tsn,
+        "the in-sequence one should be acknowledged"
+    );
+    Ok(())
+}
+
 fn assert_aborted_out_of_resource(a: &Association) {
     assert_eq!(AssociationState::Closed, a.state());
     let abort = a
