@@ -1552,6 +1552,96 @@ fn test_timed_out_allocation_refresh_is_retried_before_the_allocation_expires() 
     client.close()
 }
 
+/// A keep-alive Refresh that times out is reported as an event carrying its transaction id and
+/// the allocation it was refreshing, so a caller can tell which relay is at risk.
+#[test]
+fn test_timed_out_allocation_refresh_is_reported_with_its_transaction_id() -> Result<()> {
+    let base = Instant::now();
+    let t = |secs| base + Duration::from_secs(secs);
+    let (mut client, relayed_addr, _peer) = client_with_bound_channel(t(0))?;
+
+    // Drive the timers through the first Refresh at 300 s and its timeout, answering nothing.
+    let mut first_refresh = None;
+    let mut failures = vec![];
+    while let Some(deadline) = client.poll_timeout() {
+        if deadline >= t(320) {
+            break;
+        }
+        client.handle_timeout(deadline)?;
+        for msg in drain_requests(&mut client) {
+            if msg.typ.method == METHOD_REFRESH && first_refresh.is_none() {
+                first_refresh = Some(msg.transaction_id);
+            }
+        }
+        while let Some(event) = client.poll_event() {
+            if let Event::RefreshAllocationError(id, relayed, err) = event {
+                failures.push((id, relayed, err));
+            }
+        }
+    }
+
+    let first_refresh = first_refresh.expect("the allocation is refreshed at half its lifetime");
+    let (id, relayed, err) = failures
+        .first()
+        .expect("the timed-out Refresh is reported as RefreshAllocationError");
+    assert_eq!(*id, first_refresh);
+    assert_eq!(*relayed, relayed_addr);
+    assert_eq!(*err, Error::ErrTimeout);
+
+    client.close()
+}
+
+/// A timer-driven permission refresh that times out is tried again before the next scheduled
+/// refresh, and is reported as an event.
+///
+/// Permissions last 300 s and are refreshed every 120 s. Waiting the full interval after a lost
+/// refresh leaves one more chance before the permission expires and the server drops the peer's
+/// traffic.
+#[test]
+fn test_timed_out_permission_refresh_is_retried_and_reported() -> Result<()> {
+    let base = Instant::now();
+    let t = |secs| base + Duration::from_secs(secs);
+    let (mut client, relayed_addr, _peer) = client_with_bound_channel(t(0))?;
+
+    let mut refreshes = vec![];
+    let mut failures = vec![];
+    while let Some(deadline) = client.poll_timeout() {
+        if deadline >= t(240) {
+            break;
+        }
+        client.handle_timeout(deadline)?;
+        for msg in drain_requests(&mut client) {
+            if msg.typ.method == METHOD_CREATE_PERMISSION
+                && !refreshes.iter().any(|(_, id)| *id == msg.transaction_id)
+            {
+                refreshes.push((deadline, msg.transaction_id));
+            }
+        }
+        while let Some(event) = client.poll_event() {
+            if let Event::RefreshPermissionsError(id, relayed, err) = event {
+                failures.push((id, relayed, err));
+            }
+        }
+    }
+
+    let (first_at, first) = *refreshes
+        .first()
+        .expect("permissions are refreshed every 120 s");
+    assert_eq!(first_at, t(120));
+    assert!(
+        refreshes.len() > 1,
+        "after the permission refresh at 120 s timed out, it wasn't tried again before 240 s"
+    );
+    let (id, relayed, err) = failures
+        .first()
+        .expect("the timed-out refresh is reported as RefreshPermissionsError");
+    assert_eq!(*id, first);
+    assert_eq!(*relayed, relayed_addr);
+    assert_eq!(*err, Error::ErrTimeout);
+
+    client.close()
+}
+
 /// The authenticated retry after a 401 is a new transaction, and RFC 8489 §6 wants every new
 /// transaction under a fresh, cryptographically random 96-bit id. It used to go out under the
 /// anonymous request's id with its last byte bumped — predictable, and the only reason
