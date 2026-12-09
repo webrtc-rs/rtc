@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An SCTP receiver counts each held chunk at least 256 bytes against its receive buffer, so a burst
+  of more than about buffer/256 unread small messages is dropped and retransmitted rather than held.
 - **No library code resolves a default crypto provider.** `crypto::default_provider()` is now
   called in exactly one place — peer-connection construction — where the application either
   supplied one via `SettingEngine::set_crypto_provider` or gets the feature-selected built-in.
@@ -206,10 +208,10 @@ tables and methodology.
 
 ### Security
 
-- An SCTP receiver holds at most its receive buffer plus two `max_message_size` of incomplete
-  messages, each chunk counted at least 256 bytes. A message that would take more aborts the
-  association with an Out of Resource cause (`ErrOutOfResource`).
-  Received DATA under 1 KiB, or under a quarter of its packet, is copied out of the packet.
+- An SCTP receiver counts at most its receive buffer plus two `max_message_size` of incomplete
+  messages against the receive buffer, each chunk at least 256 bytes. A message that would take
+  more aborts the association with an Out of Resource cause (`ErrOutOfResource`). Received DATA
+  under 1 KiB, or under a quarter of its packet, is copied out of the packet.
 
 ## [0.20.0] - 2026-07-31
 

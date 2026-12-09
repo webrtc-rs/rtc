@@ -1280,16 +1280,9 @@ fn test_timed_abandonment_discards_gap_acked_fragments() -> Result<()> {
                 "Gap-ACKed bytes must not be released twice"
             );
             let queue = &receiver.streams.get(&1).unwrap().reassembly_queue;
-            let held: usize = queue
-                .ordered
-                .iter()
-                .chain(&queue.unordered)
-                .flat_map(|s| &s.chunks)
-                .chain(&queue.unordered_chunks)
-                .map(|c| c.user_data.len())
-                .sum();
             assert_eq!(
-                size, held,
+                size,
+                queue.get_charge(),
                 "abandoned fragments still occupy rwnd: unordered={unordered}, size={size}, lost_fragment={lost_fragment}"
             );
             let chunks = receiver
