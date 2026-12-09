@@ -436,7 +436,6 @@ fn test_pending_queue_selection_persistence() -> Result<()> {
 ///////////////////////////////////////////////////////////////////
 use super::reassembly_queue::*;
 
-/// The user data bytes `rq` holds, in every set and fragment.
 /// The user data `rq` holds, after checking its charge against the chunks it holds.
 fn held_bytes(rq: &ReassemblyQueue) -> usize {
     let chunks = || {
