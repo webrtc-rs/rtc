@@ -160,6 +160,14 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   under the id `create_permission()` returned ([#263](https://github.com/webrtc-rs/rtc/issues/263),
   [#267](https://github.com/webrtc-rs/rtc/issues/267),
   [#334](https://github.com/webrtc-rs/rtc/issues/334)).
+- TURN: a refresh that nobody answers is now tried again in time. A ChannelBind that times out
+  is sent again by the next packet to the peer, on the same channel number, instead of leaving a
+  refreshed binding in `Refresh` until the server expires the channel, or a first one on Send
+  indications. An allocation Refresh or a periodic permission refresh that times out is tried
+  again after 5 s instead of a full interval later, which for an allocation is when it expires,
+  and is reported as the new `Event::RefreshAllocationError` or `Event::RefreshPermissionsError`,
+  with its transaction id and relayed address
+  ([#294](https://github.com/webrtc-rs/rtc/issues/294)).
 
 - Ignore unrelated post-handshake DTLS records without consuming the final-flight
   retry budget or modifying the completed handshake cache.
