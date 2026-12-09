@@ -1784,11 +1784,6 @@ fn test_endless_message_of_one_byte_chunks_is_bounded() -> Result<()> {
                 aborted = true;
                 break;
             }
-            drop(chunk);
-            assert!(
-                packet.is_unique(),
-                "{case}: a held one-byte chunk must not keep its packet alive"
-            );
             assert!(
                 a.bytes_in_reassembly_queues() <= ceiling,
                 "{case}: chunk {i}: {} held, ceiling {ceiling}",

@@ -39,7 +39,7 @@ use crate::param::{
 use crate::queue::{
     payload_queue::{MAX_TSN_AHEAD, PayloadQueue},
     pending_queue::{PendingQueue, ResetMarker},
-    reassembly_queue::{MIN_CHUNK_CHARGE, chunk_charge, held_copy},
+    reassembly_queue::{MIN_CHUNK_CHARGE, chunk_charge},
 };
 use crate::shared::{AssociationEventInner, AssociationId, EndpointEvent, EndpointEventInner};
 use crate::util::{constant_time_eq, sna16lt, sna32gt, sna32gte, sna32lt, sna32lte};
@@ -1430,7 +1430,7 @@ impl Association {
             if self.get_or_create_stream(d.stream_identifier).is_some() {
                 if self.get_my_receiver_window_credit() > 0 {
                     // Pass the new chunk to stream level as soon as it arrives
-                    held = Some(held_copy(d));
+                    held = Some(d.clone());
                 } else {
                     // Receive buffer is full. Two kinds of chunk are still worth taking,
                     // because refusing them is not something the application can relieve by
@@ -1482,7 +1482,7 @@ impl Association {
                             d.tsn,
                             d.stream_sequence_number
                         );
-                        held = Some(held_copy(d));
+                        held = Some(d.clone());
                     } else if unblocks_reassembly && held_now > 0 {
                         // The headroom is spent, by gap fills or by the message this chunk
                         // continues. Refusing it would leave the window shut for good, so it is
@@ -1502,7 +1502,7 @@ impl Association {
                                  past the headroom, as it continues a message",
                                 self.side, d.tsn, d.stream_sequence_number
                             );
-                            held = Some(held_copy(d));
+                            held = Some(d.clone());
                         } else {
                             // A message longer than `max_message_size`, or a peer that ignores
                             // the window: nothing will drain, and the chunk that could make

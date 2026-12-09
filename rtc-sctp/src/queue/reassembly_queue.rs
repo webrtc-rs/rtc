@@ -14,30 +14,10 @@ use std::collections::VecDeque;
 /// chunks held is bounded by the buffer as well as their bytes.
 pub(crate) const MIN_CHUNK_CHARGE: usize = 256;
 
-/// Received user data shorter than this is copied out of its packet before it is held.
-///
-/// Held as a view, it would keep its whole packet alive for as little as one byte of charge. A
-/// copy costs at most this much. Longer user data stays a view only when its packet is at most
-/// [`MAX_PACKET_PER_VIEWED_DATA`](crate::packet::MAX_PACKET_PER_VIEWED_DATA) times as long.
-pub(crate) const COMPACT_CHUNKS_BELOW: usize = 1024;
-
 /// What a held chunk counts for against the receive buffer: its user data, but at least
 /// [`MIN_CHUNK_CHARGE`].
 pub(crate) fn chunk_charge(c: &ChunkPayloadData) -> usize {
     c.user_data.len().max(MIN_CHUNK_CHARGE)
-}
-
-/// `chunk` as it is held: user data shorter than [`COMPACT_CHUNKS_BELOW`] copied out of its
-/// packet, so that what a held chunk keeps alive is what it is charged.
-pub(crate) fn held_copy(chunk: &ChunkPayloadData) -> ChunkPayloadData {
-    if chunk.user_data.len() < COMPACT_CHUNKS_BELOW {
-        ChunkPayloadData {
-            user_data: Bytes::copy_from_slice(&chunk.user_data),
-            ..chunk.clone()
-        }
-    } else {
-        chunk.clone()
-    }
 }
 
 /// The user data and the charge of `chunks`.

@@ -408,6 +408,9 @@ impl Packet {
 /// its own bytes alive, however large the packet it came in: DTLS does not hold a record to 2^14
 /// bytes, so a packet can be about 64 KiB. One DATA chunk to a packet, the usual case for bulk
 /// data, is never copied; small chunks bundled with others are, at the cost of their own size.
+///
+/// The packet is the `Bytes` handed to `Endpoint::handle`. A caller that hands over a slice of a
+/// larger buffer pins that buffer whatever this rule does; rtc hands over each DTLS record alone.
 pub(crate) const MAX_PACKET_PER_VIEWED_DATA: usize = 4;
 
 fn unmarshal_data(chunk_buf: &Bytes, packet_len: usize) -> Result<ChunkPayloadData> {
