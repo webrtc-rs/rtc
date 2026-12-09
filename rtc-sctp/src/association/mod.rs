@@ -1538,7 +1538,14 @@ impl Association {
         let immediate_sack = d.immediate_sack || !can_push;
 
         if let Some(held) = held {
-            self.payload_queue.push(held.clone(), self.peer_last_tsn);
+            // The payload queue only tracks which TSNs arrived. The reassembly queue holds, and is
+            // charged for, the bytes; a copy here would keep them past a read that releases the
+            // charge, for as long as a gap below it stays open.
+            let received = ChunkPayloadData {
+                user_data: Bytes::new(),
+                ..held.clone()
+            };
+            self.payload_queue.push(received, self.peer_last_tsn);
             if let Some(s) = self.streams.get_mut(&held.stream_identifier) {
                 self.events.push_back(Event::DatagramReceived);
                 if s.handle_data(&held) && s.reassembly_queue.is_readable() {

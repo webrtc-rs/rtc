@@ -216,7 +216,8 @@ tables and methodology.
   the association is aborted with an Out of Resource cause (`ErrOutOfResource`) and drained, so
   what it held is dropped, and `Drained` is emitted once even after `shutdown()`. Undeliverable
   DATA out of order is no longer held when the buffer is full, and an ordered chunk whose SSN is
-  behind the next one expected is undeliverable, so its bytes are no longer held uncharged.
+  behind the next one expected is undeliverable, so its bytes are no longer held uncharged. The
+  record of which TSNs arrived no longer keeps a message's bytes after it is read.
 
 ## [0.20.0] - 2026-07-31
 

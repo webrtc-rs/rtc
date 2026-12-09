@@ -1979,6 +1979,33 @@ fn test_full_buffer_drops_undeliverable_data_out_of_order() -> Result<()> {
     Ok(())
 }
 
+/// A message read beyond a gap releases its charge, and its bytes with it: the payload queue,
+/// which keeps the TSN until the gap fills, does not keep the bytes.
+#[test]
+fn test_message_read_beyond_a_gap_is_not_held() -> Result<()> {
+    let mut a = full_buffer_association();
+    let first = a.peer_last_tsn.wrapping_add(1);
+    let payload = Bytes::from(vec![0u8; 16384]);
+    // `first` never arrives; unordered messages behind it are readable all the same.
+    for i in 1..=4u32 {
+        let tsn = first.wrapping_add(i);
+        a.handle_data(&ChunkPayloadData {
+            unordered: true,
+            user_data: payload.clone(),
+            ..ordered_fragment(tsn, true, true)
+        })?;
+        assert!(a.stream(0)?.read_sctp()?.is_some());
+        assert!(
+            !a.payload_queue
+                .can_push(&ordered_fragment(tsn, true, true), a.peer_last_tsn)
+        );
+    }
+    assert_eq!(0, a.bytes_in_reassembly_queues());
+    assert_eq!(0, a.payload_queue.get_num_bytes());
+    assert!(payload.is_unique(), "read messages' bytes are still held");
+    Ok(())
+}
+
 fn assert_aborted_out_of_resource(a: &Association) {
     assert_eq!(AssociationState::Closed, a.state());
     let abort = a
