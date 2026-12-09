@@ -378,6 +378,9 @@ pub struct SettingEngine {
     pub(crate) sctp_mtu: Option<u32>,
     /// SCTP streams share the bytes sent by weight (RFC 8260 section 3.6), off by default.
     pub(crate) sctp_weighted_fair_queueing: bool,
+    /// How many inbound SCTP streams, and so data channels the peer can open, to accept.
+    /// `None` uses the rtc-sctp default, 65535.
+    pub(crate) sctp_max_inbound_streams: Option<u16>,
     pub(crate) ignore_rid_pause_for_recv: bool,
     pub(crate) write_ssrc_attributes_for_simulcast: bool,
 }
@@ -1442,6 +1445,17 @@ impl SettingEngineBuilder {
     /// RFC 8831 section 6.4), each channel's share of the bytes in proportion to its weight.
     pub fn with_sctp_weighted_fair_queueing(mut self, enabled: bool) -> Self {
         self.0.sctp_weighted_fair_queueing = enabled;
+        self
+    }
+
+    /// Limits how many inbound SCTP streams this endpoint accepts, advertised as the Number of
+    /// Inbound Streams in its INIT or INIT ACK (RFC 9260 section 3.3.2). Each data channel uses
+    /// one stream in each direction (RFC 8831 section 6.4), so this bounds the stream ids the peer
+    /// can send on and the channels it can open: `maxChannels` is at most this. The peer's
+    /// streams are held per association, so a server that expects few channels can keep a peer
+    /// from making it hold many. At least 1; the default is 65535.
+    pub fn with_sctp_max_inbound_streams(mut self, streams: u16) -> Self {
+        self.0.sctp_max_inbound_streams = Some(streams.max(1));
         self
     }
 
