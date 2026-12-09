@@ -16,9 +16,9 @@ pub(crate) const MIN_CHUNK_CHARGE: usize = 256;
 
 /// Received user data shorter than this is copied out of its packet before it is held.
 ///
-/// Held as a view, it would keep the whole packet, up to a DTLS record of 16 KiB, alive for
-/// as little as one byte of charge. A copy costs at most this much, while chunks at least this
-/// long hold at most 16 times their charge.
+/// Held as a view, it would keep its whole packet alive for as little as one byte of charge. A
+/// copy costs at most this much. Longer user data stays a view only when its packet is at most
+/// [`MAX_PACKET_PER_VIEWED_DATA`](crate::packet::MAX_PACKET_PER_VIEWED_DATA) times as long.
 pub(crate) const COMPACT_CHUNKS_BELOW: usize = 1024;
 
 /// What a held chunk counts for against the receive buffer: its user data, but at least

@@ -144,7 +144,10 @@ impl PartialDecode {
                 CT_COOKIE_ECHO => Box::new(ChunkCookieEcho::unmarshal(&chunk_buf)?),
                 CT_COOKIE_ACK => Box::new(ChunkCookieAck::unmarshal(&chunk_buf)?),
                 CT_HEARTBEAT => Box::new(ChunkHeartbeat::unmarshal(&chunk_buf)?),
-                CT_PAYLOAD_DATA => Box::new(ChunkPayloadData::unmarshal(&chunk_buf)?),
+                CT_PAYLOAD_DATA => Box::new(unmarshal_data(
+                    &chunk_buf,
+                    PACKET_HEADER_SIZE + self.remaining.len(),
+                )?),
                 CT_SACK => Box::new(ChunkSelectiveAck::unmarshal(&chunk_buf)?),
                 CT_RECONFIG => Box::new(ChunkReconfig::unmarshal(&chunk_buf)?),
                 CT_FORWARD_TSN => Box::new(ChunkForwardTsn::unmarshal(&chunk_buf)?),
@@ -241,7 +244,7 @@ impl Packet {
                 CT_COOKIE_ECHO => Box::new(ChunkCookieEcho::unmarshal(&chunk_buf)?),
                 CT_COOKIE_ACK => Box::new(ChunkCookieAck::unmarshal(&chunk_buf)?),
                 CT_HEARTBEAT => Box::new(ChunkHeartbeat::unmarshal(&chunk_buf)?),
-                CT_PAYLOAD_DATA => Box::new(ChunkPayloadData::unmarshal(&chunk_buf)?),
+                CT_PAYLOAD_DATA => Box::new(unmarshal_data(&chunk_buf, raw.len())?),
                 CT_SACK => Box::new(ChunkSelectiveAck::unmarshal(&chunk_buf)?),
                 CT_RECONFIG => Box::new(ChunkReconfig::unmarshal(&chunk_buf)?),
                 CT_FORWARD_TSN => Box::new(ChunkForwardTsn::unmarshal(&chunk_buf)?),
@@ -398,6 +401,21 @@ impl Packet {
 
         Ok(())
     }
+}
+
+/// A DATA chunk's user data stays a view into its packet only while the packet is at most this
+/// many times as long; otherwise it is copied out. A held chunk then keeps at most this multiple of
+/// its own bytes alive, however large the packet it came in: DTLS does not hold a record to 2^14
+/// bytes, so a packet can be about 64 KiB. One DATA chunk to a packet, the usual case for bulk
+/// data, is never copied; small chunks bundled with others are, at the cost of their own size.
+pub(crate) const MAX_PACKET_PER_VIEWED_DATA: usize = 4;
+
+fn unmarshal_data(chunk_buf: &Bytes, packet_len: usize) -> Result<ChunkPayloadData> {
+    let mut d = ChunkPayloadData::unmarshal(chunk_buf)?;
+    if d.user_data.len().saturating_mul(MAX_PACKET_PER_VIEWED_DATA) < packet_len {
+        d.user_data = Bytes::copy_from_slice(&d.user_data);
+    }
+    Ok(d)
 }
 
 #[cfg(test)]
@@ -684,6 +702,52 @@ mod test {
         assert_eq!(data.stream_identifier, 1);
         assert_eq!(data.payload_type, PayloadProtocolIdentifier::Binary);
         assert_eq!(&data.user_data[..], &[0xaa, 0xbb, 0xcc, 0xdd]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_small_data_is_copied_out_of_a_large_packet() -> Result<()> {
+        let data = |tsn: u32, len: usize| -> Box<dyn Chunk> {
+            Box::new(ChunkPayloadData {
+                tsn,
+                beginning_fragment: true,
+                ending_fragment: true,
+                user_data: Bytes::from(vec![0u8; len]),
+                ..Default::default()
+            })
+        };
+        let raw = Packet {
+            common_header: CommonHeader {
+                source_port: 5000,
+                destination_port: 5000,
+                verification_tag: 0,
+            },
+            chunks: vec![data(1, 1024), data(2, 60_000)],
+        }
+        .marshal()?;
+
+        let decoded = PartialDecode::unmarshal(&raw)?.finish()?;
+        let user_data = |i: usize| {
+            decoded.chunks[i]
+                .as_any()
+                .downcast_ref::<ChunkPayloadData>()
+                .expect("DATA")
+                .user_data
+                .clone()
+        };
+        let (small, large) = (user_data(0), user_data(1));
+        drop(decoded);
+
+        assert!(
+            !raw.is_unique(),
+            "most of its packet, the large chunk stays a view"
+        );
+        drop(large);
+        assert!(
+            raw.is_unique(),
+            "a 1 KiB chunk must not keep a 61 KB packet alive"
+        );
+        assert_eq!(1024, small.len());
         Ok(())
     }
 }
