@@ -207,8 +207,8 @@ tables and methodology.
 ### Security
 
 - An SCTP receiver holds at most its receive buffer plus two `max_message_size` of incomplete
-  messages, each chunk counted at least 256 bytes, and about four times that in memory. A message
-  that would take more aborts the association with an Out of Resource cause (`ErrOutOfResource`).
+  messages, each chunk counted at least 256 bytes. A message that would take more aborts the
+  association with an Out of Resource cause (`ErrOutOfResource`).
   Received DATA under 1 KiB, or under a quarter of its packet, is copied out of the packet.
 
 ## [0.20.0] - 2026-07-31

@@ -218,7 +218,6 @@ pub(crate) struct ReassemblyQueue {
     pub(crate) ordered: VecDeque<Chunks>,
     pub(crate) unordered: VecDeque<Chunks>,
     pub(crate) unordered_chunks: Vec<ChunkPayloadData>,
-    pub(crate) n_bytes: usize,
     /// What the held chunks count for against the receive buffer, by [`chunk_charge`].
     charge: usize,
     /// Monotonic counter stamped onto each reassembled message so `read` can tell which of a
@@ -239,7 +238,6 @@ impl ReassemblyQueue {
             ordered: VecDeque::new(),
             unordered: VecDeque::new(),
             unordered_chunks: vec![],
-            n_bytes: 0,
             charge: 0,
             next_arrival: 0,
         }
@@ -252,13 +250,11 @@ impl ReassemblyQueue {
 
         if chunk.unordered {
             // First, insert into unordered_chunks array
-            //atomic.AddUint64(&r.n_bytes, uint64(len(chunk.userData)))
-            let (n_bytes, charge) = (chunk.user_data.len(), chunk_charge(&chunk));
+            let charge = chunk_charge(&chunk);
             let idx = self
                 .unordered_chunks
                 .partition_point(|c| sna32lt(c.tsn, chunk.tsn));
             self.unordered_chunks.insert(idx, chunk);
-            self.n_bytes += n_bytes;
             self.charge += charge;
 
             // Scan unordered_chunks that are contiguous (in TSN)
@@ -275,7 +271,7 @@ impl ReassemblyQueue {
                 return false;
             }
 
-            let (n_bytes, charge) = (chunk.user_data.len(), chunk_charge(&chunk));
+            let charge = chunk_charge(&chunk);
 
             // `ordered` is kept sorted by SSN, so binary-search for the chunk
             // set instead of scanning linearly (O(N) per arriving chunk when
@@ -289,7 +285,6 @@ impl ReassemblyQueue {
                 let before = s.chunks.len();
                 let complete = s.push(chunk);
                 if s.chunks.len() > before {
-                    self.n_bytes += n_bytes;
                     self.charge += charge;
                 }
                 return complete;
@@ -301,7 +296,6 @@ impl ReassemblyQueue {
             self.next_arrival += 1;
             let ok = cset.push(chunk);
             self.ordered.insert(idx, cset);
-            self.n_bytes += n_bytes;
             self.charge += charge;
 
             ok
@@ -432,7 +426,7 @@ impl ReassemblyQueue {
             }
         };
 
-        self.release(&chunks.chunks);
+        self.release(chunks.chunks.iter().map(chunk_charge).sum());
 
         Some(chunks)
     }
@@ -444,9 +438,7 @@ impl ReassemblyQueue {
             .into_iter()
             .partition(|s| sna16lte(s.ssn, last_ssn) && !s.is_complete());
         self.ordered = kept;
-        for s in &gone {
-            self.release(&s.chunks);
-        }
+        self.release(gone.iter().flat_map(|s| &s.chunks).map(chunk_charge).sum());
 
         // Finally, forward next_ssn
         if sna16lte(self.next_ssn, last_ssn) {
@@ -469,13 +461,13 @@ impl ReassemblyQueue {
         }
         if last_idx >= 0 {
             let end = (last_idx + 1) as usize;
-            let gone: Vec<ChunkPayloadData> = self.unordered_chunks.drain(..end).collect();
-            self.release(&gone);
+            let charge = self
+                .unordered_chunks
+                .drain(..end)
+                .map(|c| chunk_charge(&c))
+                .sum();
+            self.release(charge);
         }
-    }
-
-    pub(crate) fn get_num_bytes(&self) -> usize {
-        self.n_bytes
     }
 
     /// What the held chunks count for against the receive buffer; see [`chunk_charge`].
@@ -517,15 +509,9 @@ impl ReassemblyQueue {
         }
     }
 
-    /// Takes `chunks`, leaving the queue, off its byte count and its charge.
-    fn release(&mut self, chunks: &[ChunkPayloadData]) {
-        for c in chunks {
-            debug_assert!(
-                self.charge >= chunk_charge(c),
-                "released more than was held"
-            );
-            self.n_bytes = self.n_bytes.saturating_sub(c.user_data.len());
-            self.charge = self.charge.saturating_sub(chunk_charge(c));
-        }
+    /// Takes the charge of chunks leaving the queue off its total.
+    fn release(&mut self, charge: usize) {
+        debug_assert!(self.charge >= charge, "released more than was held");
+        self.charge = self.charge.saturating_sub(charge);
     }
 }

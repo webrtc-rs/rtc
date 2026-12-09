@@ -1399,38 +1399,31 @@ impl Association {
         }
 
         let can_push = self.payload_queue.can_push(d, self.peer_last_tsn);
-        let mut held = None;
+        // The payload queue only tracks which TSNs arrived: the reassembly queue holds, and is
+        // charged for, the bytes. A copy with them would keep them past a read that releases
+        // the charge, for as long as a gap below it stays open.
+        let received = || ChunkPayloadData {
+            user_data: Bytes::new(),
+            ..d.clone()
+        };
+        let mut stream_handle_data = false;
         if can_push && !self.is_acceptable_data(d) {
-            if self.get_my_receiver_window_credit() == 0
-                && d.tsn != self.peer_last_tsn.wrapping_add(1)
-            {
-                // Held out of order, it would wait for the gap below it to fill, and its copy is
-                // charged to nothing. With the buffer full it is dropped as DATA is.
-                debug!(
-                    "[{}] receive buffer full. dropping undeliverable DATA with tsn={} si={}",
-                    self.side, d.tsn, d.stream_identifier
-                );
-            } else {
-                debug!(
-                    "[{}] discard undeliverable DATA: tsn={} si={} len={}",
-                    self.side,
-                    d.tsn,
-                    d.stream_identifier,
-                    d.user_data.len()
-                );
-                // Acknowledged all the same (RFC 9260 section 6.5), or its sender would repeat
-                // it, and whatever follows it would be held back.
-                let acknowledged = ChunkPayloadData {
-                    user_data: Bytes::new(),
-                    ..d.clone()
-                };
-                self.payload_queue.push(acknowledged, self.peer_last_tsn);
-            }
+            debug!(
+                "[{}] discard undeliverable DATA: tsn={} si={} len={}",
+                self.side,
+                d.tsn,
+                d.stream_identifier,
+                d.user_data.len()
+            );
+            // Acknowledged all the same (RFC 9260 section 6.5), or its sender would repeat it, and
+            // whatever follows it would be held back.
+            self.payload_queue.push(received(), self.peer_last_tsn);
         } else if can_push {
             if self.get_or_create_stream(d.stream_identifier).is_some() {
                 if self.get_my_receiver_window_credit() > 0 {
                     // Pass the new chunk to stream level as soon as it arrives
-                    held = Some(d.clone());
+                    self.payload_queue.push(received(), self.peer_last_tsn);
+                    stream_handle_data = true;
                 } else {
                     // Receive buffer is full. Two kinds of chunk are still worth taking,
                     // because refusing them is not something the application can relieve by
@@ -1481,7 +1474,8 @@ impl Association {
                             d.tsn,
                             d.stream_sequence_number
                         );
-                        held = Some(d.clone());
+                        self.payload_queue.push(received(), self.peer_last_tsn);
+                        stream_handle_data = true;
                     } else if unblocks_reassembly && held_now > 0 {
                         // The headroom is spent, by gap fills or by the message this chunk
                         // continues. Refusing it would leave the window shut for good, so it is
@@ -1502,7 +1496,8 @@ impl Association {
                                  past the headroom, as it continues a message",
                                 self.side, d.tsn, d.stream_sequence_number
                             );
-                            held = Some(d.clone());
+                            self.payload_queue.push(received(), self.peer_last_tsn);
+                            stream_handle_data = true;
                         } else {
                             // A message longer than `max_message_size`, or a peer that ignores
                             // the window: nothing will drain, and the chunk that could make
@@ -1537,22 +1532,12 @@ impl Association {
         // RFC 9260 section 6.2: a repeat is listed in a SACK sent at once.
         let immediate_sack = d.immediate_sack || !can_push;
 
-        if let Some(held) = held {
-            // The payload queue only tracks which TSNs arrived. The reassembly queue holds, and is
-            // charged for, the bytes; a copy here would keep them past a read that releases the
-            // charge, for as long as a gap below it stays open.
-            let received = ChunkPayloadData {
-                user_data: Bytes::new(),
-                ..held.clone()
-            };
-            self.payload_queue.push(received, self.peer_last_tsn);
-            if let Some(s) = self.streams.get_mut(&held.stream_identifier) {
-                self.events.push_back(Event::DatagramReceived);
-                if s.handle_data(&held) && s.reassembly_queue.is_readable() {
-                    self.events.push_back(Event::Stream(StreamEvent::Readable {
-                        id: s.stream_identifier,
-                    }));
-                }
+        if stream_handle_data && let Some(s) = self.streams.get_mut(&d.stream_identifier) {
+            self.events.push_back(Event::DatagramReceived);
+            if s.handle_data(d) && s.reassembly_queue.is_readable() {
+                self.events.push_back(Event::Stream(StreamEvent::Readable {
+                    id: s.stream_identifier,
+                }));
             }
         }
 
@@ -1561,21 +1546,16 @@ impl Association {
 
     /// Whether DATA may be passed to its stream, creating it if there is none.
     fn is_acceptable_data(&self, d: &ChunkPayloadData) -> bool {
-        let stream = self.streams.get(&d.stream_identifier);
         // The streams that were agreed on, so that their number is bounded as well.
         d.stream_identifier < self.my_max_num_inbound_streams
             // There has to be some user data (RFC 9260 section 3.3.1). As the receiver window is
             // counted in bytes of it, any amount of DATA without would fit.
             && !d.user_data.is_empty()
             // After stop() nothing reads the stream until the peer's reset retires it.
-            && stream.is_none_or(StreamState::is_read_open)
-            // An ordered SSN behind the next one expected was delivered or skipped already, so
-            // reassembly would refuse it, and held for its TSN it would be charged to nothing.
-            && (d.unordered
-                || !sna16lt(
-                    d.stream_sequence_number,
-                    stream.map_or(0, |s| s.reassembly_queue.next_ssn),
-                ))
+            && self
+                .streams
+                .get(&d.stream_identifier)
+                .is_none_or(StreamState::is_read_open)
     }
 
     fn handle_sack(&mut self, d: &ChunkSelectiveAck, now: Instant) -> Result<Vec<Packet>> {

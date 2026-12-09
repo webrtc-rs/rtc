@@ -436,6 +436,17 @@ fn test_pending_queue_selection_persistence() -> Result<()> {
 ///////////////////////////////////////////////////////////////////
 use super::reassembly_queue::*;
 
+/// The user data bytes `rq` holds, in every set and fragment.
+fn held_bytes(rq: &ReassemblyQueue) -> usize {
+    rq.ordered
+        .iter()
+        .chain(rq.unordered.iter())
+        .flat_map(|s| &s.chunks)
+        .chain(rq.unordered_chunks.iter())
+        .map(|c| c.user_data.len())
+        .sum()
+}
+
 #[test]
 fn test_reassembly_queue_ordered_fragments() -> Result<()> {
     let mut rq = ReassemblyQueue::new(0);
@@ -453,7 +464,7 @@ fn test_reassembly_queue_ordered_fragments() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(!complete, "chunk set should not be complete yet");
-    assert_eq!(3, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(3, held_bytes(&rq), "num bytes mismatch");
 
     let chunk = ChunkPayloadData {
         payload_type: org_ppi,
@@ -466,14 +477,14 @@ fn test_reassembly_queue_ordered_fragments() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(complete, "chunk set should be complete");
-    assert_eq!(7, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(7, held_bytes(&rq), "num bytes mismatch");
 
     let mut buf = vec![0u8; 16];
 
     if let Some(chunks) = rq.read() {
         let n = chunks.read(&mut buf)?;
         assert_eq!(7, n, "should received 7 bytes");
-        assert_eq!(0, rq.get_num_bytes(), "num bytes mismatch");
+        assert_eq!(0, held_bytes(&rq), "num bytes mismatch");
         assert_eq!(chunks.ppi, org_ppi, "should have valid ppi");
         assert_eq!(&buf[..n], b"ABCDEFG", "data should match");
     } else {
@@ -551,7 +562,7 @@ fn test_reassembly_queue_unordered_fragments() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(!complete, "chunk set should not be complete yet");
-    assert_eq!(3, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(3, held_bytes(&rq), "num bytes mismatch");
 
     let chunk = ChunkPayloadData {
         payload_type: org_ppi,
@@ -564,7 +575,7 @@ fn test_reassembly_queue_unordered_fragments() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(!complete, "chunk set should not be complete yet");
-    assert_eq!(7, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(7, held_bytes(&rq), "num bytes mismatch");
 
     let chunk = ChunkPayloadData {
         payload_type: org_ppi,
@@ -578,14 +589,14 @@ fn test_reassembly_queue_unordered_fragments() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(complete, "chunk set should be complete");
-    assert_eq!(8, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(8, held_bytes(&rq), "num bytes mismatch");
 
     let mut buf = vec![0u8; 16];
 
     if let Some(chunks) = rq.read() {
         let n = chunks.read(&mut buf)?;
         assert_eq!(8, n, "should received 8 bytes");
-        assert_eq!(0, rq.get_num_bytes(), "num bytes mismatch");
+        assert_eq!(0, held_bytes(&rq), "num bytes mismatch");
         assert_eq!(chunks.ppi, org_ppi, "should have valid ppi");
         assert_eq!(&buf[..n], b"ABCDEFGH", "data should match");
     } else {
@@ -612,7 +623,7 @@ fn test_reassembly_queue_ordered_and_unordered_fragments() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(complete, "chunk set should be complete");
-    assert_eq!(3, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(3, held_bytes(&rq), "num bytes mismatch");
 
     let chunk = ChunkPayloadData {
         payload_type: org_ppi,
@@ -627,7 +638,7 @@ fn test_reassembly_queue_ordered_and_unordered_fragments() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(complete, "chunk set should be complete");
-    assert_eq!(6, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(6, held_bytes(&rq), "num bytes mismatch");
 
     //
     // Now we have two complete chunks ready to read in the reassemblyQueue.
@@ -639,7 +650,7 @@ fn test_reassembly_queue_ordered_and_unordered_fragments() -> Result<()> {
     if let Some(chunks) = rq.read() {
         let n = chunks.read(&mut buf)?;
         assert_eq!(3, n, "should received 3 bytes");
-        assert_eq!(3, rq.get_num_bytes(), "num bytes mismatch");
+        assert_eq!(3, held_bytes(&rq), "num bytes mismatch");
         assert_eq!(chunks.ppi, org_ppi, "should have valid ppi");
         assert_eq!(&buf[..n], b"DEF", "data should match");
     } else {
@@ -650,7 +661,7 @@ fn test_reassembly_queue_ordered_and_unordered_fragments() -> Result<()> {
     if let Some(chunks) = rq.read() {
         let n = chunks.read(&mut buf)?;
         assert_eq!(3, n, "should received 3 bytes");
-        assert_eq!(0, rq.get_num_bytes(), "num bytes mismatch");
+        assert_eq!(0, held_bytes(&rq), "num bytes mismatch");
         assert_eq!(chunks.ppi, org_ppi, "should have valid ppi");
         assert_eq!(&buf[..n], b"ABC", "data should match");
     } else {
@@ -692,7 +703,7 @@ fn test_reassembly_queue_read_prefers_earlier_completion() -> Result<()> {
     let chunks = rq.read().expect("second read");
     assert_eq!(3, chunks.read(&mut buf)?);
     assert_eq!(&buf[..3], b"DEF");
-    assert_eq!(0, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(0, held_bytes(&rq), "num bytes mismatch");
 
     // Unordered completes first -> read it first, ordered second.
     let mut rq = ReassemblyQueue::new(0);
@@ -705,7 +716,7 @@ fn test_reassembly_queue_read_prefers_earlier_completion() -> Result<()> {
     let chunks = rq.read().expect("second read");
     assert_eq!(3, chunks.read(&mut buf)?);
     assert_eq!(&buf[..3], b"ABC");
-    assert_eq!(0, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(0, held_bytes(&rq), "num bytes mismatch");
 
     Ok(())
 }
@@ -728,7 +739,7 @@ fn test_reassembly_queue_unordered_complete_skips_incomplete() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(!complete, "chunk set should not be complete yet");
-    assert_eq!(2, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(2, held_bytes(&rq), "num bytes mismatch");
 
     let chunk = ChunkPayloadData {
         payload_type: org_ppi,
@@ -742,7 +753,7 @@ fn test_reassembly_queue_unordered_complete_skips_incomplete() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(!complete, "chunk set should not be complete yet");
-    assert_eq!(10, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(10, held_bytes(&rq), "num bytes mismatch");
 
     let chunk = ChunkPayloadData {
         payload_type: org_ppi,
@@ -757,7 +768,7 @@ fn test_reassembly_queue_unordered_complete_skips_incomplete() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(complete, "chunk set should be complete");
-    assert_eq!(14, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(14, held_bytes(&rq), "num bytes mismatch");
 
     //
     // Now we have two complete chunks ready to read in the reassemblyQueue.
@@ -769,7 +780,7 @@ fn test_reassembly_queue_unordered_complete_skips_incomplete() -> Result<()> {
     if let Some(chunks) = rq.read() {
         let n = chunks.read(&mut buf)?;
         assert_eq!(4, n, "should receive 4 bytes");
-        assert_eq!(10, rq.get_num_bytes(), "num bytes mismatch");
+        assert_eq!(10, held_bytes(&rq), "num bytes mismatch");
         assert_eq!(chunks.ppi, org_ppi, "should have valid ppi");
         assert_eq!(&buf[..n], b"GOOD", "data should match");
     } else {
@@ -798,7 +809,7 @@ fn test_reassembly_queue_ignores_chunk_with_wrong_si() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(!complete, "chunk should be ignored");
-    assert_eq!(0, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(0, held_bytes(&rq), "num bytes mismatch");
     Ok(())
 }
 
@@ -821,7 +832,7 @@ fn test_reassembly_queue_ignores_chunk_with_stale_ssn() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(!complete, "chunk should not be ignored");
-    assert_eq!(0, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(0, held_bytes(&rq), "num bytes mismatch");
 
     Ok(())
 }
@@ -843,11 +854,11 @@ fn test_reassembly_queue_should_fail_to_read_incomplete_chunk() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(!complete, "the set should not be complete");
-    assert_eq!(2, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(2, held_bytes(&rq), "num bytes mismatch");
 
     let result = rq.read();
     assert!(result.is_none(), "read() should not succeed");
-    assert_eq!(2, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(2, held_bytes(&rq), "num bytes mismatch");
 
     Ok(())
 }
@@ -870,11 +881,11 @@ fn test_reassembly_queue_should_fail_to_read_if_the_nex_ssn_is_not_ready() -> Re
 
     let complete = rq.push(chunk);
     assert!(complete, "the set should be complete");
-    assert_eq!(2, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(2, held_bytes(&rq), "num bytes mismatch");
 
     let result = rq.read();
     assert!(result.is_none(), "read() should not succeed");
-    assert_eq!(2, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(2, held_bytes(&rq), "num bytes mismatch");
 
     Ok(())
 }
@@ -897,7 +908,7 @@ fn test_reassembly_queue_detect_buffer_too_short() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(complete, "the set should be complete");
-    assert_eq!(10, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(10, held_bytes(&rq), "num bytes mismatch");
 
     let mut buf = vec![0u8; 8]; // <- passing buffer too short
     if let Some(chunks) = rq.read() {
@@ -906,7 +917,7 @@ fn test_reassembly_queue_detect_buffer_too_short() -> Result<()> {
         if let Err(err) = result {
             assert_eq!(Error::ErrShortBuffer, err, "read() should not succeed");
         }
-        assert_eq!(0, rq.get_num_bytes(), "num bytes mismatch");
+        assert_eq!(0, held_bytes(&rq), "num bytes mismatch");
     } else {
         assert!(false);
     }
@@ -935,7 +946,7 @@ fn test_reassembly_queue_forward_tsn_for_ordered_framents() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(complete, "chunk set should be complete");
-    assert_eq!(3, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(3, held_bytes(&rq), "num bytes mismatch");
 
     let chunk = ChunkPayloadData {
         payload_type: org_ppi,
@@ -948,7 +959,7 @@ fn test_reassembly_queue_forward_tsn_for_ordered_framents() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(!complete, "chunk set should not be complete yet");
-    assert_eq!(6, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(6, held_bytes(&rq), "num bytes mismatch");
 
     let chunk = ChunkPayloadData {
         payload_type: org_ppi,
@@ -960,12 +971,12 @@ fn test_reassembly_queue_forward_tsn_for_ordered_framents() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(!complete, "chunk set should not be complete yet");
-    assert_eq!(9, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(9, held_bytes(&rq), "num bytes mismatch");
 
     rq.forward_tsn_for_ordered(ssn_dropped);
 
     assert_eq!(1, rq.ordered.len(), "there should be one chunk left");
-    assert_eq!(3, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(3, held_bytes(&rq), "num bytes mismatch");
 
     Ok(())
 }
@@ -991,7 +1002,7 @@ fn test_reassembly_queue_forward_tsn_for_unordered_framents() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(!complete, "chunk set should not be complete yet");
-    assert_eq!(3, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(3, held_bytes(&rq), "num bytes mismatch");
 
     let chunk = ChunkPayloadData {
         payload_type: org_ppi,
@@ -1004,7 +1015,7 @@ fn test_reassembly_queue_forward_tsn_for_unordered_framents() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(!complete, "chunk set should not be complete yet");
-    assert_eq!(6, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(6, held_bytes(&rq), "num bytes mismatch");
 
     let chunk = ChunkPayloadData {
         payload_type: org_ppi,
@@ -1018,7 +1029,7 @@ fn test_reassembly_queue_forward_tsn_for_unordered_framents() -> Result<()> {
 
     let complete = rq.push(chunk);
     assert!(!complete, "chunk set should not be complete yet");
-    assert_eq!(9, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(9, held_bytes(&rq), "num bytes mismatch");
 
     // At this point, there are 3 chunks in the rq.unorderedChunks.
     // This call should remove chunks with tsn equals to 13 or older.
@@ -1030,7 +1041,7 @@ fn test_reassembly_queue_forward_tsn_for_unordered_framents() -> Result<()> {
         rq.unordered_chunks.len(),
         "there should be one chunk kept"
     );
-    assert_eq!(3, rq.get_num_bytes(), "num bytes mismatch");
+    assert_eq!(3, held_bytes(&rq), "num bytes mismatch");
 
     Ok(())
 }

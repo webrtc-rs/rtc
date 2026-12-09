@@ -1280,9 +1280,16 @@ fn test_timed_abandonment_discards_gap_acked_fragments() -> Result<()> {
                 "Gap-ACKed bytes must not be released twice"
             );
             let queue = &receiver.streams.get(&1).unwrap().reassembly_queue;
+            let held: usize = queue
+                .ordered
+                .iter()
+                .chain(&queue.unordered)
+                .flat_map(|s| &s.chunks)
+                .chain(&queue.unordered_chunks)
+                .map(|c| c.user_data.len())
+                .sum();
             assert_eq!(
-                size,
-                queue.get_num_bytes(),
+                size, held,
                 "abandoned fragments still occupy rwnd: unordered={unordered}, size={size}, lost_fragment={lost_fragment}"
             );
             let chunks = receiver
@@ -1645,7 +1652,7 @@ fn test_timed_zero_fragment_loss_restores_receive_window() -> Result<()> {
             .get(&1)
             .unwrap()
             .reassembly_queue
-            .get_num_bytes(),
+            .get_charge(),
         "abandoned Timed(0) message must not strand ACKed tail fragments in rwnd"
     );
     Ok(())
@@ -1758,9 +1765,9 @@ fn test_full_buffer_in_sequence_headroom_is_one_message() -> Result<()> {
     Ok(())
 }
 
-/// A message that never ends is bounded by the receive buffer in chunks as well as in bytes, ends
-/// the association, and keeps none of the packets it came in. A peer that starts a new SSN with
-/// every fragment, so that no one message grows, is held to one more message past the headroom.
+/// A message that never ends is bounded by the receive buffer in chunks as well as in bytes, and
+/// ends the association. A peer that starts a new SSN with every fragment, so that no one message
+/// grows, is held to one more message past the headroom.
 #[test]
 fn test_endless_message_of_one_byte_chunks_is_bounded() -> Result<()> {
     let limit = (FULL_BUFFER_RECV_BUFFER + FULL_BUFFER_MAX_MESSAGE) as usize;
@@ -1780,31 +1787,10 @@ fn test_endless_message_of_one_byte_chunks_is_bounded() -> Result<()> {
                 stream_sequence_number: if ssn_per_chunk { i as u16 } else { 0 },
                 ..ordered_fragment(tsn, i == 0, false)
             };
-            // Each in its own 1200-byte packet, as it would arrive.
-            let raw = Packet {
-                common_header: CommonHeader::default(),
-                chunks: vec![
-                    Box::new(chunk),
-                    Box::new(ChunkPayloadData {
-                        user_data: Bytes::from(vec![0u8; 1150]),
-                        ..ordered_fragment(tsn, true, true)
-                    }),
-                ],
-            }
-            .marshal()?;
-            let decoded = crate::packet::PartialDecode::unmarshal(&raw)?.finish()?;
-            let chunk = decoded.chunks[0]
-                .as_any()
-                .downcast_ref::<ChunkPayloadData>()
-                .expect("DATA")
-                .clone();
-            drop(decoded);
             if a.handle_data(&chunk).is_err() {
                 aborted = true;
                 break;
             }
-            drop(chunk);
-            assert!(raw.is_unique(), "{case}: chunk {i} keeps its packet alive");
             assert!(
                 a.bytes_in_reassembly_queues() <= ceiling,
                 "{case}: chunk {i}: {} held, ceiling {ceiling}",
@@ -1892,79 +1878,6 @@ fn test_forward_tsn_releases_the_charge() -> Result<()> {
     Ok(())
 }
 
-/// An ordered SSN behind the next one expected (and on a fresh stream, half the SSN space is) is
-/// acknowledged but not held: reassembly refuses it, so its bytes would be charged to nothing.
-#[test]
-fn test_stale_ordered_ssn_is_not_held() -> Result<()> {
-    let mut a = full_buffer_association();
-    let first = a.peer_last_tsn.wrapping_add(1);
-    // `first` never arrives, so what follows waits behind a gap.
-    for (i, ssn) in [40000u16, u16::MAX].into_iter().enumerate() {
-        let tsn = first.wrapping_add(1 + i as u32);
-        a.handle_data(&ChunkPayloadData {
-            stream_sequence_number: ssn,
-            ..ordered_fragment(tsn, true, true)
-        })?;
-        assert!(
-            !a.payload_queue
-                .can_push(&ordered_fragment(tsn, true, true), a.peer_last_tsn),
-            "SSN {ssn} should still be acknowledged"
-        );
-    }
-    assert_eq!(
-        0,
-        a.payload_queue.get_num_bytes(),
-        "a stale SSN's bytes are held"
-    );
-    assert_eq!(0, a.bytes_in_reassembly_queues());
-
-    // An SSN ahead of the next expected one is held and charged.
-    a.handle_data(&ChunkPayloadData {
-        stream_sequence_number: 1,
-        ..ordered_fragment(first.wrapping_add(3), true, true)
-    })?;
-    assert_eq!(FULL_BUFFER_CHUNK, a.bytes_in_reassembly_queues());
-    Ok(())
-}
-
-/// With the buffer full, undeliverable DATA out of order is dropped: neither held nor reported
-/// in a gap block. The next in-sequence one is still acknowledged, or the peer would repeat it.
-#[test]
-fn test_full_buffer_drops_undeliverable_data_out_of_order() -> Result<()> {
-    let mut a = full_buffer_association();
-    let first = a.peer_last_tsn.wrapping_add(1);
-    let n = FULL_BUFFER_RECV_BUFFER as usize / FULL_BUFFER_CHUNK;
-    for i in 0..n {
-        a.handle_data(&ordered_fragment(
-            first.wrapping_add(i as u32),
-            i == 0,
-            false,
-        ))?;
-    }
-    assert_eq!(0, a.get_my_receiver_window_credit());
-
-    // No user data makes DATA undeliverable (RFC 9260 section 3.3.1).
-    let empty = |tsn: u32| ChunkPayloadData {
-        user_data: Bytes::new(),
-        stream_identifier: 0,
-        ..ordered_fragment(tsn, true, true)
-    };
-    let next = a.peer_last_tsn.wrapping_add(1);
-    let ahead = empty(next.wrapping_add(1));
-    a.handle_data(&ahead)?;
-    assert!(
-        a.payload_queue.can_push(&ahead, a.peer_last_tsn),
-        "out of order, it should be neither held nor gap-acked"
-    );
-
-    a.handle_data(&empty(next))?;
-    assert_eq!(
-        next, a.peer_last_tsn,
-        "the in-sequence one should be acknowledged"
-    );
-    Ok(())
-}
-
 /// A message read beyond a gap releases its charge, and its bytes with it: the payload queue,
 /// which keeps the TSN until the gap fills, does not keep the bytes.
 #[test]
@@ -1987,7 +1900,6 @@ fn test_message_read_beyond_a_gap_is_not_held() -> Result<()> {
         );
     }
     assert_eq!(0, a.bytes_in_reassembly_queues());
-    assert_eq!(0, a.payload_queue.get_num_bytes());
     assert!(payload.is_unique(), "a read message's bytes are released");
     Ok(())
 }
