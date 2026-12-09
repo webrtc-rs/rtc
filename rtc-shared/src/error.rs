@@ -1459,6 +1459,9 @@ pub enum Error {
     /// Abort chunk, with following errors.
     #[error("abort chunk, with following errors: {0}")]
     ErrAbortChunk(String),
+    /// The peer sent more than the receive buffer can hold, and the association was aborted.
+    #[error("sctp: out of resource, association aborted")]
+    ErrOutOfResource,
     /// Shutdown called in non-Established state.
     #[error("shutdown called in non-Established state")]
     ErrShutdownNonEstablished,
