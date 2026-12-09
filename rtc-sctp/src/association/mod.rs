@@ -39,7 +39,7 @@ use crate::param::{
 use crate::queue::{
     payload_queue::{MAX_TSN_AHEAD, PayloadQueue},
     pending_queue::{PendingQueue, ResetMarker},
-    reassembly_queue::{COMPACT_CHUNKS_BELOW, chunk_charge},
+    reassembly_queue::{MIN_CHUNK_CHARGE, chunk_charge, held_copy},
 };
 use crate::shared::{AssociationEventInner, AssociationId, EndpointEvent, EndpointEventInner};
 use crate::util::{constant_time_eq, sna16lt, sna32gt, sna32gte, sna32lt, sna32lte};
@@ -1395,42 +1395,39 @@ impl Association {
             return self.handle_peer_last_tsn_and_acknowledgement(true);
         }
 
-        // User data is a view into the packet it arrived in, and a held chunk keeps that whole
-        // packet alive. A small one is copied out, so that what it holds is what it is charged.
-        let compacted;
-        let d = if d.user_data.len() < COMPACT_CHUNKS_BELOW {
-            compacted = ChunkPayloadData {
-                user_data: Bytes::copy_from_slice(&d.user_data),
-                ..d.clone()
-            };
-            &compacted
-        } else {
-            d
-        };
-
         let can_push = self.payload_queue.can_push(d, self.peer_last_tsn);
-        let mut stream_handle_data = false;
+        let mut held = None;
         if can_push && !self.is_acceptable_data(d) {
-            debug!(
-                "[{}] discard undeliverable DATA: tsn={} si={} len={}",
-                self.side,
-                d.tsn,
-                d.stream_identifier,
-                d.user_data.len()
-            );
-            // Acknowledged all the same (RFC 9260 section 6.5), or its sender would repeat it, and
-            // whatever follows it would be held back.
-            let acknowledged = ChunkPayloadData {
-                user_data: Bytes::new(),
-                ..d.clone()
-            };
-            self.payload_queue.push(acknowledged, self.peer_last_tsn);
+            if self.get_my_receiver_window_credit() == 0
+                && d.tsn != self.peer_last_tsn.wrapping_add(1)
+            {
+                // Held out of order, it would wait for the gap below it to fill, and its copy is
+                // charged to nothing. With the buffer full it is dropped as DATA is.
+                debug!(
+                    "[{}] receive buffer full. dropping undeliverable DATA with tsn={} si={}",
+                    self.side, d.tsn, d.stream_identifier
+                );
+            } else {
+                debug!(
+                    "[{}] discard undeliverable DATA: tsn={} si={} len={}",
+                    self.side,
+                    d.tsn,
+                    d.stream_identifier,
+                    d.user_data.len()
+                );
+                // Acknowledged all the same (RFC 9260 section 6.5), or its sender would repeat
+                // it, and whatever follows it would be held back.
+                let acknowledged = ChunkPayloadData {
+                    user_data: Bytes::new(),
+                    ..d.clone()
+                };
+                self.payload_queue.push(acknowledged, self.peer_last_tsn);
+            }
         } else if can_push {
             if self.get_or_create_stream(d.stream_identifier).is_some() {
                 if self.get_my_receiver_window_credit() > 0 {
                     // Pass the new chunk to stream level as soon as it arrives
-                    self.payload_queue.push(d.clone(), self.peer_last_tsn);
-                    stream_handle_data = true;
+                    held = Some(held_copy(d));
                 } else {
                     // Receive buffer is full. Two kinds of chunk are still worth taking,
                     // because refusing them is not something the application can relieve by
@@ -1464,8 +1461,11 @@ impl Association {
                     // is what lets a message larger than the buffer be reassembled at all. But
                     // the headroom this needs is one message, so neither kind is taken past
                     // one `max_message_size` beyond the buffer.
-                    let within_headroom = self.bytes_in_reassembly_queues() + chunk_charge(d)
-                        <= self.max_receive_buffer_size as usize + self.max_message_size as usize;
+                    let held_now = self.bytes_in_reassembly_queues();
+                    let buffer = self.max_receive_buffer_size as usize;
+                    let message_limit = self.max_message_size as usize + MIN_CHUNK_CHARGE;
+                    let within_headroom =
+                        held_now + chunk_charge(d) <= buffer + self.max_message_size as usize;
 
                     if (fills_gap || unblocks_reassembly) && within_headroom {
                         debug!(
@@ -1479,22 +1479,42 @@ impl Association {
                             d.tsn,
                             d.stream_sequence_number
                         );
-                        self.payload_queue.push(d.clone(), self.peer_last_tsn);
-                        stream_handle_data = true;
-                    } else if unblocks_reassembly && self.bytes_in_reassembly_queues() > 0 {
-                        // Nothing is readable, so nothing will drain, and the one chunk that
-                        // could make something readable does not fit: the headroom has gone to
-                        // a message longer than `max_message_size`, or to a peer that ignores
-                        // the window. Unless the peer abandons what is held, the window stays
-                        // shut for good, and waiting only keeps the memory: end the association
-                        // with an Out of Resource cause (RFC 9260 section 3.3.10.4).
-                        warn!(
-                            "[{}] receive buffer exhausted by an incomplete message, aborting: \
-                             tsn={} si={} ssn={}",
-                            self.side, d.tsn, d.stream_identifier, d.stream_sequence_number
-                        );
-                        self.abort_with(OUT_OF_RESOURCE, AssociationError::TransportError)?;
-                        return Err(Error::ErrBufferFull);
+                        held = Some(held_copy(d));
+                    } else if unblocks_reassembly && held_now > 0 {
+                        // The headroom is spent, by gap fills or by the message this chunk
+                        // continues. Refusing it would leave the window shut for good, so it is
+                        // still taken while that message is within `max_message_size`. Each
+                        // chunk taken here continues the one message at the cumulative TSN
+                        // (DATA does not interleave messages), but a peer may say otherwise, so
+                        // past one more message of headroom nothing is taken.
+                        let message = self
+                            .streams
+                            .get(&d.stream_identifier)
+                            .map_or(0, |s| s.reassembly_queue.charge_of_message_continued_by(d));
+                        let within_ceiling =
+                            held_now + chunk_charge(d) <= buffer + 2 * message_limit;
+                        if message <= message_limit && within_ceiling {
+                            debug!(
+                                "[{}] receive buffer full, but accepted tsn={} ssn={} \
+                                 past the headroom, as it continues a message",
+                                self.side, d.tsn, d.stream_sequence_number
+                            );
+                            held = Some(held_copy(d));
+                        } else {
+                            // A message longer than `max_message_size`, or a peer that ignores
+                            // the window: nothing will drain, and the chunk that could make
+                            // something readable is refused. End the association with an Out
+                            // of Resource cause (RFC 9260 section 3.3.10.4), and let it be
+                            // dropped with all it holds.
+                            warn!(
+                                "[{}] incomplete message exceeds the receive buffer, aborting: \
+                                 tsn={} si={} ssn={} message={message} held={held_now}",
+                                self.side, d.tsn, d.stream_identifier, d.stream_sequence_number
+                            );
+                            self.abort_with(OUT_OF_RESOURCE, AssociationError::TransportError)?;
+                            self.endpoint_events.push_back(EndpointEventInner::Drained);
+                            return Err(Error::ErrOutOfResource);
+                        }
                     } else {
                         debug!(
                             "[{}] receive buffer full. dropping DATA with tsn={} ssn={}",
@@ -1514,12 +1534,15 @@ impl Association {
         // RFC 9260 section 6.2: a repeat is listed in a SACK sent at once.
         let immediate_sack = d.immediate_sack || !can_push;
 
-        if stream_handle_data && let Some(s) = self.streams.get_mut(&d.stream_identifier) {
-            self.events.push_back(Event::DatagramReceived);
-            if s.handle_data(d) && s.reassembly_queue.is_readable() {
-                self.events.push_back(Event::Stream(StreamEvent::Readable {
-                    id: s.stream_identifier,
-                }));
+        if let Some(held) = held {
+            self.payload_queue.push(held.clone(), self.peer_last_tsn);
+            if let Some(s) = self.streams.get_mut(&held.stream_identifier) {
+                self.events.push_back(Event::DatagramReceived);
+                if s.handle_data(&held) && s.reassembly_queue.is_readable() {
+                    self.events.push_back(Event::Stream(StreamEvent::Readable {
+                        id: s.stream_identifier,
+                    }));
+                }
             }
         }
 

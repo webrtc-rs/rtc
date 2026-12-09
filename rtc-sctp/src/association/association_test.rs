@@ -1734,9 +1734,8 @@ fn test_full_buffer_reassembles_message_larger_than_buffer() -> Result<()> {
     Ok(())
 }
 
-/// The in-sequence chunks a full buffer takes are headroom for one message. A message that grows
-/// past `max_message_size` beyond the buffer without ending can never be read, so the next chunk
-/// of it ends the association rather than leaving it to hold the message for good.
+/// A message that grows past `max_message_size` without ending can never be read, so the next
+/// chunk of it ends the association rather than leaving it to hold the message for good.
 #[test]
 fn test_full_buffer_in_sequence_headroom_is_one_message() -> Result<()> {
     let mut a = full_buffer_association();
@@ -1751,47 +1750,129 @@ fn test_full_buffer_in_sequence_headroom_is_one_message() -> Result<()> {
     assert_eq!(0, a.get_my_receiver_window_credit());
 
     let next = ordered_fragment(a.peer_last_tsn.wrapping_add(1), false, false);
-    assert!(matches!(a.handle_data(&next), Err(Error::ErrBufferFull)));
+    assert!(matches!(a.handle_data(&next), Err(Error::ErrOutOfResource)));
     assert_aborted_out_of_resource(&a);
     Ok(())
 }
 
-/// A message sent one byte per chunk is bounded by the receive buffer in chunks as well as in
-/// bytes, and ends the association once it has used its headroom. Counted by user data alone,
-/// it was held at a chunk per byte, each chunk holding the whole packet it came in: a peer could
-/// have the receiver hold over a thousand times its receive buffer.
+/// A message that never ends is bounded by the receive buffer in chunks as well as in bytes, and
+/// ends the association. Sent one byte per chunk and counted by user data alone, it was held at a
+/// chunk per byte, each chunk holding the whole packet it came in: over a thousand times the
+/// receive buffer. A peer that starts a new SSN with every fragment, so that no one message grows,
+/// is held to one more message past the headroom.
 #[test]
 fn test_endless_message_of_one_byte_chunks_is_bounded() -> Result<()> {
+    let limit = (FULL_BUFFER_RECV_BUFFER + FULL_BUFFER_MAX_MESSAGE) as usize;
+    let ceiling = FULL_BUFFER_RECV_BUFFER as usize
+        + 2 * (FULL_BUFFER_MAX_MESSAGE as usize + MIN_CHUNK_CHARGE);
+    for (unordered, ssn_per_chunk) in [(false, false), (true, false), (false, true)] {
+        let case = format!("unordered={unordered} ssn_per_chunk={ssn_per_chunk}");
+        let mut a = full_buffer_association();
+        let first = a.peer_last_tsn.wrapping_add(1);
+        let packet = Bytes::from(vec![0u8; 1200]);
+
+        let mut aborted = false;
+        for i in 0..4 * limit {
+            let tsn = first.wrapping_add(i as u32);
+            let chunk = ChunkPayloadData {
+                user_data: packet.slice(..1),
+                unordered,
+                stream_sequence_number: if ssn_per_chunk { i as u16 } else { 0 },
+                ..ordered_fragment(tsn, i == 0, false)
+            };
+            if a.handle_data(&chunk).is_err() {
+                aborted = true;
+                break;
+            }
+            drop(chunk);
+            assert!(
+                packet.is_unique(),
+                "{case}: a held one-byte chunk must not keep its packet alive"
+            );
+            assert!(
+                a.bytes_in_reassembly_queues() <= ceiling,
+                "{case}: chunk {i}: {} held, ceiling {ceiling}",
+                a.bytes_in_reassembly_queues()
+            );
+        }
+
+        assert!(
+            aborted,
+            "{case}: the endless message should end the association"
+        );
+        assert_aborted_out_of_resource(&a);
+    }
+    Ok(())
+}
+
+/// Gap fills may spend the headroom on small messages that wait behind a lost fragment. The lost
+/// fragment, once it arrives, continues a message within `max_message_size`: it is taken, and
+/// the association goes on.
+#[test]
+fn test_full_buffer_takes_the_fragment_that_continues_a_message_past_the_headroom() -> Result<()> {
     let mut a = full_buffer_association();
     let first = a.peer_last_tsn.wrapping_add(1);
     let limit = (FULL_BUFFER_RECV_BUFFER + FULL_BUFFER_MAX_MESSAGE) as usize;
-    let packet = Bytes::from(vec![0u8; 1200]);
+    let tiny = |tsn: u32, ssn: u16| ChunkPayloadData {
+        stream_sequence_number: ssn,
+        user_data: Bytes::from_static(b"x"),
+        ..ordered_fragment(tsn, true, true)
+    };
 
-    let mut aborted = false;
-    for i in 0..limit {
-        let tsn = first.wrapping_add(i as u32);
-        let chunk = ChunkPayloadData {
-            user_data: packet.slice(..1),
-            ..ordered_fragment(tsn, i == 0, false)
-        };
-        if a.handle_data(&chunk).is_err() {
-            aborted = true;
-            break;
-        }
-        drop(chunk);
-        assert!(
-            packet.is_unique(),
-            "a held one-byte chunk must not keep its packet alive"
-        );
-        assert!(
-            i < limit / MIN_CHUNK_CHARGE,
-            "chunk {i} held, beyond the {} the receiver has room for",
-            limit / MIN_CHUNK_CHARGE
-        );
+    // SSN 0 spans `first` to `first + 3`, and `first + 1` is lost.
+    a.handle_data(&ordered_fragment(first, true, false))?;
+    a.handle_data(&ordered_fragment(first.wrapping_add(2), false, false))?;
+    a.handle_data(&ordered_fragment(first.wrapping_add(3), false, true))?;
+    // Small messages behind it, arriving out of order so that all but the last fill a gap.
+    let n = 2 * limit / MIN_CHUNK_CHARGE;
+    a.handle_data(&tiny(first.wrapping_add(4 + n as u32), 1 + n as u16))?;
+    for i in 0..n {
+        a.handle_data(&tiny(first.wrapping_add(4 + i as u32), 1 + i as u16))?;
     }
+    assert!(
+        a.bytes_in_reassembly_queues() + MIN_CHUNK_CHARGE > limit,
+        "the gap fills should spend the headroom"
+    );
+    assert!(!a.has_readable_data());
 
-    assert!(aborted, "the endless message should end the association");
-    assert_aborted_out_of_resource(&a);
+    let mut lost = ordered_fragment(first.wrapping_add(1), false, false);
+    lost.user_data = Bytes::from(vec![0u8; FULL_BUFFER_CHUNK]);
+    a.handle_data(&lost)?;
+
+    assert_ne!(AssociationState::Closed, a.state());
+    assert!(
+        a.has_readable_data(),
+        "SSN 0 should be complete and readable"
+    );
+    Ok(())
+}
+
+/// What a FORWARD TSN skips is no longer charged, ordered or unordered.
+#[test]
+fn test_forward_tsn_releases_the_charge() -> Result<()> {
+    for unordered in [false, true] {
+        let mut a = full_buffer_association();
+        a.use_forward_tsn = true;
+        let first = a.peer_last_tsn.wrapping_add(1);
+        for i in 0..3u32 {
+            a.handle_data(&ChunkPayloadData {
+                unordered,
+                user_data: Bytes::from_static(b"x"),
+                ..ordered_fragment(first.wrapping_add(i), i == 0, false)
+            })?;
+        }
+        assert_eq!(3 * MIN_CHUNK_CHARGE, a.bytes_in_reassembly_queues());
+
+        // The message's last fragment, at `first + 3`, was abandoned.
+        a.handle_forward_tsn(&ChunkForwardTsn {
+            new_cumulative_tsn: first.wrapping_add(3),
+            streams: vec![ChunkForwardTsnStream {
+                identifier: 0,
+                sequence: 0,
+            }],
+        })?;
+        assert_eq!(0, a.bytes_in_reassembly_queues(), "unordered={unordered}");
+    }
     Ok(())
 }
 
@@ -1804,6 +1885,12 @@ fn assert_aborted_out_of_resource(a: &Association) {
         .and_then(|c| c.as_any().downcast_ref::<ChunkAbort>())
         .expect("an ABORT should be queued");
     assert_eq!(OUT_OF_RESOURCE, abort.error_causes[0].code);
+    assert!(
+        a.endpoint_events
+            .iter()
+            .any(|e| *e == EndpointEventInner::Drained),
+        "the association should be drained, so that what it held is dropped"
+    );
 }
 
 /// Chunks filling a gap below the highest TSN received are subject to the same headroom.

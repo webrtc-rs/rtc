@@ -207,12 +207,15 @@ tables and methodology.
 ### Security
 
 - An SCTP peer can no longer have the receiver hold memory far beyond its receive buffer. A
-  message that never ends was held in full up to the buffer plus one `max_message_size`, which
-  bounded its bytes but not its chunks: sent one byte per chunk, each chunk keeping the whole
-  packet it arrived in, it held about 1.7 GB against the default 1 MiB buffer. A held chunk now
-  counts for at least 256 bytes, one under 1 KiB is copied out of its packet, and once the buffer
-  and its one message of headroom are spent with nothing readable, the association is aborted
-  with an Out of Resource cause instead of holding the message for good.
+  message that never ends was held up to the buffer plus one `max_message_size`, which bounded
+  its bytes but not its chunks: sent one byte per chunk, each chunk keeping the whole packet it
+  arrived in, it held about 1.7 GB against the default 1 MiB buffer, for good. A held chunk now
+  counts for at least 256 bytes, and one under 1 KiB is copied out of its packet. With the buffer
+  full and nothing readable, the next in-sequence chunk is taken past the headroom while the
+  message it continues is within `max_message_size`, and never past one more message; otherwise
+  the association is aborted with an Out of Resource cause (`ErrOutOfResource`) and drained, so
+  what it held is dropped. Undeliverable DATA out of order is no longer held when the buffer is
+  full.
 
 ## [0.20.0] - 2026-07-31
 
