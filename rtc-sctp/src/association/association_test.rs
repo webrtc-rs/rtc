@@ -2,6 +2,7 @@ use super::stream::ReliabilityType;
 use super::*;
 
 use crate::param::param_forward_tsn_supported::ParamForwardTsnSupported;
+use crate::queue::reassembly_queue::MIN_CHUNK_CHARGE;
 
 const ACCEPT_CH_SIZE: usize = 16;
 
@@ -1733,28 +1734,76 @@ fn test_full_buffer_reassembles_message_larger_than_buffer() -> Result<()> {
     Ok(())
 }
 
-/// The in-sequence chunks a full buffer takes are headroom for one message: once a message has
-/// grown past `max_message_size` beyond the buffer without ending, further chunks are refused.
+/// The in-sequence chunks a full buffer takes are headroom for one message. A message that grows
+/// past `max_message_size` beyond the buffer without ending can never be read, so the next chunk
+/// of it ends the association rather than leaving it to hold the message for good.
 #[test]
 fn test_full_buffer_in_sequence_headroom_is_one_message() -> Result<()> {
     let mut a = full_buffer_association();
     let first = a.peer_last_tsn.wrapping_add(1);
     let limit = (FULL_BUFFER_RECV_BUFFER + FULL_BUFFER_MAX_MESSAGE) as usize;
 
-    for i in 0..4 * limit / FULL_BUFFER_CHUNK {
-        // Retransmissions of whatever was refused arrive as the same in-sequence TSN.
-        let tsn = a.peer_last_tsn.wrapping_add(1);
-        a.handle_data(&ordered_fragment(tsn, tsn == first, false))?;
+    for i in 0..limit / FULL_BUFFER_CHUNK {
+        let tsn = first.wrapping_add(i as u32);
+        a.handle_data(&ordered_fragment(tsn, i == 0, false))?;
+    }
+    assert_eq!(limit, a.bytes_in_reassembly_queues());
+    assert_eq!(0, a.get_my_receiver_window_credit());
+
+    let next = ordered_fragment(a.peer_last_tsn.wrapping_add(1), false, false);
+    assert!(matches!(a.handle_data(&next), Err(Error::ErrBufferFull)));
+    assert_aborted_out_of_resource(&a);
+    Ok(())
+}
+
+/// A message sent one byte per chunk is bounded by the receive buffer in chunks as well as in
+/// bytes, and ends the association once it has used its headroom. Counted by user data alone,
+/// it was held at a chunk per byte, each chunk holding the whole packet it came in: a peer could
+/// have the receiver hold over a thousand times its receive buffer.
+#[test]
+fn test_endless_message_of_one_byte_chunks_is_bounded() -> Result<()> {
+    let mut a = full_buffer_association();
+    let first = a.peer_last_tsn.wrapping_add(1);
+    let limit = (FULL_BUFFER_RECV_BUFFER + FULL_BUFFER_MAX_MESSAGE) as usize;
+    let packet = Bytes::from(vec![0u8; 1200]);
+
+    let mut aborted = false;
+    for i in 0..limit {
+        let tsn = first.wrapping_add(i as u32);
+        let chunk = ChunkPayloadData {
+            user_data: packet.slice(..1),
+            ..ordered_fragment(tsn, i == 0, false)
+        };
+        if a.handle_data(&chunk).is_err() {
+            aborted = true;
+            break;
+        }
+        drop(chunk);
         assert!(
-            a.bytes_in_reassembly_queues() <= limit,
-            "after chunk {i}: {} bytes queued, limit {limit}",
-            a.bytes_in_reassembly_queues()
+            packet.is_unique(),
+            "a held one-byte chunk must not keep its packet alive"
+        );
+        assert!(
+            i < limit / MIN_CHUNK_CHARGE,
+            "chunk {i} held, beyond the {} the receiver has room for",
+            limit / MIN_CHUNK_CHARGE
         );
     }
 
-    assert_eq!(limit, a.bytes_in_reassembly_queues());
-    assert_eq!(0, a.get_my_receiver_window_credit());
+    assert!(aborted, "the endless message should end the association");
+    assert_aborted_out_of_resource(&a);
     Ok(())
+}
+
+fn assert_aborted_out_of_resource(a: &Association) {
+    assert_eq!(AssociationState::Closed, a.state());
+    let abort = a
+        .control_queue
+        .back()
+        .and_then(|p| p.chunks.first())
+        .and_then(|c| c.as_any().downcast_ref::<ChunkAbort>())
+        .expect("an ABORT should be queued");
+    assert_eq!(OUT_OF_RESOURCE, abort.error_causes[0].code);
 }
 
 /// Chunks filling a gap below the highest TSN received are subject to the same headroom.

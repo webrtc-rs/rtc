@@ -642,8 +642,8 @@ impl StreamState {
         old_amount > self.buffered_amount_low && new_amount <= self.buffered_amount_low
     }
 
-    pub(crate) fn get_num_bytes_in_reassembly_queue(&self) -> usize {
-        // No lock is required as it reads the size with atomic load function.
-        self.reassembly_queue.get_num_bytes()
+    /// What the chunks held for reassembly count for against the receive buffer.
+    pub(crate) fn get_reassembly_queue_charge(&self) -> usize {
+        self.reassembly_queue.get_charge()
     }
 }

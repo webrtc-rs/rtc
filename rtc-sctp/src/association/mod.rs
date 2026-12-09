@@ -4,7 +4,8 @@ use crate::association::{
 };
 use crate::chunk::chunk_header::CHUNK_HEADER_SIZE;
 use crate::chunk::{
-    Chunk, ErrorCause, ErrorCauseUnrecognizedChunkType, USER_INITIATED_ABORT,
+    Chunk, ErrorCause, ErrorCauseCode, ErrorCauseUnrecognizedChunkType, OUT_OF_RESOURCE,
+    USER_INITIATED_ABORT,
     chunk_abort::ChunkAbort,
     chunk_cookie_ack::ChunkCookieAck,
     chunk_cookie_echo::ChunkCookieEcho,
@@ -38,6 +39,7 @@ use crate::param::{
 use crate::queue::{
     payload_queue::{MAX_TSN_AHEAD, PayloadQueue},
     pending_queue::{PendingQueue, ResetMarker},
+    reassembly_queue::{COMPACT_CHUNKS_BELOW, chunk_charge},
 };
 use crate::shared::{AssociationEventInner, AssociationId, EndpointEvent, EndpointEventInner};
 use crate::util::{constant_time_eq, sna16lt, sna32gt, sna32gte, sna32lt, sna32lte};
@@ -734,18 +736,23 @@ impl Association {
     /// `poll_transmit` before this call is discarded, so drain it first if it should still go out.
     /// A no-op on a closed association.
     pub fn abort(&mut self) -> Result<()> {
+        self.abort_with(USER_INITIATED_ABORT, AssociationError::LocallyClosed)
+    }
+
+    /// Queues an ABORT chunk carrying `cause` and closes the association for `reason`.
+    fn abort_with(&mut self, cause: ErrorCauseCode, reason: AssociationError) -> Result<()> {
         if self.state() == AssociationState::Closed {
             return Ok(());
         }
         let abort = ChunkAbort {
             error_causes: vec![ErrorCause {
-                code: USER_INITIATED_ABORT,
+                code: cause,
                 ..Default::default()
             }],
         };
         let packet = self.create_packet(vec![Box::new(abort)]);
         self.control_queue.push_back(packet);
-        self.close(AssociationError::LocallyClosed)
+        self.close(reason)
     }
 
     /// Close ends the SCTP Association and cleans up any state
@@ -1388,6 +1395,19 @@ impl Association {
             return self.handle_peer_last_tsn_and_acknowledgement(true);
         }
 
+        // User data is a view into the packet it arrived in, and a held chunk keeps that whole
+        // packet alive. A small one is copied out, so that what it holds is what it is charged.
+        let compacted;
+        let d = if d.user_data.len() < COMPACT_CHUNKS_BELOW {
+            compacted = ChunkPayloadData {
+                user_data: Bytes::copy_from_slice(&d.user_data),
+                ..d.clone()
+            };
+            &compacted
+        } else {
+            d
+        };
+
         let can_push = self.payload_queue.can_push(d, self.peer_last_tsn);
         let mut stream_handle_data = false;
         if can_push && !self.is_acceptable_data(d) {
@@ -1444,7 +1464,7 @@ impl Association {
                     // is what lets a message larger than the buffer be reassembled at all. But
                     // the headroom this needs is one message, so neither kind is taken past
                     // one `max_message_size` beyond the buffer.
-                    let within_headroom = self.bytes_in_reassembly_queues() + d.user_data.len()
+                    let within_headroom = self.bytes_in_reassembly_queues() + chunk_charge(d)
                         <= self.max_receive_buffer_size as usize + self.max_message_size as usize;
 
                     if (fills_gap || unblocks_reassembly) && within_headroom {
@@ -1461,6 +1481,20 @@ impl Association {
                         );
                         self.payload_queue.push(d.clone(), self.peer_last_tsn);
                         stream_handle_data = true;
+                    } else if unblocks_reassembly && self.bytes_in_reassembly_queues() > 0 {
+                        // Nothing is readable, so nothing will drain, and the one chunk that
+                        // could make something readable does not fit: the headroom has gone to
+                        // a message longer than `max_message_size`, or to a peer that ignores
+                        // the window. Unless the peer abandons what is held, the window stays
+                        // shut for good, and waiting only keeps the memory: end the association
+                        // with an Out of Resource cause (RFC 9260 section 3.3.10.4).
+                        warn!(
+                            "[{}] receive buffer exhausted by an incomplete message, aborting: \
+                             tsn={} si={} ssn={}",
+                            self.side, d.tsn, d.stream_identifier, d.stream_sequence_number
+                        );
+                        self.abort_with(OUT_OF_RESOURCE, AssociationError::TransportError)?;
+                        return Err(Error::ErrBufferFull);
                     } else {
                         debug!(
                             "[{}] receive buffer full. dropping DATA with tsn={} ssn={}",
@@ -2379,10 +2413,12 @@ impl Association {
             .any(|s| s.reassembly_queue.is_readable())
     }
 
+    /// The receive buffer in use: every stream's held chunks, by
+    /// [`chunk_charge`](crate::queue::reassembly_queue::chunk_charge).
     fn bytes_in_reassembly_queues(&self) -> usize {
         self.streams
             .values()
-            .map(|s| s.get_num_bytes_in_reassembly_queue())
+            .map(|s| s.get_reassembly_queue_charge())
             .sum()
     }
 
