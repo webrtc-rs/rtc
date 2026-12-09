@@ -206,20 +206,10 @@ tables and methodology.
 
 ### Security
 
-- An SCTP peer can no longer have the receiver hold memory far beyond its receive buffer. A
-  message that never ends was held up to the buffer plus one `max_message_size`, which bounded
-  its bytes but not its chunks: sent one byte per chunk, each chunk keeping the whole packet it
-  arrived in, it held about 1.7 GB against the default 1 MiB buffer, for good. A held chunk now
-  counts for at least 256 bytes. With the buffer
-  full and nothing readable, the next in-sequence chunk is taken past the headroom while the
-  message it continues is within `max_message_size`, and never past one more message; otherwise
-  the association is aborted with an Out of Resource cause (`ErrOutOfResource`) and drained, so
-  what it held is dropped, and `Drained` is emitted once even after `shutdown()`. Undeliverable
-  DATA out of order is no longer held when the buffer is full, and an ordered chunk whose SSN is
-  behind the next one expected is undeliverable, so its bytes are no longer held uncharged. The
-  record of which TSNs arrived no longer keeps a message's bytes after it is read. DATA under a
-  quarter of its packet is copied out of it, so a held chunk keeps at most four times its bytes
-  alive however large the packet.
+- An SCTP receiver holds at most its receive buffer plus two `max_message_size` of incomplete
+  messages, each chunk counted at least 256 bytes, and about four times that in memory. A message
+  that would take more aborts the association with an Out of Resource cause (`ErrOutOfResource`).
+  Received DATA under 1 KiB, or under a quarter of its packet, is copied out of the packet.
 
 ## [0.20.0] - 2026-07-31
 

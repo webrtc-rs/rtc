@@ -403,19 +403,21 @@ impl Packet {
     }
 }
 
-/// A DATA chunk's user data stays a view into its packet only while the packet is at most this
-/// many times as long; otherwise it is copied out. A held chunk then keeps at most this multiple of
-/// its own bytes alive, however large the packet it came in: DTLS does not hold a record to 2^14
-/// bytes, so a packet can be about 64 KiB. One DATA chunk to a packet, the usual case for bulk
-/// data, is never copied; small chunks bundled with others are, at the cost of their own size.
+/// DATA user data stays a view into its packet only while the packet is at most this many times
+/// as long, so a held chunk keeps at most this multiple of its bytes alive.
 ///
-/// The packet is the `Bytes` handed to `Endpoint::handle`. A caller that hands over a slice of a
-/// larger buffer pins that buffer whatever this rule does; rtc hands over each DTLS record alone.
-pub(crate) const MAX_PACKET_PER_VIEWED_DATA: usize = 4;
+/// The packet is the `Bytes` handed to `Endpoint::handle`: a caller that hands over a slice of a
+/// larger buffer pins that buffer whatever this rule does.
+const MAX_PACKET_PER_VIEWED_DATA: usize = 4;
+
+/// User data shorter than this is always copied: as a view it would keep up to four times its
+/// size alive behind a charge of `MIN_CHUNK_CHARGE`.
+const COPY_DATA_BELOW: usize = 1024;
 
 fn unmarshal_data(chunk_buf: &Bytes, packet_len: usize) -> Result<ChunkPayloadData> {
     let mut d = ChunkPayloadData::unmarshal(chunk_buf)?;
-    if d.user_data.len().saturating_mul(MAX_PACKET_PER_VIEWED_DATA) < packet_len {
+    let len = d.user_data.len();
+    if len < COPY_DATA_BELOW || len.saturating_mul(MAX_PACKET_PER_VIEWED_DATA) < packet_len {
         d.user_data = Bytes::copy_from_slice(&d.user_data);
     }
     Ok(d)
@@ -709,48 +711,57 @@ mod test {
     }
 
     #[test]
-    fn test_small_data_is_copied_out_of_a_large_packet() -> Result<()> {
-        let data = |tsn: u32, len: usize| -> Box<dyn Chunk> {
-            Box::new(ChunkPayloadData {
-                tsn,
-                beginning_fragment: true,
-                ending_fragment: true,
-                user_data: Bytes::from(vec![0u8; len]),
-                ..Default::default()
-            })
-        };
-        let raw = Packet {
-            common_header: CommonHeader {
-                source_port: 5000,
-                destination_port: 5000,
-                verification_tag: 0,
-            },
-            chunks: vec![data(1, 1024), data(2, 60_000)],
+    fn test_small_data_is_copied_out_of_its_packet() -> Result<()> {
+        // User data lengths in one packet, and the one, if any, that stays a view.
+        for (lengths, viewed) in [
+            (vec![1024, 60_000], Some(1)),
+            (vec![256, 600], None),
+            (vec![1024], Some(0)),
+        ] {
+            let raw = Packet {
+                common_header: CommonHeader {
+                    source_port: 5000,
+                    destination_port: 5000,
+                    verification_tag: 0,
+                },
+                chunks: lengths
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &len)| -> Box<dyn Chunk> {
+                        Box::new(ChunkPayloadData {
+                            tsn: i as u32,
+                            beginning_fragment: true,
+                            ending_fragment: true,
+                            user_data: Bytes::from(vec![0u8; len]),
+                            ..Default::default()
+                        })
+                    })
+                    .collect(),
+            }
+            .marshal()?;
+
+            let decoded = PartialDecode::unmarshal(&raw)?.finish()?;
+            let mut user_data: Vec<Bytes> = decoded
+                .chunks
+                .iter()
+                .map(|c| {
+                    c.as_any()
+                        .downcast_ref::<ChunkPayloadData>()
+                        .expect("DATA")
+                        .user_data
+                        .clone()
+                })
+                .collect();
+            drop(decoded);
+            let view = viewed.map(|i| user_data.remove(i));
+            assert_eq!(
+                view.is_some(),
+                !raw.is_unique(),
+                "{lengths:?}: only chunks of 1 KiB and a quarter of the packet stay views"
+            );
+            drop(view);
+            assert!(raw.is_unique(), "{lengths:?}");
         }
-        .marshal()?;
-
-        let decoded = PartialDecode::unmarshal(&raw)?.finish()?;
-        let user_data = |i: usize| {
-            decoded.chunks[i]
-                .as_any()
-                .downcast_ref::<ChunkPayloadData>()
-                .expect("DATA")
-                .user_data
-                .clone()
-        };
-        let (small, large) = (user_data(0), user_data(1));
-        drop(decoded);
-
-        assert!(
-            !raw.is_unique(),
-            "most of its packet, the large chunk stays a view"
-        );
-        drop(large);
-        assert!(
-            raw.is_unique(),
-            "a 1 KiB chunk must not keep a 61 KB packet alive"
-        );
-        assert_eq!(1024, small.len());
         Ok(())
     }
 }

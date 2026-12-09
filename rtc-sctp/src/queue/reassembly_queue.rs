@@ -20,13 +20,6 @@ pub(crate) fn chunk_charge(c: &ChunkPayloadData) -> usize {
     c.user_data.len().max(MIN_CHUNK_CHARGE)
 }
 
-/// The user data and the charge of `chunks`.
-fn held(chunks: &[ChunkPayloadData]) -> (usize, usize) {
-    chunks.iter().fold((0, 0), |(n, c), chunk| {
-        (n + chunk.user_data.len(), c + chunk_charge(chunk))
-    })
-}
-
 /// A chunk of data from the stream
 #[derive(Debug, PartialEq)]
 pub struct Chunk {
@@ -439,7 +432,7 @@ impl ReassemblyQueue {
             }
         };
 
-        self.release(held(&chunks.chunks));
+        self.release(&chunks.chunks);
 
         Some(chunks)
     }
@@ -447,16 +440,13 @@ impl ReassemblyQueue {
     /// Use last_ssn to locate a chunkSet then remove it if the set has
     /// not been complete
     pub(crate) fn forward_tsn_for_ordered(&mut self, last_ssn: u16) {
-        let (n_bytes, charge) = self
-            .ordered
-            .iter()
-            .filter(|s| sna16lte(s.ssn, last_ssn) && !s.is_complete())
-            .map(|s| held(&s.chunks))
-            .fold((0, 0), |(n, c), (dn, dc)| (n + dn, c + dc));
-        self.release((n_bytes, charge));
-
-        self.ordered
-            .retain(|s| !sna16lte(s.ssn, last_ssn) || s.is_complete());
+        let (gone, kept): (VecDeque<Chunks>, VecDeque<Chunks>) = std::mem::take(&mut self.ordered)
+            .into_iter()
+            .partition(|s| sna16lte(s.ssn, last_ssn) && !s.is_complete());
+        self.ordered = kept;
+        for s in &gone {
+            self.release(&s.chunks);
+        }
 
         // Finally, forward next_ssn
         if sna16lte(self.next_ssn, last_ssn) {
@@ -479,8 +469,8 @@ impl ReassemblyQueue {
         }
         if last_idx >= 0 {
             let end = (last_idx + 1) as usize;
-            self.release(held(&self.unordered_chunks[..end]));
-            self.unordered_chunks.drain(..end);
+            let gone: Vec<ChunkPayloadData> = self.unordered_chunks.drain(..end).collect();
+            self.release(&gone);
         }
     }
 
@@ -523,14 +513,19 @@ impl ReassemblyQueue {
             self.ordered
                 .get(idx)
                 .filter(|s| s.ssn == ssn)
-                .map_or(0, |s| held(&s.chunks).1)
+                .map_or(0, |s| s.chunks.iter().map(chunk_charge).sum())
         }
     }
 
-    /// Takes what leaves the queue, as [`held`] counts it, off its byte count and its charge.
-    fn release(&mut self, (n_bytes, charge): (usize, usize)) {
-        debug_assert!(self.charge >= charge, "released more charge than was held");
-        self.n_bytes = self.n_bytes.saturating_sub(n_bytes);
-        self.charge = self.charge.saturating_sub(charge);
+    /// Takes `chunks`, leaving the queue, off its byte count and its charge.
+    fn release(&mut self, chunks: &[ChunkPayloadData]) {
+        for c in chunks {
+            debug_assert!(
+                self.charge >= chunk_charge(c),
+                "released more than was held"
+            );
+            self.n_bytes = self.n_bytes.saturating_sub(c.user_data.len());
+            self.charge = self.charge.saturating_sub(chunk_charge(c));
+        }
     }
 }

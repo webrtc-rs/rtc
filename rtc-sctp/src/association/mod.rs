@@ -1466,7 +1466,6 @@ impl Association {
                     // one `max_message_size` beyond the buffer.
                     let held_now = self.bytes_in_reassembly_queues();
                     let buffer = self.max_receive_buffer_size as usize;
-                    let message_limit = self.max_message_size as usize + MIN_CHUNK_CHARGE;
                     let within_headroom = held_now + chunk_charge(d)
                         <= buffer.saturating_add(self.max_message_size as usize);
 
@@ -1490,6 +1489,7 @@ impl Association {
                         // chunk taken here continues the one message at the cumulative TSN
                         // (DATA does not interleave messages), but a peer may say otherwise, so
                         // past one more message of headroom nothing is taken.
+                        let message_limit = self.max_message_size as usize + MIN_CHUNK_CHARGE;
                         let message = self
                             .streams
                             .get(&d.stream_identifier)
@@ -1561,24 +1561,20 @@ impl Association {
 
     /// Whether DATA may be passed to its stream, creating it if there is none.
     fn is_acceptable_data(&self, d: &ChunkPayloadData) -> bool {
+        let stream = self.streams.get(&d.stream_identifier);
         // The streams that were agreed on, so that their number is bounded as well.
         d.stream_identifier < self.my_max_num_inbound_streams
             // There has to be some user data (RFC 9260 section 3.3.1). As the receiver window is
             // counted in bytes of it, any amount of DATA without would fit.
             && !d.user_data.is_empty()
             // After stop() nothing reads the stream until the peer's reset retires it.
-            && self
-                .streams
-                .get(&d.stream_identifier)
-                .is_none_or(StreamState::is_read_open)
+            && stream.is_none_or(StreamState::is_read_open)
             // An ordered SSN behind the next one expected was delivered or skipped already, so
             // reassembly would refuse it, and held for its TSN it would be charged to nothing.
             && (d.unordered
                 || !sna16lt(
                     d.stream_sequence_number,
-                    self.streams
-                        .get(&d.stream_identifier)
-                        .map_or(0, |s| s.reassembly_queue.next_ssn),
+                    stream.map_or(0, |s| s.reassembly_queue.next_ssn),
                 ))
     }
 
@@ -2460,7 +2456,7 @@ impl Association {
     fn bytes_in_reassembly_queues(&self) -> usize {
         self.streams
             .values()
-            .map(|s| s.get_reassembly_queue_charge())
+            .map(|s| s.get_num_bytes_in_reassembly_queue())
             .sum()
     }
 

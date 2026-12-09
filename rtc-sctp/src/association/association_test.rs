@@ -1735,10 +1735,13 @@ fn test_full_buffer_reassembles_message_larger_than_buffer() -> Result<()> {
 }
 
 /// A message that grows past `max_message_size` without ending can never be read, so the next
-/// chunk of it ends the association rather than leaving it to hold the message for good.
+/// chunk of it ends the association rather than leaving it to hold the message for good. The
+/// association is drained once, even after a shutdown: the endpoint removes it on each `Drained`.
 #[test]
 fn test_full_buffer_in_sequence_headroom_is_one_message() -> Result<()> {
     let mut a = full_buffer_association();
+    a.set_state(AssociationState::Established);
+    a.shutdown()?;
     let first = a.peer_last_tsn.wrapping_add(1);
     let limit = (FULL_BUFFER_RECV_BUFFER + FULL_BUFFER_MAX_MESSAGE) as usize;
 
@@ -1755,11 +1758,9 @@ fn test_full_buffer_in_sequence_headroom_is_one_message() -> Result<()> {
     Ok(())
 }
 
-/// A message that never ends is bounded by the receive buffer in chunks as well as in bytes, and
-/// ends the association. Sent one byte per chunk and counted by user data alone, it was held at a
-/// chunk per byte, each chunk holding the whole packet it came in: over a thousand times the
-/// receive buffer. A peer that starts a new SSN with every fragment, so that no one message grows,
-/// is held to one more message past the headroom.
+/// A message that never ends is bounded by the receive buffer in chunks as well as in bytes, ends
+/// the association, and keeps none of the packets it came in. A peer that starts a new SSN with
+/// every fragment, so that no one message grows, is held to one more message past the headroom.
 #[test]
 fn test_endless_message_of_one_byte_chunks_is_bounded() -> Result<()> {
     let limit = (FULL_BUFFER_RECV_BUFFER + FULL_BUFFER_MAX_MESSAGE) as usize;
@@ -1769,21 +1770,41 @@ fn test_endless_message_of_one_byte_chunks_is_bounded() -> Result<()> {
         let case = format!("unordered={unordered} ssn_per_chunk={ssn_per_chunk}");
         let mut a = full_buffer_association();
         let first = a.peer_last_tsn.wrapping_add(1);
-        let packet = Bytes::from(vec![0u8; 1200]);
 
         let mut aborted = false;
         for i in 0..4 * limit {
             let tsn = first.wrapping_add(i as u32);
             let chunk = ChunkPayloadData {
-                user_data: packet.slice(..1),
+                user_data: Bytes::from_static(b"x"),
                 unordered,
                 stream_sequence_number: if ssn_per_chunk { i as u16 } else { 0 },
                 ..ordered_fragment(tsn, i == 0, false)
             };
+            // Each in its own 1200-byte packet, as it would arrive.
+            let raw = Packet {
+                common_header: CommonHeader::default(),
+                chunks: vec![
+                    Box::new(chunk),
+                    Box::new(ChunkPayloadData {
+                        user_data: Bytes::from(vec![0u8; 1150]),
+                        ..ordered_fragment(tsn, true, true)
+                    }),
+                ],
+            }
+            .marshal()?;
+            let decoded = crate::packet::PartialDecode::unmarshal(&raw)?.finish()?;
+            let chunk = decoded.chunks[0]
+                .as_any()
+                .downcast_ref::<ChunkPayloadData>()
+                .expect("DATA")
+                .clone();
+            drop(decoded);
             if a.handle_data(&chunk).is_err() {
                 aborted = true;
                 break;
             }
+            drop(chunk);
+            assert!(raw.is_unique(), "{case}: chunk {i} keeps its packet alive");
             assert!(
                 a.bytes_in_reassembly_queues() <= ceiling,
                 "{case}: chunk {i}: {} held, ceiling {ceiling}",
@@ -1906,36 +1927,6 @@ fn test_stale_ordered_ssn_is_not_held() -> Result<()> {
     Ok(())
 }
 
-/// `Drained` is emitted once, even when an abort follows a shutdown: the endpoint removes the
-/// association on each, and a second one would remove a handle it no longer holds.
-#[test]
-fn test_abort_after_shutdown_drains_once() -> Result<()> {
-    let mut a = full_buffer_association();
-    a.set_state(AssociationState::Established);
-    a.shutdown()?;
-    let first = a.peer_last_tsn.wrapping_add(1);
-    let limit = (FULL_BUFFER_RECV_BUFFER + FULL_BUFFER_MAX_MESSAGE) as usize;
-    let mut aborted = false;
-    for i in 0..=limit / FULL_BUFFER_CHUNK {
-        let tsn = first.wrapping_add(i as u32);
-        if a.handle_data(&ordered_fragment(tsn, i == 0, false))
-            .is_err()
-        {
-            aborted = true;
-            break;
-        }
-    }
-    assert!(aborted);
-    assert_eq!(
-        1,
-        a.endpoint_events
-            .iter()
-            .filter(|e| **e == EndpointEventInner::Drained)
-            .count()
-    );
-    Ok(())
-}
-
 /// With the buffer full, undeliverable DATA out of order is dropped: neither held nor reported
 /// in a gap block. The next in-sequence one is still acknowledged, or the peer would repeat it.
 #[test]
@@ -1997,7 +1988,7 @@ fn test_message_read_beyond_a_gap_is_not_held() -> Result<()> {
     }
     assert_eq!(0, a.bytes_in_reassembly_queues());
     assert_eq!(0, a.payload_queue.get_num_bytes());
-    assert!(payload.is_unique(), "read messages' bytes are still held");
+    assert!(payload.is_unique(), "a read message's bytes are released");
     Ok(())
 }
 
@@ -2010,11 +2001,13 @@ fn assert_aborted_out_of_resource(a: &Association) {
         .and_then(|c| c.as_any().downcast_ref::<ChunkAbort>())
         .expect("an ABORT should be queued");
     assert_eq!(OUT_OF_RESOURCE, abort.error_causes[0].code);
-    assert!(
+    assert_eq!(
+        1,
         a.endpoint_events
             .iter()
-            .any(|e| *e == EndpointEventInner::Drained),
-        "the association should be drained, so that what it held is dropped"
+            .filter(|e| **e == EndpointEventInner::Drained)
+            .count(),
+        "the association should be drained once, so that what it held is dropped"
     );
 }
 

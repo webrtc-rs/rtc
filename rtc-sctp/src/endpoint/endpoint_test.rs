@@ -2301,7 +2301,7 @@ fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
                 .streams
                 .get(&si)
                 .unwrap()
-                .get_reassembly_queue_charge(),
+                .get_num_bytes_in_reassembly_queue(),
             "reassembly queue should be empty"
         );
 
@@ -2413,7 +2413,7 @@ fn test_assoc_congestion_control_slow_reader() -> Result<()> {
             .streams
             .get(&si)
             .unwrap()
-            .get_reassembly_queue_charge(),
+            .get_num_bytes_in_reassembly_queue(),
         "reassembly queue should be empty"
     );
 
@@ -2489,7 +2489,7 @@ fn test_assoc_delayed_ack() -> Result<()> {
             .streams
             .get(&si)
             .unwrap()
-            .get_reassembly_queue_charge(),
+            .get_num_bytes_in_reassembly_queue(),
         "reassembly queue should be empty"
     );
 
