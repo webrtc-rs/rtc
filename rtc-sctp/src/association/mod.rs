@@ -113,7 +113,9 @@ pub enum Event {
     Connected,
     /// The association was lost
     ///
-    /// Emitted if the peer closes the association or an error is encountered.
+    /// Emitted if the peer closes the association or an error is encountered. With
+    /// [`AssociationError::Reset`], it also reports the peer's reset of a single stream, which
+    /// can be one this side has not opened yet.
     AssociationLost {
         /// Reason that the association was closed
         reason: AssociationError,
@@ -2208,11 +2210,23 @@ impl Association {
     }
 
     /// RFC 8831 6.7: a reset incoming direction is answered by resetting the
-    /// outgoing one, unless `stop()` or an earlier boundary already did.
+    /// outgoing one, unless `stop()` or an earlier boundary already did. A
+    /// stream not opened here, within the agreed ones, is answered too, or the
+    /// peer's close would wait for good. Each such reset is: it cannot be told
+    /// apart from a close of the id the peer made again, and only costs a reset
+    /// more against rtc 0.21.1 and earlier, which reset the stream again in
+    /// reply to the reciprocal reset.
     fn needs_reciprocal_reset(&self, id: StreamId) -> bool {
         self.peer_supports_reconfig
-            && self.streams.get(&id).is_some_and(StreamState::is_read_open)
-            && !self.pending_queue.is_resetting(id)
+            && match self.streams.get(&id) {
+                Some(stream) => stream.is_read_open() && !self.pending_queue.is_resetting(id),
+                None => self.is_agreed_stream(id),
+            }
+    }
+
+    /// Whether `id` is within the streams agreed on in both directions.
+    fn is_agreed_stream(&self, id: StreamId) -> bool {
+        id < self.my_max_num_inbound_streams && id < self.my_max_num_outbound_streams
     }
 
     /// `answer` is set when replying to a received request. Re-evaluation after
@@ -2227,7 +2241,11 @@ impl Association {
             return Ok(());
         };
         let sender_last_tsn = reset.original.sender_last_tsn;
-        let streams = reset.remaining.clone();
+        let mut streams = reset.remaining.clone();
+        // An id named twice is reset once: a second reciprocal reset of a stream not
+        // opened here would find none on the peer either, which would answer it in turn.
+        let mut named = FxHashSet::default();
+        streams.retain(|id| named.insert(*id));
         let mut result = ReconfigResult::SuccessPerformed;
 
         if sna32lte(sender_last_tsn, self.peer_last_tsn) {
@@ -2249,12 +2267,22 @@ impl Association {
                 if draining.contains(id) {
                     continue;
                 }
+                let unopened = !self.streams.contains_key(id) && self.is_agreed_stream(*id);
                 if self.needs_reciprocal_reset(*id) {
                     self.pending_queue.push_reset(ResetMarker {
                         stream_identifier: *id,
                     })?;
                 }
                 self.unregister_stream(*id, AssociationError::Reset);
+                if unopened {
+                    // Not opened here yet, as a negotiated channel the peer closes as
+                    // it opens. Reported all the same, so that a channel about to be
+                    // opened on it is closed instead.
+                    self.events.push_back(Event::AssociationLost {
+                        reason: AssociationError::Reset,
+                        id: *id,
+                    });
+                }
             }
 
             if draining.is_empty() {
