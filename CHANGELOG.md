@@ -126,6 +126,17 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   lite agent went on sending to the old one and failed its consent checks about 30 s later. A
   nomination on a pair whose check back has not yet succeeded now selects it too, instead of only
   being answered by a check back (RFC 8445 section 7.3.2). Full agents are unchanged.
+- A negotiated data channel that the peer closes as it opens closes on both sides. The stream reset
+  reached this side before it had opened the stream and was answered without a reset of the outgoing
+  direction (RFC 8831 section 6.7), so the peer's close waited for it for good, and this side then
+  opened its channel on the reset stream and left it open. Every such reset, for a stream within the
+  agreed ones, now resets the outgoing direction too and is reported as `Event::AssociationLost` for
+  the stream, which `rtc-sctp` users can now get for a stream they have not opened. Against rtc
+  0.21.1 and earlier, which reset the stream again in reply, that is one reset and one report more.
+  A data channel that closes in the sweep that opens it, by a stream reset or by the peer closing
+  the connection, no longer gets its `OnOpen` after its `OnClose`. On a stream reset the data
+  channel handler also drops the writes it queued for the stream, which opened the stream again with
+  no channel behind it.
 - SCTP stream resets no longer stall against a peer that has more than one reset request in flight,
   as pion, webrtc-rs 0.17 and rtc 0.21.1 do ([#349](https://github.com/webrtc-rs/rtc/issues/349)).
   When one of its requests was lost or overtaken, the next one was answered "Error - Bad Sequence
