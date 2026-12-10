@@ -260,6 +260,8 @@ pub struct Association {
     // per inbound packet context
     delayed_ack_triggered: bool,
     immediate_ack_triggered: bool,
+    /// Whether the packet brought DATA with a TSN not received before.
+    new_tsn_accepted: bool,
 
     pub(crate) stats: AssociationStats,
     ack_state: AckState,
@@ -360,6 +362,7 @@ impl Default for Association {
             // per inbound packet context
             delayed_ack_triggered: false,
             immediate_ack_triggered: false,
+            new_tsn_accepted: false,
 
             stats: AssociationStats::default(),
             ack_state: AckState::default(),
@@ -989,12 +992,23 @@ impl Association {
     fn handle_chunk_start(&mut self) {
         self.delayed_ack_triggered = false;
         self.immediate_ack_triggered = false;
+        self.new_tsn_accepted = false;
     }
 
     fn handle_chunk_end(&mut self, now: Instant) {
         if self.immediate_ack_triggered {
-            self.ack_state = AckState::Immediate;
             self.timers.stop(Timer::Ack);
+            if self.new_tsn_accepted && self.sends_sacks() {
+                // RFC 9260 section 6.2: SACK every second packet, also within a burst handed over
+                // before the next transmit poll. Packets with no new DATA share one SACK per poll.
+                self.ack_state = AckState::Idle;
+                let sack = self.create_selective_ack_chunk();
+                debug!("[{}] sending SACK: {}", self.side, sack);
+                let packet = self.create_packet(vec![Box::new(sack)]);
+                self.control_queue.push_back(packet);
+            } else {
+                self.ack_state = AckState::Immediate;
+            }
             self.awake_write_loop();
         } else if self.delayed_ack_triggered {
             // Will send delayed ack in the next ack timeout
@@ -1476,6 +1490,10 @@ impl Association {
         } else {
             self.payload_queue.record_duplicate(d.tsn);
         }
+
+        // A TSN not received before lets the packet have a SACK of its own when one is due
+        // (`handle_chunk_end`); a first in-order packet still waits for its pair or the timer.
+        self.new_tsn_accepted |= can_push && self.payload_queue.get(d.tsn).is_some();
 
         // RFC 9260 section 6.2: a repeat is listed in a SACK sent at once.
         let immediate_sack = d.immediate_sack || !can_push;
@@ -2302,9 +2320,9 @@ impl Association {
     /// Marshal a single control chunk into one SCTP packet, bypassing the
     /// `Vec<Box<dyn Chunk>>` + `Packet` allocations of `create_packet(..).marshal()`.
     /// Feeds the borrowed chunk straight to the shared framing path
-    /// ([`Packet::write_framed`]). Used on the hot SACK / FORWARD-TSN send path
-    /// (a SACK is emitted roughly every 1-2 inbound DATA chunks). The caller holds
-    /// the lock.
+    /// ([`Packet::write_framed`]). Used for the SACKs built at transmit time (on the
+    /// ack timer, or for packets that brought no new DATA) and for FORWARD-TSN.
+    /// The caller holds the lock.
     fn marshal_control_chunk(&self, chunk: &dyn Chunk) -> Result<Bytes> {
         let common_header = CommonHeader {
             verification_tag: self.peer_verification_tag,
@@ -2602,6 +2620,17 @@ impl Association {
         }
 
         raw_packets
+    }
+
+    /// Whether the association acknowledges DATA in its state, as `gather_outbound` does.
+    fn sends_sacks(&self) -> bool {
+        matches!(
+            self.state(),
+            AssociationState::Established
+                | AssociationState::ShutdownPending
+                | AssociationState::ShutdownSent
+                | AssociationState::ShutdownReceived
+        )
     }
 
     fn gather_outbound_sack_packets(&mut self, mut raw_packets: Vec<Bytes>) -> Vec<Bytes> {
@@ -3270,8 +3299,9 @@ impl Association {
     fn create_selective_ack_chunk(&mut self) -> ChunkSelectiveAck {
         let fixed = COMMON_HEADER_SIZE as usize + CHUNK_HEADER_SIZE + SELECTIVE_ACK_HEADER_SIZE;
         let room = (self.mtu as usize).saturating_sub(fixed) / 4;
-        let mut gap_ack_blocks = self.payload_queue.get_gap_ack_blocks(self.peer_last_tsn);
-        gap_ack_blocks.truncate(room);
+        let gap_ack_blocks = self
+            .payload_queue
+            .get_gap_ack_blocks(self.peer_last_tsn, room);
         let mut duplicate_tsn = self.payload_queue.pop_duplicates();
         duplicate_tsn.truncate(room - gap_ack_blocks.len());
         ChunkSelectiveAck {

@@ -112,6 +112,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- An SCTP receiver SACKs every second DATA packet again within a burst read before one flush
+  (RFC 9260 section 6.2). Since [#124](https://github.com/webrtc-rs/rtc/pull/124) a burst got one
+  SACK, which held a browser upload over a 30 ms round trip to 0.20 MB/s (6.8 MB/s now).
 - DTLS verifies an ECDSA signature on the curve of the peer certificate's key, whichever hash the
   signature algorithm names. A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246
   section 7.4.1.4.1), but the curve was inferred from it, with a key-length exception only for
