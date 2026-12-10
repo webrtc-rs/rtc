@@ -630,6 +630,7 @@ pub(crate) struct AddTransceiverSdpParams {
     ice_gathering_state: RTCIceGatheringState,
     ignore_rid_pause_for_recv: bool,
     write_ssrc_attributes_for_simulcast: bool,
+    is_answer: bool,
 }
 
 impl RTCPeerConnection {
@@ -835,7 +836,17 @@ impl RTCPeerConnection {
             }
         };
 
-        media = media.with_property_attribute(transceiver.direction().to_string());
+        let direction = if params.is_answer
+            && media_section.offered_direction != RTCRtpTransceiverDirection::Unspecified
+        {
+            transceiver
+                .direction()
+                .intersect(media_section.offered_direction.reverse())
+        } else {
+            transceiver.direction()
+        };
+
+        media = media.with_property_attribute(direction.to_string());
 
         for fingerprint in dtls_fingerprints {
             media = media.with_fingerprint(
@@ -1013,6 +1024,7 @@ pub(crate) struct MediaSection {
     pub(crate) mid: String,
     pub(crate) transceiver_index: usize,
     pub(crate) data: bool,
+    pub(crate) offered_direction: RTCRtpTransceiverDirection,
     pub(crate) match_extensions: HashMap<String, u16>,
     pub(crate) rid_map: Vec<SimulcastRid>,
 }
@@ -1027,6 +1039,7 @@ pub(crate) struct PopulateSdpParams {
     pub(crate) sctp_max_message_size: usize,
     pub(crate) ignore_rid_pause_for_recv: bool,
     pub(crate) write_ssrc_attributes_for_simulcast: bool,
+    pub(crate) is_answer: bool,
 }
 
 impl RTCPeerConnection {
@@ -1129,6 +1142,7 @@ impl RTCPeerConnection {
                     ice_gathering_state: params.ice_gathering_state,
                     ignore_rid_pause_for_recv: params.ignore_rid_pause_for_recv,
                     write_ssrc_attributes_for_simulcast: params.write_ssrc_attributes_for_simulcast,
+                    is_answer: params.is_answer,
                 };
                 let (d1, should_add_id) = RTCPeerConnection::add_transceiver_sdp(
                     d,

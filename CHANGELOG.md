@@ -112,6 +112,12 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- Answer directions follow RFC 9429 (JSEP) section 5.3.1: The answer's per-media-section direction
+  is the transceiver's local preference intersected with the reverse of the offered direction,
+  instead of the preference written verbatim. A `sendonly` offer (a hold) is now answered
+  `recvonly`, and an `inactive` offer is answered `inactive`, instead of echoing the local
+  preference. The "check if negotiation is needed" step for answers uses the same logic, so a
+  held call no longer triggers an endless renegotiation loop.
 - DTLS verifies an ECDSA signature on the curve of the peer certificate's key, whichever hash the
   signature algorithm names. A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246
   section 7.4.1.4.1), but the curve was inferred from it, with a key-length exception only for

@@ -864,6 +864,7 @@ impl RTCPeerConnection {
                 true, /*includeUnmatched */
                 DEFAULT_DTLS_ROLE_OFFER.to_connection_role(),
                 false,
+                false,
             )?
         };
 
@@ -1030,6 +1031,7 @@ impl RTCPeerConnection {
             false, /*includeUnmatched */
             connection_role,
             self.setting_engine.ignore_rid_pause_for_recv,
+            true,
         )?;
 
         update_sdp_origin(&mut self.sdp_origin, &mut d);

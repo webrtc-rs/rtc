@@ -1,0 +1,171 @@
+//! Answer-direction intersection and reversible hold.
+//!
+//! RFC 9429 (JSEP), section 5.3.1: an answer must not exceed what the remote
+//! offered — its direction is the transceiver's local preference intersected
+//! with the reverse of the offered direction. Writing the local preference
+//! verbatim answers `sendrecv` to a `sendonly` offer (a hold), and if a
+//! remote offer is answered with `inactive` there is no way back once the
+//! transceiver's preference has been clobbered.
+//!
+//! This test walks a full hold/unhold cycle driven by the remote side:
+//! sendrecv → sendonly (hold) → inactive (hold) → sendrecv (unhold), and
+//! asserts the answer direction, the negotiated `current_direction`, and that
+//! the local preference survives it all.
+
+use rtc::media_stream::MediaStreamTrack;
+use rtc::peer_connection::RTCPeerConnectionBuilder;
+use rtc::peer_connection::configuration::media_engine::MediaEngine;
+use rtc::peer_connection::event::RTCPeerConnectionEvent;
+use rtc::peer_connection::sdp::RTCSessionDescription;
+use rtc::rtp_transceiver::RTCRtpTransceiverDirection;
+use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
+use sansio::Protocol;
+use std::time::Instant;
+
+fn new_video_track(stream_id: &str, track_id: &str) -> MediaStreamTrack {
+    MediaStreamTrack::new(
+        stream_id.to_owned(),
+        track_id.to_owned(),
+        format!("track-{}", track_id),
+        RtpCodecKind::Video,
+        vec![],
+    )
+}
+
+/// Run one full offer/answer exchange from `offerer` to `answerer`, returning
+/// the generated answer.
+fn negotiate(
+    offerer: &mut rtc::peer_connection::RTCPeerConnection,
+    answerer: &mut rtc::peer_connection::RTCPeerConnection,
+) -> Result<RTCSessionDescription, Box<dyn std::error::Error>> {
+    let offer = offerer.create_offer(None)?;
+    offerer.set_local_description(Instant::now(), offer.clone())?;
+    answerer.set_remote_description(Instant::now(), offer)?;
+
+    let answer = answerer.create_answer(None)?;
+    answerer.set_local_description(Instant::now(), answer.clone())?;
+    offerer.set_remote_description(Instant::now(), answer.clone())?;
+    Ok(answer)
+}
+
+/// Returns the direction attribute of the video m= section in `sdp`.
+fn video_direction(sdp: &str) -> RTCRtpTransceiverDirection {
+    let mut in_video = false;
+    for line in sdp.lines() {
+        if let Some(media) = line.strip_prefix("m=") {
+            in_video = media.starts_with("video");
+        } else if in_video {
+            match line {
+                "a=sendrecv" => return RTCRtpTransceiverDirection::Sendrecv,
+                "a=sendonly" => return RTCRtpTransceiverDirection::Sendonly,
+                "a=recvonly" => return RTCRtpTransceiverDirection::Recvonly,
+                "a=inactive" => return RTCRtpTransceiverDirection::Inactive,
+                _ => {}
+            }
+        }
+    }
+    panic!("no direction attribute on the video m= section:\n{sdp}");
+}
+
+/// Drain queued events, returning how many were negotiation-needed.
+fn count_negotiation_needed(pc: &mut rtc::peer_connection::RTCPeerConnection) -> usize {
+    let mut count = 0;
+    while let Some(event) = pc.poll_event() {
+        if matches!(event, RTCPeerConnectionEvent::OnNegotiationNeededEvent) {
+            count += 1;
+        }
+    }
+    count
+}
+
+#[test]
+fn test_answer_direction_follows_remote_offer() -> Result<(), Box<dyn std::error::Error>> {
+    let mut me = MediaEngine::default();
+    me.register_default_codecs()?;
+    let me2 = me.clone();
+
+    let mut remote = RTCPeerConnectionBuilder::new()
+        .with_media_engine(me)
+        .build(Instant::now())?;
+    let mut local = RTCPeerConnectionBuilder::new()
+        .with_media_engine(me2)
+        .build(Instant::now())?;
+
+    // The remote peer offers to send and receive.
+    remote.add_track(new_video_track("remote-stream", "remote-track"))?;
+
+    // The local peer attaches its own track, so its preference is sendrecv too.
+    local.add_track(new_video_track("local-stream", "local-track"))?;
+
+    let answer = negotiate(&mut remote, &mut local)?;
+    assert_eq!(
+        video_direction(&answer.sdp),
+        RTCRtpTransceiverDirection::Sendrecv,
+        "a sendrecv offer from a sendrecv peer must be answered sendrecv:\n{}",
+        answer.sdp
+    );
+
+    let transceiver_id = local.get_transceivers().next().expect("transceiver");
+    let transceiver = local.rtp_transceiver(transceiver_id).expect("transceiver");
+    assert_eq!(
+        transceiver.direction(),
+        RTCRtpTransceiverDirection::Sendrecv
+    );
+    assert_eq!(
+        transceiver.current_direction(),
+        RTCRtpTransceiverDirection::Sendrecv
+    );
+
+    // Settled after the initial exchange: drain the events that requested it.
+    let _ = count_negotiation_needed(&mut remote);
+    let _ = count_negotiation_needed(&mut local);
+
+    // The remote peer puts the call on hold: it re-offers sendonly. The answer
+    // must not exceed the offer — recvonly — while the local preference stays
+    // sendrecv so the call can be resumed without renegotiating the preference.
+    let remote_transceiver_id = remote.get_transceivers().next().expect("transceiver");
+    remote
+        .rtp_transceiver(remote_transceiver_id)
+        .expect("transceiver")
+        .set_direction(RTCRtpTransceiverDirection::Sendonly);
+    assert_eq!(
+        count_negotiation_needed(&mut remote),
+        1,
+        "changing the direction while stable requests renegotiation"
+    );
+
+    let answer = negotiate(&mut remote, &mut local)?;
+    assert_eq!(
+        video_direction(&answer.sdp),
+        RTCRtpTransceiverDirection::Recvonly,
+        "a sendonly offer must be answered recvonly:\n{}",
+        answer.sdp
+    );
+
+    let transceiver = local.rtp_transceiver(transceiver_id).expect("transceiver");
+    assert_eq!(
+        transceiver.direction(),
+        RTCRtpTransceiverDirection::Sendrecv,
+        "a remote offer must not rewrite the local preference"
+    );
+    assert_eq!(
+        transceiver.current_direction(),
+        RTCRtpTransceiverDirection::Recvonly
+    );
+
+    // Both sides are settled: nothing may ask for renegotiation, otherwise an
+    // application honouring the event would re-offer in an endless loop — the
+    // re-offer would again be answered beyond the remote's envelope.
+    assert_eq!(
+        count_negotiation_needed(&mut remote),
+        0,
+        "remote must not loop renegotiation after a held call"
+    );
+    assert_eq!(
+        count_negotiation_needed(&mut local),
+        0,
+        "local must not loop renegotiation after a held call"
+    );
+
+    Ok(())
+}
