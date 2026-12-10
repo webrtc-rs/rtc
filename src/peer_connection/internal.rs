@@ -259,6 +259,7 @@ impl RTCPeerConnection {
             write_ssrc_attributes_for_simulcast: self
                 .setting_engine
                 .write_ssrc_attributes_for_simulcast,
+            is_answer: false,
         };
         RTCPeerConnection::populate_sdp(
             d,
@@ -279,6 +280,7 @@ impl RTCPeerConnection {
         role: DescriptionRole,
         connection_role: ConnectionRole,
         ignore_rid_pause_for_recv: bool,
+        is_answer: bool,
     ) -> Result<SessionDescription> {
         let mut d = SessionDescription::new_jsep_session_description(false);
         d = d.with_value_attribute(ATTR_KEY_MSID_SEMANTIC.to_owned(), "WMS *".to_owned());
@@ -334,6 +336,7 @@ impl RTCPeerConnection {
                         media_sections.push(MediaSection {
                             mid: mid_value.to_owned(),
                             transceiver_index: i,
+                            offered_direction: direction,
                             match_extensions: extensions,
                             rid_map: get_rids(media),
                             ..Default::default()
@@ -406,6 +409,7 @@ impl RTCPeerConnection {
             write_ssrc_attributes_for_simulcast: self
                 .setting_engine
                 .write_ssrc_attributes_for_simulcast,
+            is_answer,
         };
         RTCPeerConnection::populate_sdp(
             d,
@@ -1162,11 +1166,25 @@ impl RTCPeerConnection {
                                 }
                             }
                         }
-                        RTCSdpType::Answer
-                            if m.attribute(transceiver.direction().to_string().as_str())
-                                .is_none() =>
-                        {
-                            return true;
+                        RTCSdpType::Answer => {
+                            let Some(remote_desc) = &self.current_remote_description else {
+                                return true;
+                            };
+                            let Some(remote_media) = transceiver
+                                .mid()
+                                .as_ref()
+                                .and_then(|mid| get_by_mid(mid.as_str(), remote_desc))
+                            else {
+                                return true;
+                            };
+                            let offered = get_peer_direction(remote_media);
+                            if offered != RTCRtpTransceiverDirection::Unspecified {
+                                let negotiated =
+                                    transceiver.direction().intersect(offered.reverse());
+                                if get_peer_direction(m) != negotiated {
+                                    return true;
+                                }
+                            }
                         }
                         _ => {}
                     };
