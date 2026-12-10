@@ -94,7 +94,7 @@ fn test_data_for_a_stopped_stream_is_acknowledged_without_readable_events() -> R
     assert_eq!(first.wrapping_add(1), a.peer_last_tsn);
     assert!(
         !a.payload_queue
-            .get_gap_ack_blocks(a.peer_last_tsn)
+            .get_gap_ack_blocks(a.peer_last_tsn, usize::MAX)
             .is_empty()
     );
     a.handle_data(&data(first.wrapping_add(3), 1, 1, true, true, b"closed 1"))?;
@@ -102,7 +102,7 @@ fn test_data_for_a_stopped_stream_is_acknowledged_without_readable_events() -> R
     assert_eq!(first.wrapping_add(4), a.peer_last_tsn);
     assert!(
         a.payload_queue
-            .get_gap_ack_blocks(a.peer_last_tsn)
+            .get_gap_ack_blocks(a.peer_last_tsn, usize::MAX)
             .is_empty()
     );
     assert_eq!(vec![2, 2], readable_ids(&mut a));

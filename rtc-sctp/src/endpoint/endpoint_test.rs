@@ -3127,6 +3127,14 @@ fn test_old_rtx_on_regular_acks() -> Result<()> {
 
     pair.drive_client();
     pair.drive_server();
+    // One more one-way delay for what the congestion window held back until the last step.
+    pair.time += Duration::from_millis(500);
+    pair.drive_client();
+    pair.drive_server();
+    assert!(
+        pair.client_conn_mut(client_ch).stats.get_num_t3timeouts() >= 1,
+        "the dropped messages come back on the T3-rtx timer"
+    );
 
     let mut buf = vec![0u8; 3000];
 

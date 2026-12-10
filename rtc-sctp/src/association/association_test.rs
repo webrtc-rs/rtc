@@ -789,6 +789,22 @@ fn transmitted_data(packets: &[Bytes]) -> Vec<ChunkPayloadData> {
         .collect()
 }
 
+/// Polls `a` for transmit at `now` until it has nothing left to send, and returns the SACKs sent.
+fn sent_sacks(a: &mut Association, now: Instant) -> Vec<ChunkSelectiveAck> {
+    let mut sacks = vec![];
+    while let Some(outbound) = a.poll_transmit(now) {
+        let Payload::RawEncode(raw) = outbound.message else {
+            panic!("outbound SCTP is already encoded");
+        };
+        sacks.extend(
+            raw.iter()
+                .flat_map(|raw| Packet::unmarshal(raw).unwrap().chunks)
+                .filter_map(|c| c.as_any().downcast_ref::<ChunkSelectiveAck>().cloned()),
+        );
+    }
+    sacks
+}
+
 #[test]
 fn test_queued_message_keeps_its_original_reliability_policy() -> Result<()> {
     use ReliabilityType::{Reliable, Rexmit, Timed};
@@ -1814,6 +1830,9 @@ mod message_selection_test;
 
 #[path = "duplicate_report_test.rs"]
 mod duplicate_report_test;
+
+#[path = "sack_cadence_test.rs"]
+mod sack_cadence_test;
 
 #[path = "stream_scheduler_test.rs"]
 mod stream_scheduler_test;
