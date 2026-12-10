@@ -1288,6 +1288,56 @@ fn test_reciprocal_reset_after_local_close_is_not_answered_again() -> Result<()>
 }
 
 #[test]
+fn test_stream_opened_again_while_its_last_reset_awaits_a_result_is_reset_again() -> Result<()> {
+    let mut a = timed_test_association();
+    let now = Instant::now();
+    let ppi = PayloadProtocolIdentifier::Binary;
+    a.open_stream(0, ppi)?;
+    let peer_reset = |a: &mut Association| -> Result<Vec<u16>> {
+        let request = ParamOutgoingResetRequest {
+            reconfig_request_sequence_number: a.expected_reset_sequence(),
+            reconfig_response_sequence_number: a.my_next_rsn.wrapping_sub(1),
+            sender_last_tsn: a.peer_last_tsn,
+            stream_identifiers: vec![0],
+        };
+        let reply = a.handle_reconfig(now, &reset_config(&request))?;
+        assert_eq!(
+            vec![ReconfigResult::SuccessPerformed],
+            reconfig_results(&reply)
+        );
+        let mut lost = vec![];
+        while let Some(event) = a.poll() {
+            if let Event::AssociationLost { id, .. } = event {
+                lost.push(id);
+            }
+        }
+        Ok(lost)
+    };
+    // The peer closes the stream; the reciprocal reset goes out.
+    assert_eq!(vec![0], peer_reset(&mut a)?);
+    let first = reset_requests(&a.gather_outbound(now).0);
+    assert_eq!(1, first.len());
+    // The peer performs it and opens the id again before its result arrives here. What this
+    // side writes on the new stream waits for that result.
+    a.open_stream(0, ppi)?
+        .write_sctp(now, &Bytes::from_static(b"new stream"), ppi)?;
+    assert!(transmitted_data(&a.gather_outbound(now).0).is_empty());
+    // The peer closes the new stream as well, then the first result arrives.
+    assert_eq!(vec![0], peer_reset(&mut a)?);
+    receive_reset_response(&mut a, now, &first[0], ReconfigResult::SuccessPerformed)?;
+    // The new stream's outgoing direction is reset after its data, or the peer's close of it
+    // would wait for good.
+    let packets = a.gather_outbound(now).0;
+    let data = transmitted_data(&packets);
+    let requests = reset_requests(&packets);
+    assert_eq!(1, data.len());
+    assert_eq!(1, requests.len());
+    assert_eq!(vec![0], requests[0].stream_identifiers);
+    assert!(sna32lte(data[0].tsn, requests[0].sender_last_tsn));
+    Ok(())
+}
+
+#[test]
 fn test_deferred_reset_answers_only_requests_and_completion() -> Result<()> {
     let mut a = timed_test_association();
     let now = Instant::now();

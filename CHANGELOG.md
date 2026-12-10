@@ -132,6 +132,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   Number". Such a peer drops a request on any response, so that request and every later one were
   lost, and data channels it closed stayed open on this side. A request up to 16 ahead of the next
   expected one is now held unanswered, and processed once the missing request arrives.
+- An SCTP stream reset is answered by resetting the outgoing direction too when the stream id was
+  reused while this side's previous reset of it still waited for its result. The new stream's reset
+  was taken for one already answered, so a data channel the peer opened again on the id and closed
+  never finished closing there. It needed the result to be lost or late, as on a lossy network, and
+  came with rtc 0.21.2.
 - `rtc_shared::ifaces::ifaces()` reports link-layer interfaces on tvOS, as on iOS and macOS. They
   were skipped there ([webrtc#984](https://github.com/webrtc-rs/webrtc/pull/984)).
 - A message that reaches a peer in the same read sweep as the COOKIE-ACK (or COOKIE-ECHO) that
