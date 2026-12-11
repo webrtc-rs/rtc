@@ -135,6 +135,10 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   `recvonly`, and an `inactive` offer is answered `inactive`, instead of echoing the local
   preference. The "check if negotiation is needed" step for answers uses the same logic, so a
   held call no longer triggers an endless renegotiation loop.
+- An `inactive` offer no longer stops the transceiver. Inactive only pauses media flow, so a held
+  call can be taken off hold; previously the transceiver was stopped irreversibly and could never
+  send again. `RTCRtpTransceiver` gains a `stopped()` accessor, matching the W3C
+  `RTCRtpTransceiver.stopped` attribute.
 - An SCTP receiver SACKs every second DATA packet again within a burst read before one flush
   (RFC 9260 section 6.2). Since [#124](https://github.com/webrtc-rs/rtc/pull/124) a burst got one
   SACK, which held a browser upload over a 30 ms round trip to 0.20 MB/s (6.8 MB/s now).

@@ -167,5 +167,76 @@ fn test_answer_direction_follows_remote_offer() -> Result<(), Box<dyn std::error
         "local must not loop renegotiation after a held call"
     );
 
+    // The remote peer escalates the hold to fully inactive. The answer must be
+    // inactive without stopping the transceiver: inactive only pauses media
+    // flow, so the transceiver must remain reusable.
+    remote
+        .rtp_transceiver(remote_transceiver_id)
+        .expect("transceiver")
+        .set_direction(RTCRtpTransceiverDirection::Inactive);
+    assert_eq!(count_negotiation_needed(&mut remote), 1);
+
+    let answer = negotiate(&mut remote, &mut local)?;
+    assert_eq!(
+        video_direction(&answer.sdp),
+        RTCRtpTransceiverDirection::Inactive,
+        "an inactive offer must be answered inactive:\n{}",
+        answer.sdp
+    );
+
+    let transceiver = local.rtp_transceiver(transceiver_id).expect("transceiver");
+    assert!(
+        !transceiver.stopped(),
+        "an inactive offer must not stop the transceiver"
+    );
+    assert_eq!(
+        transceiver.direction(),
+        RTCRtpTransceiverDirection::Sendrecv,
+        "an inactive offer must not rewrite the local preference"
+    );
+    assert_eq!(
+        transceiver.current_direction(),
+        RTCRtpTransceiverDirection::Inactive
+    );
+
+    // The remote peer takes the call off hold again. Because the local
+    // transceiver was never stopped and its preference was never rewritten,
+    // the answer returns to sendrecv with no further negotiation needed.
+    remote
+        .rtp_transceiver(remote_transceiver_id)
+        .expect("transceiver")
+        .set_direction(RTCRtpTransceiverDirection::Sendrecv);
+    assert_eq!(count_negotiation_needed(&mut remote), 1);
+
+    let answer = negotiate(&mut remote, &mut local)?;
+    assert_eq!(
+        video_direction(&answer.sdp),
+        RTCRtpTransceiverDirection::Sendrecv,
+        "a sendrecv offer after inactive must be answered sendrecv:\n{}",
+        answer.sdp
+    );
+
+    let transceiver = local.rtp_transceiver(transceiver_id).expect("transceiver");
+    assert!(!transceiver.stopped());
+    assert_eq!(
+        transceiver.direction(),
+        RTCRtpTransceiverDirection::Sendrecv
+    );
+    assert_eq!(
+        transceiver.current_direction(),
+        RTCRtpTransceiverDirection::Sendrecv
+    );
+
+    assert_eq!(
+        count_negotiation_needed(&mut remote),
+        0,
+        "remote must not loop renegotiation after unhold"
+    );
+    assert_eq!(
+        count_negotiation_needed(&mut local),
+        0,
+        "local must not loop renegotiation after unhold"
+    );
+
     Ok(())
 }
