@@ -240,3 +240,113 @@ fn test_answer_direction_follows_remote_offer() -> Result<(), Box<dyn std::error
 
     Ok(())
 }
+
+/// A remote offer must never rewrite the transceiver's local preference (the W3C
+/// `[[Direction]]` slot): only the application sets it, and only answers record the
+/// negotiated direction. Two consequences are asserted here:
+///
+/// - Answering a `recvonly` offer yields `sendonly` (preference ∩ reverse of the offer)
+///   while the preference itself stays `sendrecv`.
+/// - While the local application holds (preference `inactive`), a remote `sendrecv`
+///   offer is answered `inactive` — the remote cannot talk the transceiver out of the
+///   local hold — and taking the call off hold re-offers `sendrecv`.
+#[test]
+fn test_remote_offer_preserves_local_preference() -> Result<(), Box<dyn std::error::Error>> {
+    let mut me = MediaEngine::default();
+    me.register_default_codecs()?;
+    let me2 = me.clone();
+
+    let mut remote = RTCPeerConnectionBuilder::new()
+        .with_media_engine(me)
+        .build(Instant::now())?;
+    let mut local = RTCPeerConnectionBuilder::new()
+        .with_media_engine(me2)
+        .build(Instant::now())?;
+
+    remote.add_track(new_video_track("remote-stream", "remote-track"))?;
+    local.add_track(new_video_track("local-stream", "local-track"))?;
+
+    negotiate(&mut remote, &mut local)?;
+    let _ = count_negotiation_needed(&mut remote);
+    let _ = count_negotiation_needed(&mut local);
+
+    let transceiver_id = local.get_transceivers().next().expect("transceiver");
+
+    // The remote peer stops sending and only wants to receive. The answer is
+    // sendonly, computed from the local preference — not copied from a
+    // preference mutated while applying the offer.
+    let remote_transceiver_id = remote.get_transceivers().next().expect("transceiver");
+    remote
+        .rtp_transceiver(remote_transceiver_id)
+        .expect("transceiver")
+        .set_direction(RTCRtpTransceiverDirection::Recvonly);
+    assert_eq!(count_negotiation_needed(&mut remote), 1);
+
+    let answer = negotiate(&mut remote, &mut local)?;
+    assert_eq!(
+        video_direction(&answer.sdp),
+        RTCRtpTransceiverDirection::Sendonly,
+        "a recvonly offer must be answered sendonly when the local preference can send:\n{}",
+        answer.sdp
+    );
+    let transceiver = local.rtp_transceiver(transceiver_id).expect("transceiver");
+    assert_eq!(
+        transceiver.direction(),
+        RTCRtpTransceiverDirection::Sendrecv,
+        "a recvonly offer must not rewrite the local preference"
+    );
+    assert_eq!(
+        transceiver.current_direction(),
+        RTCRtpTransceiverDirection::Sendonly
+    );
+
+    // The local application puts the call on hold. A subsequent sendrecv offer
+    // from the remote must be answered inactive, and un-holding locally must
+    // produce a sendrecv offer again.
+    local
+        .rtp_transceiver(transceiver_id)
+        .expect("transceiver")
+        .set_direction(RTCRtpTransceiverDirection::Inactive);
+    assert_eq!(count_negotiation_needed(&mut local), 1);
+
+    remote
+        .rtp_transceiver(remote_transceiver_id)
+        .expect("transceiver")
+        .set_direction(RTCRtpTransceiverDirection::Sendrecv);
+    let _ = count_negotiation_needed(&mut remote);
+
+    let answer = negotiate(&mut remote, &mut local)?;
+    assert_eq!(
+        video_direction(&answer.sdp),
+        RTCRtpTransceiverDirection::Inactive,
+        "a local hold must not be overridden by a remote sendrecv offer:\n{}",
+        answer.sdp
+    );
+    let transceiver = local.rtp_transceiver(transceiver_id).expect("transceiver");
+    assert_eq!(
+        transceiver.direction(),
+        RTCRtpTransceiverDirection::Inactive,
+        "the local hold preference must be kept"
+    );
+    assert_eq!(
+        transceiver.current_direction(),
+        RTCRtpTransceiverDirection::Inactive
+    );
+
+    // Taking the call off hold re-advertises the restored preference.
+    local
+        .rtp_transceiver(transceiver_id)
+        .expect("transceiver")
+        .set_direction(RTCRtpTransceiverDirection::Sendrecv);
+    assert_eq!(count_negotiation_needed(&mut local), 1);
+
+    let offer = local.create_offer(None)?;
+    assert_eq!(
+        video_direction(&offer.sdp),
+        RTCRtpTransceiverDirection::Sendrecv,
+        "an offer must advertise the local preference:\n{}",
+        offer.sdp
+    );
+
+    Ok(())
+}

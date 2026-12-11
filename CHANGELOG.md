@@ -139,6 +139,10 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   call can be taken off hold; previously the transceiver was stopped irreversibly and could never
   send again. `RTCRtpTransceiver` gains a `stopped()` accessor, matching the W3C
   `RTCRtpTransceiver.stopped` attribute.
+- Applying a remote offer no longer rewrites the transceiver's local preference (the W3C
+  `[[Direction]]` slot). The rewrites existed to steer answer generation, which wrote the
+  preference verbatim; with answers following RFC 9429 section 5.3.1, the preference is preserved
+  and un-holding works without recreating the session.
 - An SCTP receiver SACKs every second DATA packet again within a burst read before one flush
   (RFC 9260 section 6.2). Since [#124](https://github.com/webrtc-rs/rtc/pull/124) a burst got one
   SACK, which held a browser upload over a 30 ms round trip to 0.20 MB/s (6.8 MB/s now).
