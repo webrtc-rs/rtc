@@ -118,6 +118,10 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   `recvonly`, and an `inactive` offer is answered `inactive`, instead of echoing the local
   preference. The "check if negotiation is needed" step for answers uses the same logic, so a
   held call no longer triggers an endless renegotiation loop.
+- An `inactive` offer no longer stops the transceiver. Inactive only pauses media flow, so a held
+  call can be taken off hold; previously the transceiver was stopped irreversibly and could never
+  send again. `RTCRtpTransceiver` gains a `stopped()` accessor, matching the W3C
+  `RTCRtpTransceiver.stopped` attribute.
 - DTLS verifies an ECDSA signature on the curve of the peer certificate's key, whichever hash the
   signature algorithm names. A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246
   section 7.4.1.4.1), but the curve was inferred from it, with a key-length exception only for
