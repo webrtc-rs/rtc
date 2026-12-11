@@ -345,6 +345,22 @@ impl RTCRtpTransceiver<'_> {
         )
     }
 
+    /// Returns `true` if this transceiver has been stopped.
+    ///
+    /// Stopping is irreversible: a stopped transceiver no longer sends or
+    /// receives media and will be removed from the connection once its m= section
+    /// is rejected. `inactive` negotiated directions (like held calls) are temporary
+    /// and thus not considered stopped.
+    ///
+    /// # Specification
+    ///
+    /// See [RTCRtpTransceiver.stop()](https://www.w3.org/TR/webrtc/#dom-rtcrtptransceiver-stop).
+    pub fn stopped(&self) -> bool {
+        // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
+        // so, [self.id] here is safe.
+        self.peer_connection.rtp_transceivers[self.id].stopped()
+    }
+
     /// Sets the preferred codec list for this transceiver.
     ///
     /// This overrides the default codec preferences from the media engine. If an empty list is

@@ -864,6 +864,7 @@ impl RTCPeerConnection {
                 true, /*includeUnmatched */
                 DEFAULT_DTLS_ROLE_OFFER.to_connection_role(),
                 false,
+                false,
             )?
         };
 
@@ -1030,6 +1031,7 @@ impl RTCPeerConnection {
             false, /*includeUnmatched */
             connection_role,
             self.setting_engine.ignore_rid_pause_for_recv,
+            true,
         )?;
 
         update_sdp_origin(&mut self.sdp_origin, &mut d);
@@ -1437,10 +1439,6 @@ impl RTCPeerConnection {
                         let transceiver = if let Some(i) =
                             RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers)
                         {
-                            if direction == RTCRtpTransceiverDirection::Inactive {
-                                self.rtp_transceivers[i]
-                                    .stop(&self.media_engine, &mut self.interceptor)?;
-                            }
                             Some(&mut self.rtp_transceivers[i])
                         } else {
                             RTCPeerConnection::satisfy_type_and_direction(
@@ -1451,28 +1449,6 @@ impl RTCPeerConnection {
                         };
 
                         if let Some(transceiver) = transceiver {
-                            if direction == RTCRtpTransceiverDirection::Recvonly {
-                                if transceiver.direction() == RTCRtpTransceiverDirection::Sendrecv {
-                                    transceiver.set_direction(RTCRtpTransceiverDirection::Sendonly);
-                                } else if transceiver.direction()
-                                    == RTCRtpTransceiverDirection::Recvonly
-                                {
-                                    transceiver.set_direction(RTCRtpTransceiverDirection::Inactive);
-                                }
-                            } else if direction == RTCRtpTransceiverDirection::Sendrecv {
-                                if transceiver.direction() == RTCRtpTransceiverDirection::Sendonly {
-                                    transceiver.set_direction(RTCRtpTransceiverDirection::Sendrecv);
-                                } else if transceiver.direction()
-                                    == RTCRtpTransceiverDirection::Inactive
-                                {
-                                    transceiver.set_direction(RTCRtpTransceiverDirection::Recvonly);
-                                }
-                            } else if direction == RTCRtpTransceiverDirection::Sendonly
-                                && transceiver.direction() == RTCRtpTransceiverDirection::Inactive
-                            {
-                                transceiver.set_direction(RTCRtpTransceiverDirection::Recvonly);
-                            }
-
                             transceiver.set_codec_preferences_from_remote_description(
                                 media,
                                 &self.media_engine,

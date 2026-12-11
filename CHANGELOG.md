@@ -112,6 +112,20 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- Answer directions follow RFC 9429 (JSEP) section 5.3.1: The answer's per-media-section direction
+  is the transceiver's local preference intersected with the reverse of the offered direction,
+  instead of the preference written verbatim. A `sendonly` offer (a hold) is now answered
+  `recvonly`, and an `inactive` offer is answered `inactive`, instead of echoing the local
+  preference. The "check if negotiation is needed" step for answers uses the same logic, so a
+  held call no longer triggers an endless renegotiation loop.
+- An `inactive` offer no longer stops the transceiver. Inactive only pauses media flow, so a held
+  call can be taken off hold; previously the transceiver was stopped irreversibly and could never
+  send again. `RTCRtpTransceiver` gains a `stopped()` accessor, matching the W3C
+  `RTCRtpTransceiver.stopped` attribute.
+- Applying a remote offer no longer rewrites the transceiver's local preference (the W3C
+  `[[Direction]]` slot). The rewrites existed to steer answer generation, which wrote the
+  preference verbatim; with answers following RFC 9429 section 5.3.1, the preference is preserved
+  and un-holding works without recreating the session.
 - DTLS verifies an ECDSA signature on the curve of the peer certificate's key, whichever hash the
   signature algorithm names. A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246
   section 7.4.1.4.1), but the curve was inferred from it, with a key-length exception only for
