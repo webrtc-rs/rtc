@@ -1449,28 +1449,6 @@ impl RTCPeerConnection {
                         };
 
                         if let Some(transceiver) = transceiver {
-                            if direction == RTCRtpTransceiverDirection::Recvonly {
-                                if transceiver.direction() == RTCRtpTransceiverDirection::Sendrecv {
-                                    transceiver.set_direction(RTCRtpTransceiverDirection::Sendonly);
-                                } else if transceiver.direction()
-                                    == RTCRtpTransceiverDirection::Recvonly
-                                {
-                                    transceiver.set_direction(RTCRtpTransceiverDirection::Inactive);
-                                }
-                            } else if direction == RTCRtpTransceiverDirection::Sendrecv {
-                                if transceiver.direction() == RTCRtpTransceiverDirection::Sendonly {
-                                    transceiver.set_direction(RTCRtpTransceiverDirection::Sendrecv);
-                                } else if transceiver.direction()
-                                    == RTCRtpTransceiverDirection::Inactive
-                                {
-                                    transceiver.set_direction(RTCRtpTransceiverDirection::Recvonly);
-                                }
-                            } else if direction == RTCRtpTransceiverDirection::Sendonly
-                                && transceiver.direction() == RTCRtpTransceiverDirection::Inactive
-                            {
-                                transceiver.set_direction(RTCRtpTransceiverDirection::Recvonly);
-                            }
-
                             transceiver.set_codec_preferences_from_remote_description(
                                 media,
                                 &self.media_engine,
