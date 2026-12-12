@@ -294,11 +294,12 @@ impl RTCDataChannel<'_> {
 
     /// Rejects a send the write path could not carry out.
     ///
-    /// The condition mirrors what `DataChannelHandler::handle_write` requires: the channel
-    /// must be registered *and* its SCTP stream established. Checking it here, synchronously,
-    /// is what makes the failure visible — the handler runs later, on the pipeline's write
-    /// pass, where an `Err` is only logged and cannot reach the caller. The same holds for
-    /// `SctpHandler::handle_write`'s max-message-size check.
+    /// The condition mirrors what the write path requires: `DataChannelHandler::handle_write`
+    /// needs the channel registered *and* its SCTP stream established, and
+    /// `SctpHandler::handle_write` skips a write to a stream that is closing. Checking it here,
+    /// synchronously, is what makes the failure visible — the handlers run later, on the
+    /// pipeline's write pass, where an `Err` is only logged and cannot reach the caller. The
+    /// same holds for `SctpHandler::handle_write`'s max-message-size check.
     fn ensure_sendable(&self, data_len: usize) -> Result<()> {
         let dc = self
             .peer_connection
@@ -313,6 +314,15 @@ impl RTCDataChannel<'_> {
             } else {
                 Error::ErrDataChannelClosed
             });
+        }
+
+        // W3C `send()`: a channel that is closing or closed throws. Its stream stays until the
+        // reset completes, but SCTP no longer takes writes on it, so the data would be lost.
+        if matches!(
+            dc.ready_state,
+            RTCDataChannelState::Closing | RTCDataChannelState::Closed
+        ) {
+            return Err(Error::ErrDataChannelClosed);
         }
 
         // W3C `send()`: data larger than `maxMessageSize` throws.
@@ -336,7 +346,7 @@ impl RTCDataChannel<'_> {
     ///
     /// - [`Error::ErrDataChannelNotOpen`] if the channel's SCTP stream has not been established
     ///   yet — wait for the channel's open event before sending.
-    /// - [`Error::ErrDataChannelClosed`] once the channel is gone.
+    /// - [`Error::ErrDataChannelClosed`] once the channel is closing or gone.
     /// - [`Error::ErrOutboundPacketTooLarge`] if `data` is larger than the negotiated
     ///   [`max_message_size`](crate::peer_connection::transport::RTCSctpTransport::max_message_size).
     ///
@@ -405,22 +415,35 @@ impl RTCDataChannel<'_> {
 
     /// Closes the data channel.
     ///
-    /// Moves the channel to `Closing` and starts the DCEP/SCTP teardown. Closing a channel that
-    /// is already `Closed` is a no-op and succeeds.
+    /// Moves the channel to `Closing` and starts the DCEP/SCTP teardown. Messages already sent
+    /// are queued in SCTP first, ahead of the stream reset. Closing a channel that is already
+    /// `Closed` is a no-op and succeeds.
     ///
     /// # Errors
     ///
     /// Returns [`Error::ErrDataChannelClosed`] if no channel with this id is registered on the
     /// peer connection any more.
     pub fn close(&mut self) -> Result<()> {
-        if let Some(dc) = self.peer_connection.data_channels.get_mut(&self.id) {
-            if dc.ready_state == RTCDataChannelState::Closed {
-                return Ok(());
-            }
-            dc.ready_state = RTCDataChannelState::Closing;
-            dc.close()
-        } else {
-            Err(Error::ErrDataChannelClosed)
+        match self.peer_connection.data_channels.get(&self.id) {
+            Some(dc) if dc.ready_state == RTCDataChannelState::Closed => return Ok(()),
+            Some(_) => {}
+            None => return Err(Error::ErrDataChannelClosed),
         }
+        // W3C: the closing procedure finishes sending what was queued before it. A send waits
+        // for the next poll_write, so hand those messages to SCTP before the close.
+        self.peer_connection.flush_writes();
+        let dc = self
+            .peer_connection
+            .data_channels
+            .get_mut(&self.id)
+            .ok_or(Error::ErrDataChannelClosed)?;
+        let previous = dc.ready_state;
+        dc.ready_state = RTCDataChannelState::Closing;
+        if let Err(err) = dc.close() {
+            // A close that could not be queued leaves the channel as it was, still sendable.
+            dc.ready_state = previous;
+            return Err(err);
+        }
+        Ok(())
     }
 }

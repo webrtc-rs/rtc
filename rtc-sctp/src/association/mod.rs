@@ -4,7 +4,8 @@ use crate::association::{
 };
 use crate::chunk::chunk_header::CHUNK_HEADER_SIZE;
 use crate::chunk::{
-    Chunk, ErrorCause, ErrorCauseUnrecognizedChunkType, USER_INITIATED_ABORT,
+    Chunk, ErrorCause, ErrorCauseCode, ErrorCauseUnrecognizedChunkType, OUT_OF_RESOURCE,
+    USER_INITIATED_ABORT,
     chunk_abort::ChunkAbort,
     chunk_cookie_ack::ChunkCookieAck,
     chunk_cookie_echo::ChunkCookieEcho,
@@ -22,24 +23,24 @@ use crate::chunk::{
     chunk_shutdown::ChunkShutdown,
     chunk_shutdown_ack::ChunkShutdownAck,
     chunk_shutdown_complete::ChunkShutdownComplete,
-    chunk_type::{CT_FORWARD_TSN, CT_RECONFIG},
+    chunk_type::CT_RECONFIG,
 };
 use crate::config::{COMMON_HEADER_SIZE, DATA_CHUNK_HEADER_SIZE, ServerConfig, TransportConfig};
 use crate::packet::{CommonHeader, Packet};
 use crate::param::{
     Param,
-    param_forward_tsn_supported::ParamForwardTsnSupported,
     param_heartbeat_info::ParamHeartbeatInfo,
     param_outgoing_reset_request::ParamOutgoingResetRequest,
     param_reconfig_response::{ParamReconfigResponse, ReconfigResult},
     param_state_cookie::ParamStateCookie,
-    param_supported_extensions::ParamSupportedExtensions,
 };
 use crate::queue::{
     payload_queue::{MAX_TSN_AHEAD, PayloadQueue},
     pending_queue::{PendingQueue, ResetMarker},
+    reassembly_queue::{MIN_CHUNK_CHARGE, chunk_charge},
 };
 use crate::shared::{AssociationEventInner, AssociationId, EndpointEvent, EndpointEventInner};
+use crate::snap::{LocalInit, RemoteInit};
 use crate::util::{constant_time_eq, sna16lt, sna32gt, sna32gte, sna32lt, sna32lte};
 use crate::{AssociationEvent, Payload, Side};
 use shared::error::{Error, Result};
@@ -113,7 +114,9 @@ pub enum Event {
     Connected,
     /// The association was lost
     ///
-    /// Emitted if the peer closes the association or an error is encountered.
+    /// Emitted if the peer closes the association or an error is encountered. With
+    /// [`AssociationError::Reset`], it also reports the peer's reset of a single stream, which
+    /// can be one this side has not opened yet.
     AssociationLost {
         /// Reason that the association was closed
         reason: AssociationError,
@@ -255,6 +258,8 @@ pub struct Association {
 
     events: VecDeque<Event>,
     endpoint_events: VecDeque<EndpointEventInner>,
+    /// `Drained` has been emitted. Its owner removes the association on it, once.
+    drained: bool,
     error: Option<AssociationError>,
 
     // per inbound packet context
@@ -355,6 +360,7 @@ impl Default for Association {
 
             events: VecDeque::default(),
             endpoint_events: VecDeque::default(),
+            drained: false,
             error: None,
 
             // per inbound packet context
@@ -368,6 +374,14 @@ impl Default for Association {
             ack_mode: AckMode::default(),
         }
     }
+}
+
+/// A random initial TSN, never zero: the cumulative ack point starts one below it.
+///
+/// RFC 4960 requires an unpredictable initial TSN. SCTP remains usable without an RTC crypto
+/// provider, so this deliberately uses `rand`'s thread-local CSPRNG.
+pub(crate) fn random_initial_tsn() -> u32 {
+    random::<u32>().max(1)
 }
 
 impl Association {
@@ -388,6 +402,88 @@ impl Association {
             Side::Client
         };
 
+        let mut this = Self::new_common(
+            side,
+            &config,
+            max_payload_size,
+            local_aid,
+            random_initial_tsn(),
+            remote_addr,
+            local_addr,
+            protocol,
+        );
+
+        if side.is_client() {
+            let init = ChunkInit::from_transport_config(
+                &config,
+                this.my_verification_tag,
+                this.my_next_tsn,
+            );
+            this.set_state(AssociationState::CookieWait);
+            this.stored_init = Some(init);
+            let _ = this.send_init();
+            this.timers
+                .start(Timer::T1Init, now, this.rto_mgr.get_rto());
+        }
+
+        this
+    }
+
+    /// An association established from birth, as if `local_init` and `remote_init` had been
+    /// exchanged as INIT and INIT ACK. It queues [`Event::Connected`] and sends nothing.
+    pub(crate) fn new_with_snap(
+        config: Arc<TransportConfig>,
+        max_payload_size: u32,
+        local_init: LocalInit,
+        remote_init: &RemoteInit,
+        remote_addr: SocketAddr,
+        local_addr: SocketAddr,
+        protocol: TransportProtocol,
+    ) -> Self {
+        let init = local_init.into_chunk();
+
+        // Neither peer initiated it. `Client` is the side that waits for no INIT.
+        let mut this = Self::new_common(
+            Side::Client,
+            &config,
+            max_payload_size,
+            init.initiate_tag,
+            init.initial_tsn,
+            remote_addr,
+            local_addr,
+            protocol,
+        );
+
+        // The peer holds this endpoint to what the INIT advertised, which `config` need
+        // not match.
+        this.max_receive_buffer_size = init.advertised_receiver_window_credit;
+        this.my_max_num_outbound_streams = init.num_outbound_streams;
+        this.my_max_num_inbound_streams = init.num_inbound_streams;
+
+        this.set_peer_init(remote_init.chunk());
+        // No INIT packet arrives to learn the ports from.
+        this.source_port = config.sctp_port();
+        this.destination_port = config.remote_sctp_port();
+
+        this.events.push_back(Event::Connected);
+        this.set_state(AssociationState::Established);
+        this.handshake_completed = true;
+
+        this
+    }
+
+    /// The state common to every way an association begins, before anything is sent.
+    #[allow(clippy::too_many_arguments)]
+    fn new_common(
+        side: Side,
+        config: &TransportConfig,
+        max_payload_size: u32,
+        local_aid: AssociationId,
+        tsn: u32,
+        remote_addr: SocketAddr,
+        local_addr: SocketAddr,
+        protocol: TransportProtocol,
+    ) -> Self {
         // It's a bit strange, but we're going backwards from the calculation in
         // config.rs to get max_payload_size from INITIAL_MTU.
         let mtu = max_payload_size.saturating_add(COMMON_HEADER_SIZE + DATA_CHUNK_HEADER_SIZE);
@@ -400,14 +496,8 @@ impl Association {
         // min > max) and overflowed near `u32::MAX`, both reachable through
         // `EndpointConfig::max_payload_size` and MTU-derived payload budgets.
         let cwnd = mtu.saturating_mul(2).max(4380).min(mtu.saturating_mul(4));
-        // RFC 4960 requires an unpredictable initial TSN. SCTP remains usable without an RTC
-        // crypto provider, so this deliberately uses `rand`'s thread-local CSPRNG.
-        let mut tsn = random::<u32>();
-        if tsn == 0 {
-            tsn += 1;
-        }
 
-        let mut this = Association {
+        Association {
             side,
             handshake_completed: false,
             max_receive_buffer_size: config.max_receive_buffer_size(),
@@ -435,27 +525,7 @@ impl Association {
             error: None,
 
             ..Default::default()
-        };
-
-        if side.is_client() {
-            let mut init = ChunkInit {
-                initial_tsn: this.my_next_tsn,
-                num_outbound_streams: this.my_max_num_outbound_streams,
-                num_inbound_streams: this.my_max_num_inbound_streams,
-                initiate_tag: this.my_verification_tag,
-                advertised_receiver_window_credit: this.max_receive_buffer_size,
-                ..Default::default()
-            };
-            init.set_supported_extensions();
-
-            this.set_state(AssociationState::CookieWait);
-            this.stored_init = Some(init);
-            let _ = this.send_init();
-            this.timers
-                .start(Timer::T1Init, now, this.rto_mgr.get_rto());
         }
-
-        this
     }
 
     /// Returns application-facing event
@@ -718,7 +788,7 @@ impl Association {
             self.set_state(AssociationState::ShutdownSent);
         }
 
-        self.endpoint_events.push_back(EndpointEventInner::Drained);
+        self.drain();
 
         Ok(())
     }
@@ -734,18 +804,23 @@ impl Association {
     /// `poll_transmit` before this call is discarded, so drain it first if it should still go out.
     /// A no-op on a closed association.
     pub fn abort(&mut self) -> Result<()> {
+        self.abort_with(USER_INITIATED_ABORT, AssociationError::LocallyClosed)
+    }
+
+    /// Queues an ABORT chunk carrying `cause` and closes the association for `reason`.
+    fn abort_with(&mut self, cause: ErrorCauseCode, reason: AssociationError) -> Result<()> {
         if self.state() == AssociationState::Closed {
             return Ok(());
         }
         let abort = ChunkAbort {
             error_causes: vec![ErrorCause {
-                code: USER_INITIATED_ABORT,
+                code: cause,
                 ..Default::default()
             }],
         };
         let packet = self.create_packet(vec![Box::new(abort)]);
         self.control_queue.push_back(packet);
-        self.close(AssociationError::LocallyClosed)
+        self.close(reason)
     }
 
     /// Close ends the SCTP Association and cleans up any state
@@ -1070,6 +1145,35 @@ impl Association {
         Ok(())
     }
 
+    /// Takes the peer's half of the association parameters from its INIT or INIT ACK.
+    fn set_peer_init(&mut self, i: &ChunkInit) {
+        self.limit_streams(i);
+        self.peer_verification_tag = i.initiate_tag;
+
+        // 13.2 This is the last TSN received in sequence.  This value
+        // is set initially by taking the peer's initial TSN,
+        // received in the INIT or INIT ACK chunk, and
+        // subtracting one from it.
+        self.peer_last_tsn = i.initial_tsn.wrapping_sub(1);
+        self.peer_last_rsn = i.initial_tsn.wrapping_sub(1);
+        self.early_resets.clear();
+        self.peer_supports_reconfig = i.lists_extension(CT_RECONFIG);
+
+        // RFC 4960 §7.2.1 (Slow-Start) permits initialising ssthresh to the advertised
+        // receiver window. Left at its initial 0, cwnd never starts below it, slow-start
+        // never runs, and cwnd only grows linearly under congestion avoidance (§7.2.2).
+        self.rwnd = i.advertised_receiver_window_credit;
+        debug!("[{}] initial rwnd={}", self.side, self.rwnd);
+        self.ssthresh = self.rwnd;
+
+        self.use_forward_tsn |= i.supports_forward_tsn();
+        if self.use_forward_tsn {
+            debug!("[{}] use ForwardTSN", self.side);
+        } else {
+            warn!("[{}] not using ForwardTSN", self.side);
+        }
+    }
+
     fn handle_init(&mut self, p: &Packet, i: &ChunkInit) -> Result<Vec<Packet>> {
         let state = self.state();
         debug!("[{}] chunkInit received in state '{}'", self.side, state);
@@ -1091,49 +1195,9 @@ impl Association {
         }
 
         // Should we be setting any of these permanently until we've ACKed further?
-        self.limit_streams(i);
-        self.peer_verification_tag = i.initiate_tag;
+        self.set_peer_init(i);
         self.source_port = p.common_header.destination_port;
         self.destination_port = p.common_header.source_port;
-
-        // 13.2 This is the last TSN received in sequence.  This value
-        // is set initially by taking the peer's initial TSN,
-        // received in the INIT or INIT ACK chunk, and
-        // subtracting one from it.
-        self.peer_last_tsn = if i.initial_tsn == 0 {
-            u32::MAX
-        } else {
-            i.initial_tsn - 1
-        };
-        self.peer_last_rsn = i.initial_tsn.wrapping_sub(1);
-        self.early_resets.clear();
-        self.peer_supports_reconfig = false;
-
-        // Adopt the peer's advertised receive window and seed ssthresh from it,
-        // mirroring handle_init_ack (and Pion's shared init path). RFC 4960
-        // §7.2.1 (Slow-Start) permits initialising ssthresh to the advertised
-        // receiver window; without this the answerer keeps ssthresh at its
-        // initial 0, so cwnd never starts below it, slow-start never runs, and
-        // cwnd only grows linearly under congestion avoidance (§7.2.2).
-        self.rwnd = i.advertised_receiver_window_credit;
-        debug!("[{}] initial rwnd={}", self.side, self.rwnd);
-        self.ssthresh = self.rwnd;
-
-        for param in &i.params {
-            if let Some(v) = param.as_any().downcast_ref::<ParamSupportedExtensions>() {
-                for t in &v.chunk_types {
-                    if *t == CT_FORWARD_TSN {
-                        debug!("[{}] use ForwardTSN (on init)", self.side);
-                        self.use_forward_tsn = true;
-                    } else if *t == CT_RECONFIG {
-                        self.peer_supports_reconfig = true;
-                    }
-                }
-            }
-        }
-        if !self.use_forward_tsn {
-            warn!("[{}] not using ForwardTSN (on init)", self.side);
-        }
 
         let mut outbound = Packet {
             common_header: CommonHeader {
@@ -1196,16 +1260,6 @@ impl Association {
             return Ok(vec![]);
         }
 
-        self.limit_streams(i);
-        self.peer_verification_tag = i.initiate_tag;
-        self.peer_last_tsn = if i.initial_tsn == 0 {
-            u32::MAX
-        } else {
-            i.initial_tsn - 1
-        };
-        self.peer_last_rsn = i.initial_tsn.wrapping_sub(1);
-        self.early_resets.clear();
-        self.peer_supports_reconfig = false;
         if self.source_port != p.common_header.destination_port
             || self.destination_port != p.common_header.source_port
         {
@@ -1213,14 +1267,8 @@ impl Association {
             return Ok(vec![]);
         }
 
-        self.rwnd = i.advertised_receiver_window_credit;
-        debug!("[{}] initial rwnd={}", self.side, self.rwnd);
-
-        // RFC 4690 Sec 7.2.1
-        //  o  The initial value of ssthresh MAY be arbitrarily high (for
-        //     example, implementations MAY use the size of the receiver
-        //     advertised window).
-        self.ssthresh = self.rwnd;
+        // After the port check, so that an INIT ACK this association ignores changes nothing.
+        self.set_peer_init(i);
         trace!(
             "[{}] updated cwnd={} ssthresh={} inflight={} (INI)",
             self.side,
@@ -1232,30 +1280,11 @@ impl Association {
         self.timers.stop(Timer::T1Init);
         self.stored_init = None;
 
-        let mut cookie_param = None;
-        for param in &i.params {
-            if let Some(v) = param.as_any().downcast_ref::<ParamStateCookie>() {
-                cookie_param = Some(v);
-            } else if let Some(v) = param.as_any().downcast_ref::<ParamSupportedExtensions>() {
-                for t in &v.chunk_types {
-                    if *t == CT_FORWARD_TSN {
-                        debug!("[{}] use ForwardTSN (on initAck)", self.side);
-                        self.use_forward_tsn = true;
-                    } else if *t == CT_RECONFIG {
-                        self.peer_supports_reconfig = true;
-                    }
-                }
-            } else if param
-                .as_any()
-                .downcast_ref::<ParamForwardTsnSupported>()
-                .is_some()
-            {
-                self.use_forward_tsn = true;
-            }
-        }
-        if !self.use_forward_tsn {
-            warn!("[{}] not using ForwardTSN (on initAck)", self.side);
-        }
+        let cookie_param = i
+            .params
+            .iter()
+            .filter_map(|param| param.as_any().downcast_ref::<ParamStateCookie>())
+            .next_back();
 
         if let Some(v) = cookie_param {
             self.stored_cookie_echo = Some(ChunkCookieEcho {
@@ -1389,6 +1418,13 @@ impl Association {
         }
 
         let can_push = self.payload_queue.can_push(d, self.peer_last_tsn);
+        // The payload queue only tracks which TSNs arrived: the reassembly queue holds, and is
+        // charged for, the bytes. A copy with them would keep them past a read that releases
+        // the charge, for as long as a gap below it stays open.
+        let received = || ChunkPayloadData {
+            user_data: Bytes::new(),
+            ..d.clone()
+        };
         let mut stream_handle_data = false;
         if can_push && !self.is_acceptable_data(d) {
             debug!(
@@ -1400,16 +1436,12 @@ impl Association {
             );
             // Acknowledged all the same (RFC 9260 section 6.5), or its sender would repeat it, and
             // whatever follows it would be held back.
-            let acknowledged = ChunkPayloadData {
-                user_data: Bytes::new(),
-                ..d.clone()
-            };
-            self.payload_queue.push(acknowledged, self.peer_last_tsn);
+            self.payload_queue.push(received(), self.peer_last_tsn);
         } else if can_push {
             if self.get_or_create_stream(d.stream_identifier).is_some() {
                 if self.get_my_receiver_window_credit() > 0 {
                     // Pass the new chunk to stream level as soon as it arrives
-                    self.payload_queue.push(d.clone(), self.peer_last_tsn);
+                    self.payload_queue.push(received(), self.peer_last_tsn);
                     stream_handle_data = true;
                 } else {
                     // Receive buffer is full. Two kinds of chunk are still worth taking,
@@ -1444,8 +1476,10 @@ impl Association {
                     // is what lets a message larger than the buffer be reassembled at all. But
                     // the headroom this needs is one message, so neither kind is taken past
                     // one `max_message_size` beyond the buffer.
-                    let within_headroom = self.bytes_in_reassembly_queues() + d.user_data.len()
-                        <= self.max_receive_buffer_size as usize + self.max_message_size as usize;
+                    let held_now = self.bytes_in_reassembly_queues();
+                    let buffer = self.max_receive_buffer_size as usize;
+                    let within_headroom = held_now + chunk_charge(d)
+                        <= buffer.saturating_add(self.max_message_size as usize);
 
                     if (fills_gap || unblocks_reassembly) && within_headroom {
                         debug!(
@@ -1459,8 +1493,45 @@ impl Association {
                             d.tsn,
                             d.stream_sequence_number
                         );
-                        self.payload_queue.push(d.clone(), self.peer_last_tsn);
+                        self.payload_queue.push(received(), self.peer_last_tsn);
                         stream_handle_data = true;
+                    } else if unblocks_reassembly && held_now > 0 {
+                        // The headroom is spent, by gap fills or by the message this chunk
+                        // continues. Refusing it would leave the window shut for good, so it is
+                        // still taken while that message is within `max_message_size`. Each
+                        // chunk taken here continues the one message at the cumulative TSN
+                        // (DATA does not interleave messages), but a peer may say otherwise, so
+                        // past one more message of headroom nothing is taken.
+                        let message_limit = self.max_message_size as usize + MIN_CHUNK_CHARGE;
+                        let message = self
+                            .streams
+                            .get(&d.stream_identifier)
+                            .map_or(0, |s| s.reassembly_queue.charge_of_message_continued_by(d));
+                        let within_ceiling = held_now + chunk_charge(d)
+                            <= buffer.saturating_add(message_limit.saturating_mul(2));
+                        if message <= message_limit && within_ceiling {
+                            debug!(
+                                "[{}] receive buffer full, but accepted tsn={} ssn={} \
+                                 past the headroom, as it continues a message",
+                                self.side, d.tsn, d.stream_sequence_number
+                            );
+                            self.payload_queue.push(received(), self.peer_last_tsn);
+                            stream_handle_data = true;
+                        } else {
+                            // A message longer than `max_message_size`, or a peer that ignores
+                            // the window: nothing will drain, and the chunk that could make
+                            // something readable is refused. End the association with an Out
+                            // of Resource cause (RFC 9260 section 3.3.10.4), and let it be
+                            // dropped with all it holds.
+                            warn!(
+                                "[{}] incomplete message exceeds the receive buffer, aborting: \
+                                 tsn={} si={} ssn={} message={message} held={held_now}",
+                                self.side, d.tsn, d.stream_identifier, d.stream_sequence_number
+                            );
+                            self.abort_with(OUT_OF_RESOURCE, AssociationError::TransportError)?;
+                            self.drain();
+                            return Err(Error::ErrOutOfResource);
+                        }
                     } else {
                         debug!(
                             "[{}] receive buffer full. dropping DATA with tsn={} ssn={}",
@@ -2211,9 +2282,22 @@ impl Association {
     /// outgoing one, unless `stop()` already did, which also closed the read
     /// half. A reset of the id still awaiting its result is no reason not to:
     /// it belongs to an earlier stream on the id, and ends only what was sent
-    /// before this one was created.
+    /// before this one was created. A stream not opened here, within the agreed
+    /// ones, is answered too, or the peer's close would wait for good. Each such
+    /// reset is: it cannot be told apart from a close of the id the peer made
+    /// again, and only costs a reset more against rtc 0.21.1 and earlier, which
+    /// reset the stream again in reply to the reciprocal reset.
     fn needs_reciprocal_reset(&self, id: StreamId) -> bool {
-        self.peer_supports_reconfig && self.streams.get(&id).is_some_and(StreamState::is_read_open)
+        self.peer_supports_reconfig
+            && match self.streams.get(&id) {
+                Some(stream) => stream.is_read_open(),
+                None => self.is_agreed_stream(id),
+            }
+    }
+
+    /// Whether `id` is within the streams agreed on in both directions.
+    fn is_agreed_stream(&self, id: StreamId) -> bool {
+        id < self.my_max_num_inbound_streams && id < self.my_max_num_outbound_streams
     }
 
     /// `answer` is set when replying to a received request. Re-evaluation after
@@ -2228,7 +2312,11 @@ impl Association {
             return Ok(());
         };
         let sender_last_tsn = reset.original.sender_last_tsn;
-        let streams = reset.remaining.clone();
+        let mut streams = reset.remaining.clone();
+        // An id named twice is reset once: a second reciprocal reset of a stream not
+        // opened here would find none on the peer either, which would answer it in turn.
+        let mut named = FxHashSet::default();
+        streams.retain(|id| named.insert(*id));
         let mut result = ReconfigResult::SuccessPerformed;
 
         if sna32lte(sender_last_tsn, self.peer_last_tsn) {
@@ -2250,12 +2338,22 @@ impl Association {
                 if draining.contains(id) {
                     continue;
                 }
+                let unopened = !self.streams.contains_key(id) && self.is_agreed_stream(*id);
                 if self.needs_reciprocal_reset(*id) {
                     self.pending_queue.push_reset(ResetMarker {
                         stream_identifier: *id,
                     })?;
                 }
                 self.unregister_stream(*id, AssociationError::Reset);
+                if unopened {
+                    // Not opened here yet, as a negotiated channel the peer closes as
+                    // it opens. Reported all the same, so that a channel about to be
+                    // opened on it is closed instead.
+                    self.events.push_back(Event::AssociationLost {
+                        reason: AssociationError::Reset,
+                        id: *id,
+                    });
+                }
             }
 
             if draining.is_empty() {
@@ -2380,6 +2478,8 @@ impl Association {
             .any(|s| s.reassembly_queue.is_readable())
     }
 
+    /// The receive buffer in use: every stream's held chunks, by
+    /// [`chunk_charge`](crate::queue::reassembly_queue::chunk_charge).
     fn bytes_in_reassembly_queues(&self) -> usize {
         self.streams
             .values()
@@ -3001,7 +3101,16 @@ impl Association {
             error!("[{}] failed to close association: {err}", self.side);
         }
         self.control_queue.clear();
-        self.endpoint_events.push_back(EndpointEventInner::Drained);
+        self.drain();
+    }
+
+    /// Tells the owner to remove the association. Only the first call does: a second `Drained`
+    /// would have the endpoint remove a handle it no longer holds.
+    fn drain(&mut self) {
+        if !self.drained {
+            self.drained = true;
+            self.endpoint_events.push_back(EndpointEventInner::Drained);
+        }
     }
 
     fn on_messages_abandoned(&mut self, now: Instant) {
