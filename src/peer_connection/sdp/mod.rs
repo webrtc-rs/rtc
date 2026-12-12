@@ -636,7 +636,7 @@ pub(crate) struct AddTransceiverSdpParams {
     ice_gathering_state: RTCIceGatheringState,
     ignore_rid_pause_for_recv: bool,
     write_ssrc_attributes_for_simulcast: bool,
-    is_answer: bool,
+    role: DescriptionRole,
 }
 
 impl RTCPeerConnection {
@@ -842,7 +842,9 @@ impl RTCPeerConnection {
             }
         };
 
-        let direction = if params.is_answer
+        // RFC 9429 section 5.3.1: an answer intersects the transceiver's direction with the
+        // reverse of the offered one; an offer states the direction as it is.
+        let direction = if params.role == DescriptionRole::Answer
             && media_section.offered_direction != RTCRtpTransceiverDirection::Unspecified
         {
             transceiver
@@ -1055,7 +1057,8 @@ pub(crate) struct PopulateSdpParams {
     pub(crate) sctp_init: Option<SctpInitAttribute>,
     pub(crate) ignore_rid_pause_for_recv: bool,
     pub(crate) write_ssrc_attributes_for_simulcast: bool,
-    pub(crate) is_answer: bool,
+    /// Which half of the offer/answer exchange the description is.
+    pub(crate) role: DescriptionRole,
 }
 
 impl RTCPeerConnection {
@@ -1159,7 +1162,7 @@ impl RTCPeerConnection {
                     ice_gathering_state: params.ice_gathering_state,
                     ignore_rid_pause_for_recv: params.ignore_rid_pause_for_recv,
                     write_ssrc_attributes_for_simulcast: params.write_ssrc_attributes_for_simulcast,
-                    is_answer: params.is_answer,
+                    role: params.role,
                 };
                 let (d1, should_add_id) = RTCPeerConnection::add_transceiver_sdp(
                     d,
