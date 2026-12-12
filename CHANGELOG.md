@@ -124,6 +124,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- A data channel delivers the messages sent right before `close()`. A `send()` is queued until the
+  next `poll_write`, but `close()` queued the DCEP close at once, ahead of it, so the SCTP stream
+  was reset first and the messages were dropped after `send()` had returned `Ok`. `close()` now
+  queues the pending messages in SCTP first, as the W3C closing procedure requires, and `send()`
+  on a closing or closed channel returns `ErrDataChannelClosed` instead of being dropped.
 - SCTP accepts an INIT or INIT ACK that carries a parameter it does not recognize. One whose
   type starts with the bits 00 or 01 ends the parameters read from the chunk, as RFC 9260
   section 3.2.1 says; the chunk itself is still processed. It was rejected whole, which dropped
