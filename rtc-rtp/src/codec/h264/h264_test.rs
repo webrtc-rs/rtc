@@ -294,6 +294,87 @@ fn test_h264_payloader_payload_sps_and_pps_handling() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn test_h264_payloader_preserve_nalus_sends_every_nalu_in_order() -> Result<()> {
+    // AUD, SPS, PPS, filler data and an IDR slice in one access unit.
+    let access_unit = Bytes::from_static(&[
+        0x00, 0x00, 0x00, 0x01, 0x09, 0xf0, // AUD
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1f, // SPS
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80, // PPS
+        0x00, 0x00, 0x00, 0x01, 0x0c, 0xff, 0xff, // filler data
+        0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21, // IDR slice
+    ]);
+
+    // By default AUD and filler data are dropped, and SPS and PPS go out as one STAP-A.
+    let actual = H264Payloader::default().payload(1500, &access_unit)?;
+    let expected = vec![
+        Bytes::from_static(&[
+            0x78, 0x00, 0x04, 0x67, 0x42, 0x00, 0x1f, 0x00, 0x04, 0x68, 0xce, 0x3c, 0x80,
+        ]),
+        Bytes::from_static(&[0x65, 0x88, 0x84, 0x21]),
+    ];
+    assert_eq!(actual, expected);
+
+    let mut pck = H264Payloader {
+        preserve_nalus: true,
+        ..Default::default()
+    };
+    let actual = pck.payload(1500, &access_unit)?;
+    let expected = vec![
+        Bytes::from_static(&[0x09, 0xf0]),
+        Bytes::from_static(&[0x67, 0x42, 0x00, 0x1f]),
+        Bytes::from_static(&[0x68, 0xce, 0x3c, 0x80]),
+        Bytes::from_static(&[0x0c, 0xff, 0xff]),
+        Bytes::from_static(&[0x65, 0x88, 0x84, 0x21]),
+    ];
+    assert_eq!(actual, expected);
+
+    // Nothing is held back for the next call.
+    let actual = pck.payload(1500, &Bytes::from_static(&[0x41, 0x9a, 0x02]))?;
+    assert_eq!(actual, vec![Bytes::from_static(&[0x41, 0x9a, 0x02])]);
+
+    Ok(())
+}
+
+#[test]
+fn test_h264_payloader_preserve_nalus_round_trip_is_exact() -> Result<()> {
+    let nalus: [&[u8]; 4] = [
+        &[0x09, 0xf0],
+        &[
+            0x67, 0x42, 0xc0, 0x1f, 0xda, 0x01, 0x40, 0x16, 0xec, 0x04, 0x40, 0x11, 0x22,
+        ],
+        &[0x68, 0xce, 0x3c, 0x80],
+        &[
+            0x65, 0x88, 0x84, 0x21, 0x43, 0x10, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc,
+            0xdd, 0xee, 0x12, 0x34, 0x56, 0x78,
+        ],
+    ];
+    let mut access_unit = Vec::new();
+    for nalu in nalus {
+        access_unit.extend_from_slice(&ANNEXB_NALUSTART_CODE);
+        access_unit.extend_from_slice(nalu);
+    }
+    let access_unit = Bytes::from(access_unit);
+
+    let mut pck = H264Payloader {
+        preserve_nalus: true,
+        ..Default::default()
+    };
+    // A small MTU so that the SPS and the slice are sent as FU-A fragments.
+    let payloads = pck.payload(8, &access_unit)?;
+    assert!(payloads.len() > nalus.len());
+    assert!(payloads.iter().all(|payload| payload.len() <= 8));
+
+    let mut depacketizer = H264Packet::default();
+    let mut rebuilt = Vec::new();
+    for payload in &payloads {
+        rebuilt.extend_from_slice(&depacketizer.depacketize(payload)?);
+    }
+    assert_eq!(Bytes::from(rebuilt), access_unit);
+
+    Ok(())
+}
+
 fn fua(header: u8, data: &[u8]) -> Bytes {
     Bytes::from([&[FUA_NALU_TYPE | 0x60, header | 0x05], data].concat())
 }
