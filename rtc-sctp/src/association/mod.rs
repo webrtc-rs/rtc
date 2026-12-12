@@ -2301,6 +2301,7 @@ impl Association {
         self.fast_recover_exit_point = exit_point;
         if let Some(rack) = self.rack.as_mut() {
             rack.on_cut(self.cwnd, self.ssthresh);
+            self.will_send_probe = false;
             self.timers.stop(Timer::Probe);
         }
         self.ssthresh = std::cmp::max(self.cwnd / 2, 4 * self.mtu);
@@ -4022,6 +4023,7 @@ impl Association {
                 self.cwnd = self.mtu;
                 if let Some(rack) = self.rack.as_mut() {
                     rack.forget_cuts();
+                    self.will_send_probe = false;
                     self.timers.stop(Timer::Reorder);
                     self.timers.stop(Timer::Probe);
                 }

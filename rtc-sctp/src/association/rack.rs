@@ -254,6 +254,7 @@ impl Rack {
     /// Keeps the window and threshold from before a cut; a cut while an earlier one is still
     /// pending joins it, so both are undone together or neither is.
     pub(crate) fn on_cut(&mut self, cwnd: u32, ssthresh: u32) {
+        self.reset_probe();
         if self.undo_off {
             return;
         }
@@ -291,6 +292,11 @@ impl Rack {
     /// Drops every pending undo, as a retransmission timeout does.
     pub(crate) fn forget_cuts(&mut self) {
         self.undo = None;
+        self.reset_probe();
+    }
+
+    /// RFC 8985 §7.1: fast recovery and RTO recovery supersede a pending probe.
+    fn reset_probe(&mut self) {
         self.tlp_end_tsn = None;
         self.tlp_resent_tsn = None;
     }
@@ -301,8 +307,7 @@ impl Rack {
         let mut needless_resend = false;
         for tsn in duplicates {
             if self.tlp_resent_tsn == Some(*tsn) {
-                self.tlp_end_tsn = None;
-                self.tlp_resent_tsn = None;
+                self.reset_probe();
             }
             if !self.recently_resent_set.contains(tsn) {
                 self.undo_off = true;

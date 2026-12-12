@@ -603,9 +603,7 @@ fn sack(
     }
 }
 
-#[test]
-fn a_repeat_in_a_sack_older_than_the_ack_point_proves_the_resend_needless() -> Result<()> {
-    let t0 = Instant::now();
+fn established_sender(t0: Instant) -> Association {
     let any = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
     let mut a = Association::new(
         None,
@@ -623,6 +621,13 @@ fn a_repeat_in_a_sack_older_than_the_ack_point_proves_the_resend_needless() -> R
     a.rwnd = 1024 * 1024;
     a.cwnd = 100_000;
     a.rto_mgr.set_rto(1000, true);
+    a
+}
+
+#[test]
+fn a_repeat_in_a_sack_older_than_the_ack_point_proves_the_resend_needless() -> Result<()> {
+    let t0 = Instant::now();
+    let mut a = established_sender(t0);
     let ppi = PayloadProtocolIdentifier::Binary;
     let first = a.my_next_tsn;
     let mut stream = a.open_stream(STREAM, ppi)?;
@@ -652,4 +657,38 @@ fn a_repeat_in_a_sack_older_than_the_ack_point_proves_the_resend_needless() -> R
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
+}
+
+#[test]
+fn fast_recovery_ends_the_probe_without_a_second_window_cut() -> Result<()> {
+    let t0 = Instant::now();
+    let mut a = established_sender(t0);
+    let first = a.my_next_tsn;
+    let ppi = PayloadProtocolIdentifier::Binary;
+    let data = Bytes::from(vec![0; 1000]);
+    a.open_stream(STREAM, ppi)?.write_sctp(t0, &data, ppi)?;
+    a.gather_outbound(t0);
+    a.handle_sack(&sack(first, None, vec![]), t0 + ms(40))?;
+
+    // Lose both tail chunks. Only the probe of the second one arrives.
+    for _ in 0..2 {
+        a.stream(STREAM)?.write_sctp(t0 + ms(50), &data, ppi)?;
+    }
+    a.gather_outbound(t0 + ms(50));
+    let at = a.timers.get(Timer::Probe).unwrap();
+    a.handle_timeout(at);
+    a.gather_outbound(at);
+    assert_eq!(a.stats.get_num_loss_probes(), 1);
+    a.handle_sack(&sack(first, Some((2, 2)), vec![]), at + ms(40))?;
+    a.gather_outbound(at + ms(40));
+    assert_eq!(a.stats.get_num_cwnd_cuts(), 1);
+    a.handle_sack(&sack(first.wrapping_add(2), None, vec![]), at + ms(80))?;
+    assert!(!a.in_fast_recovery);
+
+    // A clean ACK beyond the probe cannot signal another loss.
+    a.stream(STREAM)?.write_sctp(at + ms(90), &data, ppi)?;
+    a.gather_outbound(at + ms(90));
+    a.handle_sack(&sack(first.wrapping_add(3), None, vec![]), at + ms(130))?;
+    assert_eq!(a.stats.get_num_cwnd_cuts(), 1);
+    Ok(())
 }
