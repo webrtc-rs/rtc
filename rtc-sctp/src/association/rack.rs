@@ -301,10 +301,8 @@ impl Rack {
         self.tlp_resent_tsn = None;
     }
 
-    /// Reads a SACK's duplicate TSNs, and returns whether one named a resend since a cut: the
-    /// original arrived, so the resend was needless and the path reorders.
-    pub(crate) fn on_duplicates(&mut self, duplicates: &[u32]) -> bool {
-        let mut needless_resend = false;
+    /// Collect duplicate evidence even while fast recovery is still in progress.
+    pub(crate) fn on_duplicates(&mut self, duplicates: &[u32]) {
         for tsn in duplicates {
             if self.tlp_resent_tsn == Some(*tsn) {
                 self.reset_probe();
@@ -316,11 +314,9 @@ impl Rack {
             if let Some(undo) = self.undo.as_mut()
                 && undo.resent.remove(tsn).is_some()
             {
-                needless_resend = true;
                 self.reordering_seen = true;
             }
         }
-        needless_resend
     }
 
     /// A resend acknowledged cumulatively with no duplicate report for one retransmission
@@ -491,12 +487,13 @@ mod tests {
         rack.on_resent(5, 2, t0);
         rack.on_resent(6, 2, t0);
 
-        assert!(rack.on_duplicates(&[5]));
+        rack.on_duplicates(&[5]);
+        assert!(rack.reordering_seen);
         assert!(
             rack.take_proven_undo().is_none(),
             "6 may still have been needed"
         );
-        assert!(rack.on_duplicates(&[6]));
+        rack.on_duplicates(&[6]);
         let undo = rack.take_proven_undo().expect("both resends were needless");
         assert_eq!((100_000, 200_000, 1), (undo.cwnd, undo.ssthresh, undo.cuts));
     }
@@ -523,7 +520,8 @@ mod tests {
         rack.on_cut(100_000, 200_000);
         rack.on_resent(5, 2, t0);
 
-        assert!(!rack.on_duplicates(&[7]), "the network itself repeated 7");
+        rack.on_duplicates(&[7]);
+        assert!(rack.undo_off, "the network itself repeated 7");
         rack.on_duplicates(&[5]);
         assert!(rack.take_proven_undo().is_none());
 

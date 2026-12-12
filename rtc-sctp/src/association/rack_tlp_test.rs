@@ -828,3 +828,70 @@ fn a_duplicate_after_both_a_probe_and_a_rack_resend_cannot_undo_loss() -> Result
     assert_eq!(a.stats.get_num_cwnd_cuts_undone(), 0);
     Ok(())
 }
+
+fn sender_with_duplicate_during_recovery(t0: Instant) -> Result<(Association, u32)> {
+    let mut a = established_sender(t0);
+    let ppi = PayloadProtocolIdentifier::Binary;
+    let data = Bytes::from(vec![0; 1000]);
+    let first = a.my_next_tsn;
+    a.open_stream(STREAM, ppi)?.write_sctp(t0, &data, ppi)?;
+    a.gather_outbound(t0);
+    a.handle_sack(&sack(first, None, vec![]), t0 + ms(40))?;
+    // A is delayed and B arrives before C and D.
+    for t in [50, 70, 75, 100] {
+        a.stream(STREAM)?.write_sctp(t0 + ms(t), &data, ppi)?;
+        a.gather_outbound(t0 + ms(t));
+    }
+    a.handle_sack(&sack(first, Some((2, 2)), vec![]), t0 + ms(110))?;
+    a.gather_outbound(t0 + ms(110));
+    assert_eq!(a.stats.get_num_cwnd_cuts(), 1);
+    assert_eq!(
+        a.inflight_queue.get(first.wrapping_add(1)).unwrap().nsent,
+        2
+    );
+    // A arrives and its retransmission is reported as a duplicate. C and D
+    // are still outstanding, so we cannot yet conclude the cut was needless.
+    a.handle_sack(&sack(first.wrapping_add(2), None, vec![]), t0 + ms(125))?;
+    a.handle_sack(
+        &sack(first.wrapping_add(2), None, vec![first.wrapping_add(1)]),
+        t0 + ms(150),
+    )?;
+    assert!(a.in_fast_recovery);
+    assert_eq!(a.stats.get_num_cwnd_cuts_undone(), 0);
+    assert!(a.cwnd < 100_000);
+
+    Ok((a, first))
+}
+
+#[test]
+fn a_later_loss_in_the_same_recovery_blocks_undo() -> Result<()> {
+    let t0 = Instant::now();
+    let (mut a, first) = sender_with_duplicate_during_recovery(t0)?;
+    // D exposes the loss of C. Only C's retransmission arrives.
+    a.handle_sack(
+        &sack(first.wrapping_add(2), Some((2, 2)), vec![]),
+        t0 + ms(155),
+    )?;
+    a.gather_outbound(t0 + ms(155));
+    assert_eq!(
+        a.inflight_queue.get(first.wrapping_add(3)).unwrap().nsent,
+        2
+    );
+    a.handle_sack(&sack(first.wrapping_add(4), None, vec![]), t0 + ms(195))?;
+    assert!(!a.in_fast_recovery);
+    assert_eq!(a.stats.get_num_cwnd_cuts_undone(), 0);
+    assert!(a.cwnd < 100_000);
+    Ok(())
+}
+
+#[test]
+fn early_duplicate_evidence_still_counts_when_recovery_ends() -> Result<()> {
+    let t0 = Instant::now();
+    let (mut a, first) = sender_with_duplicate_during_recovery(t0)?;
+    // Both C and D arrived without retransmission. The only resend was A.
+    a.handle_sack(&sack(first.wrapping_add(4), None, vec![]), t0 + ms(155))?;
+    assert!(!a.in_fast_recovery);
+    assert_eq!(a.stats.get_num_cwnd_cuts_undone(), 1);
+    assert!(a.cwnd >= 100_000);
+    Ok(())
+}

@@ -2072,7 +2072,9 @@ impl Association {
                 if self.in_fast_recovery && c.tsn == self.fast_recover_exit_point {
                     debug!("[{}] exit fast-recovery", self.side);
                     self.in_fast_recovery = false;
-                    self.on_fast_recovery_exit();
+                    if let Some(rack) = self.rack.as_mut() {
+                        rack.on_recovery_exit();
+                    }
                 }
             } else {
                 return Err(Error::ErrInflightQueueTsnPop);
@@ -2321,16 +2323,6 @@ impl Association {
         );
     }
 
-    fn on_fast_recovery_exit(&mut self) {
-        let Some(rack) = self.rack.as_mut() else {
-            return;
-        };
-        rack.on_recovery_exit();
-        if let Some(undo) = rack.take_proven_undo() {
-            self.undo_cut(undo);
-        }
-    }
-
     /// Restores the window and threshold from before the cuts an undo record holds.
     fn undo_cut(&mut self, undo: Undo) {
         self.cwnd = self.cwnd.max(undo.cwnd);
@@ -2372,7 +2364,11 @@ impl Association {
             Duration::from_millis(self.rto_mgr.get_rto()),
         );
         rack.on_ack(cumulative_tsn, !duplicates.is_empty(), self.my_next_tsn);
-        if rack.on_duplicates(duplicates)
+        rack.on_duplicates(duplicates);
+        // RFC 3708 step B: a later gap in this recovery can still require a
+        // resend. Decide only after processing the entire SACK that ends
+        // recovery, or when a delayed duplicate completes the evidence.
+        if !self.in_fast_recovery
             && let Some(undo) = rack.take_proven_undo()
         {
             self.undo_cut(undo);
