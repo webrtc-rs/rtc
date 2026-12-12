@@ -271,7 +271,7 @@ use crate::peer_connection::handler::sctp::SctpHandlerContext;
 use crate::peer_connection::sdp::MediaDescriptionExt;
 use crate::peer_connection::sdp::session_description::RTCSessionDescription;
 use crate::peer_connection::sdp::{
-    extract_fingerprint, extract_ice_details, get_application_media,
+    DescriptionRole, extract_fingerprint, extract_ice_details, get_application_media,
     get_application_media_section_max_message_size, get_application_media_section_sctp_port,
     get_mid_value, get_peer_direction, has_ice_trickle_option, is_lite_set, sdp_type::RTCSdpType,
     update_sdp_origin,
@@ -861,7 +861,7 @@ impl RTCPeerConnection {
             self.generate_unmatched_sdp()?
         } else {
             self.generate_matched_sdp(
-                true, /*includeUnmatched */
+                DescriptionRole::Offer,
                 DEFAULT_DTLS_ROLE_OFFER.to_connection_role(),
                 false,
             )?
@@ -1027,7 +1027,7 @@ impl RTCPeerConnection {
         }
 
         let mut d = self.generate_matched_sdp(
-            false, /*includeUnmatched */
+            DescriptionRole::Answer,
             connection_role,
             self.setting_engine.ignore_rid_pause_for_recv,
         )?;
@@ -1372,7 +1372,18 @@ impl RTCPeerConnection {
         if remote_description.sdp_type != RTCSdpType::Rollback {
             remote_description.parsed = Some(remote_description.unmarshal()?);
         }
+        // Read before the description is applied, so a bad `a=sctp-init` rejects it whole;
+        // recorded after, so a description refused for another reason leaves no trace.
+        let remote_sctp_init = self.sctp_transport().snap.check_remote_sctp_init(
+            remote_description
+                .parsed
+                .as_ref()
+                .and_then(get_application_media),
+        )?;
         self.set_description(&remote_description, StateChangeOp::SetRemote)?;
+        self.sctp_transport_mut()
+            .snap
+            .on_remote_description_applied(remote_sctp_init);
 
         if let Some(parsed_remote_description) = &remote_description.parsed {
             self.media_engine

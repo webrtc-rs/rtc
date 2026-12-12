@@ -896,3 +896,53 @@ fn test_chunk_forward_tsn_length() -> Result<()> {
     }
     Ok(())
 }
+
+/// An INIT whose fixed fields are followed by Forward-TSN-Supported, Supported Extensions
+/// (RE-CONFIG, FORWARD TSN), a 4-byte parameter of type `unknown`, and Forward-TSN-Supported
+/// again.
+fn init_with_unknown_param(unknown: u16) -> Bytes {
+    let mut raw = vec![
+        0x01, 0x00, 0x00, 0x00, 0x8a, 0x2c, 0xdd, 0x1d, 0x00, 0x50, 0x00, 0x00, 0xff, 0xff, 0xff,
+        0xff, 0xe0, 0x79, 0x65, 0x1d, 0xc0, 0x00, 0x00, 0x04, 0x80, 0x08, 0x00, 0x06, 0x82, 0xc0,
+        0x00, 0x00,
+    ];
+    raw.extend(unknown.to_be_bytes());
+    raw.extend([0x00, 0x04, 0xc0, 0x00, 0x00, 0x04]);
+    let length = raw.len() as u16;
+    raw[2..4].copy_from_slice(&length.to_be_bytes());
+    Bytes::from(raw)
+}
+
+/// RFC 9260 section 3.2.1: an unrecognized parameter whose type starts with 00 or 01 stops
+/// the processing of the parameters, but the INIT is still processed with the ones before it.
+#[test]
+fn test_init_unrecognized_stop_parameter_ends_parameters_not_the_init() -> Result<()> {
+    for unknown in [0x0123, 0x4123] {
+        let init = ChunkInit::unmarshal(&init_with_unknown_param(unknown))?;
+
+        assert_eq!(init.initiate_tag, 0x8a2c_dd1d, "type {unknown:#06x}");
+        assert_eq!(init.params.len(), 2, "type {unknown:#06x}");
+        assert!(init.supports_forward_tsn(), "type {unknown:#06x}");
+        assert!(init.lists_extension(CT_RECONFIG), "type {unknown:#06x}");
+    }
+    Ok(())
+}
+
+/// RFC 9260 section 3.2.1: one whose type starts with 10 or 11 is skipped, and the parameters
+/// after it are still read.
+#[test]
+fn test_init_unrecognized_skip_parameter_keeps_later_parameters() -> Result<()> {
+    for unknown in [0x8123, 0xc123] {
+        let init = ChunkInit::unmarshal(&init_with_unknown_param(unknown))?;
+
+        assert_eq!(init.params.len(), 4, "type {unknown:#06x}");
+        assert!(
+            init.params[3]
+                .as_any()
+                .downcast_ref::<ParamForwardTsnSupported>()
+                .is_some(),
+            "type {unknown:#06x}"
+        );
+    }
+    Ok(())
+}
