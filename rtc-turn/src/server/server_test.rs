@@ -1842,3 +1842,64 @@ fn requested_lifetimes_below_the_default_get_the_default() {
     lifetime.get_from(&response(&mut f.server)).unwrap();
     assert_eq!(lifetime.0, Duration::from_secs(600));
 }
+
+#[test]
+fn credential_checks_follow_rfc_5389_order_and_438_is_unsigned() {
+    // RFC 5389 section 10.2.2: the nonce is checked before the username and the
+    // MESSAGE-INTEGRITY, and the 438 SHOULD NOT carry MESSAGE-INTEGRITY.
+    let mut f = fixture_with_config(ServerConfig {
+        nonce_lifetime: Duration::from_secs(1),
+        ..Default::default()
+    });
+    let stale = f.nonce.clone();
+    f.now += Duration::from_secs(1);
+    let tuple = FiveTuple::from(f.transport);
+    // Corrupt the MESSAGE-INTEGRITY value, then recompute only the unkeyed FINGERPRINT.
+    let mut wrong_key = request(METHOD_REFRESH, "alice", &stale, &[]);
+    let at = wrong_key.raw.len() - 8 - 20;
+    wrong_key.raw[at] ^= 1;
+    wrong_key.raw.truncate(wrong_key.raw.len() - 8);
+    let size = wrong_key.raw.len() - 20;
+    wrong_key.raw[2..4].copy_from_slice(&(size as u16).to_be_bytes());
+    wrong_key.decode().unwrap();
+    FINGERPRINT.add_to(&mut wrong_key).unwrap();
+    for (case, refresh) in [
+        ("known user", request(METHOD_REFRESH, "alice", &stale, &[])),
+        (
+            "unknown user",
+            request(METHOD_REFRESH, "carol", &stale, &[]),
+        ),
+        ("wrong MESSAGE-INTEGRITY", wrong_key),
+    ] {
+        f.server
+            .handle_datagram(f.now, f.transport, &refresh.raw)
+            .unwrap();
+        let reply = response(&mut f.server);
+        assert!(error(&reply) == CODE_STALE_NONCE, "{case}");
+        assert!(
+            reply.contains(ATTR_NONCE) && reply.contains(ATTR_REALM),
+            "{case}"
+        );
+        assert!(!reply.contains(ATTR_MESSAGE_INTEGRITY), "{case}");
+        assert!(
+            !f.server
+                .cache
+                .contains_key(&(tuple, refresh.transaction_id)),
+            "{case}"
+        );
+    }
+
+    // USERNAME must be less than 513 bytes (RFC 5389 section 15.3).
+    let nonce = f.server.nonce(f.now, tuple).unwrap();
+    for (length, expected) in [(512, CODE_UNAUTHORIZED), (513, CODE_BAD_REQUEST)] {
+        let username = "u".repeat(length);
+        let refresh = request(METHOD_REFRESH, &username, &nonce, &[]);
+        f.server
+            .handle_datagram(f.now, f.transport, &refresh.raw)
+            .unwrap();
+        assert!(
+            error(&response(&mut f.server)) == expected,
+            "{length} bytes"
+        );
+    }
+}

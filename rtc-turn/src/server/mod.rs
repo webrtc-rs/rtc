@@ -312,15 +312,8 @@ impl Server {
         }
         let identity = match self.authenticate(now, tuple, &mut request) {
             Ok(identity) => identity,
-            Err((code, key)) => {
-                return self.error_response(
-                    tuple,
-                    &request,
-                    code,
-                    key.as_ref().map(AsRef::as_ref),
-                    vec![],
-                );
-            }
+            // Unsigned and not cached: nothing is known about the sender yet.
+            Err(code) => return self.error_response(tuple, &request, code, None, vec![]),
         };
         let unknown = message::unknown_attributes(&request);
         if !unknown.is_empty() {

@@ -15,27 +15,34 @@ pub(super) struct Identity {
 }
 
 impl Server {
+    /// The long-term credential checks of RFC 5389 section 10.2.2, in its order: a missing
+    /// MESSAGE-INTEGRITY (401), a missing USERNAME, REALM or NONCE (400), a stale nonce (438),
+    /// an unknown username (401) and a wrong MESSAGE-INTEGRITY (401). None of these replies is
+    /// signed, as the section recommends; the key comes back only once the request is verified.
     pub(super) fn authenticate(
         &self,
         now: std::time::Instant,
         tuple: FiveTuple,
         request: &mut Message,
-    ) -> std::result::Result<Identity, (ErrorCode, Option<SecretVec>)> {
+    ) -> std::result::Result<Identity, ErrorCode> {
         if !request.contains(ATTR_MESSAGE_INTEGRITY) {
-            return Err((CODE_UNAUTHORIZED, None));
+            return Err(CODE_UNAUTHORIZED);
         }
-        let username =
-            message::text(request, ATTR_USERNAME, 513).ok_or((CODE_BAD_REQUEST, None))?;
-        let realm = message::text(request, ATTR_REALM, 763).ok_or((CODE_BAD_REQUEST, None))?;
-        let nonce = message::text(request, ATTR_NONCE, 763).ok_or((CODE_BAD_REQUEST, None))?;
+        // USERNAME is less than 513 bytes (RFC 5389 section 15.3).
+        let username = message::text(request, ATTR_USERNAME, 512).ok_or(CODE_BAD_REQUEST)?;
+        let realm = message::text(request, ATTR_REALM, 763).ok_or(CODE_BAD_REQUEST)?;
+        let nonce = message::text(request, ATTR_NONCE, 763).ok_or(CODE_BAD_REQUEST)?;
         if realm != self.config.realm {
-            return Err((CODE_UNAUTHORIZED, None));
+            return Err(CODE_UNAUTHORIZED);
+        }
+        if !self.verify_nonce(now, tuple, &nonce).unwrap_or(false) {
+            return Err(CODE_STALE_NONCE);
         }
         let credential = self
             .authenticator
             .credential_key(&username, &realm)
             .filter(|key| key.len() == 16)
-            .ok_or((CODE_UNAUTHORIZED, None))?;
+            .ok_or(CODE_UNAUTHORIZED)?;
         let key = self
             .allocations
             .get(&tuple)
@@ -43,10 +50,7 @@ impl Server {
             .map(|allocation| allocation.key.clone())
             .unwrap_or_else(|| SecretVec::new(credential));
         MessageIntegrity::check(request, key.as_ref(), self.crypto.crypto())
-            .map_err(|_| (CODE_UNAUTHORIZED, None))?;
-        if !self.verify_nonce(now, tuple, &nonce).unwrap_or(false) {
-            return Err((CODE_STALE_NONCE, Some(key)));
-        }
+            .map_err(|_| CODE_UNAUTHORIZED)?;
         Ok(Identity { username, key })
     }
 
