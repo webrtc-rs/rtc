@@ -759,3 +759,40 @@ fn a_probe_needs_an_rtt_sample_and_skipping_it_rearms_t3() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_due_probe_cannot_retransmit_new_data_in_the_same_poll() -> Result<()> {
+    // The WebRTC handler batches input and timers before polling for output.
+    // Test both a completed flight and new DATA joining the original flight.
+    for ack_received in [true, false] {
+        let t0 = Instant::now();
+        let mut a = established_sender(t0);
+        let ppi = PayloadProtocolIdentifier::Binary;
+        let data = Bytes::from(vec![0; 1000]);
+        let first = a.my_next_tsn;
+        a.open_stream(STREAM, ppi)?.write_sctp(t0, &data, ppi)?;
+        a.gather_outbound(t0);
+        a.handle_sack(&sack(first, None, vec![]), t0 + ms(40))?;
+        a.stream(STREAM)?.write_sctp(t0 + ms(50), &data, ppi)?;
+        a.gather_outbound(t0 + ms(50));
+        let at = a.timers.get(Timer::Probe).unwrap();
+        a.handle_timeout(at);
+        if ack_received {
+            a.handle_sack(&sack(first.wrapping_add(1), None, vec![]), at)?;
+        }
+        a.stream(STREAM)?.write_sctp(at, &data, ppi)?;
+        a.gather_outbound(at);
+        assert_eq!(
+            a.inflight_queue.get(first.wrapping_add(2)).unwrap().nsent,
+            1
+        );
+        assert_eq!(a.stats.get_num_loss_probes(), 0);
+        // A fresh timeout must still be able to probe the new flight.
+        let next = a.timers.get(Timer::Probe).unwrap();
+        assert!(next > at);
+        a.handle_timeout(next);
+        a.gather_outbound(next);
+        assert_eq!(a.stats.get_num_loss_probes(), 1);
+    }
+    Ok(())
+}
