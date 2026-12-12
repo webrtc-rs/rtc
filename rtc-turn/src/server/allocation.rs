@@ -136,6 +136,9 @@ impl Server {
             .checked_add(1)
             .ok_or_else(|| Error::Other("TURN allocation IDs exhausted".into()))?;
         let id = AllocationId(self.next_id);
+        let expires = self.now + self.config.pending_lifetime;
+        self.schedule(expires);
+        self.ids.insert(id, tuple);
         self.pending.insert(
             tuple,
             Pending {
@@ -145,7 +148,7 @@ impl Server {
                 request,
                 family,
                 lifetime,
-                expires: self.now + self.config.pending_lifetime,
+                expires,
             },
         );
         self.events.push_back(Event::AllocateRelay {
@@ -193,10 +196,12 @@ impl Server {
         if lifetime.is_zero() {
             self.release(tuple);
         } else {
+            let expires = self.now + lifetime;
+            self.schedule(expires);
             self.allocations
                 .get_mut(&tuple)
                 .expect("authenticated allocation")
-                .expires = self.now + lifetime;
+                .expires = expires;
         }
         Ok(response)
     }
@@ -266,11 +271,11 @@ impl Server {
         if allocation.permissions.len() + new_ips.len() > self.config.max_permissions {
             return Err(CODE_INSUFFICIENT_CAPACITY);
         }
+        let expires = self.now + PERMISSION_LIFETIME;
         for peer in peers {
-            allocation
-                .permissions
-                .insert(peer.ip(), self.now + PERMISSION_LIFETIME);
+            allocation.permissions.insert(peer.ip(), expires);
         }
+        self.schedule(expires);
         Ok(message::response(request, CLASS_SUCCESS_RESPONSE))
     }
 
@@ -307,16 +312,17 @@ impl Server {
         {
             return Err(CODE_INSUFFICIENT_CAPACITY);
         }
+        let (channel_expires, permission_expires) =
+            (self.now + CHANNEL_LIFETIME, self.now + PERMISSION_LIFETIME);
         allocation.channels.insert(
             number.0,
             Channel {
                 peer,
-                expires: self.now + CHANNEL_LIFETIME,
+                expires: channel_expires,
             },
         );
-        allocation
-            .permissions
-            .insert(peer.ip(), self.now + PERMISSION_LIFETIME);
+        allocation.permissions.insert(peer.ip(), permission_expires);
+        self.schedule(channel_expires.min(permission_expires));
         Ok(message::response(request, CLASS_SUCCESS_RESPONSE))
     }
 }

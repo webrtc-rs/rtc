@@ -1438,10 +1438,8 @@ fn protocol_adapter_preserves_actions_feedback_and_deadlines() {
     let peer = "203.0.113.1:9000".parse().unwrap();
     permission(&mut f, peer);
     let adapter: &mut Adapter = &mut f.server;
-    assert_eq!(
-        adapter.poll_timeout(),
-        Some(f.now + Duration::from_secs(40))
-    );
+    // Never later than the first expiry (the replay entries); see the test below for exactness.
+    assert!(adapter.poll_timeout().unwrap() <= f.now + Duration::from_secs(40));
     assert!(adapter.poll_read().is_none());
     adapter.handle_write(()).unwrap();
     assert!(adapter.poll_write().is_none());
@@ -1606,4 +1604,40 @@ fn host_can_cancel_a_pending_relay_without_resurrection() {
     );
     assert!(f.server.pending.is_empty());
     assert_eq!(f.server.allocation_count(), 1);
+}
+
+#[test]
+fn poll_timeout_is_never_late_and_exact_after_a_sweep() {
+    let mut f = fixture();
+    let peer = "203.0.113.1:9000".parse().unwrap();
+    permission(&mut f, peer);
+    // The completed bind's 10 s deadline may still be reported: early, never late.
+    let early = f.server.poll_timeout().unwrap();
+    assert!(early <= f.now + Duration::from_secs(40));
+    // Waking at it sweeps and then reports the exact next expiry, the replay entries.
+    f.server.handle_timeout(early).unwrap();
+    assert_eq!(
+        f.server.poll_timeout(),
+        Some(f.now + Duration::from_secs(40))
+    );
+    // Between deadlines, time advances without a sweep, and nothing due is missed.
+    let mid = f.now + Duration::from_secs(39);
+    f.server.handle_timeout(mid).unwrap();
+    assert!(!f.server.cache.is_empty());
+    f.server
+        .handle_timeout(f.now + Duration::from_secs(40))
+        .unwrap();
+    assert!(f.server.cache.is_empty());
+    assert_eq!(f.server.poll_timeout(), Some(f.now + PERMISSION_LIFETIME));
+    f.server
+        .handle_timeout(f.now + PERMISSION_LIFETIME)
+        .unwrap();
+    let allocation = &f.server.allocations[&FiveTuple::from(f.transport)];
+    assert!(allocation.permissions.is_empty());
+    assert_eq!(f.server.poll_timeout(), Some(allocation.expires));
+    // Peer data still finds the allocation by its ID, and is dropped without a permission.
+    f.server
+        .handle_peer_data(f.now + PERMISSION_LIFETIME, f.id, peer, b"late")
+        .unwrap();
+    assert!(f.server.poll_event().is_none());
 }

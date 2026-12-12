@@ -168,6 +168,12 @@ pub struct Server {
     allocations: HashMap<FiveTuple, Allocation>,
     pending: HashMap<FiveTuple, Pending>,
     cache: HashMap<(FiveTuple, TransactionId), CachedResponse>,
+    /// The control five-tuple of each pending or active allocation, by ID.
+    ids: HashMap<AllocationId, FiveTuple>,
+    /// No deadline of any pending bind, allocation, permission, channel or cached response is
+    /// earlier than this. Lowered whenever a deadline is set, and recomputed by the sweep, so
+    /// time can advance on every datagram without rescanning all state.
+    next_deadline: Option<Instant>,
     events: VecDeque<Event>,
     closed: bool,
 }
@@ -202,6 +208,8 @@ impl Server {
             allocations: HashMap::new(),
             pending: HashMap::new(),
             cache: HashMap::new(),
+            ids: HashMap::new(),
+            next_deadline: None,
             events: VecDeque::new(),
             closed: false,
         })
@@ -372,6 +380,7 @@ impl Server {
                     true,
                 );
                 if result.is_err() {
+                    self.ids.insert(previous.id, tuple);
                     self.allocations.insert(tuple, previous);
                     self.events.truncate(previous_events);
                 }
@@ -397,14 +406,17 @@ impl Server {
         self.handle_timeout(now)?;
         self.ensure_room(2)?;
         let tuple = self
-            .pending
-            .iter()
-            .find_map(|(tuple, pending)| (pending.id == id).then_some(*tuple))
+            .ids
+            .get(&id)
+            .copied()
+            .filter(|tuple| self.pending.get(tuple).is_some_and(|p| p.id == id))
             .ok_or_else(|| Error::Other("unknown or expired TURN allocation ID".into()))?;
         let pending = self
             .pending
             .remove(&tuple)
             .expect("pending allocation was located");
+        // Only a successful bind below keeps the ID.
+        self.ids.remove(&id);
         let address = match relay {
             Ok(address)
                 if pending.family.matches(address.ip())
@@ -461,6 +473,9 @@ impl Server {
                 .push_back(Event::ReleaseRelay { allocation_id: id });
             return Err(error);
         }
+        let expires = now + pending.lifetime;
+        self.schedule(expires);
+        self.ids.insert(id, tuple);
         self.allocations.insert(
             tuple,
             Allocation {
@@ -468,7 +483,7 @@ impl Server {
                 username: pending.username,
                 key: pending.key,
                 relay: address,
-                expires: now + pending.lifetime,
+                expires,
                 permissions: HashMap::new(),
                 channels: HashMap::new(),
                 allocate_transaction_id: pending.request.transaction_id,
@@ -493,14 +508,9 @@ impl Server {
     ) -> Result<()> {
         self.handle_timeout(now)?;
         self.ensure_room(1)?;
-        let Some((tuple, allocation)) = self
-            .allocations
-            .iter()
-            .find(|(_, allocation)| allocation.id == id)
-        else {
+        let Some((tuple, allocation)) = self.active(id) else {
             return Ok(());
         };
-        let tuple = *tuple;
         if data.len() > MAX_UDP_PAYLOAD
             || !Self::permitted(allocation, peer, now)
             || !self.authenticator.allow_peer(&allocation.username, peer)
@@ -538,7 +548,16 @@ impl Server {
     }
 
     /// The earliest protocol deadline. The host schedules one timer and passes its time back.
+    ///
+    /// It is never later than the next expiry, but can be earlier (for example, the deadline
+    /// of a bind that has since completed). Calling `handle_timeout` then is harmless and makes
+    /// the next value exact. This keeps both calls cheap enough to make on every datagram.
     pub fn poll_timeout(&self) -> Option<Instant> {
+        self.next_deadline
+    }
+
+    /// The earliest deadline of all state. Only the sweep calls this, as it scans everything.
+    fn earliest_deadline(&self) -> Option<Instant> {
         self.allocations
             .values()
             .flat_map(|allocation| {
@@ -560,6 +579,9 @@ impl Server {
             return Err(Error::Other("TURN server time moved backwards".into()));
         }
         self.now = now;
+        if self.next_deadline.is_none_or(|deadline| now < deadline) {
+            return Ok(());
+        }
         let expired: Vec<_> = self
             .allocations
             .iter()
@@ -575,6 +597,7 @@ impl Server {
             .collect();
         for tuple in expired {
             if let Some(pending) = self.pending.remove(&tuple) {
+                self.ids.remove(&pending.id);
                 self.events.push_back(Event::ReleaseRelay {
                     allocation_id: pending.id,
                 });
@@ -587,6 +610,7 @@ impl Server {
                 .retain(|_, channel| channel.expires > now);
         }
         self.cache.retain(|_, cached| cached.expires > now);
+        self.next_deadline = self.earliest_deadline();
         Ok(())
     }
 
@@ -596,18 +620,14 @@ impl Server {
     /// already retired IDs are ignored. Drain events to close the affected socket;
     /// other allocations and the control listener remain available.
     pub fn close_allocation(&mut self, id: AllocationId) {
-        if let Some(tuple) = self
-            .allocations
-            .iter()
-            .find_map(|(tuple, allocation)| (allocation.id == id).then_some(*tuple))
-        {
+        let Some(&tuple) = self.ids.get(&id) else {
+            return;
+        };
+        if self.allocations.get(&tuple).is_some_and(|a| a.id == id) {
             self.release(tuple);
-        } else if let Some(tuple) = self
-            .pending
-            .iter()
-            .find_map(|(tuple, pending)| (pending.id == id).then_some(*tuple))
-        {
+        } else if self.pending.get(&tuple).is_some_and(|p| p.id == id) {
             self.pending.remove(&tuple);
+            self.ids.remove(&id);
             self.events
                 .push_back(Event::ReleaseRelay { allocation_id: id });
         }
@@ -627,6 +647,20 @@ impl Server {
             });
         }
         self.cache.clear();
+        self.ids.clear();
+        self.next_deadline = None;
+    }
+
+    /// Lower the next sweep time to `at` if it is earlier.
+    fn schedule(&mut self, at: Instant) {
+        self.next_deadline = Some(self.next_deadline.map_or(at, |next| next.min(at)));
+    }
+
+    /// The active allocation with this ID and its control five-tuple.
+    fn active(&self, id: AllocationId) -> Option<(FiveTuple, &Allocation)> {
+        let tuple = *self.ids.get(&id)?;
+        let allocation = self.allocations.get(&tuple).filter(|a| a.id == id)?;
+        Some((tuple, allocation))
     }
 
     fn ensure_room(&self, additional: usize) -> Result<()> {
@@ -640,6 +674,7 @@ impl Server {
 
     fn release(&mut self, tuple: FiveTuple) {
         if let Some(allocation) = self.allocations.remove(&tuple) {
+            self.ids.remove(&allocation.id);
             self.events.push_back(Event::ReleaseRelay {
                 allocation_id: allocation.id,
             });
@@ -686,12 +721,14 @@ impl Server {
 
     fn remember(&mut self, tuple: FiveTuple, request: &Message, response: &[u8]) -> Result<()> {
         self.ensure_replay_room()?;
+        let expires = self.now + self.config.replay_lifetime;
+        self.schedule(expires);
         self.cache.insert(
             (tuple, request.transaction_id),
             CachedResponse {
                 request: request.raw.clone(),
                 response: response.to_vec(),
-                expires: self.now + self.config.replay_lifetime,
+                expires,
             },
         );
         Ok(())
