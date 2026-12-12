@@ -22,24 +22,23 @@ use crate::chunk::{
     chunk_shutdown::ChunkShutdown,
     chunk_shutdown_ack::ChunkShutdownAck,
     chunk_shutdown_complete::ChunkShutdownComplete,
-    chunk_type::{CT_FORWARD_TSN, CT_RECONFIG},
+    chunk_type::CT_RECONFIG,
 };
 use crate::config::{COMMON_HEADER_SIZE, DATA_CHUNK_HEADER_SIZE, ServerConfig, TransportConfig};
 use crate::packet::{CommonHeader, Packet};
 use crate::param::{
     Param,
-    param_forward_tsn_supported::ParamForwardTsnSupported,
     param_heartbeat_info::ParamHeartbeatInfo,
     param_outgoing_reset_request::ParamOutgoingResetRequest,
     param_reconfig_response::{ParamReconfigResponse, ReconfigResult},
     param_state_cookie::ParamStateCookie,
-    param_supported_extensions::ParamSupportedExtensions,
 };
 use crate::queue::{
     payload_queue::{MAX_TSN_AHEAD, PayloadQueue},
     pending_queue::{PendingQueue, ResetMarker},
 };
 use crate::shared::{AssociationEventInner, AssociationId, EndpointEvent, EndpointEventInner};
+use crate::snap::{LocalInit, RemoteInit};
 use crate::util::{constant_time_eq, sna16lt, sna32gt, sna32gte, sna32lt, sna32lte};
 use crate::{AssociationEvent, Payload, Side};
 use shared::error::{Error, Result};
@@ -370,6 +369,14 @@ impl Default for Association {
     }
 }
 
+/// A random initial TSN, never zero: the cumulative ack point starts one below it.
+///
+/// RFC 4960 requires an unpredictable initial TSN. SCTP remains usable without an RTC crypto
+/// provider, so this deliberately uses `rand`'s thread-local CSPRNG.
+pub(crate) fn random_initial_tsn() -> u32 {
+    random::<u32>().max(1)
+}
+
 impl Association {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -388,6 +395,88 @@ impl Association {
             Side::Client
         };
 
+        let mut this = Self::new_common(
+            side,
+            &config,
+            max_payload_size,
+            local_aid,
+            random_initial_tsn(),
+            remote_addr,
+            local_addr,
+            protocol,
+        );
+
+        if side.is_client() {
+            let init = ChunkInit::from_transport_config(
+                &config,
+                this.my_verification_tag,
+                this.my_next_tsn,
+            );
+            this.set_state(AssociationState::CookieWait);
+            this.stored_init = Some(init);
+            let _ = this.send_init();
+            this.timers
+                .start(Timer::T1Init, now, this.rto_mgr.get_rto());
+        }
+
+        this
+    }
+
+    /// An association established from birth, as if `local_init` and `remote_init` had been
+    /// exchanged as INIT and INIT ACK. It queues [`Event::Connected`] and sends nothing.
+    pub(crate) fn new_with_snap(
+        config: Arc<TransportConfig>,
+        max_payload_size: u32,
+        local_init: LocalInit,
+        remote_init: &RemoteInit,
+        remote_addr: SocketAddr,
+        local_addr: SocketAddr,
+        protocol: TransportProtocol,
+    ) -> Self {
+        let init = local_init.into_chunk();
+
+        // Neither peer initiated it. `Client` is the side that waits for no INIT.
+        let mut this = Self::new_common(
+            Side::Client,
+            &config,
+            max_payload_size,
+            init.initiate_tag,
+            init.initial_tsn,
+            remote_addr,
+            local_addr,
+            protocol,
+        );
+
+        // The peer holds this endpoint to what the INIT advertised, which `config` need
+        // not match.
+        this.max_receive_buffer_size = init.advertised_receiver_window_credit;
+        this.my_max_num_outbound_streams = init.num_outbound_streams;
+        this.my_max_num_inbound_streams = init.num_inbound_streams;
+
+        this.set_peer_init(remote_init.chunk());
+        // No INIT packet arrives to learn the ports from.
+        this.source_port = config.sctp_port();
+        this.destination_port = config.remote_sctp_port();
+
+        this.events.push_back(Event::Connected);
+        this.set_state(AssociationState::Established);
+        this.handshake_completed = true;
+
+        this
+    }
+
+    /// The state common to every way an association begins, before anything is sent.
+    #[allow(clippy::too_many_arguments)]
+    fn new_common(
+        side: Side,
+        config: &TransportConfig,
+        max_payload_size: u32,
+        local_aid: AssociationId,
+        tsn: u32,
+        remote_addr: SocketAddr,
+        local_addr: SocketAddr,
+        protocol: TransportProtocol,
+    ) -> Self {
         // It's a bit strange, but we're going backwards from the calculation in
         // config.rs to get max_payload_size from INITIAL_MTU.
         let mtu = max_payload_size.saturating_add(COMMON_HEADER_SIZE + DATA_CHUNK_HEADER_SIZE);
@@ -400,14 +489,8 @@ impl Association {
         // min > max) and overflowed near `u32::MAX`, both reachable through
         // `EndpointConfig::max_payload_size` and MTU-derived payload budgets.
         let cwnd = mtu.saturating_mul(2).max(4380).min(mtu.saturating_mul(4));
-        // RFC 4960 requires an unpredictable initial TSN. SCTP remains usable without an RTC
-        // crypto provider, so this deliberately uses `rand`'s thread-local CSPRNG.
-        let mut tsn = random::<u32>();
-        if tsn == 0 {
-            tsn += 1;
-        }
 
-        let mut this = Association {
+        Association {
             side,
             handshake_completed: false,
             max_receive_buffer_size: config.max_receive_buffer_size(),
@@ -435,27 +518,7 @@ impl Association {
             error: None,
 
             ..Default::default()
-        };
-
-        if side.is_client() {
-            let mut init = ChunkInit {
-                initial_tsn: this.my_next_tsn,
-                num_outbound_streams: this.my_max_num_outbound_streams,
-                num_inbound_streams: this.my_max_num_inbound_streams,
-                initiate_tag: this.my_verification_tag,
-                advertised_receiver_window_credit: this.max_receive_buffer_size,
-                ..Default::default()
-            };
-            init.set_supported_extensions();
-
-            this.set_state(AssociationState::CookieWait);
-            this.stored_init = Some(init);
-            let _ = this.send_init();
-            this.timers
-                .start(Timer::T1Init, now, this.rto_mgr.get_rto());
         }
-
-        this
     }
 
     /// Returns application-facing event
@@ -1070,6 +1133,35 @@ impl Association {
         Ok(())
     }
 
+    /// Takes the peer's half of the association parameters from its INIT or INIT ACK.
+    fn set_peer_init(&mut self, i: &ChunkInit) {
+        self.limit_streams(i);
+        self.peer_verification_tag = i.initiate_tag;
+
+        // 13.2 This is the last TSN received in sequence.  This value
+        // is set initially by taking the peer's initial TSN,
+        // received in the INIT or INIT ACK chunk, and
+        // subtracting one from it.
+        self.peer_last_tsn = i.initial_tsn.wrapping_sub(1);
+        self.peer_last_rsn = i.initial_tsn.wrapping_sub(1);
+        self.early_resets.clear();
+        self.peer_supports_reconfig = i.lists_extension(CT_RECONFIG);
+
+        // RFC 4960 §7.2.1 (Slow-Start) permits initialising ssthresh to the advertised
+        // receiver window. Left at its initial 0, cwnd never starts below it, slow-start
+        // never runs, and cwnd only grows linearly under congestion avoidance (§7.2.2).
+        self.rwnd = i.advertised_receiver_window_credit;
+        debug!("[{}] initial rwnd={}", self.side, self.rwnd);
+        self.ssthresh = self.rwnd;
+
+        self.use_forward_tsn |= i.supports_forward_tsn();
+        if self.use_forward_tsn {
+            debug!("[{}] use ForwardTSN", self.side);
+        } else {
+            warn!("[{}] not using ForwardTSN", self.side);
+        }
+    }
+
     fn handle_init(&mut self, p: &Packet, i: &ChunkInit) -> Result<Vec<Packet>> {
         let state = self.state();
         debug!("[{}] chunkInit received in state '{}'", self.side, state);
@@ -1091,49 +1183,9 @@ impl Association {
         }
 
         // Should we be setting any of these permanently until we've ACKed further?
-        self.limit_streams(i);
-        self.peer_verification_tag = i.initiate_tag;
+        self.set_peer_init(i);
         self.source_port = p.common_header.destination_port;
         self.destination_port = p.common_header.source_port;
-
-        // 13.2 This is the last TSN received in sequence.  This value
-        // is set initially by taking the peer's initial TSN,
-        // received in the INIT or INIT ACK chunk, and
-        // subtracting one from it.
-        self.peer_last_tsn = if i.initial_tsn == 0 {
-            u32::MAX
-        } else {
-            i.initial_tsn - 1
-        };
-        self.peer_last_rsn = i.initial_tsn.wrapping_sub(1);
-        self.early_resets.clear();
-        self.peer_supports_reconfig = false;
-
-        // Adopt the peer's advertised receive window and seed ssthresh from it,
-        // mirroring handle_init_ack (and Pion's shared init path). RFC 4960
-        // §7.2.1 (Slow-Start) permits initialising ssthresh to the advertised
-        // receiver window; without this the answerer keeps ssthresh at its
-        // initial 0, so cwnd never starts below it, slow-start never runs, and
-        // cwnd only grows linearly under congestion avoidance (§7.2.2).
-        self.rwnd = i.advertised_receiver_window_credit;
-        debug!("[{}] initial rwnd={}", self.side, self.rwnd);
-        self.ssthresh = self.rwnd;
-
-        for param in &i.params {
-            if let Some(v) = param.as_any().downcast_ref::<ParamSupportedExtensions>() {
-                for t in &v.chunk_types {
-                    if *t == CT_FORWARD_TSN {
-                        debug!("[{}] use ForwardTSN (on init)", self.side);
-                        self.use_forward_tsn = true;
-                    } else if *t == CT_RECONFIG {
-                        self.peer_supports_reconfig = true;
-                    }
-                }
-            }
-        }
-        if !self.use_forward_tsn {
-            warn!("[{}] not using ForwardTSN (on init)", self.side);
-        }
 
         let mut outbound = Packet {
             common_header: CommonHeader {
@@ -1196,16 +1248,6 @@ impl Association {
             return Ok(vec![]);
         }
 
-        self.limit_streams(i);
-        self.peer_verification_tag = i.initiate_tag;
-        self.peer_last_tsn = if i.initial_tsn == 0 {
-            u32::MAX
-        } else {
-            i.initial_tsn - 1
-        };
-        self.peer_last_rsn = i.initial_tsn.wrapping_sub(1);
-        self.early_resets.clear();
-        self.peer_supports_reconfig = false;
         if self.source_port != p.common_header.destination_port
             || self.destination_port != p.common_header.source_port
         {
@@ -1213,14 +1255,8 @@ impl Association {
             return Ok(vec![]);
         }
 
-        self.rwnd = i.advertised_receiver_window_credit;
-        debug!("[{}] initial rwnd={}", self.side, self.rwnd);
-
-        // RFC 4690 Sec 7.2.1
-        //  o  The initial value of ssthresh MAY be arbitrarily high (for
-        //     example, implementations MAY use the size of the receiver
-        //     advertised window).
-        self.ssthresh = self.rwnd;
+        // After the port check, so that an INIT ACK this association ignores changes nothing.
+        self.set_peer_init(i);
         trace!(
             "[{}] updated cwnd={} ssthresh={} inflight={} (INI)",
             self.side,
@@ -1232,30 +1268,11 @@ impl Association {
         self.timers.stop(Timer::T1Init);
         self.stored_init = None;
 
-        let mut cookie_param = None;
-        for param in &i.params {
-            if let Some(v) = param.as_any().downcast_ref::<ParamStateCookie>() {
-                cookie_param = Some(v);
-            } else if let Some(v) = param.as_any().downcast_ref::<ParamSupportedExtensions>() {
-                for t in &v.chunk_types {
-                    if *t == CT_FORWARD_TSN {
-                        debug!("[{}] use ForwardTSN (on initAck)", self.side);
-                        self.use_forward_tsn = true;
-                    } else if *t == CT_RECONFIG {
-                        self.peer_supports_reconfig = true;
-                    }
-                }
-            } else if param
-                .as_any()
-                .downcast_ref::<ParamForwardTsnSupported>()
-                .is_some()
-            {
-                self.use_forward_tsn = true;
-            }
-        }
-        if !self.use_forward_tsn {
-            warn!("[{}] not using ForwardTSN (on initAck)", self.side);
-        }
+        let cookie_param = i
+            .params
+            .iter()
+            .filter_map(|param| param.as_any().downcast_ref::<ParamStateCookie>())
+            .next_back();
 
         if let Some(v) = cookie_param {
             self.stored_cookie_echo = Some(ChunkCookieEcho {

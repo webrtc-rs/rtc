@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SNAP: data channels can come up without the SCTP handshake**
+  ([draft-hancke-tsvwg-snap](https://datatracker.ietf.org/doc/draft-hancke-tsvwg-snap/)). With
+  `SettingEngineBuilder::with_sctp_snap(SctpSnapMode::Enabled)` each peer puts its SCTP INIT chunk
+  in an `a=sctp-init` attribute of the data section, and when both did, the association is
+  established as soon as DTLS is, two round trips sooner. The default, `SctpSnapMode::Disabled`,
+  writes and reads nothing, and a peer that does not answer with the attribute gets the handshake
+  as before. `RTCSctpTransport::snap_outcome` reports which happened and why. A later description
+  must repeat the INIT the association was started from; replacing the association to negotiate
+  a new one is not supported.
+- `rtc_sctp::Endpoint::connect_with_snap` starts an association from a `LocalInit` and the
+  peer's `RemoteInit` with no packets exchanged, for callers that carry the INIT chunks out of
+  band themselves. `TransportConfig::with_remote_sctp_port` sets the peer's port for it.
 - `RTCCrypto::new_hmac` returns a keyed `Mac` whose key schedule is derived once, mirroring the
   existing keyed cipher factories. It replaces the removed one-shot `hmac`/`verify_hmac`.
 - **New `rtc-crypto` crate: a provider-neutral cryptographic API**
@@ -117,6 +129,15 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   was reset first and the messages were dropped after `send()` had returned `Ok`. `close()` now
   queues the pending messages in SCTP first, as the W3C closing procedure requires, and `send()`
   on a closing or closed channel returns `ErrDataChannelClosed` instead of being dropped.
+- SCTP accepts an INIT or INIT ACK that carries a parameter it does not recognize. One whose
+  type starts with the bits 00 or 01 ends the parameters read from the chunk, as RFC 9260
+  section 3.2.1 says; the chunk itself is still processed. It was rejected whole, which dropped
+  the INIT on the wire and refused a remote description whose `a=sctp-init` carried one.
+- SCTP takes the peer's parameters from an INIT and from an INIT ACK the same way. An INIT that
+  announces partial reliability with the Forward-TSN-Supported parameter alone (RFC 3758) now
+  enables it, as an INIT ACK already did; an INIT enabled it only when FORWARD-TSN was listed in
+  Supported Extensions. An INIT ACK that arrives for other ports is now ignored before anything is
+  taken from it; it used to replace the peer's verification tag, TSN and stream limits first.
 - DTLS verifies an ECDSA signature on the curve of the peer certificate's key, whichever hash the
   signature algorithm names. A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246
   section 7.4.1.4.1), but the curve was inferred from it, with a key-length exception only for
@@ -165,6 +186,14 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   under the id `create_permission()` returned ([#263](https://github.com/webrtc-rs/rtc/issues/263),
   [#267](https://github.com/webrtc-rs/rtc/issues/267),
   [#334](https://github.com/webrtc-rs/rtc/issues/334)).
+- TURN: a refresh that nobody answers is now tried again in time. A ChannelBind that times out
+  is sent again by the next packet to the peer, on the same channel number, instead of leaving a
+  refreshed binding in `Refresh` until the server expires the channel, or a first one on Send
+  indications. An allocation Refresh or a periodic permission refresh that times out is tried
+  again after 5 s instead of a full interval later, which for an allocation is when it expires,
+  and is reported as the new `Event::RefreshAllocationError` or `Event::RefreshPermissionsError`,
+  with its transaction id and relayed address
+  ([#294](https://github.com/webrtc-rs/rtc/issues/294)).
 
 - Ignore unrelated post-handshake DTLS records without consuming the final-flight
   retry budget or modifying the completed handshake cache.
