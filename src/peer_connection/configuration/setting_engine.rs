@@ -1495,6 +1495,11 @@ impl SettingEngineBuilder {
     /// can send on and the channels it can open: `maxChannels` is at most this. The peer's
     /// streams are held per association, so a server that expects few channels can keep a peer
     /// from making it hold many. At least 1; the default is 65535.
+    ///
+    /// The cap is in the INIT whether it is exchanged in SDP or on the wire (see
+    /// [`with_sctp_snap`](Self::with_sctp_snap)). RFC 8831 section 6.2 says an association
+    /// SHOULD negotiate 65535 streams; set this only when the application knows how many
+    /// channels it uses.
     pub fn with_sctp_max_inbound_streams(mut self, streams: u16) -> Self {
         self.0.sctp_max_inbound_streams = Some(streams.max(1));
         self

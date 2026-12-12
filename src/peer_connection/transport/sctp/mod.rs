@@ -104,9 +104,16 @@ impl SctpTransport {
         self
     }
 
-    /// Caps the inbound streams of the association `start()` builds.
+    /// Caps the inbound streams of the association: the Number of Inbound Streams its INIT or
+    /// INIT ACK advertises, whether that INIT goes in `a=sctp-init` or on the wire.
     pub(crate) fn with_max_inbound_streams(mut self, streams: Option<u16>) -> Self {
         self.max_inbound_streams = streams;
+        // `with_snap` writes the INIT to advertise when SNAP is chosen. Should SNAP have been
+        // chosen first, write it again, so the order of the two calls does not matter.
+        if self.snap.is_enabled() {
+            self.snap =
+                SnapNegotiation::new(SctpSnapMode::Enabled, &self.unnegotiated_transport_config());
+        }
         self
     }
 
@@ -171,11 +178,14 @@ impl SctpTransport {
     /// The transport config before the remote description is known: what this side sets on
     /// its own, which both the advertised INIT and the config `start()` completes begin from.
     fn unnegotiated_transport_config(&self) -> ::sctp::TransportConfig {
-        let config = ::sctp::TransportConfig::default();
-        match self.max_receive_buffer_size {
-            Some(recv_buf) => config.with_max_receive_buffer_size(recv_buf),
-            None => config,
+        let mut config = ::sctp::TransportConfig::default();
+        if let Some(recv_buf) = self.max_receive_buffer_size {
+            config = config.with_max_receive_buffer_size(recv_buf);
         }
+        if let Some(streams) = self.max_inbound_streams {
+            config = config.with_max_num_inbound_streams(streams);
+        }
+        config
     }
 
     /// Creates the association both descriptions agreed to start without a handshake, if the
@@ -260,10 +270,6 @@ impl SctpTransport {
             .with_sctp_port(local_port)
             .with_remote_sctp_port(remote_port)
             .with_stream_scheduler(scheduler);
-        let sctp_transport_config = match self.max_inbound_streams {
-            Some(streams) => sctp_transport_config.with_max_num_inbound_streams(streams),
-            None => sctp_transport_config,
-        };
 
         let server_config = match self.snap.on_transport_start(sctp_transport_config) {
             // Neither DTLS role waits for an INIT or sends one: each side creates its
@@ -459,6 +465,47 @@ mod tests {
         let chunk = STANDARD.decode(attribute.into_value()).expect("base64");
         // RFC 9260 section 3.3.2: a_rwnd follows the chunk header and the initiate tag.
         assert_eq!(chunk[8..12], 200_000u32.to_be_bytes());
+    }
+
+    #[test]
+    fn the_advertised_init_carries_the_inbound_stream_cap_in_either_order() {
+        use crate::peer_connection::sdp::DescriptionRole;
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+
+        let new_transport = || {
+            SctpTransport::new(
+                SctpMaxMessageSize::default(),
+                None,
+                None,
+                test_transport_id(TransportKind::Sctp),
+                test_transport_id(TransportKind::Dtls),
+            )
+        };
+        for (order, transport) in [
+            (
+                "cap, then SNAP",
+                new_transport()
+                    .with_max_inbound_streams(Some(256))
+                    .with_snap(SctpSnapMode::Enabled),
+            ),
+            (
+                "SNAP, then cap",
+                new_transport()
+                    .with_snap(SctpSnapMode::Enabled)
+                    .with_max_inbound_streams(Some(256)),
+            ),
+        ] {
+            let attribute = transport
+                .snap
+                .local_sctp_init(DescriptionRole::Offer)
+                .expect("an offer advertises an INIT");
+            let chunk = STANDARD.decode(attribute.into_value()).expect("base64");
+            // RFC 9260 section 3.3.2: after the chunk header, the initiate tag and a_rwnd come
+            // the Number of Outbound Streams and the Number of Inbound Streams.
+            assert_eq!(chunk[12..14], 65535u16.to_be_bytes(), "{order}: OS");
+            assert_eq!(chunk[14..16], 256u16.to_be_bytes(), "{order}: MIS");
+        }
     }
 
     #[test]
