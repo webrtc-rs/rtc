@@ -124,6 +124,11 @@ pub(crate) enum SnapStage {
 }
 
 impl SnapNegotiation {
+    /// Whether SNAP was chosen ([`SctpSnapMode::Enabled`]).
+    pub(crate) fn is_enabled(&self) -> bool {
+        matches!(self, Self::Enabled { .. })
+    }
+
     /// `config` is what the INIT advertises: it is written before the remote description is
     /// known, so only what does not depend on the negotiation.
     pub(crate) fn new(mode: SctpSnapMode, config: &TransportConfig) -> Self {

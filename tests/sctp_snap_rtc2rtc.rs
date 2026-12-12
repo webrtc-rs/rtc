@@ -82,14 +82,28 @@ impl Peer {
         answering_dtls_role: RTCDtlsRole,
         now: Instant,
     ) -> Result<Self> {
+        Self::with_max_inbound_streams(name, addr, snap, answering_dtls_role, None, now)
+    }
+
+    /// A peer whose association accepts at most `max_inbound_streams` inbound streams, or the
+    /// default when `None`.
+    fn with_max_inbound_streams(
+        name: &'static str,
+        addr: SocketAddr,
+        snap: SctpSnapMode,
+        answering_dtls_role: RTCDtlsRole,
+        max_inbound_streams: Option<u16>,
+        now: Instant,
+    ) -> Result<Self> {
+        let mut setting_engine = SettingEngineBuilder::new()
+            .with_answering_dtls_role(answering_dtls_role)
+            .with_sctp_snap(snap);
+        if let Some(streams) = max_inbound_streams {
+            setting_engine = setting_engine.with_sctp_max_inbound_streams(streams);
+        }
         let mut pc = RTCPeerConnectionBuilder::new()
             .with_configuration(RTCConfigurationBuilder::new().build())
-            .with_setting_engine(
-                SettingEngineBuilder::new()
-                    .with_answering_dtls_role(answering_dtls_role)
-                    .with_sctp_snap(snap)
-                    .build(),
-            )
+            .with_setting_engine(setting_engine.build())
             .build(now)?;
         let host = CandidateHostConfig {
             base_config: CandidateConfig {
@@ -249,21 +263,38 @@ impl Call {
         answerer_snap: SctpSnapMode,
         answering_dtls_role: RTCDtlsRole,
     ) -> Result<Self> {
+        Self::with_max_inbound_streams(
+            offerer_snap,
+            answerer_snap,
+            answering_dtls_role,
+            [None, None],
+        )
+    }
+
+    /// A call whose offerer and answerer accept at most these inbound streams, in that order.
+    fn with_max_inbound_streams(
+        offerer_snap: SctpSnapMode,
+        answerer_snap: SctpSnapMode,
+        answering_dtls_role: RTCDtlsRole,
+        [offerer_streams, answerer_streams]: [Option<u16>; 2],
+    ) -> Result<Self> {
         let start = Instant::now();
-        let mut offerer = Peer::new(
+        let mut offerer = Peer::with_max_inbound_streams(
             "offerer",
             "127.0.0.1:50000".parse()?,
             offerer_snap,
             // Unused: only the answerer picks a role.
             RTCDtlsRole::Server,
+            offerer_streams,
             start,
         )?;
         offerer.greeting = Some("ping");
-        let mut answerer = Peer::new(
+        let mut answerer = Peer::with_max_inbound_streams(
             "answerer",
             "127.0.0.1:50001".parse()?,
             answerer_snap,
             answering_dtls_role,
+            answerer_streams,
             start,
         )?;
         answerer.reply = Some("pong");
@@ -515,6 +546,60 @@ fn a_peer_without_snap_gets_the_sctp_handshake() -> Result<()> {
 
             call.offerer.pc.close()?;
             call.answerer.pc.close()?;
+        }
+    }
+    Ok(())
+}
+
+/// `maxChannels` on both peers is the lower of the inbound streams one accepts and the
+/// outbound streams the other asks for (W3C RTCSctpTransport connected procedure, RFC 9260
+/// section 5.1.1). Whether the INITs went over SDP or over the wire, a cap set on either
+/// side has to reach the INIT that side advertises.
+#[test]
+fn a_cap_on_inbound_streams_bounds_max_channels_with_and_without_snap() -> Result<()> {
+    const CAP: u16 = 8;
+    let modes = [SctpSnapMode::Enabled, SctpSnapMode::Disabled];
+    for offerer in modes {
+        for answerer in modes {
+            for answering_dtls_role in [RTCDtlsRole::Client, RTCDtlsRole::Server] {
+                for (capped, streams) in [
+                    ("offerer", [Some(CAP), None]),
+                    ("answerer", [None, Some(CAP)]),
+                ] {
+                    let case = format!(
+                        "offerer {offerer:?}, answerer {answerer:?}, DTLS {answering_dtls_role}, \
+                         {capped} capped"
+                    );
+                    let mut call = Call::with_max_inbound_streams(
+                        offerer,
+                        answerer,
+                        answering_dtls_role,
+                        streams,
+                    )?;
+                    call.negotiate()?;
+                    call.run()?;
+
+                    call.assert_messages_round_tripped(&case);
+                    for peer in [&call.offerer, &call.answerer] {
+                        let sctp = peer.pc.sctp().expect("SCTP transport");
+                        assert_eq!(
+                            sctp.max_channels(),
+                            Some(CAP),
+                            "{case}: {} maxChannels",
+                            peer.name
+                        );
+                        assert_eq!(
+                            sctp.snap_outcome() == RTCSctpSnapOutcome::Negotiated,
+                            offerer == SctpSnapMode::Enabled && answerer == SctpSnapMode::Enabled,
+                            "{case}: {}",
+                            peer.name
+                        );
+                    }
+
+                    call.offerer.pc.close()?;
+                    call.answerer.pc.close()?;
+                }
+            }
         }
     }
     Ok(())

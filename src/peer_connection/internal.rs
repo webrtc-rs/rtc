@@ -148,6 +148,7 @@ impl RTCPeerConnection {
             dtls_transport_id,
         )
         .with_weighted_fair_queueing(setting_engine.sctp_weighted_fair_queueing)
+        .with_max_inbound_streams(setting_engine.sctp_max_inbound_streams)
         .with_snap(setting_engine.sctp_snap);
 
         // Create Pipeline Context

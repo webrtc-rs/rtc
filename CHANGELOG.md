@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rtc_sctp::Endpoint::connect_with_snap` starts an association from a `LocalInit` and the
   peer's `RemoteInit` with no packets exchanged, for callers that carry the INIT chunks out of
   band themselves. `TransportConfig::with_remote_sctp_port` sets the peer's port for it.
+- `SettingEngineBuilder::with_sctp_max_inbound_streams` limits the inbound SCTP streams, and so
+  the data channels, a peer can use. It applies with SNAP too: the INIT in `a=sctp-init` carries
+  it.
 - `RTCCrypto::new_hmac` returns a keyed `Mac` whose key schedule is derived once, mirroring the
   existing keyed cipher factories. It replaces the removed one-shot `hmac`/`verify_hmac`.
 - **New `rtc-crypto` crate: a provider-neutral cryptographic API**
