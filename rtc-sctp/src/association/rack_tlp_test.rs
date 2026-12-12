@@ -715,3 +715,32 @@ fn fast_recovery_ends_the_probe_without_a_second_window_cut() -> Result<()> {
     assert_eq!(a.stats.get_num_cwnd_cuts(), 1);
     Ok(())
 }
+
+#[test]
+fn a_probe_needs_an_rtt_sample_and_skipping_it_rearms_t3() -> Result<()> {
+    let t0 = Instant::now();
+    let mut a = established_sender(t0);
+    a.rto_mgr.set_rto(1000, false);
+    let ppi = PayloadProtocolIdentifier::Binary;
+    let data = Bytes::from(vec![0; 1000]);
+    let first = a.my_next_tsn;
+    a.open_stream(STREAM, ppi)?.write_sctp(t0, &data, ppi)?;
+    a.gather_outbound(t0);
+
+    // The first DATA times out. Its retransmission's ACK cannot supply an RTT sample.
+    a.handle_timeout(t0 + ms(1000));
+    a.gather_outbound(t0 + ms(1000));
+    a.handle_sack(&sack(first, None, vec![]), t0 + ms(1040))?;
+    assert_eq!(a.rto_mgr.get_rto(), 2000);
+
+    // Backoff puts the initial one-second PTO before T3.
+    a.stream(STREAM)?.write_sctp(t0 + ms(1050), &data, ppi)?;
+    a.gather_outbound(t0 + ms(1050));
+    let at = a.timers.get(Timer::Probe).unwrap();
+    a.handle_timeout(at);
+    a.gather_outbound(at);
+    assert_eq!(a.stats.get_num_loss_probes(), 0);
+    assert_eq!(a.timers.get(Timer::Probe), None);
+    assert_eq!(a.timers.get(Timer::T3RTX), Some(at + ms(2000)));
+    Ok(())
+}

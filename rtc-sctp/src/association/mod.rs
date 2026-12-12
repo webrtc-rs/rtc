@@ -2979,11 +2979,14 @@ impl Association {
         let Some(rack) = self.rack.as_ref() else {
             return raw_packets;
         };
-        if self.inflight_queue.is_empty()
-            || self.in_fast_recovery
-            || rack.tlp_end_tsn.is_some()
-            || !rack.sampled_since_probe
-        {
+        if self.inflight_queue.is_empty() || self.in_fast_recovery {
+            return raw_packets;
+        }
+        // RFC 8985 §7.3: even a skipped probe falls back to the retransmission
+        // timer. A send queued since PTO expiry may have armed another PTO.
+        self.timers.stop(Timer::Probe);
+        self.timers.start(Timer::T3RTX, now, self.rto_mgr.get_rto());
+        if rack.tlp_end_tsn.is_some() || !rack.sampled_since_probe {
             return raw_packets;
         }
 
@@ -3021,7 +3024,6 @@ impl Association {
             rack.sampled_since_probe = false;
         }
         self.stats.inc_loss_probes();
-        self.timers.start(Timer::T3RTX, now, self.rto_mgr.get_rto());
         trace!(
             "[{}] loss probe: tsn={} resent={}",
             self.side, chunk.tsn, resent

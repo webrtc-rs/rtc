@@ -83,7 +83,7 @@ impl Default for Rack {
             dsack_round: None,
             tlp_end_tsn: None,
             tlp_resent_tsn: None,
-            sampled_since_probe: true,
+            sampled_since_probe: false,
             undo: None,
             undo_off: false,
             recently_resent: VecDeque::new(),
