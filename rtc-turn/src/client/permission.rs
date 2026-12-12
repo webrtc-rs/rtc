@@ -1,45 +1,24 @@
 use std::net::SocketAddr;
+use std::time::Instant;
 
-#[derive(Default, Copy, Clone, PartialEq, Debug)]
-pub(crate) enum PermState {
-    #[default]
-    Idle = 0,
-    Permitted = 1,
+/// One granted permission per IP. The port is retained for XOR-PEER-ADDRESS only.
+pub(super) struct Permission {
+    pub(super) addr: SocketAddr,
+    pub(super) expires: Instant,
 }
 
-impl From<u8> for PermState {
-    fn from(v: u8) -> Self {
-        match v {
-            0 => PermState::Idle,
-            _ => PermState::Permitted,
+/// Keep the exact peers on the transaction across nonce retries. A refresh
+/// response must never grant permissions for IPs added after the request.
+pub(crate) enum PermissionRequest {
+    Create(SocketAddr),
+    Refresh(Vec<SocketAddr>),
+}
+
+impl PermissionRequest {
+    pub(super) fn peers(&self) -> &[SocketAddr] {
+        match self {
+            Self::Create(addr) => std::slice::from_ref(addr),
+            Self::Refresh(addrs) => addrs,
         }
-    }
-}
-
-pub(crate) struct Permission {
-    // The peer address that first asked for this permission. Refreshes send it as the
-    // XOR-PEER-ADDRESS; the server only looks at its IP.
-    addr: SocketAddr,
-    st: PermState,
-}
-
-impl Permission {
-    pub(crate) fn new(addr: SocketAddr) -> Self {
-        Self {
-            addr,
-            st: PermState::Idle,
-        }
-    }
-
-    pub(crate) fn addr(&self) -> SocketAddr {
-        self.addr
-    }
-
-    pub(crate) fn set_state(&mut self, state: PermState) {
-        self.st = state;
-    }
-
-    pub(crate) fn state(&self) -> PermState {
-        self.st
     }
 }

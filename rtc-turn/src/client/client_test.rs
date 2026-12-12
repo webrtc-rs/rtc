@@ -1376,6 +1376,14 @@ fn test_a_retried_permission_that_is_never_answered_times_out_under_its_first_id
     let retry = next_request(&mut client).expect("the CreatePermission is sent again");
     assert_ne!(retry.transaction_id, id);
 
+    let other_port = SocketAddr::new(peer.ip(), 60001);
+    assert_eq!(
+        client
+            .relay(relayed_addr)?
+            .create_permission(start, other_port)?,
+        None
+    );
+
     // Every retransmission deadline of the retry, until it is given up. The allocation's own
     // refresh deadlines come later and are not reached.
     let mut timed_out = None;
@@ -1392,6 +1400,12 @@ fn test_a_retried_permission_that_is_never_answered_times_out_under_its_first_id
         }
     }
     assert_eq!(timed_out, Some(id), "named as the caller knows it");
+    grant_permission(
+        &mut client,
+        relayed_addr,
+        start + Duration::from_secs(60),
+        other_port,
+    )?;
     Ok(())
 }
 
@@ -1435,6 +1449,17 @@ fn test_timed_out_channel_bind_refresh_is_retried_before_the_channel_expires() -
     // The server expires the channel at t(600) unless a ChannelBind succeeds before then.
     let channel_expires = t(600);
 
+    // Keep the IP permission alive while dropping ChannelBind responses.
+    fn drain(client: &mut Client, now: Instant) -> Result<Vec<Message>> {
+        let requests = drain_requests(client);
+        for request in &requests {
+            if request.typ.method == METHOD_CREATE_PERMISSION {
+                answer(client, now, request, None, vec![])?;
+            }
+        }
+        Ok(requests)
+    }
+
     // Run the client's own timers up to the send, so time never goes backwards.
     let mut now = t(301);
     while let Some(deadline) = client.poll_timeout() {
@@ -1442,8 +1467,8 @@ fn test_timed_out_channel_bind_refresh_is_retried_before_the_channel_expires() -
             break;
         }
         client.handle_timeout(deadline)?;
+        drain(&mut client, deadline)?;
     }
-    drain_requests(&mut client);
     while client.poll_event().is_some() {}
 
     // A send just past 300 s starts the refresh.
@@ -1454,7 +1479,7 @@ fn test_timed_out_channel_bind_refresh_is_retried_before_the_channel_expires() -
         .expect("a binding older than 300 s is refreshed on send")
         .transaction_id;
 
-    // The server never answers. Send every 3 s, as ICE consent checks on the pair would, and
+    // The server never answers ChannelBind. Send every 3 s, as ICE consent checks on the pair would, and
     // drive the client's timers in between, until the channel has expired. After the refresh
     // times out, any new ChannelBind counts, whether a send or a timer sent it.
     let mut timed_out = false;
@@ -1481,7 +1506,7 @@ fn test_timed_out_channel_bind_refresh_is_retried_before_the_channel_expires() -
                     timed_out = true;
                 }
             }
-            count_rebinds(drain_requests(&mut client), timed_out);
+            count_rebinds(drain(&mut client, deadline)?, timed_out);
         }
         now = next_send;
         client.relay(relayed_addr)?.send_to(now, b"frame", peer)?;
@@ -1980,9 +2005,16 @@ fn signed_requests() -> Result<Vec<(TestClient, Message)>> {
                 relay.create_permission(now, addr("198.51.100.2:6000"))?;
             }
             METHOD_CHANNEL_BIND => {
-                // Overdue, so it is refreshed.
+                // Keep the permission live until the channel refresh is due.
+                test.now = now + Duration::from_secs(240);
+                test.client
+                    .relay(addr(RELAYED))?
+                    .refresh_permissions(test.now)?;
+                let refresh = test.request();
+                test.receive(TURN_SERVER, &genuine(&refresh))?;
+                test.now = now + Duration::from_secs(301);
                 let mut relay = test.client.relay(addr(RELAYED))?;
-                relay.send_to(now + Duration::from_secs(301), b"", addr(PEER))?;
+                relay.send_to(test.now, b"", addr(PEER))?;
             }
             _ => {}
         }
@@ -2300,62 +2332,6 @@ fn test_messages_from_strangers_are_silently_discarded() -> Result<()> {
     Ok(())
 }
 
-/// A client with a live allocation at 127.0.0.1:50000, for driving the permission logic
-/// without a server.
-fn relay_client_with_state(base: Instant) -> Result<(UdpSocket, Client, RelayedAddr)> {
-    let udp_socket = UdpSocket::bind("0.0.0.0:0")?;
-    let mut client = Client::new(
-        ClientConfig {
-            stun_serv_addr: String::new(),
-            turn_serv_addr: "127.0.0.1:3478".to_owned(),
-            local_addr: udp_socket.local_addr()?,
-            transport_protocol: TransportProtocol::UDP,
-            username: "user".to_owned(),
-            password: "pass".to_owned(),
-            realm: "realm".to_owned(),
-            software: "TEST SOFTWARE".to_owned(),
-            rto_in_ms: 0,
-            allocation_refresh_interval_cap: None,
-        },
-        test_crypto_provider(),
-    )?;
-
-    let relayed_addr: RelayedAddr = "127.0.0.1:50000".parse().unwrap();
-    client.relays.insert(
-        relayed_addr,
-        RelayState::new(
-            base,
-            relayed_addr,
-            vec![0u8; 16],
-            Nonce::new(ATTR_NONCE, "nonce".to_owned()),
-            Duration::from_secs(600),
-            None,
-        ),
-    );
-    Ok((udp_socket, client, relayed_addr))
-}
-
-/// A CreatePermission response of `class` answering transaction `tid`.
-fn create_permission_response(tid: TransactionId, class: MessageClass) -> Result<Message> {
-    let mut res = Message::new();
-    if class == CLASS_ERROR_RESPONSE {
-        res.build(&[
-            Box::new(tid),
-            Box::new(MessageType::new(METHOD_CREATE_PERMISSION, class)),
-            Box::new(stun::error_code::ErrorCodeAttribute {
-                code: stun::error_code::CODE_FORBIDDEN,
-                reason: b"Forbidden".to_vec(),
-            }),
-        ])?;
-    } else {
-        res.build(&[
-            Box::new(tid),
-            Box::new(MessageType::new(METHOD_CREATE_PERMISSION, class)),
-        ])?;
-    }
-    Ok(res)
-}
-
 /// Requests a permission for `peer` and answers it with a success response.
 fn grant_permission(
     client: &mut Client,
@@ -2367,11 +2343,9 @@ fn grant_permission(
         .relay(relayed_addr)?
         .create_permission(now, peer)?
         .expect("a CreatePermission request for a new peer IP");
-    while client.poll_write().is_some() {}
-    let res = create_permission_response(tid, CLASS_SUCCESS_RESPONSE)?;
-    client
-        .relay(relayed_addr)?
-        .handle_create_permission_response(now, res, Some(peer), StaleNonceRetry::first(tid))
+    let request = next_request(client).expect("CreatePermission");
+    assert_eq!(request.transaction_id, tid);
+    answer(client, now, &request, None, vec![])
 }
 
 /// A TURN permission covers the peer's IP address and ignores the port (RFC 8656 §9), so once
@@ -2380,7 +2354,7 @@ fn grant_permission(
 #[test]
 fn test_permission_covers_every_port_of_the_peer_ip() -> Result<()> {
     let base = Instant::now();
-    let (_conn, mut client, relayed_addr) = relay_client_with_state(base)?;
+    let (mut client, relayed_addr) = client_with_allocation(base)?;
 
     let peer: SocketAddr = "10.0.0.5:4000".parse().unwrap();
     let same_ip_other_port: SocketAddr = "10.0.0.5:4001".parse().unwrap();
@@ -2426,7 +2400,7 @@ fn test_permission_covers_every_port_of_the_peer_ip() -> Result<()> {
 fn test_permission_refresh_sends_one_peer_address_per_ip() -> Result<()> {
     let base = Instant::now();
     let t = |secs| base + Duration::from_secs(secs);
-    let (_conn, mut client, relayed_addr) = relay_client_with_state(base)?;
+    let (mut client, relayed_addr) = client_with_allocation(base)?;
 
     grant_permission(
         &mut client,
@@ -2484,55 +2458,160 @@ fn test_permission_refresh_sends_one_peer_address_per_ip() -> Result<()> {
     Ok(())
 }
 
-/// Two requests in flight for different ports of one IP share a permission. If one succeeds and
-/// the other fails, the failure must not revoke the granted permission.
 #[test]
-fn test_failed_create_permission_keeps_granted_permission() -> Result<()> {
-    let base = Instant::now();
-    let (_conn, mut client, relayed_addr) = relay_client_with_state(base)?;
-
-    let first: SocketAddr = "10.0.0.5:4000".parse().unwrap();
-    let second: SocketAddr = "10.0.0.5:4001".parse().unwrap();
-
-    let tid_first = client
-        .relay(relayed_addr)?
-        .create_permission(base, first)?
-        .expect("a request while the IP is not yet permitted");
-    let tid_second = client
-        .relay(relayed_addr)?
-        .create_permission(base, second)?
-        .expect("a request while the IP is not yet permitted");
-    while client.poll_write().is_some() {}
-
-    let ok = create_permission_response(tid_first, CLASS_SUCCESS_RESPONSE)?;
-    client
-        .relay(relayed_addr)?
-        .handle_create_permission_response(
-            base,
-            ok,
-            Some(first),
-            StaleNonceRetry::first(tid_first),
-        )?;
-    let err = create_permission_response(tid_second, CLASS_ERROR_RESPONSE)?;
-    client
-        .relay(relayed_addr)?
-        .handle_create_permission_response(
-            base,
-            err,
-            Some(second),
-            StaleNonceRetry::first(tid_second),
-        )?;
-
+fn test_pending_permission_is_shared_and_can_be_retried_after_failure() -> Result<()> {
+    let now = Instant::now();
+    let (mut client, relay) = client_with_allocation(now)?;
+    let first = "10.0.0.5:4000".parse().unwrap();
+    let second = "10.0.0.5:4001".parse().unwrap();
+    let id = client.relay(relay)?.create_permission(now, first)?.unwrap();
+    let request = next_request(&mut client).unwrap();
+    assert_eq!(client.relay(relay)?.create_permission(now, second)?, None);
+    assert!(client.poll_write().is_none());
     assert!(matches!(
-        client.poll_event(),
-        Some(Event::CreatePermissionResponse(_, addr)) if addr == first
-    ));
-    assert!(matches!(
-        client.poll_event(),
-        Some(Event::CreatePermissionError(tid, _)) if tid == tid_second
+        client.relay(relay)?.send_to(now, b"x", second),
+        Err(Error::ErrNoPermission)
     ));
 
-    client.relay(relayed_addr)?.send_to(base, b"x", second)?;
+    answer(
+        &mut client,
+        now,
+        &request,
+        Some((stun::error_code::CODE_FORBIDDEN, "first")),
+        vec![],
+    )?;
+    assert!(matches!(client.poll_event(), Some(Event::CreatePermissionError(tid, _)) if tid == id));
 
+    grant_permission(&mut client, relay, now, second)?;
+    assert!(
+        matches!(client.poll_event(), Some(Event::CreatePermissionResponse(_, addr)) if addr == second)
+    );
+    // A delayed duplicate of the old error cannot revoke the new grant.
+    answer(
+        &mut client,
+        now,
+        &request,
+        Some((stun::error_code::CODE_FORBIDDEN, "first")),
+        vec![],
+    )?;
+    assert!(client.poll_event().is_none());
+    client.relay(relay)?.send_to(now, b"x", first)?;
+    Ok(())
+}
+
+#[test]
+fn test_permission_refresh_and_nonce_retry_skip_pending_ips() -> Result<()> {
+    let start = Instant::now();
+    let (mut client, relay) = client_with_allocation(start)?;
+    let granted: SocketAddr = "10.0.0.5:4000".parse().unwrap();
+    grant_permission(&mut client, relay, start, granted)?;
+    let now = start + Duration::from_secs(120);
+    client
+        .relay(relay)?
+        .create_permission(now, "10.0.0.6:5000".parse().unwrap())?;
+    let _pending = next_request(&mut client).unwrap();
+    client.relay(relay)?.handle_timeout(now);
+    let refresh = next_request(&mut client).expect("refresh");
+    answer(
+        &mut client,
+        now,
+        &refresh,
+        Some((CODE_STALE_NONCE, "second")),
+        vec![],
+    )?;
+    let retry = next_request(&mut client).expect("refresh retry");
+    for msg in [refresh, retry] {
+        assert_eq!(
+            msg.attributes
+                .0
+                .iter()
+                .filter(|attr| attr.typ == ATTR_XOR_PEER_ADDRESS)
+                .count(),
+            1
+        );
+        let mut peer = crate::proto::peeraddr::PeerAddress::default();
+        peer.get_from(&msg)?;
+        assert_eq!(SocketAddr::new(peer.ip, peer.port), granted);
+    }
+    Ok(())
+}
+
+#[test]
+fn test_permission_expires_unless_a_refresh_succeeds() -> Result<()> {
+    let start = Instant::now();
+    let t = |s| start + Duration::from_secs(s);
+    let (mut client, relay) = client_with_allocation(start)?;
+    let peer = "10.0.0.5:4000".parse().unwrap();
+    grant_permission(&mut client, relay, start, peer)?;
+    client.relay(relay)?.refresh_permissions(t(120))?;
+    let refresh = next_request(&mut client).unwrap();
+    answer(&mut client, t(120), &refresh, None, vec![])?;
+    client.relay(relay)?.refresh_permissions(t(240))?;
+    let failed = next_request(&mut client).unwrap();
+    answer(
+        &mut client,
+        t(240),
+        &failed,
+        Some((stun::error_code::CODE_FORBIDDEN, "first")),
+        vec![],
+    )?;
+    assert_eq!(client.relay(relay)?.create_permission(t(419), peer)?, None);
+    assert!(matches!(
+        client.relay(relay)?.send_to(t(420), b"x", peer),
+        Err(Error::ErrNoPermission)
+    ));
+    client.relay(relay)?.refresh_permissions(t(420))?;
+    assert!(client.poll_write().is_none());
+    grant_permission(&mut client, relay, t(420), peer)?;
+    Ok(())
+}
+
+#[test]
+fn test_channel_bind_renews_permission_for_other_ports() -> Result<()> {
+    let start = Instant::now();
+    let (mut client, relay) = client_with_allocation(start)?;
+    let bind = bind_channel(&mut client, relay, start)?;
+    answer(
+        &mut client,
+        start + Duration::from_secs(1),
+        &bind,
+        None,
+        vec![],
+    )?;
+    let other = "127.0.0.1:60001".parse().unwrap();
+    client
+        .relay(relay)?
+        .send_to(start + Duration::from_secs(300), b"x", other)?;
+    assert!(matches!(
+        client
+            .relay(relay)?
+            .send_to(start + Duration::from_secs(301), b"x", other),
+        Err(Error::ErrNoPermission)
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_old_refresh_error_does_not_revoke_a_new_grant() -> Result<()> {
+    let start = Instant::now();
+    let (mut client, relay) = client_with_allocation(start)?;
+    let first = "10.0.0.5:4000".parse().unwrap();
+    let second = "10.0.0.5:4001".parse().unwrap();
+    grant_permission(&mut client, relay, start, first)?;
+    client
+        .relay(relay)?
+        .refresh_permissions(start + Duration::from_secs(299))?;
+    let refresh = next_request(&mut client).expect("refresh before expiry");
+
+    let now = start + Duration::from_secs(300);
+    grant_permission(&mut client, relay, now, second)?;
+    answer(
+        &mut client,
+        now,
+        &refresh,
+        Some((stun::error_code::CODE_FORBIDDEN, "first")),
+        vec![],
+    )?;
+    client.relay(relay)?.send_to(now, b"x", first)?;
     Ok(())
 }

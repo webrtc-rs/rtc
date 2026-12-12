@@ -35,6 +35,7 @@ use stun::textattrs::*;
 use stun::xoraddr::*;
 
 use binding::*;
+use permission::PermissionRequest;
 use transaction::*;
 
 use crate::client::relay::{Relay, RelayState};
@@ -406,17 +407,14 @@ impl Client {
                     self.handle_allocate_response(now, msg, tr.transaction_type)?;
                 }
                 METHOD_CREATE_PERMISSION => {
-                    if let TransactionType::CreatePermissionRequest(
-                        relayed_addr,
-                        peer_addr,
-                        retry,
-                    ) = tr.transaction_type
+                    if let TransactionType::CreatePermissionRequest(relayed_addr, request, retry) =
+                        tr.transaction_type
                     {
                         let mut relay = Relay {
                             relayed_addr,
                             client: self,
                         };
-                        relay.handle_create_permission_response(now, msg, peer_addr, retry)?;
+                        relay.handle_create_permission_response(now, msg, request, retry)?;
                     }
                 }
                 METHOD_REFRESH => {
@@ -872,13 +870,19 @@ impl Client {
                     relay.handle_refresh_allocation_timeout(now, retry.first_id);
                 }
             }
-            // `None` is the timer's refresh of every permission; a first CreatePermission
-            // carries its peer, and its caller already holds the id to match the timeout to.
-            TransactionType::CreatePermissionRequest(relayed_addr, None, retry) => {
-                if let Ok(mut relay) = self.relay(relayed_addr) {
-                    relay.handle_refresh_permissions_timeout(now, retry.first_id);
+            TransactionType::CreatePermissionRequest(relayed_addr, request, retry) => match request
+            {
+                PermissionRequest::Create(peer) => {
+                    if let Some(state) = self.relays.get_mut(&relayed_addr) {
+                        state.clear_pending(peer, retry.first_id);
+                    }
                 }
-            }
+                PermissionRequest::Refresh(_) => {
+                    if let Ok(mut relay) = self.relay(relayed_addr) {
+                        relay.handle_refresh_permissions_timeout(now, retry.first_id);
+                    }
+                }
+            },
             _ => {}
         }
     }
