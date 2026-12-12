@@ -64,6 +64,10 @@ users return `None`. An established allocation retains its original key during c
 rotation, so the allocation's identity cannot be silently reassigned. Revoke requests by
 returning `None`, and revoke data access with `allow_peer`; allocation expiry/closure is separate.
 
+The core rejects Teredo (2001::/32) and 6to4 (2002::/16) client addresses on Allocate
+and peer addresses on CreatePermission and ChannelBind with 403, regardless of host policy
+(RFC 8656 section 21.4).
+
 The default peer policy denies private, loopback, link-local, multicast, unspecified and
 broadcast destinations. A deployment may explicitly override it. CreatePermission is an IP
 permission: its wire port is ignored, and policy evaluation uses port 1. Port-specific policy

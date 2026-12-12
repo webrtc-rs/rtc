@@ -85,6 +85,11 @@ impl ServerConfig {
     }
 }
 
+/// RFC 8656 section 21.4 forbids Teredo (2001::/32) and 6to4 (2002::/16).
+pub(super) fn is_teredo_or_6to4(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V6(v6) if matches!(v6.segments(), [0x2001, 0, ..] | [0x2002, ..]))
+}
+
 /// Application-owned long-term credentials and peer access policy.
 ///
 /// This callback is synchronous: use a local credential snapshot, never block on a
@@ -106,7 +111,7 @@ pub trait Authenticator: Send + Sync {
     /// reject listener aliases and enforce deployment-specific firewall rules. Other relay
     /// allocations may be valid peers when both endpoints use this server.
     fn allow_peer(&self, _username: &str, peer: SocketAddr) -> bool {
-        if peer.port() == 0 {
+        if peer.port() == 0 || is_teredo_or_6to4(peer.ip()) {
             return false;
         }
         match peer.ip() {
@@ -124,17 +129,13 @@ pub trait Authenticator: Send + Sync {
                     && !(ip.octets()[0] == 198 && ip.octets()[1] & 0xfe == 18)
             }
             IpAddr::V6(ip) => {
-                // An IPv4 address carried in IPv6 (mapped, NAT64 64:ff9b::/96 or 6to4 2002::/16)
+                // An IPv4 address carried in IPv6 (mapped or NAT64 64:ff9b::/96)
                 // gets the IPv4 policy, so it cannot reach an address that policy denies.
                 let s = ip.segments();
                 let embedded = ip.to_ipv4_mapped().or_else(|| {
                     if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
                         Some(std::net::Ipv4Addr::from(
                             ((s[6] as u32) << 16) | s[7] as u32,
-                        ))
-                    } else if s[0] == 0x2002 {
-                        Some(std::net::Ipv4Addr::from(
-                            ((s[1] as u32) << 16) | s[2] as u32,
                         ))
                     } else {
                         None

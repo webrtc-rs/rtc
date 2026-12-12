@@ -559,6 +559,48 @@ fn ipv6_relay_request_and_family_validation() {
         )
         .unwrap();
     assert_eq!(response(&mut f.server).typ.class, CLASS_SUCCESS_RESPONSE);
+
+    // Users allows unicast peers, so these checks must hold independently of policy.
+    f.transport = transport;
+    f.nonce = nonce;
+    f.id = allocation_id;
+    for peer in ["[2001:0:1234::1]:9000", "[2002:cb00:7101::1]:9000"] {
+        let peer = peer.parse().unwrap();
+        assert!(error(&permission(&mut f, peer)) == CODE_FORBIDDEN);
+        assert!(error(&bind(&mut f, peer, 0x4000)) == CODE_FORBIDDEN);
+    }
+    let (_, allocation) = f.server.active(f.id).unwrap();
+    assert!(allocation.permissions.is_empty());
+    assert!(allocation.channels.is_empty());
+    let peer = "[2001:db8::2]:9000".parse().unwrap();
+    assert_eq!(permission(&mut f, peer).typ.class, CLASS_SUCCESS_RESPONSE);
+    assert_eq!(bind(&mut f, peer, 0x4000).typ.class, CLASS_SUCCESS_RESPONSE);
+}
+
+#[test]
+fn tunneled_clients_cannot_allocate() {
+    let mut f = fixture();
+    for client in ["[2001:0:1234::1]:12345", "[2002:cb00:7101::1]:12345"] {
+        let transport = TransportContext {
+            local_addr: "[2001:db8::1]:3478".parse().unwrap(),
+            peer_addr: client.parse().unwrap(),
+            ..f.transport
+        };
+        let nonce = f.server.nonce(f.now, FiveTuple::from(transport)).unwrap();
+        let allocate = request(
+            METHOD_ALLOCATE,
+            "alice",
+            &nonce,
+            &[Box::new(RequestedTransport {
+                protocol: PROTO_UDP,
+            })],
+        );
+        f.server
+            .handle_datagram(f.now, transport, &allocate.raw)
+            .unwrap();
+        assert!(error(&response(&mut f.server)) == CODE_FORBIDDEN);
+        assert!(f.server.pending.is_empty());
+    }
 }
 
 #[test]
@@ -1957,6 +1999,8 @@ fn default_policy_denies_shared_benchmark_and_embedded_private_addresses() {
         "198.19.255.1:9",
         "[64:ff9b::7f00:1]:9",
         "[64:ff9b::a00:1]:9",
+        "[2001:0:1234::1]:9",
+        "[2002:cb00:7101::1]:9",
         "[2002:c0a8:101::1]:9",
         "[2002:7f00:1::1]:9",
     ] {
@@ -1965,12 +2009,7 @@ fn default_policy_denies_shared_benchmark_and_embedded_private_addresses() {
             "{peer}"
         );
     }
-    for peer in [
-        "100.128.0.1:9",
-        "198.20.0.1:9",
-        "[64:ff9b::cb00:7101]:9",
-        "[2002:cb00:7101::1]:9",
-    ] {
+    for peer in ["100.128.0.1:9", "198.20.0.1:9", "[64:ff9b::cb00:7101]:9"] {
         assert!(Default.allow_peer("alice", peer.parse().unwrap()), "{peer}");
     }
 }

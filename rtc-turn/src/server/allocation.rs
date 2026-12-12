@@ -7,6 +7,15 @@ impl Server {
         request: Message,
         identity: auth::Identity,
     ) -> Result<()> {
+        if config::is_teredo_or_6to4(tuple.peer_addr.ip()) {
+            return self.error_response(
+                tuple,
+                &request,
+                CODE_FORBIDDEN,
+                Some(identity.key.as_ref()),
+                vec![],
+            );
+        }
         if let Some(pending) = self.pending.get(&tuple) {
             if pending.request.raw == request.raw {
                 return Ok(());
@@ -234,6 +243,10 @@ impl Server {
             let mut address = PeerAddress::default();
             address.get_from(&single).map_err(|_| CODE_BAD_REQUEST)?;
             let peer = SocketAddr::new(address.ip, address.port);
+            // Enforce this even when the host supplies a permissive peer policy.
+            if config::is_teredo_or_6to4(peer.ip()) {
+                return Err(CODE_FORBIDDEN);
+            }
             if peer.ip().is_ipv4() != allocation.relay.is_ipv4() {
                 return Err(CODE_PEER_ADDR_FAMILY_MISMATCH);
             }
