@@ -2947,11 +2947,11 @@ impl Association {
             }
 
             for chunk in &mut to_fast_retrans {
-                if let Some(rack) = self.rack.as_mut() {
-                    rack.on_resent(chunk.tsn, now);
-                }
                 if let Some(c) = self.inflight_queue.get_mut(chunk.tsn) {
                     c.nsent += 1;
+                    if let Some(rack) = self.rack.as_mut() {
+                        rack.on_resent(c.tsn, c.nsent, now);
+                    }
                     c.since = Some(now);
                     chunk.nsent = c.nsent;
                     self.stats.inc_fast_retrans();
@@ -3059,11 +3059,11 @@ impl Association {
                         return None;
                     }
                 }
-                if let Some(rack) = self.rack.as_mut() {
-                    rack.on_resent(tsn, now);
-                }
                 let c = self.inflight_queue.get_mut(tsn)?;
                 c.nsent += 1;
+                if let Some(rack) = self.rack.as_mut() {
+                    rack.on_resent(c.tsn, c.nsent, now);
+                }
                 c.since = Some(now);
                 c.retransmit = false;
                 return Some((c.clone(), true));
@@ -3234,12 +3234,12 @@ impl Association {
         // A later candidate can abandon an earlier fragment already selected
         // into this batch. Commit attempts only after whole-message retirement.
         for chunk in &mut chunks {
-            if let Some(rack) = self.rack.as_mut() {
-                rack.on_resent(chunk.tsn, now);
-            }
             if let Some(c) = self.inflight_queue.get_mut(chunk.tsn) {
                 c.retransmit = false;
                 c.nsent += 1;
+                if let Some(rack) = self.rack.as_mut() {
+                    rack.on_resent(c.tsn, c.nsent, now);
+                }
                 c.since = Some(now);
                 chunk.nsent = c.nsent;
                 trace!(

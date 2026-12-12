@@ -796,3 +796,35 @@ fn a_due_probe_cannot_retransmit_new_data_in_the_same_poll() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_duplicate_after_both_a_probe_and_a_rack_resend_cannot_undo_loss() -> Result<()> {
+    let t0 = Instant::now();
+    let mut a = established_sender(t0);
+    let ppi = PayloadProtocolIdentifier::Binary;
+    let data = Bytes::from(vec![0; 1000]);
+    let first = a.my_next_tsn;
+    let lost = first.wrapping_add(1);
+    a.open_stream(STREAM, ppi)?.write_sctp(t0, &data, ppi)?;
+    a.gather_outbound(t0);
+    a.handle_sack(&sack(first, None, vec![]), t0 + ms(40))?;
+    // Lose the original and delay the probe until after a second retransmission.
+    a.stream(STREAM)?.write_sctp(t0 + ms(50), &data, ppi)?;
+    a.gather_outbound(t0 + ms(50));
+    let at = a.timers.get(Timer::Probe).unwrap();
+    a.handle_timeout(at);
+    a.gather_outbound(at);
+    assert_eq!(a.inflight_queue.get(lost).unwrap().nsent, 2);
+    a.stream(STREAM)?.write_sctp(at + ms(20), &data, ppi)?;
+    a.gather_outbound(at + ms(20));
+    a.handle_sack(&sack(first, Some((2, 2)), vec![]), at + ms(60))?;
+    a.gather_outbound(at + ms(60));
+    assert_eq!(a.inflight_queue.get(lost).unwrap().nsent, 3);
+    assert_eq!(a.stats.get_num_cwnd_cuts(), 1);
+    // Both resends arrive. Their duplicate is not evidence that the original arrived.
+    a.handle_sack(&sack(first.wrapping_add(2), None, vec![]), at + ms(100))?;
+    a.handle_sack(&sack(first.wrapping_add(2), None, vec![lost]), at + ms(110))?;
+    assert!(a.cwnd < 100_000);
+    assert_eq!(a.stats.get_num_cwnd_cuts_undone(), 0);
+    Ok(())
+}

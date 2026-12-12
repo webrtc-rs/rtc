@@ -271,9 +271,9 @@ impl Rack {
         }
     }
 
-    /// Records a resend; a TSN resent twice since a cut leaves that cut standing, since a
-    /// repeat cannot tell which copy arrived second (RFC 3708 step A.3).
-    pub(crate) fn on_resent(&mut self, tsn: u32, now: Instant) {
+    /// Count every transmission, including a probe sent before the cut. After
+    /// two resends a duplicate cannot prove the original arrived (RFC 3708 A.3).
+    pub(crate) fn on_resent(&mut self, tsn: u32, nsent: u32, now: Instant) {
         if self.recently_resent_set.insert(tsn) {
             self.recently_resent.push_back(tsn);
             if self.recently_resent.len() > RECENTLY_RESENT
@@ -282,10 +282,10 @@ impl Rack {
                 self.recently_resent_set.remove(&oldest);
             }
         }
-        if let Some(undo) = self.undo.as_mut()
-            && undo.resent.insert(tsn, now).is_some()
-        {
+        if nsent > 2 {
             self.undo = None;
+        } else if let Some(undo) = self.undo.as_mut() {
+            undo.resent.insert(tsn, now);
         }
     }
 
@@ -488,8 +488,8 @@ mod tests {
         let t0 = Instant::now();
         let mut rack = Rack::default();
         rack.on_cut(100_000, 200_000);
-        rack.on_resent(5, t0);
-        rack.on_resent(6, t0);
+        rack.on_resent(5, 2, t0);
+        rack.on_resent(6, 2, t0);
 
         assert!(rack.on_duplicates(&[5]));
         assert!(
@@ -506,8 +506,8 @@ mod tests {
         let t0 = Instant::now();
         let mut rack = Rack::default();
         rack.on_cut(100_000, 200_000);
-        rack.on_resent(5, t0);
-        rack.on_resent(5, t0 + ms(50));
+        rack.on_resent(5, 2, t0);
+        rack.on_resent(5, 3, t0 + ms(50));
 
         rack.on_duplicates(&[5]);
         assert!(
@@ -521,14 +521,14 @@ mod tests {
         let t0 = Instant::now();
         let mut rack = Rack::default();
         rack.on_cut(100_000, 200_000);
-        rack.on_resent(5, t0);
+        rack.on_resent(5, 2, t0);
 
         assert!(!rack.on_duplicates(&[7]), "the network itself repeated 7");
         rack.on_duplicates(&[5]);
         assert!(rack.take_proven_undo().is_none());
 
         rack.on_cut(50_000, 100_000);
-        rack.on_resent(9, t0 + ms(100));
+        rack.on_resent(9, 2, t0 + ms(100));
         rack.on_duplicates(&[9]);
         assert!(
             rack.take_proven_undo().is_none(),
@@ -558,7 +558,7 @@ mod tests {
         let mut rack = Rack::default();
         rack.on_delivered(&mut [delivered(1, t0, 1)], t0 + ms(40));
         rack.on_cut(100_000, 200_000);
-        rack.on_resent(5, t0 + ms(40));
+        rack.on_resent(5, 2, t0 + ms(40));
 
         rack.on_cumulative_ack(5, t0 + ms(110), ms(1000));
         rack.on_duplicates(&[]);
@@ -576,7 +576,7 @@ mod tests {
         let mut rack = Rack::default();
         rack.on_delivered(&mut [delivered(1, t0, 1)], t0 + ms(40));
         rack.on_cut(100_000, 200_000);
-        rack.on_resent(5, t0 + ms(40));
+        rack.on_resent(5, 2, t0 + ms(40));
 
         rack.on_cumulative_ack(5, t0 + ms(1050), ms(1000));
         rack.on_duplicates(&[5]);
