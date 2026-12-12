@@ -6,8 +6,8 @@ use crate::peer_connection::handler::endpoint::EndpointHandlerContext;
 use crate::peer_connection::handler::interceptor::InterceptorHandlerContext;
 use crate::peer_connection::handler::srtp::SrtpHandlerContext;
 use crate::peer_connection::sdp::{
-    MediaSection, PopulateSdpParams, add_candidates_to_media_descriptions, get_by_mid,
-    get_peer_direction, get_rids, have_data_channel, is_ext_map_allow_mixed_set,
+    DescriptionRole, MediaSection, PopulateSdpParams, add_candidates_to_media_descriptions,
+    get_by_mid, get_peer_direction, get_rids, have_data_channel, is_ext_map_allow_mixed_set,
     rtp_extensions_from_media_description, track_details_from_sdp,
 };
 use crate::peer_connection::state::signaling_state::check_next_signaling_state;
@@ -147,7 +147,8 @@ impl RTCPeerConnection {
             sctp_transport_id,
             dtls_transport_id,
         )
-        .with_weighted_fair_queueing(setting_engine.sctp_weighted_fair_queueing);
+        .with_weighted_fair_queueing(setting_engine.sctp_weighted_fair_queueing)
+        .with_snap(setting_engine.sctp_snap);
 
         // Create Pipeline Context
         let ice_handler_context = IceHandlerContext::new(ice_transport);
@@ -240,6 +241,10 @@ impl RTCPeerConnection {
             return Err(Error::ErrNonCertificate);
         };
 
+        let sctp_init = self
+            .sctp_transport()
+            .snap
+            .local_sctp_init(DescriptionRole::Offer);
         let params = PopulateSdpParams {
             media_description_fingerprint: self.setting_engine.sdp_media_level_fingerprints,
             is_ice_lite: self.setting_engine.candidates.ice_lite,
@@ -248,6 +253,7 @@ impl RTCPeerConnection {
             ice_gathering_state: self.ice_transport().ice_gathering_state,
             match_bundle_group: None,
             sctp_max_message_size: self.setting_engine.sctp_max_message_size.as_usize(),
+            sctp_init,
             ignore_rid_pause_for_recv: false,
             write_ssrc_attributes_for_simulcast: self
                 .setting_engine
@@ -269,7 +275,7 @@ impl RTCPeerConnection {
     /// this is used everytime we have a remote_description
     pub(super) fn generate_matched_sdp(
         &mut self,
-        include_unmatched: bool,
+        role: DescriptionRole,
         connection_role: ConnectionRole,
         ignore_rid_pause_for_recv: bool,
     ) -> Result<SessionDescription> {
@@ -339,7 +345,7 @@ impl RTCPeerConnection {
         }
 
         // If we are offering also include unmatched local transceivers
-        let match_bundle_group = if include_unmatched {
+        let match_bundle_group = if role == DescriptionRole::Offer {
             let already_matched: HashSet<String> =
                 media_sections.iter().map(|s| s.mid.clone()).collect();
 
@@ -385,6 +391,7 @@ impl RTCPeerConnection {
             return Err(Error::ErrNonCertificate);
         };
 
+        let sctp_init = self.sctp_transport().snap.local_sctp_init(role);
         let params = PopulateSdpParams {
             media_description_fingerprint: self.setting_engine.sdp_media_level_fingerprints,
             is_ice_lite: self.setting_engine.candidates.ice_lite,
@@ -393,6 +400,7 @@ impl RTCPeerConnection {
             ice_gathering_state: self.ice_transport().ice_gathering_state,
             match_bundle_group,
             sctp_max_message_size: self.setting_engine.sctp_max_message_size.as_usize(),
+            sctp_init,
             ignore_rid_pause_for_recv,
             write_ssrc_attributes_for_simulcast: self
                 .setting_engine

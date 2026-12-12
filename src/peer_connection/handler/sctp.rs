@@ -500,6 +500,11 @@ impl<'a>
                 return Ok(());
             }
 
+            // A packet that DTLS decrypted proves DTLS is up as well as the event does, and a
+            // driver that reads every datagram before it polls events delivers the peer's
+            // first DATA here ahead of `DTLSHandshakeComplete`.
+            self.ctx.sctp_transport.establish_snap_association();
+
             // Both are read before `sctp_transport` is split up below, which would otherwise
             // conflict with the borrow of `sctp_associations`.
             let max_len = self.ctx.sctp_transport.internal_buffer.len();
@@ -832,6 +837,8 @@ impl<'a>
         let dtls_complete = matches!(&evt.event, RTCEventInternal::DTLSHandshakeComplete(_, _));
         if dtls_complete {
             debug!("sctp recv dtls handshake complete");
+
+            self.ctx.sctp_transport.establish_snap_association();
 
             if let Some(sctp_transport_config) =
                 self.ctx.sctp_transport.sctp_transport_config.clone()
