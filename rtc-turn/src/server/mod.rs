@@ -271,7 +271,8 @@ impl Server {
         }
         // Replay the exact bytes, without renewing lifetimes or reapplying mutations.
         if let Some(cached) = self.cache.get(&(tuple, request.transaction_id)) {
-            if cached.request == data {
+            // Compare decoded bytes: attributes after MESSAGE-INTEGRITY are not part of it.
+            if cached.request == request.raw {
                 let response = cached.response.clone();
                 self.send_client(tuple, &response);
             }
@@ -283,7 +284,7 @@ impl Server {
         if let Some(allocation) = self.allocations.get(&tuple)
             && allocation.allocate_transaction_id == request.transaction_id
         {
-            if allocation.allocate_request == data {
+            if allocation.allocate_request == request.raw {
                 let response = allocation.allocate_response.clone();
                 self.send_client(tuple, &response);
             }

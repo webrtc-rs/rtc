@@ -6,6 +6,11 @@ use stun::fingerprint::FINGERPRINT;
 use stun::message::*;
 
 /// Decode exactly one UDP STUN message, validating integrity layout before its checker runs.
+///
+/// Attributes after MESSAGE-INTEGRITY, other than FINGERPRINT, are ignored (RFC 5389 section
+/// 15.4, RFC 8489 section 14.5): the returned message ends at MESSAGE-INTEGRITY, so neither the
+/// integrity check nor request processing sees them. FINGERPRINT is checked first, over the
+/// message as received.
 pub(super) fn decode(data: &[u8]) -> Result<Message> {
     if data.len() < 20 || data[0] & 0xc0 != 0 {
         return Err(Error::Other("invalid STUN header".into()));
@@ -17,8 +22,22 @@ pub(super) fn decode(data: &[u8]) -> Result<Message> {
     let mut message = Message::new();
     message.unmarshal_binary(data)?;
     let mut seen = HashSet::new();
-    let mut integrity_seen = false;
+    // The number of attributes up to and including MESSAGE-INTEGRITY, once it is seen.
+    let mut integrity_end = None;
+    let mut ignored = false;
     for (index, attr) in message.attributes.0.iter().enumerate() {
+        if attr.typ == ATTR_FINGERPRINT {
+            if attr.value.len() != 4 || index + 1 != message.attributes.0.len() {
+                return Err(Error::Other("invalid FINGERPRINT layout".into()));
+            }
+            FINGERPRINT.check(&message)?;
+            continue;
+        }
+        if integrity_end.is_some() {
+            // Ignored, so neither validated nor acted upon.
+            ignored = true;
+            continue;
+        }
         // Repeated XOR-PEER-ADDRESS values are permitted in CreatePermission only.
         if attr.typ == ATTR_XOR_PEER_ADDRESS {
             if message.typ.method != METHOD_CREATE_PERMISSION && !seen.insert(attr.typ.value()) {
@@ -31,16 +50,20 @@ pub(super) fn decode(data: &[u8]) -> Result<Message> {
             if attr.value.len() != 20 {
                 return Err(Error::Other("invalid MESSAGE-INTEGRITY length".into()));
             }
-            integrity_seen = true;
-        } else if attr.typ == ATTR_FINGERPRINT {
-            if attr.value.len() != 4 || index + 1 != message.attributes.0.len() {
-                return Err(Error::Other("invalid FINGERPRINT layout".into()));
-            }
-            FINGERPRINT.check(&message)?;
-        } else if integrity_seen {
-            // Never act on unauthenticated attributes after MESSAGE-INTEGRITY.
-            return Err(Error::Other("attribute follows MESSAGE-INTEGRITY".into()));
+            integrity_end = Some(index + 1);
         }
+    }
+    if let Some(end) = integrity_end
+        && ignored
+    {
+        let length: usize = message.attributes.0[..end]
+            .iter()
+            .map(|attr| ATTRIBUTE_HEADER_SIZE + ((attr.length as usize + 3) & !3))
+            .sum();
+        message.attributes.0.truncate(end);
+        message.raw.truncate(MESSAGE_HEADER_SIZE + length);
+        message.length = length as u32;
+        message.write_length();
     }
     Ok(message)
 }

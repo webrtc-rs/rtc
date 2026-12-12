@@ -359,7 +359,7 @@ fn wrong_credentials_and_bad_hmac_do_not_mutate_allocation() {
 }
 
 #[test]
-fn malformed_integrity_and_authenticated_tail_are_rejected() {
+fn malformed_integrity_is_rejected_and_an_unauthenticated_tail_is_ignored() {
     let mut f = fixture();
     let mut bad = Message::new();
     bad.set_type(MessageType::new(METHOD_REFRESH, CLASS_REQUEST));
@@ -375,11 +375,15 @@ fn malformed_integrity_and_authenticated_tail_are_rejected() {
     tail.length -= 8;
     tail.attributes.0.pop();
     Lifetime(Duration::ZERO).add_to(&mut tail).unwrap();
-    assert!(
-        f.server
-            .handle_datagram(f.now, f.transport, &tail.raw)
-            .is_err()
-    );
+    // The LIFETIME after MESSAGE-INTEGRITY is ignored (RFC 5389 section 15.4): a plain Refresh.
+    f.server
+        .handle_datagram(f.now, f.transport, &tail.raw)
+        .unwrap();
+    let refreshed = response(&mut f.server);
+    assert_eq!(refreshed.typ.class, CLASS_SUCCESS_RESPONSE);
+    let mut lifetime = Lifetime::default();
+    lifetime.get_from(&refreshed).unwrap();
+    assert_eq!(lifetime.0, ServerConfig::default().default_lifetime);
     assert_eq!(f.server.allocation_count(), 1);
 }
 
@@ -1640,4 +1644,72 @@ fn poll_timeout_is_never_late_and_exact_after_a_sweep() {
         .handle_peer_data(f.now + PERMISSION_LIFETIME, f.id, peer, b"late")
         .unwrap();
     assert!(f.server.poll_event().is_none());
+}
+
+#[test]
+fn attributes_after_message_integrity_are_ignored() {
+    // RFC 5389 section 15.4 and RFC 8489 section 14.5: ignored, so the request is processed
+    // as if they were absent, neither acted on nor rejected.
+    let mut f = fixture();
+    let mut transport = f.transport;
+    transport.peer_addr.set_port(23456);
+    let nonce = f.server.nonce(f.now, FiveTuple::from(transport)).unwrap();
+    let mut allocate = Message::new();
+    allocate.set_type(MessageType::new(METHOD_ALLOCATE, CLASS_REQUEST));
+    allocate.new_transaction_id().unwrap();
+    allocate.write_header();
+    RequestedTransport {
+        protocol: PROTO_UDP,
+    }
+    .add_to(&mut allocate)
+    .unwrap();
+    TextAttribute::new(ATTR_USERNAME, "alice".into())
+        .add_to(&mut allocate)
+        .unwrap();
+    TextAttribute::new(ATTR_REALM, "webrtc.rs".into())
+        .add_to(&mut allocate)
+        .unwrap();
+    TextAttribute::new(ATTR_NONCE, nonce)
+        .add_to(&mut allocate)
+        .unwrap();
+    MessageIntegrity::new_long_term_integrity_with_provider(
+        "alice".into(),
+        "webrtc.rs".into(),
+        "password".into(),
+        default_provider().unwrap().crypto(),
+    )
+    .unwrap()
+    .add_to(&mut allocate)
+    .unwrap();
+    // MESSAGE-INTEGRITY-SHA256 (comprehension-required, unsupported here) and a LIFETIME that
+    // would shorten the allocation if it were acted on.
+    allocate.add(AttrType(0x001C), &[0u8; 32]);
+    allocate.add(ATTR_LIFETIME, &3000u32.to_be_bytes());
+    FINGERPRINT.add_to(&mut allocate).unwrap();
+
+    f.server
+        .handle_datagram(f.now, transport, &allocate.raw)
+        .unwrap();
+    let Some(Event::AllocateRelay { allocation_id, .. }) = f.server.poll_event() else {
+        panic!("the request was not processed");
+    };
+    f.server
+        .complete_allocate(
+            f.now,
+            allocation_id,
+            Ok("198.51.100.1:50002".parse().unwrap()),
+        )
+        .unwrap();
+    let mut success = response(&mut f.server);
+    assert_eq!(success.typ.class, CLASS_SUCCESS_RESPONSE);
+    MessageIntegrity::check(&mut success, &f.key, default_provider().unwrap().crypto()).unwrap();
+    let mut lifetime = Lifetime::default();
+    lifetime.get_from(&success).unwrap();
+    assert_eq!(lifetime.0, ServerConfig::default().default_lifetime);
+
+    // A retransmission replays the same response.
+    f.server
+        .handle_datagram(f.now, transport, &allocate.raw)
+        .unwrap();
+    assert_eq!(response(&mut f.server).raw, success.raw);
 }
