@@ -348,8 +348,7 @@ impl RTCRtpTransceiver<'_> {
     /// Returns `true` if this transceiver has been stopped.
     ///
     /// Stopping is irreversible: a stopped transceiver no longer sends or
-    /// receives media and will be removed from the connection once its m= section
-    /// is rejected. `inactive` negotiated directions (like held calls) are temporary
+    /// receives media. `inactive` negotiated directions (like held calls) are temporary
     /// and thus not considered stopped.
     ///
     /// # Specification
