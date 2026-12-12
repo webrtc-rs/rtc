@@ -1650,7 +1650,10 @@ impl Association {
                 "[{}] SACK Cumulative ACK {} is older than ACK point {}",
                 self.side, d.cumulative_tsn_ack, self.cumulative_tsn_ack_point
             );
-            self.rack_on_stale_sack(d);
+            // Only the duplicate evidence can still be useful. Keep the current ACK point.
+            if !d.duplicate_tsn.is_empty() {
+                self.rack_ack_evidence(self.cumulative_tsn_ack_point, &d.duplicate_tsn, now);
+            }
 
             return Ok(vec![]);
         }
@@ -2354,33 +2357,22 @@ impl Association {
             .iter()
             .map(|g| u32::from(g.end.wrapping_sub(g.start)) + 1)
             .sum();
-        rack.on_ack(
-            d.cumulative_tsn_ack,
-            !d.duplicate_tsn.is_empty(),
-            self.my_next_tsn,
-        );
-        let needless_resend = rack.on_duplicates(&d.duplicate_tsn);
-        rack.on_cumulative_ack(
-            d.cumulative_tsn_ack,
-            now,
-            Duration::from_millis(self.rto_mgr.get_rto()),
-        );
-        if needless_resend && let Some(undo) = rack.take_proven_undo() {
-            self.undo_cut(undo);
-        }
+        self.rack_ack_evidence(d.cumulative_tsn_ack, &d.duplicate_tsn, now);
     }
 
-    /// Reads the duplicate TSNs of a SACK older than the ack point: a newer SACK overtook it,
-    /// and the repeats it names still prove resends needless.
-    fn rack_on_stale_sack(&mut self, d: &ChunkSelectiveAck) {
+    fn rack_ack_evidence(&mut self, cumulative_tsn: u32, duplicates: &[u32], now: Instant) {
         let Some(rack) = self.rack.as_mut() else {
             return;
         };
-        if d.duplicate_tsn.is_empty() {
-            return;
-        }
-        rack.on_ack(self.cumulative_tsn_ack_point, true, self.my_next_tsn);
-        if rack.on_duplicates(&d.duplicate_tsn)
+        // Expire the undo record before duplicate processing can remove the
+        // last outstanding resend, even when an older SACK arrives after a lull.
+        rack.on_cumulative_ack(
+            cumulative_tsn,
+            now,
+            Duration::from_millis(self.rto_mgr.get_rto()),
+        );
+        rack.on_ack(cumulative_tsn, !duplicates.is_empty(), self.my_next_tsn);
+        if rack.on_duplicates(duplicates)
             && let Some(undo) = rack.take_proven_undo()
         {
             self.undo_cut(undo);

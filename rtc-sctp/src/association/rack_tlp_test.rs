@@ -624,9 +624,7 @@ fn established_sender(t0: Instant) -> Association {
     a
 }
 
-#[test]
-fn a_repeat_in_a_sack_older_than_the_ack_point_proves_the_resend_needless() -> Result<()> {
-    let t0 = Instant::now();
+fn sender_waiting_for_duplicate(t0: Instant) -> Result<(Association, u32)> {
     let mut a = established_sender(t0);
     let ppi = PayloadProtocolIdentifier::Binary;
     let first = a.my_next_tsn;
@@ -636,7 +634,10 @@ fn a_repeat_in_a_sack_older_than_the_ack_point_proves_the_resend_needless() -> R
     }
     a.gather_outbound(t0);
 
-    a.handle_sack(&sack(first - 1, Some((2, 6)), vec![]), t0 + ms(40))?;
+    a.handle_sack(
+        &sack(first.wrapping_sub(1), Some((2, 6)), vec![]),
+        t0 + ms(40),
+    )?;
     a.gather_outbound(t0 + ms(40));
     assert_eq!(1, a.stats.get_num_cwnd_cuts(), "the gap reads as a loss");
     let mut stream = a.stream(STREAM)?;
@@ -645,13 +646,35 @@ fn a_repeat_in_a_sack_older_than_the_ack_point_proves_the_resend_needless() -> R
     }
     a.gather_outbound(t0 + ms(40));
 
-    // The SACK naming the repeat left the peer before this newer one, which overtook it.
-    a.handle_sack(&sack(first + 7, None, vec![]), t0 + ms(90))?;
+    a.handle_sack(&sack(first.wrapping_add(7), None, vec![]), t0 + ms(90))?;
     assert!(a.cwnd < 100_000, "the cut stands until the repeat is read");
-    a.handle_sack(&sack(first + 5, None, vec![first]), t0 + ms(91))?;
+    Ok((a, first))
+}
 
+#[test]
+fn a_repeat_in_a_sack_older_than_the_ack_point_proves_the_resend_needless() -> Result<()> {
+    let t0 = Instant::now();
+    let (mut a, first) = sender_waiting_for_duplicate(t0)?;
+    // The SACK naming the repeat left the peer before the newer one, which overtook it.
+    a.handle_sack(&sack(first.wrapping_add(5), None, vec![first]), t0 + ms(91))?;
     assert_eq!(1, a.stats.get_num_cwnd_cuts_undone());
     assert!(a.cwnd >= 100_000, "the window is back: {}", a.cwnd);
+    Ok(())
+}
+
+#[test]
+fn late_duplicates_cannot_undo_a_cut_on_current_or_stale_sacks() -> Result<()> {
+    let t0 = Instant::now();
+    for offset in [7, 5] {
+        let (mut a, first) = sender_waiting_for_duplicate(t0)?;
+        // The resend was at 40 ms, the cumulative ACK at 90 ms, and the RTO is 1 s.
+        a.handle_sack(
+            &sack(first.wrapping_add(offset), None, vec![first]),
+            t0 + ms(2091),
+        )?;
+        assert_eq!(a.stats.get_num_cwnd_cuts_undone(), 0, "offset {offset}");
+        assert!(a.cwnd < 100_000);
+    }
     Ok(())
 }
 
