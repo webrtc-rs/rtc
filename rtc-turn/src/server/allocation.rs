@@ -56,24 +56,26 @@ impl Server {
                 vec![],
             );
         }
-        let family = if request.contains(ATTR_REQUESTED_ADDRESS_FAMILY) {
-            let mut family = RequestedAddressFamily::default();
-            if family.get_from(&request).is_err() {
+        // RFC 8656 section 7.2, step 7: a family this server does not support gets 440
+        // (RFC 6156 section 4.2); only a malformed attribute is a 400.
+        let family = match request.get(ATTR_REQUESTED_ADDRESS_FAMILY) {
+            Err(_) => Ok(AddressFamily::Ipv4),
+            Ok(value) if value.len() != 4 => Err(CODE_BAD_REQUEST),
+            Ok(value) if value[0] == REQUESTED_FAMILY_IPV4.0 => Ok(AddressFamily::Ipv4),
+            Ok(value) if value[0] == REQUESTED_FAMILY_IPV6.0 => Ok(AddressFamily::Ipv6),
+            Ok(_) => Err(CODE_ADDR_FAMILY_NOT_SUPPORTED),
+        };
+        let family = match family {
+            Ok(family) => family,
+            Err(code) => {
                 return self.error_response(
                     tuple,
                     &request,
-                    CODE_BAD_REQUEST,
+                    code,
                     Some(identity.key.as_ref()),
                     vec![],
                 );
             }
-            if family == REQUESTED_FAMILY_IPV6 {
-                AddressFamily::Ipv6
-            } else {
-                AddressFamily::Ipv4
-            }
-        } else {
-            AddressFamily::Ipv4
         };
         if request.contains(ATTR_EVEN_PORT)
             || request.contains(ATTR_RESERVATION_TOKEN)

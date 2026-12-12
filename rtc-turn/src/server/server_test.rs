@@ -1202,7 +1202,8 @@ fn allocate_validation_errors_are_signed_and_leave_no_pending_bind() {
                     vec![3, 0, 0, 0],
                 )),
             ],
-            CODE_BAD_REQUEST,
+            // An unsupported family, not a malformed attribute (RFC 8656 section 7.2, step 7).
+            CODE_ADDR_FAMILY_NOT_SUPPORTED,
         ),
         (
             vec![
@@ -1712,4 +1713,68 @@ fn attributes_after_message_integrity_are_ignored() {
         .handle_datagram(f.now, transport, &allocate.raw)
         .unwrap();
     assert_eq!(response(&mut f.server).raw, success.raw);
+}
+
+#[test]
+fn allocate_answers_an_unsupported_address_family_with_440() {
+    // RFC 8656 section 7.2 step 7 and RFC 6156 section 4.2: 440 for a family the server does
+    // not support; 400 only for a malformed attribute.
+    let mut f = fixture();
+    for (port, value, expected) in [
+        (
+            23456,
+            vec![0x03, 0, 0, 0],
+            Some(CODE_ADDR_FAMILY_NOT_SUPPORTED),
+        ),
+        (
+            23457,
+            vec![0x00, 0, 0, 0],
+            Some(CODE_ADDR_FAMILY_NOT_SUPPORTED),
+        ),
+        (23458, vec![0x02, 0, 0], Some(CODE_BAD_REQUEST)),
+        (23459, vec![0x02, 0, 0, 0], None),
+        (23460, vec![0x01, 0, 0, 0], None),
+    ] {
+        let mut transport = f.transport;
+        transport.peer_addr.set_port(port);
+        let nonce = f.server.nonce(f.now, FiveTuple::from(transport)).unwrap();
+        let family = value.clone();
+        let mut allocate = Message::new();
+        allocate.set_type(MessageType::new(METHOD_ALLOCATE, CLASS_REQUEST));
+        allocate.new_transaction_id().unwrap();
+        allocate.write_header();
+        RequestedTransport {
+            protocol: PROTO_UDP,
+        }
+        .add_to(&mut allocate)
+        .unwrap();
+        allocate.add(ATTR_REQUESTED_ADDRESS_FAMILY, &family);
+        for attr in request(METHOD_ALLOCATE, "alice", &nonce, &[]).attributes.0 {
+            if attr.typ == ATTR_MESSAGE_INTEGRITY || attr.typ == ATTR_FINGERPRINT {
+                continue;
+            }
+            allocate.add(attr.typ, &attr.value);
+        }
+        MessageIntegrity::new_raw_integrity_with_provider(
+            f.key.clone(),
+            default_provider().unwrap().crypto(),
+        )
+        .add_to(&mut allocate)
+        .unwrap();
+        FINGERPRINT.add_to(&mut allocate).unwrap();
+        f.server
+            .handle_datagram(f.now, transport, &allocate.raw)
+            .unwrap();
+        match (expected, f.server.poll_event().unwrap()) {
+            (Some(code), Event::SendToClient { data, .. }) => {
+                let got = error(&message::decode(&data).unwrap());
+                assert!(got == code, "{value:?}: got {}, expected {}", got.0, code.0);
+            }
+            (None, Event::AllocateRelay { family, .. }) => {
+                let ipv6 = value[0] == 0x02;
+                assert_eq!(family == AddressFamily::Ipv6, ipv6, "{value:?}");
+            }
+            (_, event) => panic!("{value:?}: unexpected {event:?}"),
+        }
+    }
 }
