@@ -2279,16 +2279,18 @@ impl Association {
     }
 
     /// RFC 8831 6.7: a reset incoming direction is answered by resetting the
-    /// outgoing one, unless `stop()` or an earlier boundary already did. A
-    /// stream not opened here, within the agreed ones, is answered too, or the
-    /// peer's close would wait for good. Each such reset is: it cannot be told
-    /// apart from a close of the id the peer made again, and only costs a reset
-    /// more against rtc 0.21.1 and earlier, which reset the stream again in
-    /// reply to the reciprocal reset.
+    /// outgoing one, unless `stop()` already did, which also closed the read
+    /// half. A reset of the id still awaiting its result is no reason not to:
+    /// it belongs to an earlier stream on the id, and ends only what was sent
+    /// before this one was created. A stream not opened here, within the agreed
+    /// ones, is answered too, or the peer's close would wait for good. Each such
+    /// reset is: it cannot be told apart from a close of the id the peer made
+    /// again, and only costs a reset more against rtc 0.21.1 and earlier, which
+    /// reset the stream again in reply to the reciprocal reset.
     fn needs_reciprocal_reset(&self, id: StreamId) -> bool {
         self.peer_supports_reconfig
             && match self.streams.get(&id) {
-                Some(stream) => stream.is_read_open() && !self.pending_queue.is_resetting(id),
+                Some(stream) => stream.is_read_open(),
                 None => self.is_agreed_stream(id),
             }
     }
