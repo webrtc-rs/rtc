@@ -80,7 +80,7 @@ fn test_payload_queue_get_gap_ack_block() -> Result<()> {
     pq.push(make_payload(6, 0), 0);
 
     let gab1 = vec![GapAckBlock { start: 1, end: 6 }];
-    let gab2 = pq.get_gap_ack_blocks(0);
+    let gab2 = pq.get_gap_ack_blocks(0, usize::MAX);
     assert!(!gab2.is_empty());
     assert_eq!(gab2.len(), 1);
 
@@ -94,7 +94,7 @@ fn test_payload_queue_get_gap_ack_block() -> Result<()> {
         GapAckBlock { start: 1, end: 6 },
         GapAckBlock { start: 8, end: 9 },
     ];
-    let gab2 = pq.get_gap_ack_blocks(0);
+    let gab2 = pq.get_gap_ack_blocks(0, usize::MAX);
     assert!(!gab2.is_empty());
     assert_eq!(gab2.len(), 2);
 
@@ -104,6 +104,56 @@ fn test_payload_queue_get_gap_ack_block() -> Result<()> {
     assert_eq!(gab1[1].end, gab2[1].end);
 
     Ok(())
+}
+
+fn queue_holding(cumulative_tsn: u32, tsns: impl IntoIterator<Item = u32>) -> PayloadQueue {
+    let mut pq = PayloadQueue::new();
+    for tsn in tsns {
+        assert!(pq.push(make_payload(tsn, 0), cumulative_tsn));
+    }
+    pq
+}
+
+fn gap_blocks(pq: &PayloadQueue, cumulative_tsn: u32, limit: usize) -> Vec<(u16, u16)> {
+    pq.get_gap_ack_blocks(cumulative_tsn, limit)
+        .iter()
+        .map(|b| (b.start, b.end))
+        .collect()
+}
+
+#[test]
+fn gap_ack_blocks_cover_runs_of_any_length() {
+    let tsns = (2..=4).chain([6]).chain(10..=3009).chain(3012..=3013);
+    let pq = queue_holding(0, tsns);
+
+    assert_eq!(
+        vec![(2, 4), (6, 6), (10, 3009), (3012, 3013)],
+        gap_blocks(&pq, 0, usize::MAX)
+    );
+    assert_eq!(vec![(2, 4), (6, 6)], gap_blocks(&pq, 0, 2));
+    assert!(gap_blocks(&pq, 0, 0).is_empty());
+}
+
+#[test]
+fn gap_ack_blocks_follow_serial_numbers_across_the_wrap() {
+    let cumulative_tsn = u32::MAX - 5;
+    let pq = queue_holding(
+        cumulative_tsn,
+        (u32::MAX - 3..=u32::MAX).chain(0..=2).chain(5..=6),
+    );
+    assert_eq!(
+        vec![(2, 8), (11, 12)],
+        gap_blocks(&pq, cumulative_tsn, usize::MAX),
+        "a run through u32::MAX is one block"
+    );
+
+    let cumulative_tsn = u32::MAX - 3;
+    let pq = queue_holding(cumulative_tsn, [u32::MAX - 2, u32::MAX - 1, 0, 1, 2, 4]);
+    assert_eq!(
+        vec![(1, 2), (4, 6), (8, 8)],
+        gap_blocks(&pq, cumulative_tsn, usize::MAX),
+        "a hole at u32::MAX splits the blocks"
+    );
 }
 
 #[test]

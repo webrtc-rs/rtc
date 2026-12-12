@@ -129,6 +129,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- An SCTP receiver SACKs every second DATA packet again within a burst read before one flush
+  (RFC 9260 section 6.2). Since [#124](https://github.com/webrtc-rs/rtc/pull/124) a burst got one
+  SACK, which held a browser upload over a 30 ms round trip to 0.20 MB/s (6.8 MB/s now).
 - A data channel delivers the messages sent right before `close()`. A `send()` is queued until the
   next `poll_write`, but `close()` queued the DCEP close at once, ahead of it, so the SCTP stream
   was reset first and the messages were dropped after `send()` had returned `Ok`. `close()` now
