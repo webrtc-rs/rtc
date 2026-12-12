@@ -315,10 +315,7 @@ fn test_h264_payloader_preserve_nalus_sends_every_nalu_in_order() -> Result<()> 
     ];
     assert_eq!(actual, expected);
 
-    let mut pck = H264Payloader {
-        preserve_nalus: true,
-        ..Default::default()
-    };
+    let mut pck = H264Payloader::default().with_preserve_nalus(true);
     let actual = pck.payload(1500, &access_unit)?;
     let expected = vec![
         Bytes::from_static(&[0x09, 0xf0]),
@@ -356,10 +353,7 @@ fn test_h264_payloader_preserve_nalus_round_trip_is_exact() -> Result<()> {
     }
     let access_unit = Bytes::from(access_unit);
 
-    let mut pck = H264Payloader {
-        preserve_nalus: true,
-        ..Default::default()
-    };
+    let mut pck = H264Payloader::default().with_preserve_nalus(true);
     // A small MTU so that the SPS and the slice are sent as FU-A fragments.
     let payloads = pck.payload(8, &access_unit)?;
     assert!(payloads.len() > nalus.len());

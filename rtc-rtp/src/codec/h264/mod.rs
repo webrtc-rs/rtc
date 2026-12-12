@@ -18,15 +18,8 @@ use bytes::{BufMut, Bytes, BytesMut};
 /// H264Payloader payloads H264 packets
 #[derive(Default, Debug, Clone)]
 pub struct H264Payloader {
-    /// Send every NAL unit on its own, in the order it was given.
-    ///
-    /// By default the payloader drops access unit delimiters and filler data, and holds SPS
-    /// and PPS back to send them together as one STAP-A in front of the next NAL unit. When
-    /// this is set, those NAL units are sent like any other one: as a single NAL unit packet,
-    /// or as FU-A fragments when larger than the MTU. A depacketizer then rebuilds the access
-    /// unit exactly as it was given, which a receiver needs when it checks the access unit as
-    /// a whole, or when it relies on AUDs or the position of in-band parameter sets.
-    pub preserve_nalus: bool,
+    /// See [`H264Payloader::with_preserve_nalus`].
+    preserve_nalus: bool,
     sps_nalu: Option<Bytes>,
     pps_nalu: Option<Bytes>,
 }
@@ -69,6 +62,27 @@ pub const OUTPUT_STAP_AHEADER: u8 = 0x78;
 pub static ANNEXB_NALUSTART_CODE: Bytes = Bytes::from_static(&[0x00, 0x00, 0x00, 0x01]);
 
 impl H264Payloader {
+    /// Sends every NAL unit on its own, in the order it was given.
+    ///
+    /// By default the payloader drops access unit delimiters and filler data, and holds SPS
+    /// and PPS back to send them together as one STAP-A in front of the next NAL unit. With
+    /// this set, those NAL units are sent like any other one: as a single NAL unit packet, or
+    /// as FU-A fragments when larger than the MTU. A depacketizer then rebuilds the access
+    /// unit exactly as it was given, which a receiver needs when it checks the access unit as
+    /// a whole, or when it relies on AUDs or the position of in-band parameter sets.
+    ///
+    /// Chosen when the payloader is built, so a stream is packetized one way throughout.
+    ///
+    /// ```
+    /// use rtc_rtp::codec::h264::H264Payloader;
+    ///
+    /// let payloader = H264Payloader::default().with_preserve_nalus(true);
+    /// ```
+    pub fn with_preserve_nalus(mut self, preserve_nalus: bool) -> Self {
+        self.preserve_nalus = preserve_nalus;
+        self
+    }
+
     fn next_ind(finder: &memchr::memmem::Finder<'_>, nalu: &Bytes, start: usize) -> (isize, isize) {
         let data = &nalu[start..];
         if let Some(pos) = finder.find(data) {
