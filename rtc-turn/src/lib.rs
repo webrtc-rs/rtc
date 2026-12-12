@@ -64,5 +64,4 @@ pub use crypto;
 pub mod client;
 /// The TURN-specific STUN attributes, methods and ChannelData framing.
 pub mod proto;
-/// A Sans-I/O UDP TURN server with host-managed relay sockets.
 pub mod server;

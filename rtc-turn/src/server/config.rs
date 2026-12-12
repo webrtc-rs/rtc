@@ -119,9 +119,28 @@ pub trait Authenticator: Send + Sync {
                     && !ip.is_broadcast()
                     && ip.octets()[0] != 0
                     && ip.octets()[0] < 240
+                    // Shared address space (100.64.0.0/10) and benchmarking (198.18.0.0/15).
+                    && !(ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64)
+                    && !(ip.octets()[0] == 198 && ip.octets()[1] & 0xfe == 18)
             }
             IpAddr::V6(ip) => {
-                if let Some(ip) = ip.to_ipv4_mapped() {
+                // An IPv4 address carried in IPv6 (mapped, NAT64 64:ff9b::/96 or 6to4 2002::/16)
+                // gets the IPv4 policy, so it cannot reach an address that policy denies.
+                let s = ip.segments();
+                let embedded = ip.to_ipv4_mapped().or_else(|| {
+                    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                        Some(std::net::Ipv4Addr::from(
+                            ((s[6] as u32) << 16) | s[7] as u32,
+                        ))
+                    } else if s[0] == 0x2002 {
+                        Some(std::net::Ipv4Addr::from(
+                            ((s[1] as u32) << 16) | s[2] as u32,
+                        ))
+                    } else {
+                        None
+                    }
+                });
+                if let Some(ip) = embedded {
                     return self
                         .allow_peer(_username, SocketAddr::new(IpAddr::V4(ip), peer.port()));
                 }

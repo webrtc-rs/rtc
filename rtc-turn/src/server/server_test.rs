@@ -1903,3 +1903,36 @@ fn credential_checks_follow_rfc_5389_order_and_438_is_unsigned() {
         );
     }
 }
+
+#[test]
+fn default_policy_denies_shared_benchmark_and_embedded_private_addresses() {
+    struct Default;
+    impl Authenticator for Default {
+        fn credential_key(&self, _: &str, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+    }
+    for peer in [
+        "100.64.0.1:9",
+        "100.127.255.1:9",
+        "198.18.0.1:9",
+        "198.19.255.1:9",
+        "[64:ff9b::7f00:1]:9",
+        "[64:ff9b::a00:1]:9",
+        "[2002:c0a8:101::1]:9",
+        "[2002:7f00:1::1]:9",
+    ] {
+        assert!(
+            !Default.allow_peer("alice", peer.parse().unwrap()),
+            "{peer}"
+        );
+    }
+    for peer in [
+        "100.128.0.1:9",
+        "198.20.0.1:9",
+        "[64:ff9b::cb00:7101]:9",
+        "[2002:cb00:7101::1]:9",
+    ] {
+        assert!(Default.allow_peer("alice", peer.parse().unwrap()), "{peer}");
+    }
+}
