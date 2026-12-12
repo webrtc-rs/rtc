@@ -269,6 +269,44 @@ fn permissions_guard_both_directions_and_accept_zero_wire_port() {
 }
 
 #[test]
+fn data_indication_uses_provider_randomness() {
+    struct FixedProvider(Arc<dyn RTCCryptoProvider>);
+
+    impl crypto::RTCRandom for FixedProvider {
+        fn fill(&self, output: &mut [u8]) -> std::result::Result<(), crypto::CryptoError> {
+            output.fill(0x2a);
+            Ok(())
+        }
+    }
+
+    impl RTCCryptoProvider for FixedProvider {
+        fn name(&self) -> &'static str {
+            "fixed-test-provider"
+        }
+
+        fn crypto(&self) -> &dyn crypto::RTCCrypto {
+            self.0.crypto()
+        }
+
+        fn random(&self) -> &dyn crypto::RTCRandom {
+            self
+        }
+    }
+
+    let mut f = fixture();
+    let peer = "203.0.113.1:9000".parse().unwrap();
+    assert_eq!(permission(&mut f, peer).typ.class, CLASS_SUCCESS_RESPONSE);
+    f.server.crypto = Arc::new(FixedProvider(f.server.crypto.clone()));
+    f.server
+        .handle_peer_data(f.now, f.id, peer, b"hello")
+        .unwrap();
+
+    let data = response(&mut f.server);
+    assert_eq!(data.typ.method, METHOD_DATA);
+    assert_eq!(data.transaction_id.0, [0x2a; TRANSACTION_ID_SIZE]);
+}
+
+#[test]
 fn channels_use_rfc8656_range_and_cannot_rebind_live_peers() {
     let mut f = fixture();
     let peer = "203.0.113.1:9000".parse().unwrap();

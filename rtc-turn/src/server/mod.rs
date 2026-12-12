@@ -525,7 +525,10 @@ impl Server {
         } else {
             let mut packet = Message::new();
             packet.set_type(MessageType::new(METHOD_DATA, CLASS_INDICATION));
-            packet.new_transaction_id()?;
+            self.crypto
+                .random()
+                .fill(&mut packet.transaction_id.0)
+                .map_err(|error| Error::Crypto(error.to_string()))?;
             packet.write_header();
             PeerAddress {
                 ip: peer.ip(),
