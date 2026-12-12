@@ -350,3 +350,76 @@ fn test_remote_offer_preserves_local_preference() -> Result<(), Box<dyn std::err
 
     Ok(())
 }
+
+/// A browser stops a transceiver by rejecting its m= section: port 0 in the next offer, often
+/// with `a=inactive`, which RFC 3264 section 6 also lets it leave out. Unlike an `inactive`
+/// offer on a live port (a hold), that stops the transceiver here too (W3C setRemoteDescription;
+/// RFC 9429 section 4.2.2), so it is not offered again.
+#[test]
+fn test_rejected_offer_section_stops_the_transceiver() -> Result<(), Box<dyn std::error::Error>> {
+    for (case, keep_direction) in [("with a=inactive", true), ("with no direction", false)] {
+        let mut me = MediaEngine::default();
+        me.register_default_codecs()?;
+        let me2 = me.clone();
+
+        let mut remote = RTCPeerConnectionBuilder::new()
+            .with_media_engine(me)
+            .build(Instant::now())?;
+        let mut local = RTCPeerConnectionBuilder::new()
+            .with_media_engine(me2)
+            .build(Instant::now())?;
+        remote.add_track(new_video_track("remote-stream", "remote-track"))?;
+        local.add_track(new_video_track("local-stream", "local-track"))?;
+        negotiate(&mut remote, &mut local)?;
+
+        // The re-offer as a browser sends it once its transceiver is stopped.
+        let offer = remote.create_offer(None)?;
+        remote.set_local_description(Instant::now(), offer.clone())?;
+        let mut sdp = String::new();
+        let mut in_video = false;
+        for line in offer.sdp.lines() {
+            let line = if let Some(media) = line.strip_prefix("m=video ") {
+                in_video = true;
+                let (_port, rest) = media.split_once(' ').expect("m= line");
+                format!("m=video 0 {rest}")
+            } else {
+                if line.starts_with("m=") {
+                    in_video = false;
+                }
+                if in_video
+                    && ["a=sendrecv", "a=sendonly", "a=recvonly", "a=inactive"].contains(&line)
+                {
+                    if !keep_direction {
+                        continue;
+                    }
+                    "a=inactive".to_owned()
+                } else {
+                    line.to_owned()
+                }
+            };
+            sdp.push_str(&line);
+            sdp.push_str("\r\n");
+        }
+        local.set_remote_description(Instant::now(), RTCSessionDescription::offer(sdp)?)?;
+
+        let transceiver_id = local.get_transceivers().next().expect("transceiver");
+        let transceiver = local.rtp_transceiver(transceiver_id).expect("transceiver");
+        assert!(transceiver.stopped(), "{case}: a rejected section stops it");
+        assert_eq!(
+            transceiver.current_direction(),
+            RTCRtpTransceiverDirection::Inactive,
+            "{case}"
+        );
+
+        let answer = local.create_answer(None)?;
+        local.set_local_description(Instant::now(), answer)?;
+        let reoffer = local.create_offer(None)?;
+        assert_eq!(
+            video_direction(&reoffer.sdp),
+            RTCRtpTransceiverDirection::Inactive,
+            "{case}: a stopped transceiver is not offered as sending or receiving again:\n{}",
+            reoffer.sdp
+        );
+    }
+    Ok(())
+}

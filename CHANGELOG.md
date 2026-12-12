@@ -137,8 +137,10 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   held call no longer triggers an endless renegotiation loop.
 - An `inactive` offer no longer stops the transceiver. Inactive only pauses media flow, so a held
   call can be taken off hold; previously the transceiver was stopped irreversibly and could never
-  send again. `RTCRtpTransceiver` gains a `stopped()` accessor, matching the W3C
-  `RTCRtpTransceiver.stopped` attribute.
+  send again. A remote offer that rejects the m= section (port 0), which is how a peer stops its
+  transceiver, stops it here instead, as the W3C `setRemoteDescription` steps require.
+  `RTCRtpTransceiver` gains a `stopped()` accessor, the `stopped` property of RFC 9429
+  section 4.2.2.
 - Applying a remote offer no longer rewrites the transceiver's local preference (the W3C
   `[[Direction]]` slot). The rewrites existed to steer answer generation, which wrote the
   preference verbatim; with answers following RFC 9429 section 5.3.1, the preference is preserved
