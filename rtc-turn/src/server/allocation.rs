@@ -161,6 +161,9 @@ impl Server {
         Ok(())
     }
 
+    /// The lifetime to grant (RFC 8656 sections 7.2 and 8, RFC 5766 sections 6.2 and 7.2): the
+    /// requested value capped at the maximum, but never less than the default. Zero deletes the
+    /// allocation, on a Refresh only.
     fn requested_lifetime(
         &self,
         request: &Message,
@@ -171,10 +174,13 @@ impl Server {
         }
         let mut lifetime = Lifetime::default();
         lifetime.get_from(request).map_err(|_| CODE_BAD_REQUEST)?;
-        if lifetime.0.is_zero() && !allow_zero {
-            return Ok(self.config.default_lifetime);
+        if lifetime.0.is_zero() && allow_zero {
+            return Ok(Duration::ZERO);
         }
-        Ok(lifetime.0.min(self.config.max_lifetime))
+        Ok(lifetime
+            .0
+            .min(self.config.max_lifetime)
+            .max(self.config.default_lifetime))
     }
 
     pub(super) fn refresh(

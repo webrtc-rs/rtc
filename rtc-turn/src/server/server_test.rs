@@ -1778,3 +1778,67 @@ fn allocate_answers_an_unsupported_address_family_with_440() {
         }
     }
 }
+
+#[test]
+fn requested_lifetimes_below_the_default_get_the_default() {
+    // RFC 8656 sections 7.2 and 8: min(requested, maximum), but the default if that is less.
+    let config = ServerConfig {
+        default_lifetime: Duration::from_secs(600),
+        max_lifetime: Duration::from_secs(1800),
+        ..Default::default()
+    };
+    let mut f = fixture_with_config(config);
+    for (requested, granted) in [(30, 600), (600, 600), (900, 900), (7200, 1800)] {
+        let refresh = request(
+            METHOD_REFRESH,
+            "alice",
+            &f.nonce,
+            &[Box::new(Lifetime(Duration::from_secs(requested)))],
+        );
+        f.server
+            .handle_datagram(f.now, f.transport, &refresh.raw)
+            .unwrap();
+        let mut lifetime = Lifetime::default();
+        lifetime.get_from(&response(&mut f.server)).unwrap();
+        assert_eq!(
+            lifetime.0,
+            Duration::from_secs(granted),
+            "requested {requested}"
+        );
+        assert_eq!(
+            f.server.allocations[&FiveTuple::from(f.transport)].expires,
+            f.now + Duration::from_secs(granted)
+        );
+    }
+
+    let mut transport = f.transport;
+    transport.peer_addr.set_port(23456);
+    let nonce = f.server.nonce(f.now, FiveTuple::from(transport)).unwrap();
+    let allocate = request(
+        METHOD_ALLOCATE,
+        "alice",
+        &nonce,
+        &[
+            Box::new(RequestedTransport {
+                protocol: PROTO_UDP,
+            }),
+            Box::new(Lifetime(Duration::from_secs(60))),
+        ],
+    );
+    f.server
+        .handle_datagram(f.now, transport, &allocate.raw)
+        .unwrap();
+    let Some(Event::AllocateRelay { allocation_id, .. }) = f.server.poll_event() else {
+        panic!("expected a relay request");
+    };
+    f.server
+        .complete_allocate(
+            f.now,
+            allocation_id,
+            Ok("198.51.100.1:50002".parse().unwrap()),
+        )
+        .unwrap();
+    let mut lifetime = Lifetime::default();
+    lifetime.get_from(&response(&mut f.server)).unwrap();
+    assert_eq!(lifetime.0, Duration::from_secs(600));
+}

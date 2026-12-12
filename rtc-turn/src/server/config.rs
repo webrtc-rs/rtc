@@ -11,9 +11,10 @@ use shared::error::{Error, Result};
 pub struct ServerConfig {
     /// Authentication realm. Credential keys must be derived for this exact realm.
     pub realm: String,
-    /// Lifetime granted when the client omits LIFETIME.
+    /// Lifetime granted when the client omits LIFETIME, and the least one granted when it asks
+    /// for less (RFC 8656 section 7.2).
     pub default_lifetime: Duration,
-    /// Maximum allocation lifetime; a smaller requested lifetime is honored.
+    /// Maximum allocation lifetime; a longer requested lifetime is capped to it.
     pub max_lifetime: Duration,
     /// Lifetime of a stateless nonce, at most one hour.
     pub nonce_lifetime: Duration,
