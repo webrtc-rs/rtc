@@ -1726,7 +1726,7 @@ impl Association {
         }
 
         self.postprocess_sack(state, cum_tsn_ack_point_advanced, now);
-        self.schedule_probe(now);
+        self.schedule_probe(now, cum_tsn_ack_point_advanced);
 
         Ok(vec![])
     }
@@ -2455,20 +2455,25 @@ impl Association {
         }
     }
 
-    /// RFC 8985 section 7.2: arms the loss probe while data is in flight outside recovery, when
-    /// it falls due before the T3-rtx timer.
-    fn schedule_probe(&mut self, now: Instant) {
+    /// RFC 8985 §7.2: only new DATA or cumulative ACK progress restarts the PTO.
+    /// A gap report can still disqualify a probe without advancing the ACK point.
+    fn schedule_probe(&mut self, now: Instant, progress: bool) {
         let Some(rack) = self.rack.as_ref() else {
             return;
         };
-        let at = now + rack.pto(self.inflight_queue.len() == 1);
-        let armable = !self.inflight_queue.is_empty()
-            && !self.in_fast_recovery
-            && !self.t3_retransmit_pending
-            && rack.tlp_end_tsn.is_none()
-            && self.timers.get(Timer::Reorder).is_none()
-            && self.timers.get(Timer::T3RTX).is_none_or(|t3| at < t3);
-        self.timers.set(Timer::Probe, armable.then_some(at));
+        if self.inflight_queue.is_empty()
+            || self.in_fast_recovery
+            || self.t3_retransmit_pending
+            || self.rack_sacked != 0
+            || rack.tlp_end_tsn.is_some()
+            || self.timers.get(Timer::Reorder).is_some()
+        {
+            self.timers.stop(Timer::Probe);
+        } else if progress {
+            let at = now + rack.pto(self.inflight_queue.len() == 1);
+            let before_t3 = self.timers.get(Timer::T3RTX).is_none_or(|t3| at < t3);
+            self.timers.set(Timer::Probe, before_t3.then_some(at));
+        }
     }
 
     /// The caller must hold the lock. This method was only added because the
@@ -2836,7 +2841,7 @@ impl Association {
                 .start_if_idle(Timer::T3RTX, now, self.rto_mgr.get_rto());
 
             self.bundle_data_chunks_into_packets(chunks, &mut raw_packets);
-            self.schedule_probe(now);
+            self.schedule_probe(now, true);
         }
 
         let result = self.emit_reconfig(now, &mut raw_packets).and_then(|()| {

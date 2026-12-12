@@ -737,10 +737,25 @@ fn a_probe_needs_an_rtt_sample_and_skipping_it_rearms_t3() -> Result<()> {
     a.stream(STREAM)?.write_sctp(t0 + ms(1050), &data, ppi)?;
     a.gather_outbound(t0 + ms(1050));
     let at = a.timers.get(Timer::Probe).unwrap();
+    // A repeated SACK must neither push back a scheduled PTO nor start another
+    // one after the skipped probe has handed recovery over to T3.
+    let duplicate = sack(first, None, vec![]);
+    a.handle_sack(&duplicate, t0 + ms(1060))?;
+    assert_eq!(a.timers.get(Timer::Probe), Some(at));
     a.handle_timeout(at);
     a.gather_outbound(at);
     assert_eq!(a.stats.get_num_loss_probes(), 0);
-    assert_eq!(a.timers.get(Timer::Probe), None);
-    assert_eq!(a.timers.get(Timer::T3RTX), Some(at + ms(2000)));
+    let deadline = at + ms(2000);
+    for elapsed in [0, 10, 500, 1500] {
+        a.handle_sack(&duplicate, at + ms(elapsed))?;
+        assert_eq!(a.timers.get(Timer::Probe), None);
+        assert_eq!(a.timers.get(Timer::T3RTX), Some(deadline));
+    }
+    a.handle_timeout(deadline);
+    a.gather_outbound(deadline);
+    assert_eq!(
+        a.inflight_queue.get(first.wrapping_add(1)).unwrap().nsent,
+        2
+    );
     Ok(())
 }
