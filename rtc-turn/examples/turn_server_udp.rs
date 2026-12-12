@@ -416,6 +416,20 @@ mod server_tests {
         );
     }
 
+    /// Wait until `socket` has a datagram queued. Loopback delivery is not synchronous on every
+    /// platform (it is not on macOS), so a single nonblocking poll right after `send_to` can
+    /// otherwise find nothing to read.
+    fn wait_readable(socket: &UdpSocket) {
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        socket
+            .peek_from(&mut [0; 1])
+            .expect("datagram was not delivered");
+        socket.set_nonblocking(true).unwrap();
+    }
+
     fn receive(socket: &UdpSocket) -> Message {
         let mut raw = [0; 4096];
         let size = socket.recv(&mut raw).unwrap();
@@ -510,6 +524,7 @@ mod server_tests {
             challenge.set_type(MessageType::new(METHOD_ALLOCATE, CLASS_REQUEST));
             challenge.write_header();
             client.send_to(&challenge.raw, self.options.listen).unwrap();
+            self.wait_for_listener();
             self.poll_with(UdpSocket::recv_from).unwrap();
             let nonce = receive(&client).get(ATTR_NONCE).unwrap();
             let previous: Vec<_> = self.relays.keys().copied().collect();
@@ -522,6 +537,7 @@ mod server_tests {
                 &self.key,
             );
             client.send_to(&allocate.raw, self.options.listen).unwrap();
+            self.wait_for_listener();
             self.poll_with(UdpSocket::recv_from).unwrap();
             assert_eq!(receive(&client).typ.class, CLASS_SUCCESS_RESPONSE);
             let id = *self
@@ -541,9 +557,18 @@ mod server_tests {
             client
                 .send_to(&permission.raw, self.options.listen)
                 .unwrap();
+            self.wait_for_listener();
             self.poll_with(UdpSocket::recv_from).unwrap();
             assert_eq!(receive(&client).typ.class, CLASS_SUCCESS_RESPONSE);
             (client, id)
+        }
+
+        fn wait_for_listener(&self) {
+            wait_readable(&self.listener);
+        }
+
+        fn wait_for_relay(&self, id: AllocationId) {
+            wait_readable(&self.relays[&id]);
         }
 
         fn relay_address(&self, id: AllocationId) -> SocketAddr {
@@ -567,6 +592,7 @@ mod server_tests {
         ] {
             peer.send_to(b"healthy", host.relay_address(second_id))
                 .unwrap();
+            host.wait_for_relay(second_id);
             let listener_address = host.options.listen;
             let mut calls = 0;
             host.poll_with(|socket, buffer| {
@@ -586,6 +612,7 @@ mod server_tests {
             binding.set_type(MessageType::new(METHOD_BINDING, CLASS_REQUEST));
             binding.write_header();
             second.send_to(&binding.raw, listener_address).unwrap();
+            host.wait_for_listener();
             host.poll_with(UdpSocket::recv_from).unwrap();
             assert_eq!(receive(&second).typ.class, CLASS_SUCCESS_RESPONSE);
         }
@@ -605,6 +632,7 @@ mod server_tests {
         ] {
             peer.send_to(b"other client", host.relay_address(second_id))
                 .unwrap();
+            host.wait_for_relay(second_id);
             let mut calls = 0;
             host.poll_with(|socket, buffer| {
                 if socket.local_addr()?.port() == failed_port {
@@ -622,6 +650,7 @@ mod server_tests {
         // The errored socket must still forward on a subsequent pass.
         peer.send_to(b"recovered", host.relay_address(first_id))
             .unwrap();
+        host.wait_for_relay(first_id);
         host.poll_with(UdpSocket::recv_from).unwrap();
         assert_eq!(receive(&first).get(ATTR_DATA).unwrap(), b"recovered");
     }
@@ -635,6 +664,7 @@ mod server_tests {
         let failed_address = host.relay_address(first_id);
         peer.send_to(b"unaffected", host.relay_address(second_id))
             .unwrap();
+        host.wait_for_relay(second_id);
         let mut calls = 0;
         host.poll_with(|socket, buffer| {
             if socket.local_addr()?.port() == failed_address.port() {
@@ -655,6 +685,7 @@ mod server_tests {
         );
         peer.send_to(b"still serving", host.relay_address(second_id))
             .unwrap();
+        host.wait_for_relay(second_id);
         host.poll_with(UdpSocket::recv_from).unwrap();
         assert_eq!(receive(&second).get(ATTR_DATA).unwrap(), b"still serving");
     }
