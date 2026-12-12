@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use stun::message::*;
 
+use super::permission::PermissionRequest;
 use crate::client::{Event, RelayedAddr};
 use shared::{TransportContext, TransportMessage, TransportProtocol};
 use stun::textattrs::TextAttribute;
@@ -29,7 +30,7 @@ pub(crate) enum TransactionType {
         nonce: TextAttribute,
         allocation: TransactionId,
     },
-    CreatePermissionRequest(RelayedAddr, Option<SocketAddr>, StaleNonceRetry),
+    CreatePermissionRequest(RelayedAddr, PermissionRequest, StaleNonceRetry),
     /// The allocation, and the lifetime the request asked for: zero when it is a `close()`.
     RefreshRequest(RelayedAddr, Duration, StaleNonceRetry),
     ChannelBindRequest(RelayedAddr, SocketAddr, StaleNonceRetry),
