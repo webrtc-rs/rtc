@@ -132,6 +132,22 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- Answer directions follow RFC 9429 (JSEP) section 5.3.1: The answer's per-media-section direction
+  is the transceiver's local preference intersected with the reverse of the offered direction,
+  instead of the preference written verbatim. A `sendonly` offer (a hold) is now answered
+  `recvonly`, and an `inactive` offer is answered `inactive`, instead of echoing the local
+  preference. The "check if negotiation is needed" step for answers uses the same logic, so a
+  held call no longer triggers an endless renegotiation loop.
+- An `inactive` offer no longer stops the transceiver. Inactive only pauses media flow, so a held
+  call can be taken off hold; previously the transceiver was stopped irreversibly and could never
+  send again. A remote offer that rejects the m= section (port 0), which is how a peer stops its
+  transceiver, stops it here instead, as the W3C `setRemoteDescription` steps require.
+  `RTCRtpTransceiver` gains a `stopped()` accessor, the `stopped` property of RFC 9429
+  section 4.2.2.
+- Applying a remote offer no longer rewrites the transceiver's local preference (the W3C
+  `[[Direction]]` slot). The rewrites existed to steer answer generation, which wrote the
+  preference verbatim; with answers following RFC 9429 section 5.3.1, the preference is preserved
+  and un-holding works without recreating the session.
 - An SCTP receiver SACKs every second DATA packet again within a burst read before one flush
   (RFC 9260 section 6.2). Since [#124](https://github.com/webrtc-rs/rtc/pull/124) a burst got one
   SACK, which held a browser upload over a 30 ms round trip to 0.20 MB/s (6.8 MB/s now).
