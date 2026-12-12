@@ -30,6 +30,18 @@ impl Association {
     fn connect_with_server_verifier(
         verifier: Option<VerifyPeerCertificateFn>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::connect_with(verifier, None)
+    }
+
+    /// Like [`Self::connect`], with the client's MTU set so its flights are fragmented.
+    fn connect_with_client_mtu(mtu: usize) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::connect_with(None, Some(mtu))
+    }
+
+    fn connect_with(
+        verifier: Option<VerifyPeerCertificateFn>,
+        client_mtu: Option<usize>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let provider = default_provider()?;
         let certificate =
             Certificate::generate_self_signed(vec!["localhost".into()], provider.crypto())?;
@@ -54,10 +66,14 @@ impl Association {
         );
         let start = Instant::now();
 
+        let client_configuration = match client_mtu {
+            Some(mtu) => configuration.with_mtu(mtu),
+            None => configuration,
+        };
         client.connect(
             start,
             server_addr,
-            Arc::new(configuration.build(true, None)?),
+            Arc::new(client_configuration.build(true, None)?),
             None,
         )?;
 
@@ -470,6 +486,114 @@ fn immediate_retransmit_respects_maximum_retransmit_limit() -> TestResult {
     assert!(
         hit_limit,
         "repeated peer flights must exhaust maximum_retransmit_number"
+    );
+    Ok(())
+}
+
+/// A ClientHello with a cookie that arrives in fragments must not be answered before it is
+/// complete.
+///
+/// RFC 6347 section 4.2.4: partial reads, whether partial messages or only some of the
+/// messages in a flight, do not cause state transitions. The server waiting for the cookie
+/// ClientHello used to fall back to parsing its first fragment as a fresh ClientHello and
+/// answer it with another HelloVerifyRequest.
+#[test]
+fn server_does_not_answer_a_fragmented_client_hello_until_it_is_complete() -> TestResult {
+    let Association {
+        mut client,
+        mut server,
+        client_addr,
+        server_addr,
+        start,
+    } = Association::connect_with_client_mtu(120)?;
+
+    // ClientHello -> HelloVerifyRequest.
+    transfer(&mut client, &mut server, client_addr, start)?;
+    transfer(&mut server, &mut client, server_addr, start)?;
+
+    // The ClientHello with the cookie no longer fits in one record.
+    let records = split_dtls_records(&drain_transmits(&mut client));
+    assert!(
+        records.len() > 1,
+        "an MTU of 120 must fragment the ClientHello with the cookie"
+    );
+
+    let mut records = records.into_iter();
+    let (ecn, first) = records.next().expect("at least two records");
+    server.read(start, client_addr, ecn, first)?;
+    let early = drain_transmits(&mut server);
+    assert!(
+        early.is_empty(),
+        "the server answered the first fragment of the ClientHello with {} datagram(s)",
+        early.len()
+    );
+
+    for (ecn, record) in records {
+        server.read(start, client_addr, ecn, record)?;
+    }
+    let server_flight = drain_transmits(&mut server);
+    assert!(
+        !server_flight.is_empty(),
+        "the server answers the ClientHello once it is complete"
+    );
+    for (ecn, message) in server_flight {
+        client.read(start, server_addr, ecn, message)?;
+    }
+
+    let server_completed = transfer(&mut client, &mut server, client_addr, start)?;
+    let client_completed = transfer(&mut server, &mut client, server_addr, start)?;
+    assert!(server_completed && client_completed);
+    Ok(())
+}
+
+/// A lost HelloVerifyRequest is sent again when the client repeats its ClientHello.
+///
+/// RFC 6347 section 3.2.1: the HelloVerifyRequest has no retransmit timer of its own, so the
+/// server's only way to resend it is to answer the repeated ClientHello. Since the
+/// HelloVerifyRequest flight no longer falls back to parsing a fresh ClientHello, this relies
+/// on the repeated-flight detection.
+#[test]
+fn lost_hello_verify_request_is_sent_again_for_the_repeated_client_hello() -> TestResult {
+    let Association {
+        mut client,
+        mut server,
+        client_addr,
+        server_addr,
+        start,
+    } = Association::connect()?;
+
+    // ClientHello reaches the server; its HelloVerifyRequest is lost.
+    transfer(&mut client, &mut server, client_addr, start)?;
+    assert!(!drain_transmits(&mut server).is_empty());
+
+    // The client's timer repeats the ClientHello.
+    let deadline = client
+        .poll_timeout(&server_addr)
+        .expect("client waiting for HelloVerifyRequest must arm retransmit timer");
+    client.handle_timeout(server_addr, deadline)?;
+    let repeat = drain_transmits(&mut client);
+    assert!(!repeat.is_empty(), "the client repeats its ClientHello");
+    for (ecn, message) in repeat {
+        server.read(deadline, client_addr, ecn, message)?;
+    }
+
+    let resent = drain_transmits(&mut server);
+    assert!(
+        !resent.is_empty(),
+        "the server must answer the repeated ClientHello with a HelloVerifyRequest"
+    );
+    for (ecn, message) in resent {
+        client.read(deadline, server_addr, ecn, message)?;
+    }
+
+    let mut completed = false;
+    for _ in 0..3 {
+        completed |= transfer(&mut client, &mut server, client_addr, deadline)?;
+        completed |= transfer(&mut server, &mut client, server_addr, deadline)?;
+    }
+    assert!(
+        completed,
+        "the handshake completes after the HelloVerifyRequest is resent"
     );
     Ok(())
 }
