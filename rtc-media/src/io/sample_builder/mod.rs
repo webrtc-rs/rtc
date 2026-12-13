@@ -115,7 +115,10 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
     /// Emit only complete partitions, without waiting for a later timestamp.
     ///
     /// The depacketizer's tail check must identify a complete partition (for
-    /// example H264's RTP marker). This policy also applies during expiry:
+    /// example H264's RTP marker). Known sequence gaps wait for reordering
+    /// until expiry. At stream startup the builder cannot infer missing packets
+    /// before the first observed head, or verify codec-level frame boundaries.
+    /// This policy also applies during expiry:
     /// incomplete partitions are discarded, never emitted as partial samples.
     /// `duration` is zero when no following timestamp is available.
     pub fn with_complete_samples(mut self) -> Self {
@@ -128,13 +131,20 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
             return false;
         }
 
+        // A gap immediately after a drained window has no timestamp of its
+        // own. Age it against the last emitted media until the gap is gone.
+        let gap_timestamp = if self.require_tail && self.buffer[location.head as usize].is_none() {
+            self.last_sample_timestamp
+        } else {
+            None
+        };
         let mut found_head: Option<u32> = None;
         let mut found_tail: Option<u32> = None;
 
         let mut i = location.head;
         while i != location.tail {
             if let Some(packet) = self.buffer[i as usize].as_ref().filter(|p| !is_padding(p)) {
-                found_head = Some(packet.header.timestamp);
+                found_head = gap_timestamp.or(Some(packet.header.timestamp));
                 break;
             }
             i = i.wrapping_add(1);
@@ -267,7 +277,12 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
         self.buffer[sequence_number as usize] = Some(p);
         match self.filled.compare(sequence_number) {
             Comparison::Void => {
-                self.filled.head = sequence_number;
+                // After a completed sample, preserve missing sequence numbers
+                // even across an empty window. A marked NAL may be only the
+                // final slice of a multi-packet access unit (RFC 6184 §5.1).
+                if !self.require_tail || !self.committed_head {
+                    self.filled.head = sequence_number;
+                }
                 self.filled.tail = sequence_number.wrapping_add(1);
             }
             Comparison::Before => {

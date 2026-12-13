@@ -281,3 +281,36 @@ fn complete_duplicate_before_wrap_does_not_reopen_window() {
     b.push(now, wire_packet(65535, 3000, true, &[0x61, 1, 0x80]));
     assert!(b.pop(now).is_none());
 }
+
+#[test]
+fn complete_reordered_second_slice() {
+    let now = Instant::now();
+    let mut b = SampleBuilder::new(16, H264Packet::default(), 90000).with_complete_samples();
+    b.push(now, wire_packet(1, 3000, true, &[0x61, 1, 0x80]));
+    b.pop(now).unwrap();
+    b.push(now, wire_packet(3, 6000, true, &[0x61, 3, 0x80]));
+    assert!(b.pop(now).is_none());
+    b.push(now, wire_packet(2, 6000, false, &[0x61, 2, 0x80]));
+    assert_eq!(
+        b.pop(now).unwrap().data.as_ref(),
+        &[0, 0, 0, 1, 0x61, 2, 0x80, 0, 0, 0, 1, 0x61, 3, 0x80]
+    );
+}
+
+#[test]
+fn complete_gap_after_wrap_expires_by_count_or_timestamp() {
+    let now = Instant::now();
+    for by_time in [false, true] {
+        let mut b = SampleBuilder::new(if by_time { 16 } else { 1 }, H264Packet::default(), 90000)
+            .with_complete_samples();
+        if by_time {
+            b = b.with_max_time_delay(Duration::from_millis(20));
+        }
+        b.push(now, wire_packet(65534, 3000, true, &[0x61, 1, 0x80]));
+        b.pop(now).unwrap();
+        b.push(now, wire_packet(0, 6000, true, &[0x61, 3, 0x80]));
+        let sample = b.pop(now).unwrap();
+        assert_eq!(sample.packet_timestamp, 6000);
+        assert_eq!(sample.prev_dropped_packets, 1);
+    }
+}
