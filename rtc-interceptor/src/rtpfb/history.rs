@@ -17,8 +17,14 @@ pub struct History {
     packets: HashMap<u64, PacketReport>,
     twcc_index: HashMap<u16, u64>,
     ssrc_sequence_index: HashMap<(u32, u16), u64>,
-    /// Highest id acknowledged so far.
+    /// Highest id acknowledged so far, by either format.
     highest_acknowledged: Option<u64>,
+    /// Highest id acknowledged by TWCC feedback, which covers only packets carrying a
+    /// transport-wide sequence number.
+    highest_twcc_acknowledged: Option<u64>,
+    /// Highest id acknowledged by RFC 8888 feedback, per stream: a receiver reports only the
+    /// streams it chooses to.
+    highest_ccfb_acknowledged: HashMap<u32, u64>,
     /// Lowest id not yet reported to the consumer.
     next_to_report: u64,
 }
@@ -93,7 +99,11 @@ impl History {
         acknowledgement: Acknowledgement,
     ) -> Option<Duration> {
         let id = *self.twcc_index.get(&acknowledgement.sequence_number)?;
-        self.apply(received_at, id, acknowledgement)
+        let rtt = self.apply(received_at, id, acknowledgement)?;
+        if acknowledgement.arrived {
+            raise(&mut self.highest_twcc_acknowledged, id);
+        }
+        Some(rtt)
     }
 
     /// Apply RFC 8888 feedback for one stream, returning the round trip time it implies.
@@ -106,7 +116,12 @@ impl History {
         let id = *self
             .ssrc_sequence_index
             .get(&(ssrc, acknowledgement.sequence_number))?;
-        self.apply(received_at, id, acknowledgement)
+        let rtt = self.apply(received_at, id, acknowledgement)?;
+        if acknowledgement.arrived {
+            let highest = self.highest_ccfb_acknowledged.entry(ssrc).or_insert(id);
+            *highest = (*highest).max(id);
+        }
+        Some(rtt)
     }
 
     fn apply(
@@ -122,10 +137,7 @@ impl History {
         packet.ecn = acknowledgement.ecn;
 
         if packet.arrived {
-            self.highest_acknowledged = Some(match self.highest_acknowledged {
-                Some(highest) => highest.max(id),
-                None => id,
-            });
+            raise(&mut self.highest_acknowledged, id);
         }
 
         // Round trip: this feedback arrived now, and the packet left then. Both instants are on
@@ -135,9 +147,13 @@ impl History {
 
     /// Take everything up to the highest *arrived* packet since the last call, in send order.
     ///
-    /// Packets older than that which are still unreported are treated as lost and then dropped.
-    /// Loss feedback alone does not advance the reporting window; losses are emitted when a later
-    /// packet is reported as arrived.
+    /// A packet older than that which is still unacknowledged is reported as lost only if feedback
+    /// that could have acknowledged it has acknowledged a later packet: TWCC feedback for a packet
+    /// carrying a transport-wide sequence number, RFC 8888 feedback for its stream. Any other is
+    /// dropped unreported, since no feedback will ever cover it: audio without the transport-wide
+    /// sequence number, say, while TWCC acknowledges the video. Loss feedback alone does not
+    /// advance the reporting window; losses are emitted when a later packet is reported as
+    /// arrived.
     pub fn take_reports(&mut self) -> Vec<PacketReport> {
         let Some(highest) = self.highest_acknowledged else {
             return Vec::new();
@@ -154,12 +170,27 @@ impl History {
                 }
                 self.ssrc_sequence_index
                     .remove(&(packet.ssrc, packet.rtp_sequence_number));
-                reports.push(packet);
+                if packet.arrived || self.feedback_passed(&packet) {
+                    reports.push(packet);
+                }
             }
         }
         self.next_to_report = highest + 1;
 
         reports
+    }
+
+    /// Whether feedback able to acknowledge `packet` has acknowledged a later one.
+    fn feedback_passed(&self, packet: &PacketReport) -> bool {
+        let twcc = packet.is_twcc
+            && self
+                .highest_twcc_acknowledged
+                .is_some_and(|highest| highest > packet.id);
+        let ccfb = self
+            .highest_ccfb_acknowledged
+            .get(&packet.ssrc)
+            .is_some_and(|&highest| highest > packet.id);
+        twcc || ccfb
     }
 
     /// Drop records of packets sent before `cutoff` that were never acknowledged.
@@ -187,6 +218,11 @@ impl History {
             }
         }
     }
+}
+
+/// Raises `highest` to `id`.
+fn raise(highest: &mut Option<u64>, id: u64) {
+    *highest = Some(highest.map_or(id, |highest| highest.max(id)));
 }
 
 #[cfg(test)]
@@ -248,13 +284,12 @@ mod tests {
         );
 
         let reports = history.take_reports();
-        assert_eq!(2, reports.len());
-        assert!(
-            !reports[0].arrived,
-            "stream 1's packet was not acknowledged"
-        );
-        assert!(reports[1].arrived, "stream 2's was");
-        assert_eq!(Ecn::Ce, reports[1].ecn);
+        // Stream 1's packet was not acknowledged, but no feedback covered stream 1, so it is no
+        // loss either.
+        assert_eq!(1, reports.len());
+        assert_eq!(2, reports[0].ssrc);
+        assert!(reports[0].arrived, "stream 2's packet was acknowledged");
+        assert_eq!(Ecn::Ce, reports[0].ecn);
     }
 
     /// Feedback naming a stream that never sent that sequence number must not match another
@@ -449,5 +484,80 @@ mod tests {
             history.on_twcc_feedback(now, Acknowledgement::received(0, None, Ecn::NotEct)),
             "and the pruned one is no longer matchable"
         );
+    }
+
+    const VIDEO: u32 = 1;
+    const AUDIO: u32 = 2;
+
+    /// Video carrying transport-wide sequence numbers, interleaved with audio that has none.
+    fn video_and_audio(now: Instant) -> History {
+        let mut history = History::new();
+        for i in 0..10u16 {
+            history.add_outgoing(VIDEO, 100 + i, true, i, 1200, now);
+            history.add_outgoing(AUDIO, 500 + i, false, 0, 160, now);
+        }
+        history
+    }
+
+    /// TWCC feedback can never acknowledge a packet without a transport-wide sequence number, so
+    /// such a packet is no loss when the feedback passes it. Reporting it as one made the
+    /// estimator see half the packets lost on a clean path.
+    #[test]
+    fn twcc_feedback_reports_no_loss_for_packets_it_cannot_cover() {
+        let now = Instant::now();
+        let mut history = video_and_audio(now);
+        for i in 0..10u16 {
+            history.on_twcc_feedback(now, Acknowledgement::received(i, None, Ecn::NotEct));
+        }
+
+        let reports = history.take_reports();
+        assert_eq!(10, reports.len(), "every video packet, and nothing else");
+        assert!(reports.iter().all(|r| r.ssrc == VIDEO && r.arrived));
+        // Nor are the audio packets kept, but for the last, sent after the last video packet.
+        assert_eq!(1, history.len());
+    }
+
+    /// RFC 8888 reports per stream, and a receiver need not report every stream. A packet of a
+    /// stream the feedback does not cover is no loss either.
+    #[test]
+    fn ccfb_feedback_reports_no_loss_for_streams_it_does_not_cover() {
+        let now = Instant::now();
+        let mut history = video_and_audio(now);
+        for i in 0..10u16 {
+            history.on_ccfb_feedback(
+                now,
+                VIDEO,
+                Acknowledgement::received(100 + i, None, Ecn::NotEct),
+            );
+        }
+
+        let reports = history.take_reports();
+        assert_eq!(10, reports.len());
+        assert!(reports.iter().all(|r| r.ssrc == VIDEO && r.arrived));
+    }
+
+    /// A packet that feedback in its own domain has passed without acknowledging is still lost.
+    #[test]
+    fn a_packet_its_own_feedback_skipped_is_still_lost() {
+        let now = Instant::now();
+        let mut history = video_and_audio(now);
+        // Video 3 and audio 3 never arrive; everything else does.
+        for i in (0..10u16).filter(|i| *i != 3) {
+            history.on_twcc_feedback(now, Acknowledgement::received(i, None, Ecn::NotEct));
+            history.on_ccfb_feedback(
+                now,
+                AUDIO,
+                Acknowledgement::received(500 + i, None, Ecn::NotEct),
+            );
+        }
+
+        let reports = history.take_reports();
+        let lost: Vec<(u32, u16)> = reports
+            .iter()
+            .filter(|r| !r.arrived)
+            .map(|r| (r.ssrc, r.rtp_sequence_number))
+            .collect();
+        assert_eq!(vec![(VIDEO, 103), (AUDIO, 503)], lost);
+        assert_eq!(20, reports.len());
     }
 }
