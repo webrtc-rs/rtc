@@ -227,7 +227,7 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
                     Err(e) => e,
                 };
                 // Padding retirement may already have satisfied the bound.
-                if self.require_tail && self.filled.head != head {
+                if self.filled.head != head && !matches!(err, BuildError::InvalidPartition(_)) {
                     continue;
                 }
 
@@ -268,6 +268,40 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
         self.purge_buffers(now);
     }
 
+    fn retire_leading_padding(&mut self) {
+        let window = if self.active.empty() {
+            self.filled
+        } else {
+            self.active
+        };
+        let mut head = window.head;
+        while window.compare(head) == Comparison::Inside
+            && self.buffer[head as usize].as_ref().is_some_and(is_padding)
+        {
+            head = head.wrapping_add(1);
+        }
+        // An isolated padding packet may precede an out-of-order FU start.
+        // Retire the prefix only once the next media partition has a head.
+        if head != window.head
+            && window.compare(head) == Comparison::Inside
+            && self.buffer[head as usize]
+                .as_ref()
+                .is_some_and(|packet| self.depacketizer.is_partition_head(&packet.payload))
+        {
+            let mut i = window.head;
+            while i != head {
+                self.release_packet(i);
+                if self.filled.head == i {
+                    self.filled.head = i.wrapping_add(1);
+                }
+                i = i.wrapping_add(1);
+            }
+            if self.active.has_data() {
+                self.active.head = head;
+            }
+        }
+    }
+
     /// Creates a sample from a valid collection of RTP Packets by
     /// walking forwards building a sample if everything looks good clear and
     /// update buffer+values
@@ -279,46 +313,17 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
         if self.active.has_data() && self.filled.compare(self.active.tail) == Comparison::Inside {
             self.active.tail = self.filled.tail;
         }
-        if self.require_tail {
-            let window = if self.active.empty() {
-                self.filled
-            } else {
-                self.active
-            };
-            let mut head = window.head;
-            while window.compare(head) == Comparison::Inside
-                && self.buffer[head as usize].as_ref().is_some_and(is_padding)
-            {
-                head = head.wrapping_add(1);
-            }
-            // An isolated padding packet may precede an out-of-order FU start.
-            // Retire the prefix only once the next media partition has a head.
-            if head != window.head
-                && window.compare(head) == Comparison::Inside
-                && self.buffer[head as usize]
-                    .as_ref()
-                    .is_some_and(|packet| self.depacketizer.is_partition_head(&packet.payload))
-            {
-                let mut i = window.head;
-                while i != head {
-                    self.release_packet(i);
-                    if self.filled.head == i {
-                        self.filled.head = i.wrapping_add(1);
-                    }
-                    i = i.wrapping_add(1);
-                }
-                if self.active.has_data() {
-                    self.active.head = head;
-                }
-            }
-        }
+        self.retire_leading_padding();
         if self.active.empty() {
             // A marker may arrive before its partition head. Do not commit the
             // initial read position until reordering supplies that head.
-            if self.require_tail
-                && self.buffer[self.filled.head as usize]
-                    .as_ref()
-                    .is_some_and(|packet| !self.depacketizer.is_partition_head(&packet.payload))
+            if self.buffer[self.filled.head as usize]
+                .as_ref()
+                .is_some_and(|packet| {
+                    is_padding(packet)
+                        || (self.require_tail
+                            && !self.depacketizer.is_partition_head(&packet.payload))
+                })
             {
                 return Err(BuildError::GapInSegment);
             }

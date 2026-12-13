@@ -203,3 +203,30 @@ fn default_padding_is_not_lookahead() {
         Duration::from_secs_f64(1. / 30.)
     );
 }
+
+#[test]
+fn default_fu_padding() {
+    let now = Instant::now();
+    let mut b = SampleBuilder::new(16, H264Packet::default(), 90000);
+    for p in [
+        wire_packet(1, 3000, false, &[0x7c, 0x85, 1]),
+        wire_packet(2, 0, false, &[]),
+        wire_packet(3, 3000, true, &[0x7c, 0x45, 2]),
+        wire_packet(4, 6000, true, &[0x61, 3, 0x80]),
+    ] {
+        b.push(now, p);
+    }
+    assert_eq!(b.pop(now).unwrap().data.as_ref(), &[0, 0, 0, 1, 0x65, 1, 2]);
+}
+
+#[test]
+fn default_same_timestamp_leading_padding() {
+    let now = Instant::now();
+    let mut b = SampleBuilder::new(16, H264Packet::default(), 90000);
+    b.push(now, wire_packet(1, 3000, false, &[]));
+    b.push(now, wire_packet(2, 3000, true, &[0x61, 1, 0x80]));
+    b.push(now, wire_packet(3, 6000, true, &[0x61, 2, 0x80]));
+    b.push(now, wire_packet(4, 9000, true, &[0x61, 3, 0x80]));
+    let first = (0..4).find_map(|_| b.pop(now)).unwrap();
+    assert_eq!(first.packet_timestamp, 3000);
+}
