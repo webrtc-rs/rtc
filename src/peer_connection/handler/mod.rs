@@ -285,6 +285,26 @@ impl RTCPeerConnection {
         }
     }
 
+    /// The answer fixes the DTLS role and fingerprint. Deliver authenticated
+    /// packets saved during signaling without waiting for another datagram.
+    pub(super) fn resume_early_checks(&mut self, now: Instant) {
+        let ice = &mut self.pipeline_context.ice_handler_context;
+        if !ice.ice_transport.agent.finish_sped_offer(now) {
+            return;
+        }
+        sped::take_agent_events(
+            &mut ice.ice_transport,
+            &mut ice.read_outs,
+            &mut ice.agent_events,
+        );
+        self.pump_reads(None);
+        sped::carry_handshake(
+            now,
+            &mut self.pipeline_context.ice_handler_context,
+            &mut self.pipeline_context.dtls_handler_context.dtls_transport,
+        );
+    }
+
     fn pump_reads(&mut self, msg: Option<TaggedRTCMessageInternal>) {
         let mut intermediate_routs = VecDeque::<TaggedRTCMessageInternal>::new();
 

@@ -19,6 +19,7 @@ pub mod agent_selector;
 mod agent_sped;
 /// Snapshot statistics for an agent's candidates and pairs.
 pub mod agent_stats;
+mod early_checks;
 
 use agent_config::*;
 use bytes::BytesMut;
@@ -229,6 +230,7 @@ pub struct Agent {
     pub(crate) write_outs: VecDeque<TaggedBytesMut>,
     pub(crate) event_outs: VecDeque<TaggedEvent>,
     pub(crate) sped: AgentSped,
+    early_checks: early_checks::EarlyChecks,
 }
 
 impl Agent {
@@ -401,6 +403,7 @@ impl Agent {
             write_outs: VecDeque::new(),
             event_outs: VecDeque::new(),
             sped: AgentSped::default(),
+            early_checks: Default::default(),
         };
 
         // Restart is also used to initialize the agent for the first time
@@ -1190,6 +1193,9 @@ impl Agent {
         local_index: usize,
         remote_index: usize,
     ) {
+        if self.early_checks.resuming {
+            return;
+        }
         match self.sped_response_timing(now, m, local_index, remote_index) {
             ResponseTiming::Now => self.build_binding_success(now, m, local_index, remote_index),
             ResponseTiming::Held => {}
@@ -1481,6 +1487,9 @@ impl Agent {
             return Err(Error::ErrUnhandledStunpacket);
         }
 
+        if m.typ.class == CLASS_REQUEST && self.early_checks.pending.is_some() {
+            return self.answer_early_check(now, m, local_index, remote_addr);
+        }
         let Some(remote_credentials) = &self.ufrag_pwd.remote_credentials else {
             debug!(
                 "[{}]: ufrag_pwd.remote_credentials.is_none",
@@ -1603,7 +1612,14 @@ impl Agent {
             );
 
             if let Some(remote_index) = &remote_candidate_index {
-                self.receive_sped(now, m);
+                // An early check was already answered. Its lack of SPED attributes
+                // cannot decide InBand fallback (draft -01 §3.3.2.2).
+                if !self.early_checks.resuming
+                    || m.contains(ATTR_DTLS_IN_STUN)
+                    || m.contains(ATTR_DTLS_IN_STUN_ACK)
+                {
+                    self.receive_sped(now, m);
+                }
                 self.handle_binding_request(now, m, local_index, *remote_index);
                 authenticated = true;
             }
@@ -1655,6 +1671,16 @@ impl Agent {
         remote_index: usize,
     ) {
         let peer_addr = self.remote_candidates[remote_index].addr();
+        self.send_to_addr(now, datagram, local_index, peer_addr);
+    }
+
+    fn send_to_addr(
+        &mut self,
+        now: Instant,
+        datagram: &[u8],
+        local_index: usize,
+        peer_addr: SocketAddr,
+    ) {
         // RFC 8445 §6.1.2: checks for a (server/peer-)reflexive candidate must
         // be sent from its base, the bound local socket the candidate was
         // derived from; the mapped address is not a local socket.

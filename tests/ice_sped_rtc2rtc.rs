@@ -1059,3 +1059,57 @@ fn a_peer_that_concluded_before_selection_answers_close_notify() -> Result<()> {
     assert_eq!(alerts, 1, "the offerer answers the close_notify");
     Ok(())
 }
+
+#[test]
+fn client_hello_before_the_answer_is_acknowledged_and_processed() -> Result<()> {
+    let mode = Some(IceSpedMode::Negotiated);
+    let mut call = Call::new(mode, mode, RTCDtlsRole::Client)?;
+    let now = call.start;
+    let (offerer, answerer) = (&mut call.offerer, &mut call.answerer);
+    let offer = offerer.pc.create_offer(None)?;
+    offerer.pc.set_local_description(now, offer.clone())?;
+    answerer.pc.set_remote_description(now, offer)?;
+    let answer = answerer.pc.create_answer(None)?;
+    answerer.pc.set_local_description(now, answer.clone())?;
+    answerer.pc.handle_timeout(now)?;
+    let checks = answerer.turn(now)?;
+    let (id, digest) = checks
+        .iter()
+        .find_map(|check| match Wire::classify(&check.message) {
+            Wire::Stun {
+                transaction_id,
+                data: Some(packet),
+                ..
+            } => Some((transaction_id, packet.digest())),
+            _ => None,
+        })
+        .expect("first check carries ClientHello");
+
+    // Changing the signed transaction ID must not elicit a response.
+    let mut invalid: Vec<_> = checks
+        .iter()
+        .map(|p| TaggedBytesMut {
+            now,
+            transport: p.transport,
+            message: p.message.clone(),
+        })
+        .collect();
+    for packet in &mut invalid {
+        packet.message[8] ^= 1;
+    }
+    offerer.deliver(answerer.addr, invalid, now);
+    assert!(offerer.turn(now)?.is_empty());
+    offerer.deliver(answerer.addr, checks, now);
+    let replies = offerer.turn(now)?;
+    assert!(replies.iter().any(|p| matches!(Wire::classify(&p.message),
+        Wire::Stun { transaction_id, acks: Some(acks), .. } if transaction_id == id && acks.contains(&digest))));
+    answerer.deliver(offerer.addr, replies, now);
+    offerer.pc.set_remote_description(now, answer)?;
+    let written = offerer.turn(now)?;
+    assert!(!written.iter().any(|p| matches!(Wire::classify(&p.message),
+        Wire::Stun { transaction_id, .. } if transaction_id == id)));
+    answerer.deliver(offerer.addr, written, now);
+    call.run()?;
+    assert_eq!(call.offerer.received, ["pong"]);
+    Ok(())
+}

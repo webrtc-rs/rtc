@@ -917,3 +917,37 @@ fn test_restart_drops_held_responses() -> Result<()> {
     assert!(!stale, "a response to a check from before the restart");
     Ok(())
 }
+
+#[test]
+fn early_checks_are_deduplicated_and_bound_to_the_answer() -> Result<()> {
+    for remote in ["remote", "other"] {
+        let now = Instant::now();
+        let mut agent = Peer::new(now, "10.0.0.1", 1000, ("10.0.0.2", 2000)).agent;
+        agent.begin_sped_offer();
+        let hello = packet(1, 120);
+        let request = request_to(&agent, |m| hello.add_to(m))?;
+        for _ in 0..2 {
+            agent.handle_read(inbound(now, &request))?;
+            let response = agent.poll_write().expect("answer each retransmission");
+            let mut msg = Message::new();
+            msg.unmarshal_binary(&response.message)?;
+            assert_eq!(msg.transaction_id, request.transaction_id);
+            MessageIntegrity::check(
+                &mut msg,
+                agent.get_local_credentials().pwd.as_bytes(),
+                crypto::default_provider().unwrap().crypto(),
+            )?;
+        }
+        assert!(embedded_events(&mut agent).is_empty());
+        agent.start_sped(now, SpedMode::Agreed);
+        agent.start_connectivity_checks(now, false, remote.into(), "remote_pwd".into())?;
+        assert!(agent.finish_sped_offer(now));
+        let packets = embedded_events(&mut agent);
+        if remote == "remote" {
+            assert_eq!(packets, vec![hello]);
+        } else {
+            assert!(packets.is_empty());
+        }
+    }
+    Ok(())
+}

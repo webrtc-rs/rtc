@@ -90,7 +90,7 @@ impl Agent {
     /// delivered has its response held until the caller has taken the packet.
     pub(crate) fn receive_sped(&mut self, now: Instant, m: &Message) {
         let effects = self.apply_sped(now, Input::Received(Received::read(m)));
-        if m.typ.class == CLASS_REQUEST {
+        if m.typ.class == CLASS_REQUEST && !self.early_checks.resuming {
             let delivered = effects.iter().any(|e| matches!(e, Effect::Deliver(_)));
             self.sped.holding = delivered.then_some(m.transaction_id);
         }

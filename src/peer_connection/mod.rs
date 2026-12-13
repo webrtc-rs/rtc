@@ -1187,6 +1187,17 @@ impl RTCPeerConnection {
         }
         self.set_description(&local_description, StateChangeOp::SetLocal)?;
 
+        if local_description.sdp_type == RTCSdpType::Offer
+            && !matches!(self.ice_transport().sped, sped::IceSped::Disabled)
+            && let Some(description) = &local_description.parsed
+            && transport::ice::ice_options::IceOptions::from_description(description)
+                .contains(transport::ice::ice_options::IceOption::Sped)
+        {
+            self.ice_transport_mut().agent.begin_sped_offer();
+        } else if local_description.sdp_type == RTCSdpType::Rollback {
+            self.ice_transport_mut().agent.finish_sped_offer(now);
+        }
+
         let we_answer = local_description.sdp_type == RTCSdpType::Answer;
         if we_answer && let Some(parsed_local_description) = &local_description.parsed {
             // WebRTC Spec 1.0 https://www.w3.org/TR/webrtc/
@@ -1670,6 +1681,9 @@ impl RTCPeerConnection {
                     )?;
                 }
                 self.start_rtp(remote_description)?;
+            }
+            if we_offer {
+                self.resume_early_checks(now);
             }
         }
 

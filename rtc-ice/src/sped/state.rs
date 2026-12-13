@@ -4,7 +4,7 @@ use super::pending::{PendingPackets, Removed};
 use stun::dtls_in_stun::{AckList, DtlsPacket, EmbeddedDtls, PacketDigest};
 
 /// How the caller, having read both session descriptions, wants SPED run. An agent whose
-/// SPED is never started sends and reads no SPED attribute.
+/// caller neither prepares an offer nor starts SPED sends and reads no SPED attribute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SpedMode {
