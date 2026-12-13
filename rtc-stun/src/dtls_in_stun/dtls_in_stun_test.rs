@@ -109,7 +109,7 @@ fn test_ack_decodes_pion_vectors() {
 }
 
 #[test]
-fn test_ack_is_malformed_unless_it_is_at_most_four_whole_digests() {
+fn test_ack_rejects_partial_digests() {
     for len in [3usize, 17] {
         let m = message_with(ATTR_DTLS_IN_STUN_ACK, &vec![0; len]);
         assert_eq!(
@@ -118,8 +118,27 @@ fn test_ack_is_malformed_unless_it_is_at_most_four_whole_digests() {
             "len {len}"
         );
     }
-    let m = message_with(ATTR_DTLS_IN_STUN_ACK, &[0; 20]);
-    assert_eq!(EmbeddedAck::from_message(&m), EmbeddedAck::Malformed);
+}
+
+#[test]
+fn long_ack_lists_are_consumed_in_full_but_outbound_lists_stay_capped() {
+    let raw: Vec<_> = [1u32, 2, 3, 4, 5, 1, 6]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect();
+    let m = message_with(ATTR_DTLS_IN_STUN_ACK, &raw);
+    let EmbeddedAck::List(mut acks) = EmbeddedAck::from_message(&m) else {
+        panic!("a sender recommendation is not a receive limit");
+    };
+    assert_eq!(digests(&acks), [1, 2, 3, 4, 5, 6]);
+    let mut out = Message::new();
+    acks.add_to(&mut out).unwrap();
+    assert_eq!(
+        out.get(ATTR_DTLS_IN_STUN_ACK).unwrap(),
+        [3u32, 4, 5, 6].map(u32::to_be_bytes).concat()
+    );
+    acks.record(PacketDigest(7));
+    assert_eq!(digests(&acks), [4, 5, 6, 7]);
 }
 
 #[test]

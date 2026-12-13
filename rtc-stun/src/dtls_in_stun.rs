@@ -64,12 +64,13 @@ impl Setter for DtlsPacket {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PacketDigest(u32);
 
-/// At most four distinct packet digests, oldest first: the `DTLS-IN-STUN-ACK` value.
+/// Distinct packet digests, oldest first. Received lists retain every digest.
+/// Only the newest four are sent (SPED draft-01 §§3.3.3.2 and 4.3).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AckList(VecDeque<PacketDigest>);
 
 impl AckList {
-    /// The most digests one list holds (the cap draft-hancke-webrtc-sped recommends).
+    /// The most digests we send (the cap draft-hancke-webrtc-sped recommends).
     const CAPACITY: usize = 4;
 
     /// Records `digest` unless already listed, dropping the oldest digest when full.
@@ -77,7 +78,7 @@ impl AckList {
         if self.0.contains(&digest) {
             return;
         }
-        if self.0.len() == Self::CAPACITY {
+        while self.0.len() >= Self::CAPACITY {
             self.0.pop_front();
         }
         self.0.push_back(digest);
@@ -92,7 +93,11 @@ impl AckList {
 impl Setter for AckList {
     /// Adds this list as the `DTLS-IN-STUN-ACK` attribute, empty if the list is.
     fn add_to(&self, m: &mut Message) -> Result<()> {
-        let value: Vec<u8> = self.iter().flat_map(|d| d.0.to_be_bytes()).collect();
+        let value: Vec<u8> = self
+            .iter()
+            .skip(self.0.len().saturating_sub(Self::CAPACITY))
+            .flat_map(|d| d.0.to_be_bytes())
+            .collect();
         m.add(ATTR_DTLS_IN_STUN_ACK, &value);
         Ok(())
     }
@@ -105,7 +110,7 @@ impl Setter for AckList {
 pub enum EmbeddedAck {
     /// The message has no `DTLS-IN-STUN-ACK` attribute.
     Absent,
-    /// The attribute is present, but its value is not at most four whole digests.
+    /// The attribute is present, but its length is not a multiple of four bytes.
     Malformed,
     /// The attribute lists these digests, possibly none; a repeated digest is listed once.
     List(AckList),
@@ -118,12 +123,23 @@ impl EmbeddedAck {
             return Self::Absent;
         };
         let (digests, rest) = value.as_chunks::<DIGEST_LEN>();
-        if !rest.is_empty() || digests.len() > AckList::CAPACITY {
+        if !rest.is_empty() {
             return Self::Malformed;
         }
         let mut acks = AckList::default();
-        for digest in digests {
-            acks.record(PacketDigest(u32::from_be_bytes(*digest)));
+        // Keep the small common case allocation-free beyond the deque.
+        if digests.len() <= AckList::CAPACITY {
+            for digest in digests {
+                acks.record(PacketDigest(u32::from_be_bytes(*digest)));
+            }
+        } else {
+            let mut seen = std::collections::HashSet::new();
+            for digest in digests {
+                let value = u32::from_be_bytes(*digest);
+                if seen.insert(value) {
+                    acks.0.push_back(PacketDigest(value));
+                }
+            }
         }
         Self::List(acks)
     }
