@@ -556,3 +556,21 @@ fn a_stream_without_transport_cc_is_not_lost_under_twcc_feedback() {
     assert!(reports.iter().all(|report| report.ssrc == SSRC));
     assert!(reports.len() >= 9, "the video packets are reported");
 }
+
+#[test]
+fn uncovered_audio_expires_on_feedback_without_a_timer() {
+    let now = Instant::now();
+    let estimator = Recorder::new(BITRATE);
+    let mut cc = CongestionControlBuilder::new(estimator.clone())
+        .with_prune_horizon(Duration::from_secs(1))
+        .build();
+    cc.bind_local_stream(&audio_stream());
+    cc.handle_write(audio_rtp(now, 1)).unwrap();
+    cc.handle_read(twcc_feedback(now + Duration::from_millis(100), 0, 1))
+        .unwrap();
+    assert_eq!(cc.outstanding(), 1);
+    cc.handle_read(twcc_feedback(now + Duration::from_secs(2), 1, 1))
+        .unwrap();
+    assert_eq!(cc.outstanding(), 0);
+    assert!(estimator.reports().is_empty());
+}

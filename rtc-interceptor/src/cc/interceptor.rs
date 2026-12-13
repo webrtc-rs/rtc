@@ -182,6 +182,10 @@ impl<E: BandwidthEstimator> Protocol<TaggedPacket, TaggedPacket, ()>
 
         if reported {
             let reports = self.history.take_reports();
+            // Uncovered streams can outlive many feedback batches, even if
+            // the estimator never requests a timeout.
+            self.history
+                .prune_before(msg.now.checked_sub(self.prune_horizon).unwrap_or(msg.now));
             self.estimator.on_reports(msg.now, &reports);
 
             let target = self.estimator.target_bitrate();
@@ -206,8 +210,7 @@ impl<E: BandwidthEstimator> Protocol<TaggedPacket, TaggedPacket, ()>
     fn handle_write(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
         if let Packet::Rtp(ref rtp_packet) = msg.message.packet {
             let twcc_sequence_number = self.twcc_sequence_number(rtp_packet);
-            // Only a stream this endpoint is sending and that negotiated transport-wide CC is
-            // tracked; anything else has no sequence space the remote will report against.
+            // RFC 8888 also covers streams without a transport-wide sequence number.
             if self.streams.contains_key(&rtp_packet.header.ssrc) {
                 self.history.add_outgoing(
                     rtp_packet.header.ssrc,

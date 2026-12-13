@@ -2,7 +2,7 @@
 
 use super::acknowledgement::{Acknowledgement, PacketReport};
 use rtcp::transport_feedbacks::cc_feedback_report::Ecn;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 /// Records outgoing packets and matches incoming feedback against them.
@@ -14,10 +14,10 @@ use std::time::{Duration, Instant};
 pub struct History {
     /// Monotonic id, so reports come out in send order however sequence numbers wrap.
     next_id: u64,
-    packets: HashMap<u64, PacketReport>,
+    packets: BTreeMap<u64, PacketReport>,
     twcc_index: HashMap<u16, u64>,
     ssrc_sequence_index: HashMap<(u32, u16), u64>,
-    /// Highest id acknowledged so far, by either format.
+    /// Highest id acknowledged in this feedback batch, by either format.
     highest_acknowledged: Option<u64>,
     /// Highest id acknowledged by TWCC feedback, which covers only packets carrying a
     /// transport-wide sequence number.
@@ -25,8 +25,6 @@ pub struct History {
     /// Highest id acknowledged by RFC 8888 feedback, per stream: a receiver reports only the
     /// streams it chooses to.
     highest_ccfb_acknowledged: HashMap<u32, u64>,
-    /// Lowest id not yet reported to the consumer.
-    next_to_report: u64,
 }
 
 impl History {
@@ -145,39 +143,42 @@ impl History {
         Some(received_at.saturating_duration_since(packet.departure))
     }
 
-    /// Take everything up to the highest *arrived* packet since the last call, in send order.
+    /// Take resolved packets in send order within this batch.
     ///
-    /// A packet older than that which is still unacknowledged is reported as lost only if feedback
-    /// that could have acknowledged it has acknowledged a later packet: TWCC feedback for a packet
-    /// carrying a transport-wide sequence number, RFC 8888 feedback for its stream. Any other is
-    /// dropped unreported, since no feedback will ever cover it: audio without the transport-wide
-    /// sequence number, say, while TWCC acknowledges the video. Loss feedback alone does not
-    /// advance the reporting window; losses are emitted when a later packet is reported as
-    /// arrived.
+    /// RFC 8888 §3 allows separate feedback packets for different SSRCs. An
+    /// earlier departure can therefore be resolved in a later batch. Keep
+    /// uncovered packets indexed until their own feedback advances or they
+    /// expire. A loss alone does not advance either reporting window.
     pub fn take_reports(&mut self) -> Vec<PacketReport> {
-        let Some(highest) = self.highest_acknowledged else {
+        let Some(highest) = self.highest_acknowledged.take() else {
             return Vec::new();
         };
-        if self.next_to_report > highest {
-            return Vec::new();
-        }
 
-        let mut reports = Vec::new();
-        for id in self.next_to_report..=highest {
-            if let Some(packet) = self.packets.remove(&id) {
-                if packet.is_twcc {
-                    self.twcc_index.remove(&packet.twcc_sequence_number);
-                }
-                self.ssrc_sequence_index
-                    .remove(&(packet.ssrc, packet.rtp_sequence_number));
-                if packet.arrived || self.feedback_passed(&packet) {
-                    reports.push(packet);
-                }
-            }
-        }
-        self.next_to_report = highest + 1;
+        // Visit only outstanding ids, including gaps left by previous batches.
+        let ready: Vec<_> = self
+            .packets
+            .range(..=highest)
+            .filter(|(_, packet)| packet.arrived || self.feedback_passed(packet))
+            .map(|(&id, _)| id)
+            .collect();
+        ready
+            .into_iter()
+            .filter_map(|id| self.remove_packet(id))
+            .collect()
+    }
 
-        reports
+    fn remove_packet(&mut self, id: u64) -> Option<PacketReport> {
+        let packet = self.packets.remove(&id)?;
+        // A newer departure may already own a reused RTP or TWCC sequence.
+        let twcc = packet.twcc_sequence_number;
+        if packet.is_twcc && self.twcc_index.get(&twcc) == Some(&id) {
+            self.twcc_index.remove(&twcc);
+        }
+        let key = (packet.ssrc, packet.rtp_sequence_number);
+        if self.ssrc_sequence_index.get(&key) == Some(&id) {
+            self.ssrc_sequence_index.remove(&key);
+        }
+        Some(packet)
     }
 
     /// Whether feedback able to acknowledge `packet` has acknowledged a later one.
@@ -206,16 +207,7 @@ impl History {
             .collect();
 
         for id in stale {
-            if let Some(packet) = self.packets.remove(&id) {
-                // Only a TWCC packet has an entry under its transport-wide sequence number. A
-                // non-TWCC packet carries whatever the caller passed — typically 0 — and removing
-                // that key would evict whichever real TWCC packet holds it.
-                if packet.is_twcc {
-                    self.twcc_index.remove(&packet.twcc_sequence_number);
-                }
-                self.ssrc_sequence_index
-                    .remove(&(packet.ssrc, packet.rtp_sequence_number));
-            }
+            self.remove_packet(id);
         }
     }
 }
@@ -405,9 +397,6 @@ mod tests {
         let now = Instant::now();
         let mut history = History::new();
 
-        // The non-TWCC packet is sent *first*, so reporting it does not sweep up the TWCC one:
-        // the reporting window runs to the highest arrived id, and anything below it is dropped
-        // as a loss regardless. Ordering this way isolates the index eviction from that.
         history.add_outgoing(2, 200, false, 0, 1200, now);
         // A real TWCC packet holding transport-wide sequence 0, sent after.
         history.add_outgoing(1, 100, true, 0, 1200, now);
@@ -513,8 +502,11 @@ mod tests {
         let reports = history.take_reports();
         assert_eq!(10, reports.len(), "every video packet, and nothing else");
         assert!(reports.iter().all(|r| r.ssrc == VIDEO && r.arrived));
-        // Nor are the audio packets kept, but for the last, sent after the last video packet.
-        assert_eq!(1, history.len());
+        // TWCC cannot resolve audio. Unreported packets age out silently.
+        assert_eq!(10, history.len());
+        history.prune_before(now + Duration::from_secs(3));
+        assert!(history.is_empty());
+        assert!(history.take_reports().is_empty());
     }
 
     /// RFC 8888 reports per stream, and a receiver need not report every stream. A packet of a
@@ -559,5 +551,79 @@ mod tests {
             .collect();
         assert_eq!(vec![(VIDEO, 103), (AUDIO, 503)], lost);
         assert_eq!(20, reports.len());
+    }
+
+    #[test]
+    fn split_ccfb_preserves_a_later_arrival_and_ecn_mark() {
+        let now = Instant::now();
+        let mut history = History::new();
+        history.add_outgoing(AUDIO, 101, false, 0, 160, now);
+        history.add_outgoing(VIDEO, 201, false, 0, 1200, now);
+        history.on_ccfb_feedback(
+            now,
+            VIDEO,
+            Acknowledgement::received(201, None, Ecn::NotEct),
+        );
+        let video = history.take_reports();
+        assert_eq!(video.len(), 1);
+        assert_eq!(video[0].ssrc, VIDEO);
+
+        history.on_ccfb_feedback(now, AUDIO, Acknowledgement::received(101, None, Ecn::Ce));
+        let audio = history.take_reports();
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].ssrc, AUDIO);
+        assert!(audio[0].arrived);
+        assert_eq!(audio[0].ecn, Ecn::Ce);
+        assert!(history.is_empty());
+    }
+
+    #[test]
+    fn split_ccfb_reports_a_real_gap_only_when_its_stream_advances() {
+        let now = Instant::now();
+        let mut history = History::new();
+        history.add_outgoing(AUDIO, 101, false, 0, 160, now);
+        history.add_outgoing(VIDEO, 201, false, 0, 1200, now);
+        history.on_ccfb_feedback(
+            now,
+            VIDEO,
+            Acknowledgement::received(201, None, Ecn::NotEct),
+        );
+        assert_eq!(history.take_reports().len(), 1);
+
+        history.add_outgoing(AUDIO, 102, false, 0, 160, now);
+        history.on_ccfb_feedback(now, AUDIO, Acknowledgement::lost(101));
+        history.on_ccfb_feedback(
+            now,
+            AUDIO,
+            Acknowledgement::received(102, None, Ecn::NotEct),
+        );
+        let reports = history.take_reports();
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0].rtp_sequence_number, 101);
+        assert!(!reports[0].arrived);
+        assert_eq!(reports[1].rtp_sequence_number, 102);
+        assert!(reports[1].arrived);
+        assert!(history.take_reports().is_empty());
+    }
+
+    #[test]
+    fn pruning_an_older_departure_preserves_reused_sequence_numbers() {
+        let now = Instant::now();
+        let mut history = History::new();
+        history.add_outgoing(AUDIO, 101, false, 0, 160, now);
+        history.add_outgoing(VIDEO, 201, true, 1, 1200, now);
+        let later = now + Duration::from_secs(1);
+        history.add_outgoing(AUDIO, 101, false, 0, 160, later);
+        history.add_outgoing(VIDEO, 201, true, 1, 1200, later);
+        history.prune_before(later);
+        history.on_twcc_feedback(later, Acknowledgement::received(1, None, Ecn::NotEct));
+        history.on_ccfb_feedback(
+            later,
+            AUDIO,
+            Acknowledgement::received(101, None, Ecn::NotEct),
+        );
+        let reports = history.take_reports();
+        assert_eq!(reports.len(), 2);
+        assert!(reports.iter().all(|p| p.arrived && p.departure == later));
     }
 }
