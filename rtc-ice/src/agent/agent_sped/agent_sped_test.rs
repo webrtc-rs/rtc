@@ -1020,3 +1020,21 @@ fn embedding_budget_is_shared_across_pairs_and_reopens_on_response_or_timeout() 
     }
     Ok(())
 }
+
+#[test]
+fn remote_credentials_end_early_handling_even_if_setup_stops() -> Result<()> {
+    let now = Instant::now();
+    let mut agent = Peer::new(now, "10.0.0.1", 1000, ("10.0.0.2", 2000)).agent;
+    agent.begin_sped_offer();
+    agent.start_sped(now, SpedMode::Agreed);
+    agent.start_connectivity_checks(now, false, "remote".into(), "remote_pwd".into())?;
+    // Simulate a setup failure before finish_sped_offer. New traffic must
+    // use both fragments and reach the normal ICE selector immediately.
+    let hello = packet(1, 120);
+    let check = request_to(&agent, |m| hello.add_to(m))?;
+    agent.handle_read(inbound(now, &check))?;
+    assert!(agent.is_authenticated_remote("10.0.0.2:2000".parse().unwrap()));
+    assert_eq!(embedded_events(&mut agent), vec![hello]);
+    assert!(!agent.finish_sped_offer(now));
+    Ok(())
+}

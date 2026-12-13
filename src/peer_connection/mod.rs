@@ -1644,6 +1644,11 @@ impl RTCPeerConnection {
                 )?;
             }
 
+            // ICE and DTLS are ready. Finish provisional checks before
+            // either SCTP or RTP initialization can return an error.
+            if we_offer {
+                self.resume_early_checks(now);
+            }
             if we_offer
                 && let Some(parsed_local_description) = self
                     .current_local_description
@@ -1681,9 +1686,6 @@ impl RTCPeerConnection {
                     )?;
                 }
                 self.start_rtp(remote_description)?;
-            }
-            if we_offer {
-                self.resume_early_checks(now);
             }
         }
 

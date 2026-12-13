@@ -1492,7 +1492,10 @@ impl Agent {
             return Err(Error::ErrUnhandledStunpacket);
         }
 
-        if m.typ.class == CLASS_REQUEST && self.early_checks.pending.is_some() {
+        if m.typ.class == CLASS_REQUEST
+            && self.ufrag_pwd.remote_credentials.is_none()
+            && self.early_checks.pending.is_some()
+        {
             return self.answer_early_check(now, m, local_index, remote_addr);
         }
         let Some(remote_credentials) = &self.ufrag_pwd.remote_credentials else {
