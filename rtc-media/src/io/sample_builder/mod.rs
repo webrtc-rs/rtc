@@ -226,7 +226,7 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
                     Ok(_) => continue,
                     Err(e) => e,
                 };
-                // Padding retirement may already have satisfied the bound.
+                // Padding or a failed assembly may already have advanced the cursor.
                 if self.filled.head != head && !matches!(err, BuildError::InvalidPartition(_)) {
                     continue;
                 }
@@ -437,6 +437,53 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
         // the head set of packets is now fully consumed
         self.active.head = consume.tail;
 
+        // Assembly can fail after invoking the head handler. Retire this
+        // range once on either outcome so a later pop cannot replay it.
+        let result = self.assemble_payload(consume);
+        self.purge_consumed_location(&consume, true);
+        self.purge_consumed_buffers();
+
+        // Unlike duration-oriented pop, a complete partition can consume the
+        // entire active window. Do not refill it from already consumed packets.
+        if self.require_tail || result.is_err() {
+            while self.filled.has_data()
+                && matches!(
+                    consume.compare(self.filled.head),
+                    Comparison::Before | Comparison::Inside
+                )
+            {
+                self.purge_consumed_location(&consume, true);
+            }
+        }
+
+        let (sample_data, metadata) = result.inspect_err(|_| {
+            self.dropped_packets = self.dropped_packets.saturating_add(consume.count());
+        })?;
+        let samples = after_timestamp.wrapping_sub(sample_timestamp);
+
+        let sample = Sample {
+            data: sample_data,
+            timestamp: now,
+            duration: Duration::from_secs_f64((samples as f64) / (self.sample_rate as f64)),
+            packet_timestamp: sample_timestamp,
+            prev_dropped_packets: self.dropped_packets,
+            prev_padding_packets: self.padding_packets,
+        };
+
+        self.dropped_packets = 0;
+        self.padding_packets = 0;
+        self.last_sample_timestamp = Some(sample_timestamp);
+
+        self.prepared_samples[self.prepared.tail as usize] = Some((sample, metadata));
+        self.prepared.tail = self.prepared.tail.wrapping_add(1);
+
+        Ok(consume)
+    }
+
+    fn assemble_payload(
+        &mut self,
+        consume: SampleSequenceLocation,
+    ) -> Result<(Bytes, Option<M>), BuildError> {
         // Assemble the sample payload from the consumed packets. For the common
         // single-packet sample (all audio, and any frame that fits one RTP
         // packet) hand back the depacketized `Bytes` directly — it is
@@ -481,41 +528,7 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
             }
             Bytes::from(data)
         };
-        let samples = after_timestamp.wrapping_sub(sample_timestamp);
-
-        let sample = Sample {
-            data: sample_data,
-            timestamp: now,
-            duration: Duration::from_secs_f64((samples as f64) / (self.sample_rate as f64)),
-            packet_timestamp: sample_timestamp,
-            prev_dropped_packets: self.dropped_packets,
-            prev_padding_packets: self.padding_packets,
-        };
-
-        self.dropped_packets = 0;
-        self.padding_packets = 0;
-        self.last_sample_timestamp = Some(sample_timestamp);
-
-        self.prepared_samples[self.prepared.tail as usize] = Some((sample, metadata));
-        self.prepared.tail = self.prepared.tail.wrapping_add(1);
-
-        self.purge_consumed_location(&consume, true);
-        self.purge_consumed_buffers();
-
-        // Unlike duration-oriented pop, a complete partition can consume the
-        // entire active window. Do not refill it from already consumed packets.
-        if self.require_tail {
-            while self.filled.has_data()
-                && matches!(
-                    consume.compare(self.filled.head),
-                    Comparison::Before | Comparison::Inside
-                )
-            {
-                self.purge_consumed_location(&consume, true);
-            }
-        }
-
-        Ok(consume)
+        Ok((sample_data, metadata))
     }
 
     /// Compiles pushed RTP packets into media samples and then
