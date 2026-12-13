@@ -19,11 +19,9 @@ pub struct History {
     ssrc_sequence_index: HashMap<(u32, u16), u64>,
     /// Highest id acknowledged in this feedback batch, by either format.
     highest_acknowledged: Option<u64>,
-    /// Highest id acknowledged by TWCC feedback, which covers only packets carrying a
-    /// transport-wide sequence number.
+    /// Highest id acknowledged by TWCC in this batch.
     highest_twcc_acknowledged: Option<u64>,
-    /// Highest id acknowledged by RFC 8888 feedback, per stream: a receiver reports only the
-    /// streams it chooses to.
+    /// Highest id acknowledged per SSRC in this batch of RFC 8888 feedback.
     highest_ccfb_acknowledged: HashMap<u32, u64>,
 }
 
@@ -161,6 +159,11 @@ impl History {
             .filter(|(_, packet)| packet.arrived || self.feedback_passed(packet))
             .map(|(&id, _)| id)
             .collect();
+        // All packets covered by these acknowledgements are now in ready.
+        // No future departure can fall below these ids. Forget old SSRCs
+        // even when unrelated streams still have outstanding packets.
+        self.highest_ccfb_acknowledged.clear();
+        self.highest_twcc_acknowledged = None;
         ready
             .into_iter()
             .filter_map(|id| self.remove_packet(id))
@@ -625,5 +628,23 @@ mod tests {
         let reports = history.take_reports();
         assert_eq!(reports.len(), 2);
         assert!(reports.iter().all(|p| p.arrived && p.departure == later));
+    }
+
+    #[test]
+    fn completed_feedback_batches_release_per_stream_state() {
+        let now = Instant::now();
+        let mut history = History::new();
+        // Keep an unrelated stream outstanding throughout SSRC churn.
+        history.add_outgoing(AUDIO, 101, false, 0, 160, now);
+        for ssrc in 10..1010 {
+            history.add_outgoing(ssrc, 201, false, 0, 1200, now);
+            history.on_ccfb_feedback(now, ssrc, Acknowledgement::received(201, None, Ecn::NotEct));
+            assert_eq!(history.take_reports().len(), 1);
+        }
+        assert_eq!(history.len(), 1);
+        assert!(history.highest_ccfb_acknowledged.is_empty());
+        history.on_ccfb_feedback(now, AUDIO, Acknowledgement::received(101, None, Ecn::Ce));
+        assert_eq!(history.take_reports()[0].ecn, Ecn::Ce);
+        assert!(history.is_empty());
     }
 }
