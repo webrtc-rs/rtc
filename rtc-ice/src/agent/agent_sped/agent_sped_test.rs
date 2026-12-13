@@ -908,11 +908,21 @@ fn test_restart_drops_held_responses() -> Result<()> {
         true,
     )?;
     agent.add_remote_candidate(host("10.0.0.2", 2000))?;
-    let _ = embedded_events(&mut agent);
+    assert!(
+        embedded_events(&mut agent).is_empty(),
+        "old DTLS input must not cross ICE generations"
+    );
+    agent.start_connectivity_checks(now, false, "remote".into(), "remote_pwd".into())?;
     agent.handle_timeout(now)?;
     let stale = std::iter::from_fn(|| agent.poll_write()).any(|out| {
         let mut m = Message::new();
-        m.unmarshal_binary(&out.message).is_ok() && m.transaction_id == request.transaction_id
+        if m.unmarshal_binary(&out.message).is_err() {
+            return false;
+        }
+        if let EmbeddedAck::List(acks) = EmbeddedAck::from_message(&m) {
+            assert!(acks.iter().next().is_none(), "stale SPED acknowledgement");
+        }
+        m.transaction_id == request.transaction_id
     });
     assert!(!stale, "a response to a check from before the restart");
     Ok(())
@@ -949,5 +959,21 @@ fn early_checks_are_deduplicated_and_bound_to_the_answer() -> Result<()> {
             assert!(packets.is_empty());
         }
     }
+    Ok(())
+}
+
+#[test]
+fn restart_forgets_unanswered_offer_and_its_provisional_checks() -> Result<()> {
+    let now = Instant::now();
+    let mut agent = Peer::new(now, "10.0.0.1", 1000, ("10.0.0.2", 2000)).agent;
+    agent.begin_sped_offer();
+    let request = request_to(&agent, |m| packet(1, 150).add_to(m))?;
+    agent.handle_read(inbound(now, &request))?;
+    agent.apply_restart(now, true)?;
+    assert!(agent.poll_write().is_none(), "stale early Binding response");
+    agent.start_sped(now, SpedMode::Agreed);
+    agent.start_connectivity_checks(now, false, "remote".into(), "remote_pwd".into())?;
+    assert!(!agent.finish_sped_offer(now));
+    assert!(embedded_events(&mut agent).is_empty());
     Ok(())
 }

@@ -149,6 +149,17 @@ impl Agent {
     /// Forgets what belonged to the session before an ICE restart: held responses, the
     /// request being handled, and packets waiting for a pair. The SPED phase is kept.
     pub(crate) fn sped_restart(&mut self) {
+        // A triggered check may already contain an ACK for the discarded
+        // input. Never transmit it with credentials from the old generation.
+        if self.early_checks.pending.is_some() || self.sped_status() != SpedStatus::NotStarted {
+            self.write_outs.clear();
+        }
+        self.early_checks = Default::default();
+        self.event_outs
+            .retain(|event| !matches!(event.event, Event::EmbeddedDtlsPacket(_)));
+        // A packet removed above may not have reached DTLS. Don't advertise
+        // its digest on the new checklist. Keep the live DTLS flight and phase.
+        self.sped.state.clear_acknowledgements();
         self.sped.holding = None;
         self.sped.held.clear();
         self.sped.awaiting_pair.clear();

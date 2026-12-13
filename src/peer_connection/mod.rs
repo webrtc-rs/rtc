@@ -2763,6 +2763,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn applying_ice_restart_discards_dtls_writes_waiting_for_the_old_pair() {
+        use crate::peer_connection::message::internal::{
+            DTLSMessage, RTCMessageInternal, TaggedRTCMessageInternal,
+        };
+        let now = Instant::now();
+        let mut pc = RTCPeerConnectionBuilder::new().build(now).unwrap();
+        pc.pipeline_context
+            .ice_handler_context
+            .held_writes
+            .push_back(TaggedRTCMessageInternal {
+                now,
+                transport: Default::default(),
+                message: RTCMessageInternal::Dtls(DTLSMessage::Raw(bytes::BytesMut::from(
+                    &b"old"[..],
+                ))),
+            });
+        pc.stage_ice_restart().unwrap();
+        assert_eq!(pc.pipeline_context.ice_handler_context.held_writes.len(), 1);
+        pc.apply_ice_restart(now).unwrap();
+        assert!(
+            pc.pipeline_context
+                .ice_handler_context
+                .held_writes
+                .is_empty()
+        );
+    }
+
     // Two connections must never report the same transport as each other's. This is the case a
     // per-connection counter or a small-integer scheme gets wrong.
     #[test]

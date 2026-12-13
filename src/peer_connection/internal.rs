@@ -1317,8 +1317,13 @@ impl RTCPeerConnection {
             .setting_engine
             .candidates
             .discard_local_candidates_during_ice_restart;
-        self.ice_transport_mut()
-            .apply_restart(now, keep_local_candidates)
+        let ice = &mut self.pipeline_context.ice_handler_context;
+        ice.ice_transport
+            .apply_restart(now, keep_local_candidates)?;
+        // Only an applied restart invalidates writes parked for the old pair.
+        // Staging a new offer must leave the current generation untouched.
+        ice.held_writes.clear();
+        Ok(())
     }
 
     pub(super) fn start_transports(

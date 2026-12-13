@@ -326,6 +326,12 @@ impl SpedState {
         (state, delivered.into_iter().map(Effect::Deliver).collect())
     }
 
+    pub(crate) fn clear_acknowledgements(&mut self) {
+        if let Some(acks) = self.acks_mut() {
+            *acks = AckList::default();
+        }
+    }
+
     fn acknowledged(mut self, digest: PacketDigest) -> Self {
         if let Some(acks) = self.acks_mut() {
             acks.record(digest);
