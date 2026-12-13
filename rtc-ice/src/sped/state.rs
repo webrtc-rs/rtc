@@ -11,8 +11,10 @@ pub enum SpedMode {
     /// Both peers advertised SPED: embed and acknowledge from the first check, and never read
     /// a message without SPED attributes as the peer turning it off.
     Agreed,
-    /// Embed from the first check although the peer has not agreed; the peer's first
-    /// authenticated message decides whether it speaks SPED.
+    /// Non-standard interoperability mode. Probe without SDP agreement, contrary to
+    /// draft-hancke-webrtc-sped-01 §3.3.2.1. Use only with peers known to support
+    /// this behavior. For draft negotiation, start [`Self::Agreed`] only after
+    /// both descriptions advertise `sped`.
     InBand,
 }
 

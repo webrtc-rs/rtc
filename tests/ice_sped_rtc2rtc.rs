@@ -1113,3 +1113,26 @@ fn client_hello_before_the_answer_is_acknowledged_and_processed() -> Result<()> 
     assert_eq!(call.offerer.received, ["pong"]);
     Ok(())
 }
+
+/// SPED -01 §3.3.2.1 forbids sending attributes after an answer without
+/// `sped`. Only the explicit InBand interoperability mode may probe here.
+#[test]
+fn only_in_band_probes_when_the_answer_omits_sped() -> Result<()> {
+    use IceSpedMode::{Disabled, InBand, Negotiated};
+    for mode in [Disabled, Negotiated, InBand] {
+        let mut call = Call::new(Some(mode), Some(Negotiated), RTCDtlsRole::Server)?;
+        // The answerer supports SPED, but the signaling path strips its option.
+        call.negotiate_with(without_sped_option)?;
+        call.offerer.pc.handle_timeout(call.start)?;
+        let checks = call.offerer.turn(call.start)?;
+        assert!(!checks.is_empty(), "expected an initial check for {mode:?}");
+        assert_eq!(call.offerer.sent_any_sped_attribute(), mode == InBand);
+        if mode == Negotiated {
+            assert_eq!(
+                call.offerer.sped_outcome(),
+                RTCIceSpedOutcome::NotUsed(RTCIceSpedUnusedReason::PeerDidNotAdvertise)
+            );
+        }
+    }
+    Ok(())
+}

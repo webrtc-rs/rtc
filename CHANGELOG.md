@@ -15,8 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SettingEngineBuilder::with_ice_sped(IceSpedMode::Negotiated)` each peer advertises
   `a=ice-options:sped`, and when both did, the DTLS client starts with ICE and its flights travel
   in the STUN Binding requests and responses, so the handshake can be complete by the time a pair
-  is selected. `IceSpedMode::InBand` embeds even when the peer's description lacks `sped`, and
-  falls back if the peer's first authenticated reply carries no SPED attribute. The default,
+  is selected. The non-standard interoperability mode
+  `IceSpedMode::InBand` can probe peers even when their SDP omits `sped`, contrary to
+  draft-01 §3.3.2.1. The default,
   `IceSpedMode::Disabled`, leaves the SDP and every datagram unchanged.
   `RTCDtlsTransport::ice_sped_outcome` reports whether the handshake was carried and, if not, why.
 - The pieces SPED is built from are public for standalone users: `rtc_stun::dtls_in_stun` (the

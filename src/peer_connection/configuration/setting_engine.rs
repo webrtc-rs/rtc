@@ -318,8 +318,13 @@ pub enum IceSpedMode {
     /// Advertise `sped`, and embed only when the peer's description has it too (draft -01).
     Negotiated,
 
-    /// Advertise `sped`, and embed from the first check even when the peer's description
-    /// lacks it; the peer's first authenticated reply decides, as deployed stacks do.
+    /// Non-standard interoperability mode for peers known to support SPED without
+    /// signaling it. This can send SPED attributes even when the answer omits `sped`,
+    /// contrary to [SPED draft-01 §3.3.2.1]. Use [`Self::Negotiated`] for SDP negotiation.
+    /// Without an agreement, the first authenticated check or response after
+    /// signaling that lacks both attributes causes fallback while support is unknown.
+    ///
+    /// [SPED draft-01 §3.3.2.1]: https://www.ietf.org/archive/id/draft-hancke-webrtc-sped-01.html#section-3.3.2.1
     InBand,
 }
 
@@ -1497,7 +1502,9 @@ impl SettingEngineBuilder {
     }
 
     /// Chooses whether DTLS handshake packets ride in ICE connectivity checks. See
-    /// [`IceSpedMode`]; the default is [`IceSpedMode::Disabled`].
+    /// [`IceSpedMode`]. The default is [`IceSpedMode::Disabled`]. Use
+    /// [`IceSpedMode::Negotiated`] for the draft procedure. [`IceSpedMode::InBand`]
+    /// explicitly opts into non-standard probing without SDP agreement.
     ///
     /// # Examples
     ///
