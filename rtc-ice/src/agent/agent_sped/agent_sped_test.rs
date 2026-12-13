@@ -977,3 +977,46 @@ fn restart_forgets_unanswered_offer_and_its_provisional_checks() -> Result<()> {
     assert!(embedded_events(&mut agent).is_empty());
     Ok(())
 }
+
+#[test]
+fn embedding_budget_is_shared_across_pairs_and_reopens_on_response_or_timeout() -> Result<()> {
+    let now = Instant::now();
+    let mut agent = controlled_agent(now, SpedMode::Agreed)?;
+    agent.add_remote_candidate(host("10.0.0.3", 3000))?;
+    agent.send_handshake_flight(now, vec![packet(5, 900)]);
+    let mut bytes = 0;
+    let mut first = None;
+    for n in 0..20 {
+        agent.ping_candidate(now, 0, n % 2);
+        let check = agent
+            .poll_write()
+            .expect("ICE must continue even when over budget");
+        let mut m = Message::new();
+        m.unmarshal_binary(&check.message)?;
+        first.get_or_insert(m.transaction_id);
+        if !m.contains(ATTR_DTLS_IN_STUN) {
+            assert!(bytes + check.message.len() + 904 > 14_600);
+            break;
+        }
+        bytes += check.message.len();
+        assert!(bytes <= 14_600, "embedded past the aggregate check budget");
+    }
+    assert!(
+        agent
+            .handle_inbound_binding_success(now, first.unwrap())
+            .is_some()
+    );
+    for (time, expected) in [
+        (now, true),
+        (now, false),
+        (now + Duration::from_secs(5), true),
+    ] {
+        agent.ping_candidate(time, 0, 1);
+        let out = agent.poll_write().expect("check");
+        assert_eq!(
+            matches!(classify(&out.message), Kind::Stun { data: Some(_), .. }),
+            expected
+        );
+    }
+    Ok(())
+}

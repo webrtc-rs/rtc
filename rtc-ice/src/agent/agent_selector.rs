@@ -105,7 +105,10 @@ impl Agent {
                         Box::<UseCandidateAttr>::default(),
                         Box::new(AttrControlling(self.tie_breaker)),
                         Box::new(PriorityAttr(pair.local_priority)),
-                        Box::new(self.sped.next_attributes()),
+                        Box::new(
+                            self.sped
+                                .next_attributes(now, &self.pending_binding_requests),
+                        ),
                         Box::new(MessageIntegrity::new_short_term_integrity_with_provider(
                             remote_credentials.pwd.clone(),
                             self.crypto_provider.crypto(),
@@ -278,7 +281,10 @@ impl ControllingSelector for Agent {
                 Box::new(Username::new(ATTR_USERNAME, username)),
                 Box::new(AttrControlling(self.tie_breaker)),
                 Box::new(PriorityAttr(self.local_candidates[local_index].priority())),
-                Box::new(self.sped.next_attributes()),
+                Box::new(
+                    self.sped
+                        .next_attributes(now, &self.pending_binding_requests),
+                ),
                 Box::new(MessageIntegrity::new_short_term_integrity_with_provider(
                     remote_credentials.pwd.clone(),
                     self.crypto_provider.crypto(),
@@ -464,7 +470,10 @@ impl ControlledSelector for Agent {
                 Box::new(Username::new(ATTR_USERNAME, username)),
                 Box::new(AttrControlled(self.tie_breaker)),
                 Box::new(PriorityAttr(self.local_candidates[local_index].priority())),
-                Box::new(self.sped.next_attributes()),
+                Box::new(
+                    self.sped
+                        .next_attributes(now, &self.pending_binding_requests),
+                ),
                 Box::new(MessageIntegrity::new_short_term_integrity_with_provider(
                     remote_credentials.pwd.clone(),
                     self.crypto_provider.crypto(),

@@ -56,6 +56,7 @@ const ZERO_DURATION: Duration = Duration::from_secs(0);
 #[derive(Debug, Clone)]
 pub(crate) struct BindingRequest {
     pub(crate) timestamp: Instant,
+    pub(crate) wire_len: usize,
     pub(crate) transaction_id: TransactionId,
     pub(crate) destination: SocketAddr,
     pub(crate) is_use_candidate: bool,
@@ -1173,6 +1174,7 @@ impl Agent {
 
         self.pending_binding_requests.push(BindingRequest {
             timestamp: now,
+            wire_len: m.raw.len(),
             transaction_id: m.transaction_id,
             destination: self.remote_candidates[remote_index].addr(),
             is_use_candidate: m.contains(ATTR_USE_CANDIDATE),
@@ -1220,7 +1222,10 @@ impl Agent {
                 Box::new(m.clone()),
                 Box::new(BINDING_SUCCESS),
                 Box::new(XorMappedAddress { ip, port }),
-                Box::new(self.sped.next_attributes()),
+                Box::new(
+                    self.sped
+                        .next_attributes(now, &self.pending_binding_requests),
+                ),
                 Box::new(MessageIntegrity::new_short_term_integrity_with_provider(
                     local_pwd,
                     self.crypto_provider.crypto(),

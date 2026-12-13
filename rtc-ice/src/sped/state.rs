@@ -176,6 +176,7 @@ impl SpedState {
             | Self::Draining { pending, acks, .. } => SpedAttributes::Embed {
                 acks: acks.clone(),
                 candidates: pending.rotation(),
+                budget: usize::MAX,
             },
             Self::Direct { acks, .. } => SpedAttributes::Acknowledge(acks.clone()),
             Self::Concluded { acks, .. } if acks.iter().next().is_some() => {

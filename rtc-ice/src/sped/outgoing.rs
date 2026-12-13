@@ -22,6 +22,7 @@ pub(crate) enum SpedAttributes {
     Embed {
         acks: AckList,
         candidates: Vec<DtlsPacket>,
+        budget: usize,
     },
 }
 
@@ -30,10 +31,15 @@ impl Setter for SpedAttributes {
         match self {
             Self::Nothing => Ok(()),
             Self::Acknowledge(acks) => acks.add_to(m),
-            Self::Embed { acks, candidates } => {
+            Self::Embed {
+                acks,
+                candidates,
+                budget,
+            } => {
                 acks.add_to(m)?;
-                let room =
-                    MAX_MESSAGE_LEN.saturating_sub(m.raw.len() + INTEGRITY_AND_FINGERPRINT_LEN);
+                let room = MAX_MESSAGE_LEN
+                    .min(*budget)
+                    .saturating_sub(m.raw.len() + INTEGRITY_AND_FINGERPRINT_LEN);
                 candidates
                     .iter()
                     .find(|packet| {

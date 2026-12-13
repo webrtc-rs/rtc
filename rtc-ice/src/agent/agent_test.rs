@@ -337,6 +337,7 @@ fn test_handle_peer_reflexive_unknown_remote() -> Result<()> {
 
     let remote_pwd = {
         a.pending_binding_requests = vec![BindingRequest {
+            wire_len: 100,
             timestamp: Instant::now(),
             transaction_id: tid,
             destination: SocketAddr::from_str("0.0.0.0:0")?,

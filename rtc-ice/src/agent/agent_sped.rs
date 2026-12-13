@@ -34,8 +34,30 @@ pub(crate) enum ResponseTiming {
 
 impl AgentSped {
     /// Takes the SPED attributes for the next outgoing Binding request or success response.
-    pub(crate) fn next_attributes(&mut self) -> SpedAttributes {
-        self.state.next_attributes()
+    pub(crate) fn next_attributes(
+        &mut self,
+        now: Instant,
+        requests: &[super::BindingRequest],
+    ) -> SpedAttributes {
+        // SPED -01 §§6.2, 9.2: share the outstanding byte budget across
+        // pairs. The request being built has not yet pruned expired entries.
+        const CHECK_BUDGET: usize = 14_600;
+        let mut attributes = self.state.next_attributes();
+        if let SpedAttributes::Embed {
+            budget, candidates, ..
+        } = &mut attributes
+            && !candidates.is_empty()
+        {
+            *budget = requests
+                .iter()
+                .filter(|r| {
+                    now.saturating_duration_since(r.timestamp) < super::MAX_BINDING_REQUEST_TIMEOUT
+                })
+                .fold(CHECK_BUDGET, |remaining, r| {
+                    remaining.saturating_sub(r.wire_len)
+                });
+        }
+        attributes
     }
 }
 
