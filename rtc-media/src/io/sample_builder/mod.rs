@@ -20,7 +20,7 @@ fn is_padding(packet: &Packet) -> bool {
 }
 
 /// SampleBuilder buffers packets until media frames are complete.
-pub struct SampleBuilder<T: Depacketizer, M = ()> {
+pub struct SampleBuilder<T: Depacketizer, M = (), F = fn(&T, &Packet) -> M> {
     /// how many packets to wait until we get a valid Sample
     max_late: u16,
     /// max timestamp between old and new timestamps before dropping packets
@@ -36,7 +36,7 @@ pub struct SampleBuilder<T: Depacketizer, M = ()> {
 
     /// Interface that allows us to take RTP packets to samples
     depacketizer: T,
-    packet_head_handler: fn(&T, &Packet) -> M,
+    packet_head_handler: F,
 
     /// sample_rate allows us to compute duration of media.SamplecA
     sample_rate: u32,
@@ -69,7 +69,10 @@ impl<T: Depacketizer> SampleBuilder<T> {
     }
 }
 
-impl<T: Depacketizer, M> SampleBuilder<T, M> {
+impl<T: Depacketizer, M, F> SampleBuilder<T, M, F>
+where
+    F: FnMut(&T, &Packet) -> M,
+{
     /// Constructs a builder with owned metadata for each assembled sample.
     ///
     /// The handler runs after the first media packet is successfully depacketized,
@@ -77,11 +80,29 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
     /// with the sample only if the entire assembly succeeds; otherwise it is
     /// dropped. A sample containing only skipped padding has no metadata.
     /// Use [`Self::pop_with_metadata`] to retrieve the pair.
+    ///
+    /// The handler can capture per-stream state. Changes to that state persist
+    /// even if a later packet in the same sample fails to depacketize.
+    /// Let Rust infer the handler type for capturing closures.
+    ///
+    /// ```
+    /// use rtc_media::io::sample_builder::SampleBuilder;
+    /// use rtp::codec::h264::H264Packet;
+    ///
+    /// let stream_id = 42;
+    /// let mut heads = 0_u64;
+    /// let builder = SampleBuilder::new_with_packet_head_handler(
+    ///     16, H264Packet::default(), 90_000, move |_, packet| {
+    ///         heads += 1;
+    ///         (stream_id, heads, packet.header.timestamp)
+    ///     },
+    /// );
+    /// ```
     pub fn new_with_packet_head_handler(
         max_late: u16,
         depacketizer: T,
         sample_rate: u32,
-        packet_head_handler: fn(&T, &Packet) -> M,
+        packet_head_handler: F,
     ) -> Self {
         Self {
             max_late,

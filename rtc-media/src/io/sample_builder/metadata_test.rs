@@ -38,11 +38,15 @@ fn packet(sequence: u16, timestamp: u32, picture: u8, start: bool, marker: bool)
 #[test]
 fn head_metadata_stays_with_samples_prepared_by_push_and_pop() {
     let now = Instant::now();
-    let mut builder =
-        SampleBuilder::new_with_packet_head_handler(16, Vp8Packet::default(), 90_000, metadata)
-            .with_complete_samples()
-            .with_max_time_delay(Duration::from_millis(100));
-    let mut plain = SampleBuilder::new(16, Vp8Packet::default(), 90_000)
+    let mut builder = SampleBuilder::<Vp8Packet, HeadMetadata>::new_with_packet_head_handler(
+        16,
+        Vp8Packet::default(),
+        90_000,
+        metadata,
+    )
+    .with_complete_samples()
+    .with_max_time_delay(Duration::from_millis(100));
+    let mut plain: SampleBuilder<Vp8Packet> = SampleBuilder::new(16, Vp8Packet::default(), 90_000)
         .with_complete_samples()
         .with_max_time_delay(Duration::from_millis(100));
     for packet in [
@@ -105,4 +109,34 @@ fn failed_assembly_does_not_commit_its_head_metadata() {
     assert_eq!((head.sequence, head.picture, head.start), (3, 30, 1));
     assert_eq!(sample.data.as_ref(), &[1, 2, 3]);
     assert!(builder.pop_with_metadata(now).is_none());
+}
+
+#[test]
+fn captured_stream_state_advances_once_per_sample_head() {
+    let now = Instant::now();
+    let stream = String::from("camera");
+    let mut heads = 0;
+    let mut builder = SampleBuilder::new_with_packet_head_handler(
+        16,
+        Vp8Packet::default(),
+        90_000,
+        move |vp8, packet| {
+            heads += 1;
+            (
+                stream.clone(),
+                heads,
+                vp8.picture_id,
+                packet.header.sequence_number,
+            )
+        },
+    )
+    .with_complete_samples();
+
+    builder.push(now, packet(1, 1_000, 10, true, false));
+    builder.push(now, packet(2, 1_000, 10, false, true));
+    builder.push(now, packet(3, 2_000, 20, true, true));
+    for (count, picture, sequence) in [(1, 10, 1), (2, 20, 3)] {
+        let (_, head) = builder.pop_with_metadata(now).unwrap();
+        assert_eq!(head, Some(("camera".to_owned(), count, picture, sequence)));
+    }
 }

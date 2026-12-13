@@ -244,12 +244,11 @@ fn complete_failed_sample_does_not_block_next() {
 
 #[test]
 fn complete_failed_sample_is_retired_once() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let mut calls = 0;
     let now = Instant::now();
     let mut b =
         SampleBuilder::new_with_packet_head_handler(16, H264Packet::default(), 90000, |_, _| {
-            CALLS.fetch_add(1, Ordering::Relaxed);
+            calls += 1;
         })
         .with_complete_samples();
     b.push(now, wire_packet(1, 3000, false, &[0x61, 1, 0x80]));
@@ -257,7 +256,7 @@ fn complete_failed_sample_is_retired_once() {
     for _ in 0..3 {
         assert!(b.pop(now).is_none());
     }
-    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    assert_eq!(calls, 1);
 }
 
 #[test]
