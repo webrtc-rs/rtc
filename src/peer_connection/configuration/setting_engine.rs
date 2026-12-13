@@ -403,6 +403,9 @@ pub struct SettingEngine {
     /// How many inbound SCTP streams, and so data channels the peer can open, to accept.
     /// `None` uses the rtc-sctp default, 65535.
     pub(crate) sctp_max_inbound_streams: Option<u16>,
+
+    /// Time-based SCTP loss detection with the undo of a needless cut (RFC 8985), off by default.
+    pub(crate) sctp_rack_tlp: bool,
     pub(crate) ignore_rid_pause_for_recv: bool,
     pub(crate) write_ssrc_attributes_for_simulcast: bool,
 }
@@ -1502,6 +1505,13 @@ impl SettingEngineBuilder {
     /// channels it uses.
     pub fn with_sctp_max_inbound_streams(mut self, streams: u16) -> Self {
         self.0.sctp_max_inbound_streams = Some(streams.max(1));
+        self
+    }
+
+    /// Has SCTP detect loss by time as well as by gap reports (RFC 8985 RACK-TLP), and restore
+    /// a congestion window cut once the peer's duplicate reports prove the resends needless.
+    pub fn with_sctp_rack_tlp(mut self, enabled: bool) -> Self {
+        self.0.sctp_rack_tlp = enabled;
         self
     }
 

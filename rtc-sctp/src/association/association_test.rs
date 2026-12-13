@@ -2341,3 +2341,6 @@ fn test_handle_data_across_the_tsn_wrap() -> Result<()> {
     assert_eq!(a.peer_last_tsn, 1);
     Ok(())
 }
+
+#[path = "rack_tlp_test.rs"]
+mod rack_tlp_test;

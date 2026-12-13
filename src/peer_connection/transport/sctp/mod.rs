@@ -62,6 +62,9 @@ pub(crate) struct SctpTransport {
     // default (65535).
     pub(crate) max_inbound_streams: Option<u16>,
 
+    // Time-based loss detection with the undo of a needless cut (RFC 8985), off by default.
+    pub(crate) rack_tlp: bool,
+
     pub(crate) internal_buffer: Vec<u8>,
 }
 
@@ -88,6 +91,8 @@ impl SctpTransport {
             weighted_fair_queueing: false,
             snap: SnapNegotiation::Disabled,
             max_inbound_streams: None,
+
+            rack_tlp: false,
             internal_buffer: vec![],
         }
     }
@@ -114,6 +119,12 @@ impl SctpTransport {
             self.snap =
                 SnapNegotiation::new(SctpSnapMode::Enabled, &self.unnegotiated_transport_config());
         }
+        self
+    }
+
+    /// Turns on time-based loss detection for the association `start()` builds.
+    pub(crate) fn with_rack_tlp(mut self, enabled: bool) -> Self {
+        self.rack_tlp = enabled;
         self
     }
 
@@ -269,7 +280,8 @@ impl SctpTransport {
             .with_max_message_size(max_message_size)
             .with_sctp_port(local_port)
             .with_remote_sctp_port(remote_port)
-            .with_stream_scheduler(scheduler);
+            .with_stream_scheduler(scheduler)
+            .with_rack_tlp(self.rack_tlp);
 
         let server_config = match self.snap.on_transport_start(sctp_transport_config) {
             // Neither DTLS role waits for an INIT or sends one: each side creates its
@@ -642,5 +654,48 @@ mod tests {
             ::sctp::StreamScheduler::FirstComeFirstServed,
             scheduler_after_start(transport)
         );
+    }
+
+    fn rack_tlp_after_start(transport: SctpTransport, role: RTCDtlsRole) -> bool {
+        let mut transport = transport;
+        transport
+            .start(
+                role,
+                SCTPTransportCapabilities {
+                    max_message_size: 0,
+                },
+                5000,
+                5000,
+            )
+            .expect("start");
+        transport
+            .sctp_transport_config
+            .expect("client transport config")
+            .rack_tlp()
+    }
+
+    #[test]
+    fn start_applies_rack_tlp_when_asked() {
+        let transport = SctpTransport::new(
+            SctpMaxMessageSize::default(),
+            None,
+            None,
+            test_transport_id(TransportKind::Sctp),
+            test_transport_id(TransportKind::Dtls),
+        )
+        .with_rack_tlp(true);
+        assert!(rack_tlp_after_start(transport, RTCDtlsRole::Client));
+    }
+
+    #[test]
+    fn start_leaves_rack_tlp_off_by_default() {
+        let transport = SctpTransport::new(
+            SctpMaxMessageSize::default(),
+            None,
+            None,
+            test_transport_id(TransportKind::Sctp),
+            test_transport_id(TransportKind::Dtls),
+        );
+        assert!(!rack_tlp_after_start(transport, RTCDtlsRole::Client));
     }
 }
