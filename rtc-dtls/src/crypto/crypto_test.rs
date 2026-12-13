@@ -1,4 +1,5 @@
 use super::crypto_ccm::*;
+use super::crypto_gcm::*;
 use super::*;
 use crate::content::ContentType;
 use crate::record_layer::record_layer_header::{ProtocolVersion, RECORD_LAYER_HEADER_SIZE};
@@ -741,5 +742,111 @@ fn test_verify_ecdsa_rejects_a_certificate_key_that_is_not_ec() -> Result<()> {
         ),
         Err(Error::ErrKeySignatureMismatch)
     );
+    Ok(())
+}
+
+/// Seals one record, as `CryptoGcm::encrypt` and `CryptoCcm::encrypt` do.
+type Seal<'a> = dyn FnMut(&RecordLayerHeader, &[u8]) -> Result<Vec<u8>> + 'a;
+
+/// The explicit nonce an AEAD record carries, for a record with `epoch` and `sequence_number`.
+fn sealed_explicit_nonce(seal: &mut Seal<'_>, epoch: u16, sequence_number: u64) -> Result<[u8; 8]> {
+    let rlh = RecordLayerHeader {
+        content_type: ContentType::ApplicationData,
+        protocol_version: ProtocolVersion {
+            major: 0xfe,
+            minor: 0xfd,
+        },
+        epoch,
+        sequence_number,
+        content_len: 3,
+    };
+    let mut raw = vec![];
+    rlh.marshal(&mut raw)?;
+    raw.extend_from_slice(&[0xff, 0xaa, 0xbb]);
+    let sealed = seal(&rlh, &raw)?;
+    let mut nonce = [0u8; 8];
+    nonce.copy_from_slice(&sealed[RECORD_LAYER_HEADER_SIZE..RECORD_LAYER_HEADER_SIZE + 8]);
+    Ok(nonce)
+}
+
+/// RFC 5288 section 3 and RFC 6655 section 3: the explicit nonce MUST be distinct for each record
+/// under one key; RFC 9325 section 7.2.1 recommends the 64-bit sequence number, which in DTLS is the
+/// epoch followed by the 48-bit sequence number. A random one repeats by chance.
+fn assert_explicit_nonce_is_epoch_and_sequence_number(seal: &mut Seal<'_>) -> Result<()> {
+    for (epoch, sequence_number) in [
+        (1u16, 0u64),
+        (1, 1),
+        (1, 0x1234_5678_9abc),
+        (2, 7),
+        (0xffff, 0xffff_ffff_ffff),
+    ] {
+        let expected = ((u64::from(epoch) << 48) | sequence_number).to_be_bytes();
+        assert_eq!(
+            expected,
+            sealed_explicit_nonce(seal, epoch, sequence_number)?,
+            "epoch {epoch} sequence number {sequence_number:#x}"
+        );
+        // The same record sealed again carries the same nonce: nothing random goes into it.
+        assert_eq!(
+            expected,
+            sealed_explicit_nonce(seal, epoch, sequence_number)?
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn test_crypto_gcm_explicit_nonce_is_epoch_and_sequence_number() -> Result<()> {
+    let key = [0x11u8; 16];
+    let iv = [0x22u8; 4];
+    let mut gcm = CryptoGcm::new(
+        crypto::default_provider().map_err(crypto_error)?,
+        &key,
+        &iv,
+        &key,
+        &iv,
+    )?;
+    assert_explicit_nonce_is_epoch_and_sequence_number(&mut |h, raw| gcm.encrypt(h, raw))?;
+
+    // And it still decrypts.
+    let mut raw = vec![];
+    let rlh = RecordLayerHeader {
+        content_type: ContentType::ApplicationData,
+        protocol_version: ProtocolVersion {
+            major: 0xfe,
+            minor: 0xfd,
+        },
+        epoch: 1,
+        sequence_number: 42,
+        content_len: 3,
+    };
+    rlh.marshal(&mut raw)?;
+    raw.extend_from_slice(&[1, 2, 3]);
+    let sealed = gcm.encrypt(&rlh, &raw)?;
+    assert_eq!(
+        &[1, 2, 3],
+        &gcm.decrypt(&sealed)?[RECORD_LAYER_HEADER_SIZE..]
+    );
+    Ok(())
+}
+
+#[test]
+fn test_crypto_ccm_explicit_nonce_is_epoch_and_sequence_number() -> Result<()> {
+    let key = [0x11u8; 16];
+    let iv = [0x22u8; 4];
+    for tag_len in [
+        CryptoCcmTagLen::CryptoCcmTagLength,
+        CryptoCcmTagLen::CryptoCcm8TagLength,
+    ] {
+        let mut ccm = CryptoCcm::new(
+            crypto::default_provider().map_err(crypto_error)?,
+            &tag_len,
+            &key,
+            &iv,
+            &key,
+            &iv,
+        )?;
+        assert_explicit_nonce_is_epoch_and_sequence_number(&mut |h, raw| ccm.encrypt(h, raw))?;
+    }
     Ok(())
 }

@@ -250,6 +250,10 @@ impl State {
     // unmarshal_binary is a binary.BinaryUnmarshaler.unmarshal_binary implementation
     /// Restores state previously produced by [`Self::marshal_binary`].
     ///
+    /// Restore a given state once, and only after its connection stopped sending: AES-GCM and
+    /// AES-CCM records take their nonce from the epoch and sequence number, so two connections
+    /// sending from the same state would reuse nonces under one key.
+    ///
     /// # Errors
     ///
     /// Fails if `data` is truncated or malformed.
