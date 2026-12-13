@@ -259,3 +259,25 @@ fn complete_failed_sample_is_retired_once() {
     }
     assert_eq!(CALLS.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn complete_duplicate_after_pop() {
+    let now = Instant::now();
+    let mut b = SampleBuilder::new(16, H264Packet::default(), 90000).with_complete_samples();
+    for i in 0..2 {
+        b.push(now, wire_packet(1, 3000, true, &[0x61, 1, 0x80]));
+        assert_eq!(b.pop(now).is_some(), i == 0);
+    }
+}
+
+#[test]
+fn complete_duplicate_before_wrap_does_not_reopen_window() {
+    let now = Instant::now();
+    let mut b = SampleBuilder::new(16, H264Packet::default(), 90000).with_complete_samples();
+    for seq in [65535, 0] {
+        b.push(now, wire_packet(seq, 3000, true, &[0x61, 1, 0x80]));
+        assert!(b.pop(now).is_some());
+    }
+    b.push(now, wire_packet(65535, 3000, true, &[0x61, 1, 0x80]));
+    assert!(b.pop(now).is_none());
+}

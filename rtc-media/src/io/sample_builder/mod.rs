@@ -27,6 +27,9 @@ pub struct SampleBuilder<T: Depacketizer, M = ()> {
     max_late_timestamp: u32,
     /// Require the depacketizer's partition tail on every assembly path.
     require_tail: bool,
+    /// In complete mode, filled.head becomes a lower bound after retirement.
+    /// Before that, the first observed packet may be a reordered tail.
+    committed_head: bool,
     buffer: Vec<Option<Packet>>,
     prepared_samples: Vec<Option<(Sample, Option<M>)>>,
     last_sample_timestamp: Option<u32>,
@@ -84,6 +87,7 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
             max_late,
             max_late_timestamp: 0,
             require_tail: false,
+            committed_head: false,
             buffer: vec![None; u16::MAX as usize + 1],
             prepared_samples: (0..=u16::MAX as usize).map(|_| None).collect(),
             last_sample_timestamp: None,
@@ -242,6 +246,7 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
 
             self.release_packet(self.filled.head);
             self.filled.head = self.filled.head.wrapping_add(1);
+            self.committed_head = true;
         }
     }
 
@@ -251,6 +256,14 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
     /// this memory make sure to copy before calling push
     pub fn push(&mut self, now: Instant, p: Packet) {
         let sequence_number = p.header.sequence_number;
+        // Compare within the RTP half-space, including when the window is
+        // empty and its head still points one past the last retired packet.
+        if self.require_tail
+            && self.committed_head
+            && sequence_number.wrapping_sub(self.filled.head) >= 1 << 15
+        {
+            return;
+        }
         self.buffer[sequence_number as usize] = Some(p);
         match self.filled.compare(sequence_number) {
             Comparison::Void => {
@@ -440,6 +453,7 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
         // Assembly can fail after invoking the head handler. Retire this
         // range once on either outcome so a later pop cannot replay it.
         let result = self.assemble_payload(consume);
+        self.committed_head = true;
         self.purge_consumed_location(&consume, true);
         self.purge_consumed_buffers();
 
