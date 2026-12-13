@@ -160,3 +160,32 @@ fn complete_h264_consumes_leading_padding_before_each_au() {
         &[0, 0, 0, 1, 0x65, 0x11, 0x22]
     );
 }
+
+fn wire_packet(sequence_number: u16, timestamp: u32, marker: bool, payload: &[u8]) -> Packet {
+    let packet = Packet {
+        header: Header {
+            version: 2,
+            ssrc: 1,
+            payload_type: 96,
+            sequence_number,
+            timestamp,
+            marker,
+            padding: payload.is_empty(),
+            ..Default::default()
+        },
+        payload: Bytes::copy_from_slice(payload),
+    };
+    Packet::unmarshal(&mut packet.marshal().unwrap()).unwrap()
+}
+
+#[test]
+fn complete_duration_across_wrap() {
+    let now = Instant::now();
+    let mut b = SampleBuilder::new(16, H264Packet::default(), 90000).with_complete_samples();
+    b.push(now, wire_packet(65534, 3000, true, &[0x61, 1, 0x80]));
+    b.push(now, wire_packet(65535, 6000, true, &[0x61, 2, 0x80]));
+    assert_eq!(
+        b.pop(now).unwrap().duration,
+        Duration::from_secs_f64(1. / 30.)
+    );
+}
