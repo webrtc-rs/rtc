@@ -2071,6 +2071,15 @@ mod stream_scheduler_test;
 #[path = "transmit_reset_test.rs"]
 mod transmit_reset_test;
 
+#[path = "handshake_collision_test.rs"]
+mod handshake_collision_test;
+
+#[path = "reset_bounds_test.rs"]
+mod reset_bounds_test;
+
+#[path = "many_streams_test.rs"]
+mod many_streams_test;
+
 #[path = "stopped_receive_test.rs"]
 mod stopped_receive_test;
 
