@@ -571,7 +571,7 @@ fn test_response_waits_for_the_caller() -> Result<()> {
     );
     agent.handle_read(inbound(now, &request))?;
 
-    let responses_before = std::iter::from_fn(|| agent.write_outs.pop_front())
+    let responses_before = std::iter::from_fn(|| agent.poll_write())
         .filter(|out| wire_class_of(&out.message) == CLASS_SUCCESS_RESPONSE)
         .count();
     assert_eq!(
@@ -1048,5 +1048,23 @@ fn remote_credentials_end_early_handling_even_if_setup_stops() -> Result<()> {
     assert!(agent.is_authenticated_remote("10.0.0.2:2000".parse().unwrap()));
     assert_eq!(embedded_events(&mut agent), vec![hello]);
     assert!(!agent.finish_sped_offer(now));
+    Ok(())
+}
+
+#[test]
+fn restart_keeps_selected_dtls_flight_but_drops_old_binding_traffic() -> Result<()> {
+    let now = Instant::now();
+    let mut agent = controlled_agent(now, SpedMode::Agreed)?;
+    let hello = packet(5, 150);
+    agent.send_handshake_flight(now, vec![hello.clone()]);
+    agent.ping_candidate(now, 0, 0);
+    agent.set_selected_pair(Some(now), Some(0));
+    // The selected pair already owns the direct transmit. The check ahead
+    // of it belongs to the old ICE credentials.
+    agent.apply_restart(now, true)?;
+    let direct = agent.poll_write().expect("direct flight survives restart");
+    assert_eq!(&direct.message[..], hello.as_bytes());
+    assert_eq!(direct.transport.peer_addr, "10.0.0.2:2000".parse().unwrap());
+    assert!(agent.poll_write().is_none());
     Ok(())
 }

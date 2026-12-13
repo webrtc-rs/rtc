@@ -174,7 +174,8 @@ impl Agent {
         // A triggered check may already contain an ACK for the discarded
         // input. Never transmit it with credentials from the old generation.
         if self.early_checks.pending.is_some() || self.sped_status() != SpedStatus::NotStarted {
-            self.write_outs.clear();
+            self.write_outs
+                .retain(|out| !matches!(out.kind, super::WriteKind::Binding));
         }
         self.early_checks = Default::default();
         self.event_outs
@@ -231,7 +232,13 @@ impl Agent {
         };
         let pair = self.candidate_pairs[pair_index];
         for packet in packets {
-            self.send_datagram(now, packet.as_bytes(), pair.local_index, pair.remote_index);
+            self.send_to_addr(
+                now,
+                packet.as_bytes(),
+                pair.local_index,
+                self.remote_candidates[pair.remote_index].addr(),
+                super::WriteKind::DirectDtls,
+            );
         }
     }
 }

@@ -86,7 +86,13 @@ impl Agent {
         )
         .add_to(&mut response)?;
         FINGERPRINT.add_to(&mut response)?;
-        self.send_to_addr(now, &response.raw, local_index, remote_addr);
+        self.send_to_addr(
+            now,
+            &response.raw,
+            local_index,
+            remote_addr,
+            WriteKind::Binding,
+        );
         Ok(())
     }
 

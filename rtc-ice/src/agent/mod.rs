@@ -164,6 +164,19 @@ pub struct TaggedEvent {
     pub event: Event,
 }
 
+/// Only Binding traffic is authenticated with ICE generation credentials.
+/// Record the source when queuing instead of guessing it from wire bytes.
+enum WriteKind {
+    Binding,
+    DirectDtls,
+    Mdns,
+}
+
+struct QueuedWrite {
+    kind: WriteKind,
+    datagram: TaggedBytesMut,
+}
+
 /// Represents the ICE agent.
 pub struct Agent {
     pub(crate) crypto_provider: Arc<dyn RTCCryptoProvider>,
@@ -228,7 +241,7 @@ pub struct Agent {
     pub(crate) network_types: Vec<NetworkType>,
     pub(crate) urls: Vec<Url>,
 
-    pub(crate) write_outs: VecDeque<TaggedBytesMut>,
+    write_outs: VecDeque<QueuedWrite>,
     pub(crate) event_outs: VecDeque<TaggedEvent>,
     pub(crate) sped: AgentSped,
     early_checks: early_checks::EarlyChecks,
@@ -1667,19 +1680,8 @@ impl Agent {
         local_index: usize,
         remote_index: usize,
     ) {
-        self.send_datagram(now, &msg.raw, local_index, remote_index);
-    }
-
-    /// Queues `datagram` on the pair (`local_index`, `remote_index`).
-    pub(crate) fn send_datagram(
-        &mut self,
-        now: Instant,
-        datagram: &[u8],
-        local_index: usize,
-        remote_index: usize,
-    ) {
         let peer_addr = self.remote_candidates[remote_index].addr();
-        self.send_to_addr(now, datagram, local_index, peer_addr);
+        self.send_to_addr(now, &msg.raw, local_index, peer_addr, WriteKind::Binding);
     }
 
     fn send_to_addr(
@@ -1688,6 +1690,7 @@ impl Agent {
         datagram: &[u8],
         local_index: usize,
         peer_addr: SocketAddr,
+        kind: WriteKind,
     ) {
         // RFC 8445 §6.1.2: checks for a (server/peer-)reflexive candidate must
         // be sent from its base, the bound local socket the candidate was
@@ -1699,15 +1702,18 @@ impl Agent {
             TransportProtocol::UDP
         };
 
-        self.write_outs.push_back(TaggedBytesMut {
-            now,
-            transport: TransportContext {
-                local_addr,
-                peer_addr,
-                ecn: None,
-                transport_protocol,
+        self.write_outs.push_back(QueuedWrite {
+            kind,
+            datagram: TaggedBytesMut {
+                now,
+                transport: TransportContext {
+                    local_addr,
+                    peer_addr,
+                    ecn: None,
+                    transport_protocol,
+                },
+                message: BytesMut::from(datagram),
             },
-            message: BytesMut::from(datagram),
         });
 
         self.local_candidates[local_index].seen(now, true);

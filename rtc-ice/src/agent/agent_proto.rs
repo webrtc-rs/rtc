@@ -84,11 +84,14 @@ impl sansio::Protocol<TaggedBytesMut, (), ()> for Agent {
         self.release_held_sped_responses();
         if let Some(mdns_conn) = &mut self.mdns {
             while let Some(msg) = mdns_conn.poll_write() {
-                self.write_outs.push_back(msg);
+                self.write_outs.push_back(QueuedWrite {
+                    kind: WriteKind::Mdns,
+                    datagram: msg,
+                });
             }
         }
 
-        self.write_outs.pop_front()
+        self.write_outs.pop_front().map(|out| out.datagram)
     }
 
     fn handle_event(&mut self, _evt: ()) -> std::result::Result<(), Self::Error> {
