@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod metadata_test;
+#[cfg(test)]
 mod sample_builder_test;
 #[cfg(test)]
 mod sample_sequence_location_test;
@@ -13,18 +15,30 @@ use rtp::Packet;
 use rtp::packetizer::Depacketizer;
 use std::time::{Duration, Instant};
 
+fn is_padding(packet: &Packet) -> bool {
+    packet.header.padding && packet.payload.is_empty()
+}
+
 /// SampleBuilder buffers packets until media frames are complete.
-pub struct SampleBuilder<T: Depacketizer> {
+pub struct SampleBuilder<T: Depacketizer, M = (), F = fn(&T, &Packet) -> M> {
     /// how many packets to wait until we get a valid Sample
     max_late: u16,
     /// max timestamp between old and new timestamps before dropping packets
     max_late_timestamp: u32,
+    /// Require the depacketizer's partition tail on every assembly path.
+    require_tail: bool,
+    /// In complete mode, filled.head becomes a lower bound after retirement.
+    /// Before that, the first observed packet may be a reordered tail.
+    committed_head: bool,
+    /// Complete mode must not restart assembly mid-picture after expiry.
+    expired_timestamp: Option<u32>,
     buffer: Vec<Option<Packet>>,
-    prepared_samples: Vec<Option<Sample>>,
+    prepared_samples: Vec<Option<(Sample, Option<M>)>>,
     last_sample_timestamp: Option<u32>,
 
     /// Interface that allows us to take RTP packets to samples
     depacketizer: T,
+    packet_head_handler: F,
 
     /// sample_rate allows us to compute duration of media.SamplecA
     sample_rate: u32,
@@ -53,13 +67,56 @@ impl<T: Depacketizer> SampleBuilder<T> {
     /// A large max_late will result in less packet loss but higher latency.
     /// The depacketizer extracts media samples from RTP packets.
     pub fn new(max_late: u16, depacketizer: T, sample_rate: u32) -> Self {
+        Self::new_with_packet_head_handler(max_late, depacketizer, sample_rate, |_, _| ())
+    }
+}
+
+impl<T: Depacketizer, M, F> SampleBuilder<T, M, F>
+where
+    F: FnMut(&T, &Packet) -> M,
+{
+    /// Constructs a builder with owned metadata for each assembled sample.
+    ///
+    /// The handler runs after the first media packet is successfully depacketized,
+    /// before later packets can change the depacketizer. Its result is kept
+    /// with the sample only if the entire assembly succeeds; otherwise it is
+    /// dropped. A sample containing only skipped padding has no metadata.
+    /// Use [`Self::pop_with_metadata`] to retrieve the pair.
+    ///
+    /// The handler can capture per-stream state. Changes to that state persist
+    /// even if a later packet in the same sample fails to depacketize.
+    /// Let Rust infer the handler type for capturing closures.
+    ///
+    /// ```
+    /// use rtc_media::io::sample_builder::SampleBuilder;
+    /// use rtp::codec::h264::H264Packet;
+    ///
+    /// let stream_id = 42;
+    /// let mut heads = 0_u64;
+    /// let builder = SampleBuilder::new_with_packet_head_handler(
+    ///     16, H264Packet::default(), 90_000, move |_, packet| {
+    ///         heads += 1;
+    ///         (stream_id, heads, packet.header.timestamp)
+    ///     },
+    /// );
+    /// ```
+    pub fn new_with_packet_head_handler(
+        max_late: u16,
+        depacketizer: T,
+        sample_rate: u32,
+        packet_head_handler: F,
+    ) -> Self {
         Self {
             max_late,
             max_late_timestamp: 0,
+            require_tail: false,
+            committed_head: false,
+            expired_timestamp: None,
             buffer: vec![None; u16::MAX as usize + 1],
             prepared_samples: (0..=u16::MAX as usize).map(|_| None).collect(),
             last_sample_timestamp: None,
             depacketizer,
+            packet_head_handler,
             sample_rate,
             filled: SampleSequenceLocation::new(),
             active: SampleSequenceLocation::new(),
@@ -79,18 +136,39 @@ impl<T: Depacketizer> SampleBuilder<T> {
         self
     }
 
+    /// Emit only complete partitions, without waiting for a later timestamp.
+    ///
+    /// The depacketizer's tail check must identify a complete partition (for
+    /// example H264's RTP marker). Known sequence gaps wait for reordering
+    /// until expiry. At stream startup the builder cannot infer missing packets
+    /// before the first observed head, or verify codec-level frame boundaries.
+    /// This policy also applies during expiry:
+    /// incomplete partitions are discarded, never emitted as partial samples.
+    /// `duration` is zero when no following timestamp is available.
+    pub fn with_complete_samples(mut self) -> Self {
+        self.require_tail = true;
+        self
+    }
+
     fn too_old(&self, location: &SampleSequenceLocation) -> bool {
         if self.max_late_timestamp == 0 {
             return false;
         }
 
+        // A gap immediately after a drained window has no timestamp of its
+        // own. Age it against the last emitted media until the gap is gone.
+        let gap_timestamp = if self.require_tail && self.buffer[location.head as usize].is_none() {
+            self.last_sample_timestamp
+        } else {
+            None
+        };
         let mut found_head: Option<u32> = None;
         let mut found_tail: Option<u32> = None;
 
         let mut i = location.head;
         while i != location.tail {
-            if let Some(ref packet) = self.buffer[i as usize] {
-                found_head = Some(packet.header.timestamp);
+            if let Some(packet) = self.buffer[i as usize].as_ref().filter(|p| !is_padding(p)) {
+                found_head = gap_timestamp.or(Some(packet.header.timestamp));
                 break;
             }
             i = i.wrapping_add(1);
@@ -102,7 +180,7 @@ impl<T: Depacketizer> SampleBuilder<T> {
 
         let mut i = location.tail.wrapping_sub(1);
         while i != location.head {
-            if let Some(ref packet) = self.buffer[i as usize] {
+            if let Some(packet) = self.buffer[i as usize].as_ref().filter(|p| !is_padding(p)) {
                 found_tail = Some(packet.header.timestamp);
                 break;
             }
@@ -160,14 +238,57 @@ impl<T: Depacketizer> SampleBuilder<T> {
         }
     }
 
+    /// A later slice can satisfy both partition checks on its own. Once a
+    /// media packet expires, discard the rest of that timestamp through its
+    /// tail. Stop at holes so normal lateness bounds still apply to them.
+    fn discard_expired_remainder(&mut self) {
+        while let Some(timestamp) = self.expired_timestamp {
+            if self.filled.empty() {
+                break;
+            }
+            let head = self.filled.head;
+            let Some(packet) = &self.buffer[head as usize] else {
+                break;
+            };
+            if !is_padding(packet) {
+                if packet.header.timestamp != timestamp {
+                    self.expired_timestamp = None;
+                    break;
+                }
+                if self
+                    .depacketizer
+                    .is_partition_tail(packet.header.marker, &packet.payload)
+                {
+                    self.expired_timestamp = None;
+                }
+                self.dropped_packets = self.dropped_packets.saturating_add(1);
+            }
+            self.release_packet(head);
+            self.filled.head = head.wrapping_add(1);
+            self.committed_head = true;
+            self.active = self.filled;
+        }
+    }
+
     /// Flushes all buffers that are already consumed or those buffers
     /// that are too late to consume.
     fn purge_buffers(&mut self, now: Instant) {
         self.purge_consumed_buffers();
 
-        while (self.too_old(&self.filled) || (self.filled.count() > self.max_late))
-            && self.filled.has_data()
-        {
+        // Once timestamps expire, retire head holes until a packet can be aged again.
+        let mut purging_expired_timestamp = false;
+        loop {
+            self.discard_expired_remainder();
+            if self.filled.empty() {
+                break;
+            }
+            let too_old = self.too_old(&self.filled);
+            let expired_hole =
+                purging_expired_timestamp && self.buffer[self.filled.head as usize].is_none();
+            if !too_old && self.filled.count() <= self.max_late && !expired_hole {
+                break;
+            }
+            purging_expired_timestamp |= too_old;
             if self.active.empty() {
                 // refill the active based on the filled packets
                 self.active = self.filled;
@@ -176,10 +297,25 @@ impl<T: Depacketizer> SampleBuilder<T> {
             if self.active.has_data() && (self.active.head == self.filled.head) {
                 // attempt to force the active packet to be consumed even though
                 // outstanding data may be pending arrival
+                let head = self.filled.head;
                 let err = match self.build_sample(now, true) {
                     Ok(_) => continue,
                     Err(e) => e,
                 };
+                // Padding or a failed assembly may already have advanced the cursor.
+                if self.filled.head != head && !matches!(err, BuildError::InvalidPartition(_)) {
+                    continue;
+                }
+
+                if self.require_tail
+                    && let Some(packet) = self.buffer[head as usize]
+                        .as_ref()
+                        .filter(|p| !is_padding(p))
+                {
+                    // Retire this packet and any remaining slices together.
+                    self.expired_timestamp = Some(packet.header.timestamp);
+                    continue;
+                }
 
                 if !matches!(err, BuildError::InvalidPartition(_)) {
                     // In the InvalidPartition case `build_sample` will have already adjusted `dropped_packets`.
@@ -192,6 +328,7 @@ impl<T: Depacketizer> SampleBuilder<T> {
 
             self.release_packet(self.filled.head);
             self.filled.head = self.filled.head.wrapping_add(1);
+            self.committed_head = true;
         }
     }
 
@@ -201,10 +338,23 @@ impl<T: Depacketizer> SampleBuilder<T> {
     /// this memory make sure to copy before calling push
     pub fn push(&mut self, now: Instant, p: Packet) {
         let sequence_number = p.header.sequence_number;
+        // Compare within the RTP half-space, including when the window is
+        // empty and its head still points one past the last retired packet.
+        if self.require_tail
+            && self.committed_head
+            && sequence_number.wrapping_sub(self.filled.head) >= 1 << 15
+        {
+            return;
+        }
         self.buffer[sequence_number as usize] = Some(p);
         match self.filled.compare(sequence_number) {
             Comparison::Void => {
-                self.filled.head = sequence_number;
+                // After a completed sample, preserve missing sequence numbers
+                // even across an empty window. A marked NAL may be only the
+                // final slice of a multi-packet access unit (RFC 6184 §5.1).
+                if !self.require_tail || !self.committed_head {
+                    self.filled.head = sequence_number;
+                }
                 self.filled.tail = sequence_number.wrapping_add(1);
             }
             Comparison::Before => {
@@ -218,6 +368,40 @@ impl<T: Depacketizer> SampleBuilder<T> {
         self.purge_buffers(now);
     }
 
+    fn retire_leading_padding(&mut self) {
+        let window = if self.active.empty() {
+            self.filled
+        } else {
+            self.active
+        };
+        let mut head = window.head;
+        while window.compare(head) == Comparison::Inside
+            && self.buffer[head as usize].as_ref().is_some_and(is_padding)
+        {
+            head = head.wrapping_add(1);
+        }
+        // An isolated padding packet may precede an out-of-order FU start.
+        // Retire the prefix only once the next media partition has a head.
+        if head != window.head
+            && window.compare(head) == Comparison::Inside
+            && self.buffer[head as usize]
+                .as_ref()
+                .is_some_and(|packet| self.depacketizer.is_partition_head(&packet.payload))
+        {
+            let mut i = window.head;
+            while i != head {
+                self.release_packet(i);
+                if self.filled.head == i {
+                    self.filled.head = i.wrapping_add(1);
+                }
+                i = i.wrapping_add(1);
+            }
+            if self.active.has_data() {
+                self.active.head = head;
+            }
+        }
+    }
+
     /// Creates a sample from a valid collection of RTP Packets by
     /// walking forwards building a sample if everything looks good clear and
     /// update buffer+values
@@ -226,7 +410,23 @@ impl<T: Depacketizer> SampleBuilder<T> {
         now: Instant,
         purging_buffers: bool,
     ) -> Result<SampleSequenceLocation, BuildError> {
+        if self.active.has_data() && self.filled.compare(self.active.tail) == Comparison::Inside {
+            self.active.tail = self.filled.tail;
+        }
+        self.retire_leading_padding();
         if self.active.empty() {
+            // A marker may arrive before its partition head. Do not commit the
+            // initial read position until reordering supplies that head.
+            if self.buffer[self.filled.head as usize]
+                .as_ref()
+                .is_some_and(|packet| {
+                    is_padding(packet)
+                        || (self.require_tail
+                            && !self.depacketizer.is_partition_head(&packet.payload))
+                })
+            {
+                return Err(BuildError::GapInSegment);
+            }
             self.active = self.filled;
         }
 
@@ -234,11 +434,8 @@ impl<T: Depacketizer> SampleBuilder<T> {
             return Err(BuildError::NoActiveSegment);
         }
 
-        if self.filled.compare(self.active.tail) == Comparison::Inside {
-            self.active.tail = self.filled.tail;
-        }
-
         let mut consume = SampleSequenceLocation::new();
+        let mut complete = false;
 
         let mut i = self.active.head;
         // `self.active` isn't modified in the loop, fetch the timestamp once and cache it.
@@ -246,6 +443,10 @@ impl<T: Depacketizer> SampleBuilder<T> {
         while let Some(ref packet) = self.buffer[i as usize] {
             if self.active.compare(i) == Comparison::After {
                 break;
+            }
+            if is_padding(packet) {
+                i = i.wrapping_add(1);
+                continue;
             }
             let is_same_timestamp = head_timestamp.map(|t| packet.header.timestamp == t);
             let is_different_timestamp = is_same_timestamp.map(std::ops::Not::not);
@@ -264,6 +465,7 @@ impl<T: Depacketizer> SampleBuilder<T> {
             if is_partition_tail && is_same_timestamp.unwrap_or(true) {
                 consume.head = self.active.head;
                 consume.tail = i.wrapping_add(1);
+                complete = true;
                 break;
             }
 
@@ -279,23 +481,28 @@ impl<T: Depacketizer> SampleBuilder<T> {
             return Err(BuildError::NothingToConsume);
         }
 
-        if !purging_buffers && self.buffer[consume.tail as usize].is_none() {
-            // wait for the next packet after this set of packets to arrive
-            // to ensure at least one post sample timestamp is known
-            // (unless we have to release right now)
+        if self.require_tail && !complete {
             return Err(BuildError::PendingTimestampPacket);
         }
 
         let sample_timestamp = self.fetch_timestamp(&self.active).unwrap_or(0);
-        let mut after_timestamp = sample_timestamp;
-
-        // scan for any packet after the current and use that time stamp as the diff point
-        for i in consume.tail..self.active.tail {
-            if let Some(ref packet) = self.buffer[i as usize] {
-                after_timestamp = packet.header.timestamp;
-                break;
-            }
+        // The exclusive tail wraps to zero after RTP sequence number 65535.
+        let following = SampleSequenceLocation {
+            head: consume.tail,
+            tail: self.active.tail,
+        };
+        // Duration mode waits for actual media. A gap may still contain the
+        // next timestamp, so only forced assembly may search beyond it.
+        let after_timestamp = following
+            .range(&self.buffer)
+            .take_while(|packet| purging_buffers || packet.is_some())
+            .flatten()
+            .find(|p| !is_padding(p))
+            .map(|p| p.header.timestamp);
+        if !purging_buffers && after_timestamp.is_none() {
+            return Err(BuildError::PendingTimestampPacket);
         }
+        let after_timestamp = after_timestamp.unwrap_or(sample_timestamp);
 
         // prior to decoding all the packets, check if this packet
         // would end being disposed anyway
@@ -304,6 +511,9 @@ impl<T: Depacketizer> SampleBuilder<T> {
             .map(|p| &p.payload)
             .ok_or(BuildError::GapInSegment)?;
         if !self.depacketizer.is_partition_head(head_payload) {
+            if self.require_tail {
+                return Err(BuildError::GapInSegment);
+            }
             // libWebRTC will sometimes send several empty padding packets to smooth out send
             // rate. These packets don't carry any media payloads.
             let is_padding = consume.range(&self.buffer).all(|p| {
@@ -327,39 +537,29 @@ impl<T: Depacketizer> SampleBuilder<T> {
         // the head set of packets is now fully consumed
         self.active.head = consume.tail;
 
-        // Assemble the sample payload from the consumed packets. For the common
-        // single-packet sample (all audio, and any frame that fits one RTP
-        // packet) hand back the depacketized `Bytes` directly — it is
-        // refcounted, so no copy is needed. Only multi-packet samples require
-        // concatenation, and even then `Bytes::from(data)` reuses the `Vec`'s
-        // buffer instead of copying it a second time.
-        let sample_data: Bytes = if consume.count() == 1 {
-            let payload = self.buffer[consume.head as usize]
-                .as_ref()
-                .map(|p| &p.payload)
-                .ok_or(BuildError::GapInSegment)?;
-            self.depacketizer
-                .depacketize(payload)
-                .map_err(|_| BuildError::DepacketizerFailed)?
-        } else {
-            let mut data: Vec<u8> = Vec::new();
-            let mut i = consume.head;
-            while i != consume.tail {
-                let payload = self.buffer[i as usize]
-                    .as_ref()
-                    .map(|p| &p.payload)
-                    .ok_or(BuildError::GapInSegment)?;
+        // Assembly can fail after invoking the head handler. Retire this
+        // range once on either outcome so a later pop cannot replay it.
+        let result = self.assemble_payload(consume);
+        self.committed_head = true;
+        self.purge_consumed_location(&consume, true);
+        self.purge_consumed_buffers();
 
-                let p = self
-                    .depacketizer
-                    .depacketize(payload)
-                    .map_err(|_| BuildError::DepacketizerFailed)?;
-
-                data.extend_from_slice(&p);
-                i = i.wrapping_add(1);
+        // Unlike duration-oriented pop, a complete partition can consume the
+        // entire active window. Do not refill it from already consumed packets.
+        if self.require_tail || result.is_err() {
+            while self.filled.has_data()
+                && matches!(
+                    consume.compare(self.filled.head),
+                    Comparison::Before | Comparison::Inside
+                )
+            {
+                self.purge_consumed_location(&consume, true);
             }
-            Bytes::from(data)
-        };
+        }
+
+        let (sample_data, metadata) = result.inspect_err(|_| {
+            self.dropped_packets = self.dropped_packets.saturating_add(consume.count());
+        })?;
         let samples = after_timestamp.wrapping_sub(sample_timestamp);
 
         let sample = Sample {
@@ -375,19 +575,75 @@ impl<T: Depacketizer> SampleBuilder<T> {
         self.padding_packets = 0;
         self.last_sample_timestamp = Some(sample_timestamp);
 
-        self.prepared_samples[self.prepared.tail as usize] = Some(sample);
+        self.prepared_samples[self.prepared.tail as usize] = Some((sample, metadata));
         self.prepared.tail = self.prepared.tail.wrapping_add(1);
 
-        self.purge_consumed_location(&consume, true);
-        self.purge_consumed_buffers();
-
         Ok(consume)
+    }
+
+    fn assemble_payload(
+        &mut self,
+        consume: SampleSequenceLocation,
+    ) -> Result<(Bytes, Option<M>), BuildError> {
+        // Assemble the sample payload from the consumed packets. For the common
+        // single-packet sample (all audio, and any frame that fits one RTP
+        // packet) hand back the depacketized `Bytes` directly — it is
+        // refcounted, so no copy is needed. Only multi-packet samples require
+        // concatenation, and even then `Bytes::from(data)` reuses the `Vec`'s
+        // buffer instead of copying it a second time.
+        let mut metadata = None;
+        let sample_data: Bytes = if consume.count() == 1 {
+            let packet = self.buffer[consume.head as usize]
+                .as_ref()
+                .ok_or(BuildError::GapInSegment)?;
+            let data = self
+                .depacketizer
+                .depacketize(&packet.payload)
+                .map_err(|_| BuildError::DepacketizerFailed)?;
+            metadata = Some((self.packet_head_handler)(&self.depacketizer, packet));
+            data
+        } else {
+            let mut data: Vec<u8> = Vec::new();
+            let mut i = consume.head;
+            while i != consume.tail {
+                let packet = self.buffer[i as usize]
+                    .as_ref()
+                    .ok_or(BuildError::GapInSegment)?;
+                // RTP padding occupies a sequence number but has no codec data.
+                if is_padding(packet) {
+                    i = i.wrapping_add(1);
+                    continue;
+                }
+
+                let p = self
+                    .depacketizer
+                    .depacketize(&packet.payload)
+                    .map_err(|_| BuildError::DepacketizerFailed)?;
+
+                if metadata.is_none() {
+                    metadata = Some((self.packet_head_handler)(&self.depacketizer, packet));
+                }
+
+                data.extend_from_slice(&p);
+                i = i.wrapping_add(1);
+            }
+            Bytes::from(data)
+        };
+        Ok((sample_data, metadata))
     }
 
     /// Compiles pushed RTP packets into media samples and then
     /// returns the next valid sample (or None if no sample is compiled).
     pub fn pop(&mut self, now: Instant) -> Option<Sample> {
-        let _ = self.build_sample(now, false);
+        self.pop_with_metadata(now).map(|(sample, _)| sample)
+    }
+
+    /// Returns the next valid sample and its owned first-packet metadata.
+    ///
+    /// Samples prepared during [`Self::push`] retain their own metadata even
+    /// if later samples are assembled before this call returns them.
+    pub fn pop_with_metadata(&mut self, now: Instant) -> Option<(Sample, Option<M>)> {
+        let _ = self.build_sample(now, self.require_tail);
 
         if self.prepared.empty() {
             return None;
