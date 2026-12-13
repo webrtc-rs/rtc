@@ -193,7 +193,7 @@ impl Agent {
         self.apply_sped(now, Input::PairSelected);
     }
 
-    fn embedded_packet_queued(&self) -> bool {
+    pub(super) fn embedded_packet_queued(&self) -> bool {
         self.event_outs
             .iter()
             .any(|e| matches!(e.event, Event::EmbeddedDtlsPacket(_)))

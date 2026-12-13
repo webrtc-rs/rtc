@@ -942,6 +942,9 @@ fn early_checks_are_deduplicated_and_bound_to_the_answer() -> Result<()> {
             let mut msg = Message::new();
             msg.unmarshal_binary(&response.message)?;
             assert_eq!(msg.transaction_id, request.transaction_id);
+            assert!(
+                !matches!(EmbeddedAck::from_message(&msg), EmbeddedAck::List(acks) if acks.iter().any(|d| d == hello.digest()))
+            );
             MessageIntegrity::check(
                 &mut msg,
                 agent.get_local_credentials().pwd.as_bytes(),
@@ -952,12 +955,21 @@ fn early_checks_are_deduplicated_and_bound_to_the_answer() -> Result<()> {
         agent.start_sped(now, SpedMode::Agreed);
         agent.start_connectivity_checks(now, false, remote.into(), "remote_pwd".into())?;
         assert!(agent.finish_sped_offer(now));
+        assert!(
+            agent.poll_write().is_none(),
+            "no triggered ACK before DTLS handoff"
+        );
         let packets = embedded_events(&mut agent);
         if remote == "remote" {
-            assert_eq!(packets, vec![hello]);
+            assert_eq!(packets, vec![hello.clone()]);
         } else {
             assert!(packets.is_empty());
         }
+        agent.ping_candidate(now, 0, 0);
+        let acked = std::iter::from_fn(|| agent.poll_write()).any(|out| {
+            matches!(classify(&out.message), Kind::Stun {acks: Some(acks), ..} if acks.contains(&hello.digest()))
+        });
+        assert_eq!(acked, remote == "remote");
     }
     Ok(())
 }

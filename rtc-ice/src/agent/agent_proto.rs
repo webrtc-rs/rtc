@@ -75,6 +75,12 @@ impl sansio::Protocol<TaggedBytesMut, (), ()> for Agent {
     }
 
     fn poll_write(&mut self) -> Option<Self::Wout> {
+        if let Some(ready) = &mut self.early_checks.before_delivery {
+            if *ready == 0 {
+                return None;
+            }
+            *ready -= 1;
+        }
         self.release_held_sped_responses();
         if let Some(mdns_conn) = &mut self.mdns {
             while let Some(msg) = mdns_conn.poll_write() {
@@ -90,7 +96,14 @@ impl sansio::Protocol<TaggedBytesMut, (), ()> for Agent {
     }
 
     fn poll_event(&mut self) -> Option<Self::Eout> {
-        self.event_outs.pop_front()
+        let event = self.event_outs.pop_front()?;
+        if self.early_checks.before_delivery.is_some()
+            && matches!(event.event, Event::EmbeddedDtlsPacket(_))
+            && !self.embedded_packet_queued()
+        {
+            self.early_checks.before_delivery = None;
+        }
+        Some(event)
     }
 
     fn handle_timeout(&mut self, now: Self::Time) -> std::result::Result<(), Self::Error> {

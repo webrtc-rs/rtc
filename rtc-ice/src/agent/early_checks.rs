@@ -1,6 +1,6 @@
 //! Binding requests can beat the SDP answer (RFC 8445 §7.3, SPED -01 §3.3.2.2).
 use super::*;
-use stun::dtls_in_stun::{AckList, EmbeddedDtls};
+use stun::dtls_in_stun::AckList;
 
 /// Bound the memory held during signaling, even if the answer never arrives.
 const MAX_EARLY_CHECKS: usize = 64;
@@ -16,6 +16,9 @@ pub(super) struct EarlyCheck {
 pub(super) struct EarlyChecks {
     pub(super) pending: Option<Vec<EarlyCheck>>,
     pub(super) resuming: bool,
+    // Number of writes that preceded replay. Those immediate Binding
+    // responses can leave even before the caller takes the DTLS events.
+    pub(super) before_delivery: Option<usize>,
 }
 
 impl Agent {
@@ -62,22 +65,20 @@ impl Agent {
                 port: remote_addr.port(),
             }),
         ])?;
-        // Never acknowledge a packet we could not retain. Ordinary ICE still
-        // gets a response when the bounded queue is full.
-        if duplicate || pending.len() < MAX_EARLY_CHECKS {
-            if !duplicate {
-                pending.push(EarlyCheck {
-                    local_index,
-                    remote_addr,
-                    id: m.transaction_id,
-                    raw: m.raw.clone(),
-                });
-            }
-            if let EmbeddedDtls::Packet(packet) = EmbeddedDtls::from_message(m) {
-                let mut acks = AckList::default();
-                acks.record(packet.digest());
-                acks.add_to(&mut response)?;
-            }
+        if !duplicate && pending.len() < MAX_EARLY_CHECKS {
+            pending.push(EarlyCheck {
+                local_index,
+                remote_addr,
+                id: m.transaction_id,
+                raw: m.raw.clone(),
+            });
+        }
+        // RFC 8445 §7.3 requires a prompt Binding response. Signal support
+        // with an empty list, but don't ACK receipt into a provisional queue.
+        // Only successful replay through receive_sped hands the packet to
+        // DTLS and earns its digest (SPED -01 §4.3).
+        if m.contains(ATTR_DTLS_IN_STUN) || m.contains(ATTR_DTLS_IN_STUN_ACK) {
+            AckList::default().add_to(&mut response)?;
         }
         MessageIntegrity::new_short_term_integrity_with_provider(
             local.pwd.clone(),
@@ -90,7 +91,9 @@ impl Agent {
     }
 
     /// After installing the answer and starting ICE and SPED, complete the
-    /// triggered checks. Returns whether there was work to drain. Calling this
+    /// triggered checks. Drain embedded packet events into DTLS before polling
+    /// writes so the triggered checks can acknowledge them.
+    /// Returns whether there was work to drain. Calling this
     /// without remote credentials (rollback) discards the provisional checks.
     pub fn finish_sped_offer(&mut self, now: Instant) -> bool {
         let Some(checks) = self.early_checks.pending.take() else {
@@ -99,6 +102,7 @@ impl Agent {
         if self.get_remote_credentials().is_none() || checks.is_empty() {
             return false;
         }
+        let ready = self.write_outs.len();
         self.early_checks.resuming = true;
         for check in checks {
             // Decode again so normal validation checks both username fragments
@@ -113,6 +117,9 @@ impl Agent {
             }
         }
         self.early_checks.resuming = false;
+        if self.embedded_packet_queued() {
+            self.early_checks.before_delivery = Some(ready);
+        }
         true
     }
 }

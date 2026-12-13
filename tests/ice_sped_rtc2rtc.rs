@@ -1061,7 +1061,7 @@ fn a_peer_that_concluded_before_selection_answers_close_notify() -> Result<()> {
 }
 
 #[test]
-fn client_hello_before_the_answer_is_acknowledged_and_processed() -> Result<()> {
+fn early_client_hello_is_acknowledged_only_after_the_answer() -> Result<()> {
     let mode = Some(IceSpedMode::Negotiated);
     let mut call = Call::new(mode, mode, RTCDtlsRole::Client)?;
     let now = call.start;
@@ -1102,10 +1102,14 @@ fn client_hello_before_the_answer_is_acknowledged_and_processed() -> Result<()> 
     offerer.deliver(answerer.addr, checks, now);
     let replies = offerer.turn(now)?;
     assert!(replies.iter().any(|p| matches!(Wire::classify(&p.message),
-        Wire::Stun { transaction_id, acks: Some(acks), .. } if transaction_id == id && acks.contains(&digest))));
+        Wire::Stun { transaction_id, .. } if transaction_id == id)));
+    assert!(!replies.iter().any(|p| matches!(Wire::classify(&p.message),
+        Wire::Stun { acks: Some(acks), .. } if acks.contains(&digest))));
     answerer.deliver(offerer.addr, replies, now);
     offerer.pc.set_remote_description(now, answer)?;
     let written = offerer.turn(now)?;
+    assert!(written.iter().any(|p| matches!(Wire::classify(&p.message),
+        Wire::Stun { acks: Some(acks), .. } if acks.contains(&digest))));
     assert!(!written.iter().any(|p| matches!(Wire::classify(&p.message),
         Wire::Stun { transaction_id, .. } if transaction_id == id)));
     answerer.deliver(offerer.addr, written, now);
