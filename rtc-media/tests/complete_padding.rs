@@ -189,3 +189,17 @@ fn complete_duration_across_wrap() {
         Duration::from_secs_f64(1. / 30.)
     );
 }
+
+#[test]
+fn default_padding_is_not_lookahead() {
+    let now = Instant::now();
+    let mut b = SampleBuilder::new(16, H264Packet::default(), 90000);
+    b.push(now, wire_packet(1, 3000, true, &[0x61, 1, 0x80]));
+    b.push(now, wire_packet(2, 3000, false, &[]));
+    assert!(b.pop(now).is_none());
+    b.push(now, wire_packet(3, 6000, true, &[0x61, 2, 0x80]));
+    assert_eq!(
+        b.pop(now).unwrap().duration,
+        Duration::from_secs_f64(1. / 30.)
+    );
+}

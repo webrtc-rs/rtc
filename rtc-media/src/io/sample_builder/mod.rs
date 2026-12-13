@@ -380,24 +380,24 @@ impl<T: Depacketizer, M> SampleBuilder<T, M> {
             return Err(BuildError::PendingTimestampPacket);
         }
 
-        if !purging_buffers && self.buffer[consume.tail as usize].is_none() {
-            // wait for the next packet after this set of packets to arrive
-            // to ensure at least one post sample timestamp is known
-            // (unless we have to release right now)
-            return Err(BuildError::PendingTimestampPacket);
-        }
-
         let sample_timestamp = self.fetch_timestamp(&self.active).unwrap_or(0);
         // The exclusive tail wraps to zero after RTP sequence number 65535.
         let following = SampleSequenceLocation {
             head: consume.tail,
             tail: self.active.tail,
         };
+        // Duration mode waits for actual media. A gap may still contain the
+        // next timestamp, so only forced assembly may search beyond it.
         let after_timestamp = following
             .range(&self.buffer)
+            .take_while(|packet| purging_buffers || packet.is_some())
             .flatten()
             .find(|p| !is_padding(p))
-            .map_or(sample_timestamp, |p| p.header.timestamp);
+            .map(|p| p.header.timestamp);
+        if !purging_buffers && after_timestamp.is_none() {
+            return Err(BuildError::PendingTimestampPacket);
+        }
+        let after_timestamp = after_timestamp.unwrap_or(sample_timestamp);
 
         // prior to decoding all the packets, check if this packet
         // would end being disposed anyway
