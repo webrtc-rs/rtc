@@ -138,7 +138,10 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   reported to the estimator as lost, so GCC saw 45–65% loss on a clean path and held the target at
   its floor. A packet is now reported as lost only once feedback able to acknowledge it has
   acknowledged a later packet: TWCC feedback for a packet carrying a transport-wide sequence
-  number, RFC 8888 feedback for a packet of a stream it reports on.
+  number, RFC 8888 feedback for a packet of a stream it reports on. RFC 8888 feedback split
+  across several packets now resolves each stream's packets when that stream's report arrives,
+  instead of losing them to a report on another stream. A report can therefore carry a packet
+  that left before one an earlier report carried; the order holds within one report.
 - Answer directions follow RFC 9429 (JSEP) section 5.3.1: The answer's per-media-section direction
   is the transceiver's local preference intersected with the reverse of the offered direction,
   instead of the preference written verbatim. A `sendonly` offer (a hold) is now answered

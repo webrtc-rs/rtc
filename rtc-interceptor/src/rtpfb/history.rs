@@ -143,8 +143,10 @@ impl History {
 
     /// Take resolved packets in send order within this batch.
     ///
-    /// RFC 8888 §3 allows separate feedback packets for different SSRCs. An
-    /// earlier departure can therefore be resolved in a later batch. Keep
+    /// Under RFC 8888 §3.1 a sender splits feedback too large for the path MTU
+    /// into several packets, and may omit the report block of a stream that
+    /// received nothing. So a stream's feedback can come in a later packet, or
+    /// not at all, and an earlier departure can be resolved in a later batch. Keep
     /// uncovered packets indexed until their own feedback advances or they
     /// expire. A loss alone does not advance either reporting window.
     pub fn take_reports(&mut self) -> Vec<PacketReport> {
