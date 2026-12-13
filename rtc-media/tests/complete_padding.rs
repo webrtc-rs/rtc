@@ -313,3 +313,55 @@ fn complete_gap_after_wrap_expires_by_count_or_timestamp() {
         assert_eq!(sample.prev_dropped_packets, 1);
     }
 }
+
+#[test]
+fn complete_expiry_discards_remaining_slices_before_assembly() {
+    let now = Instant::now();
+    for by_time in [false, true] {
+        for pop_between_pushes in [false, true] {
+            let mut heads = Vec::new();
+            let mut b = SampleBuilder::new_with_packet_head_handler(
+                if by_time { 16 } else { 2 },
+                H264Packet::default(),
+                90_000,
+                |_, packet| heads.push(packet.header.sequence_number),
+            )
+            .with_complete_samples();
+            if by_time {
+                b = b.with_max_time_delay(Duration::from_millis(20));
+            }
+            // The middle slice (2) is lost. Slice 3 is a standalone NAL with
+            // the marker set, but cannot be a complete picture by itself.
+            for (seq, marker) in [(1, false), (3, true)] {
+                b.push(
+                    now,
+                    wire_packet(seq, 3000, marker, &[0x61, seq as u8, 0x80]),
+                );
+                if pop_between_pushes {
+                    assert!(b.pop(now).is_none());
+                }
+            }
+            b.push(now, wire_packet(4, 6000, true, &[0x61, 4, 0x80]));
+            let sample = b.pop(now).unwrap();
+            assert_eq!(sample.packet_timestamp, 6000);
+            assert_eq!(sample.prev_dropped_packets, 3);
+            assert!(b.pop(now).is_none());
+            assert_eq!(heads, [4]);
+        }
+    }
+}
+
+#[test]
+fn expired_picture_stays_discarded_across_padding_and_late_slices() {
+    let now = Instant::now();
+    let mut b = SampleBuilder::new(1, H264Packet::default(), 90_000).with_complete_samples();
+    b.push(now, wire_packet(65534, 3000, false, &[0x61, 1, 0x80]));
+    b.push(now, wire_packet(65535, 0, false, &[]));
+    b.push(now, wire_packet(0, 3000, false, &[0x61, 2, 0x80]));
+    b.push(now, wire_packet(1, 3000, true, &[0x61, 3, 0x80]));
+    assert!(b.pop(now).is_none());
+    b.push(now, wire_packet(2, 6000, true, &[0x61, 4, 0x80]));
+    let sample = b.pop(now).unwrap();
+    assert_eq!(sample.packet_timestamp, 6000);
+    assert_eq!(sample.prev_dropped_packets, 3);
+}

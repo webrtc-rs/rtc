@@ -30,6 +30,8 @@ pub struct SampleBuilder<T: Depacketizer, M = (), F = fn(&T, &Packet) -> M> {
     /// In complete mode, filled.head becomes a lower bound after retirement.
     /// Before that, the first observed packet may be a reordered tail.
     committed_head: bool,
+    /// Complete mode must not restart assembly mid-picture after expiry.
+    expired_timestamp: Option<u32>,
     buffer: Vec<Option<Packet>>,
     prepared_samples: Vec<Option<(Sample, Option<M>)>>,
     last_sample_timestamp: Option<u32>,
@@ -109,6 +111,7 @@ where
             max_late_timestamp: 0,
             require_tail: false,
             committed_head: false,
+            expired_timestamp: None,
             buffer: vec![None; u16::MAX as usize + 1],
             prepared_samples: (0..=u16::MAX as usize).map(|_| None).collect(),
             last_sample_timestamp: None,
@@ -235,6 +238,38 @@ where
         }
     }
 
+    /// A later slice can satisfy both partition checks on its own. Once a
+    /// media packet expires, discard the rest of that timestamp through its
+    /// tail. Stop at holes so normal lateness bounds still apply to them.
+    fn discard_expired_remainder(&mut self) {
+        while let Some(timestamp) = self.expired_timestamp {
+            if self.filled.empty() {
+                break;
+            }
+            let head = self.filled.head;
+            let Some(packet) = &self.buffer[head as usize] else {
+                break;
+            };
+            if !is_padding(packet) {
+                if packet.header.timestamp != timestamp {
+                    self.expired_timestamp = None;
+                    break;
+                }
+                if self
+                    .depacketizer
+                    .is_partition_tail(packet.header.marker, &packet.payload)
+                {
+                    self.expired_timestamp = None;
+                }
+                self.dropped_packets = self.dropped_packets.saturating_add(1);
+            }
+            self.release_packet(head);
+            self.filled.head = head.wrapping_add(1);
+            self.committed_head = true;
+            self.active = self.filled;
+        }
+    }
+
     /// Flushes all buffers that are already consumed or those buffers
     /// that are too late to consume.
     fn purge_buffers(&mut self, now: Instant) {
@@ -242,12 +277,18 @@ where
 
         // Once timestamps expire, retire head holes until a packet can be aged again.
         let mut purging_expired_timestamp = false;
-        while self.filled.has_data()
-            && (self.too_old(&self.filled)
-                || self.filled.count() > self.max_late
-                || (purging_expired_timestamp && self.buffer[self.filled.head as usize].is_none()))
-        {
-            purging_expired_timestamp |= self.too_old(&self.filled);
+        loop {
+            self.discard_expired_remainder();
+            if self.filled.empty() {
+                break;
+            }
+            let too_old = self.too_old(&self.filled);
+            let expired_hole =
+                purging_expired_timestamp && self.buffer[self.filled.head as usize].is_none();
+            if !too_old && self.filled.count() <= self.max_late && !expired_hole {
+                break;
+            }
+            purging_expired_timestamp |= too_old;
             if self.active.empty() {
                 // refill the active based on the filled packets
                 self.active = self.filled;
@@ -263,6 +304,16 @@ where
                 };
                 // Padding or a failed assembly may already have advanced the cursor.
                 if self.filled.head != head && !matches!(err, BuildError::InvalidPartition(_)) {
+                    continue;
+                }
+
+                if self.require_tail
+                    && let Some(packet) = self.buffer[head as usize]
+                        .as_ref()
+                        .filter(|p| !is_padding(p))
+                {
+                    // Retire this packet and any remaining slices together.
+                    self.expired_timestamp = Some(packet.header.timestamp);
                     continue;
                 }
 
