@@ -1,6 +1,8 @@
 #[cfg(test)]
 mod carrier_test;
 
+use crate::content::ContentType;
+use crate::record_layer::record_layer_header::{RECORD_LAYER_HEADER_SIZE, RecordLayerHeader};
 use bytes::BytesMut;
 use shared::{TransportContext, TransportMessage};
 use std::collections::VecDeque;
@@ -14,10 +16,10 @@ pub enum HandshakeRetransmission {
     /// The DTLS retransmission timer (RFC 6347 §4.2.4), as without a carrier.
     Timer,
     /// A carrier outside DTLS, such as ICE connectivity checks under SPED, resends each flight
-    /// until the peer acknowledges it. The timer is idle, and the endpoint hands the datagrams
-    /// each read or connect produced to
+    /// until the peer acknowledges it. The timer is idle. The endpoint sends handshake and
+    /// ChangeCipherSpec records to
     /// [`Endpoint::poll_handshake_flight`](crate::endpoint::Endpoint::poll_handshake_flight)
-    /// instead of [`Endpoint::poll_transmit`](crate::endpoint::Endpoint::poll_transmit).
+    /// and other records to [`Endpoint::poll_transmit`](crate::endpoint::Endpoint::poll_transmit).
     Carrier,
 }
 
@@ -71,7 +73,7 @@ impl Retransmission {
     }
 
     /// Queues the datagrams one read or connect produced: as ordinary transmits under the
-    /// timer, as one flight under a carrier.
+    /// timer, or just the handshake records as one flight under a carrier.
     pub(crate) fn route(
         &mut self,
         transmits: &mut VecDeque<TransportMessage<BytesMut>>,
@@ -81,14 +83,53 @@ impl Retransmission {
     ) {
         match self {
             Self::Timer => route_to(transmits, now, transport, datagrams),
-            Self::Carrier { .. } if datagrams.is_empty() => {}
-            Self::Carrier { flights } => flights.push_back(TransportMessage {
-                now,
-                transport,
-                message: datagrams,
-            }),
+            Self::Carrier { flights } => {
+                let mut flight = Vec::new();
+                for mut data in datagrams {
+                    while !data.is_empty() {
+                        let len = handshake_prefix(&data);
+                        if len > 0 {
+                            flight.push(data.split_to(len));
+                        } else {
+                            // Alerts and application records do not supersede a
+                            // pending flight. Keep them on the normal transmit path.
+                            let len = record(&data).map_or(data.len(), |(_, len)| len);
+                            transmits.push_back(TransportMessage {
+                                now,
+                                transport,
+                                message: data.split_to(len),
+                            });
+                        }
+                    }
+                }
+                if !flight.is_empty() {
+                    flights.push_back(TransportMessage {
+                        now,
+                        transport,
+                        message: flight,
+                    });
+                }
+            }
         }
     }
+}
+
+// The connection can compact several DTLS 1.2 records into one datagram.
+// Preserve adjacent handshake records (including CCS) as a single packet.
+fn handshake_prefix(data: &[u8]) -> usize {
+    let mut offset = 0;
+    while let Some((ContentType::Handshake | ContentType::ChangeCipherSpec, len)) =
+        record(&data[offset..])
+    {
+        offset += len;
+    }
+    offset
+}
+
+fn record(mut data: &[u8]) -> Option<(ContentType, usize)> {
+    let header = RecordLayerHeader::unmarshal(&mut data).ok()?;
+    let len = usize::from(header.content_len);
+    (len <= data.len()).then_some((header.content_type, RECORD_LAYER_HEADER_SIZE + len))
 }
 
 /// Queues datagrams as ordinary transmits, as without a carrier.

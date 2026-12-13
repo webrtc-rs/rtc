@@ -175,3 +175,37 @@ fn test_handing_back_leaves_a_completed_handshake_unarmed() -> Result<()> {
     assert_eq!(pair.server.poll_timeout(&client_addr()), None);
     Ok(())
 }
+
+#[test]
+fn alerts_do_not_replace_a_pending_finished_flight() {
+    use super::Retransmission;
+    use bytes::BytesMut;
+    use shared::TransportContext;
+    use std::collections::VecDeque;
+    let now = Instant::now();
+    let mut owner = Retransmission::Carrier {
+        flights: VecDeque::new(),
+    };
+    let mut direct = VecDeque::new();
+    let record = |kind| BytesMut::from(&[kind, 0xfe, 0xfd, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 1][..]);
+    let mut finished = record(20);
+    finished.extend_from_slice(&record(22));
+    let mut mixed = finished.clone();
+    mixed.extend_from_slice(&record(21));
+    owner.route(&mut direct, now, TransportContext::default(), vec![mixed]);
+    owner.route(
+        &mut direct,
+        now,
+        TransportContext::default(),
+        vec![record(21), record(23)],
+    );
+    assert_eq!(owner.poll_flight().unwrap().message, vec![finished]);
+    assert!(
+        owner.poll_flight().is_none(),
+        "an alert cannot supersede Finished"
+    );
+    assert_eq!(
+        direct.into_iter().map(|d| d.message).collect::<Vec<_>>(),
+        vec![record(21), record(21), record(23)]
+    );
+}
