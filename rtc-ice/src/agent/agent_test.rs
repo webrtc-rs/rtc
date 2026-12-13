@@ -337,6 +337,7 @@ fn test_handle_peer_reflexive_unknown_remote() -> Result<()> {
 
     let remote_pwd = {
         a.pending_binding_requests = vec![BindingRequest {
+            wire_len: 100,
             timestamp: Instant::now(),
             transaction_id: tid,
             destination: SocketAddr::from_str("0.0.0.0:0")?,
@@ -2344,8 +2345,7 @@ fn test_controlling_agent_answers_use_candidate_without_ice_controlling() -> Res
     agent.handle_inbound(Instant::now(), &mut msg, local_index, remote_addr)?;
 
     let transmit = agent
-        .write_outs
-        .pop_front()
+        .poll_write()
         .expect("controlling agent must answer the check");
     let mut response = Message::new();
     response.unmarshal_binary(&transmit.message)?;
@@ -3192,7 +3192,7 @@ fn test_send_stun_from_srflx_uses_base_addr() -> Result<()> {
     let msg = Message::new();
     a.send_stun(Instant::now(), &msg, 0, 0);
 
-    let transmit = a.write_outs.pop_front().expect("send_stun must emit");
+    let transmit = a.poll_write().expect("send_stun must emit");
     assert_eq!(
         transmit.transport.local_addr,
         "192.168.0.2:5000".parse().unwrap(),
@@ -3559,7 +3559,7 @@ fn test_controlling_rechecks_failed_pair_on_inbound_binding_request() -> Result<
         "expected a success response and a check"
     );
     let mut types = vec![];
-    for out in &a.write_outs {
+    while let Some(out) = a.poll_write() {
         assert_eq!(out.transport.peer_addr, remote_addr);
         let mut m = Message::new();
         m.raw = out.message.to_vec();
@@ -4239,7 +4239,7 @@ fn check_from(
     agent.write_outs.clear();
     agent.handle_inbound(now, &mut msg, 0, from.parse()?)?;
     let mut sent = vec![];
-    while let Some(transmit) = agent.write_outs.pop_front() {
+    while let Some(transmit) = agent.poll_write() {
         let mut m = Message::new();
         m.unmarshal_binary(&transmit.message)?;
         sent.push(m.typ.class);

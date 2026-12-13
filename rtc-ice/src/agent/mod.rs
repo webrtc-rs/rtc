@@ -16,8 +16,10 @@ pub mod agent_config;
 mod agent_proto;
 /// Pair selection and nomination — which candidate pair becomes the selected one.
 pub mod agent_selector;
+mod agent_sped;
 /// Snapshot statistics for an agent's candidates and pairs.
 pub mod agent_stats;
+mod early_checks;
 
 use agent_config::*;
 use bytes::BytesMut;
@@ -44,14 +46,17 @@ use crate::rand::*;
 use crate::state::*;
 use crate::tcp_type::TcpType;
 use crate::url::*;
+use agent_sped::{AgentSped, ResponseTiming};
 use shared::error::*;
 use shared::{TaggedBytesMut, TransportContext, TransportProtocol};
+use stun::dtls_in_stun::DtlsPacket;
 
 const ZERO_DURATION: Duration = Duration::from_secs(0);
 
 #[derive(Debug, Clone)]
 pub(crate) struct BindingRequest {
     pub(crate) timestamp: Instant,
+    pub(crate) wire_len: usize,
     pub(crate) transaction_id: TransactionId,
     pub(crate) destination: SocketAddr,
     pub(crate) is_use_candidate: bool,
@@ -136,6 +141,13 @@ pub enum Event {
     /// Emitted when the ICE role switches due to a role conflict (RFC 8445 §7.3.1.1).
     /// The bool is `true` if the agent is now controlling, `false` if now controlled.
     RoleChange(bool),
+    /// A DTLS packet arrived embedded in an authenticated connectivity check
+    /// (see [`crate::sped`]).
+    ///
+    /// If it arrived in a request, the success response to that request is withheld until
+    /// this event is taken; hand the reply flight to [`Agent::send_handshake_flight`] before
+    /// the next `poll_write`, so that the response carries it.
+    EmbeddedDtlsPacket(DtlsPacket),
 }
 
 /// An [`Event`] together with the instant its condition was observed at.
@@ -150,6 +162,19 @@ pub struct TaggedEvent {
     pub now: Instant,
     /// The event itself.
     pub event: Event,
+}
+
+/// Only Binding traffic is authenticated with ICE generation credentials.
+/// Record the source when queuing instead of guessing it from wire bytes.
+enum WriteKind {
+    Binding,
+    DirectDtls,
+    Mdns,
+}
+
+struct QueuedWrite {
+    kind: WriteKind,
+    datagram: TaggedBytesMut,
 }
 
 /// Represents the ICE agent.
@@ -216,8 +241,10 @@ pub struct Agent {
     pub(crate) network_types: Vec<NetworkType>,
     pub(crate) urls: Vec<Url>,
 
-    pub(crate) write_outs: VecDeque<TaggedBytesMut>,
+    write_outs: VecDeque<QueuedWrite>,
     pub(crate) event_outs: VecDeque<TaggedEvent>,
+    pub(crate) sped: AgentSped,
+    early_checks: early_checks::EarlyChecks,
 }
 
 impl Agent {
@@ -389,6 +416,8 @@ impl Agent {
 
             write_outs: VecDeque::new(),
             event_outs: VecDeque::new(),
+            sped: AgentSped::default(),
+            early_checks: Default::default(),
         };
 
         // Restart is also used to initialize the agent for the first time
@@ -791,6 +820,7 @@ impl Agent {
         self.ufrag_pwd.remote_credentials = None;
 
         self.pending_binding_requests = vec![];
+        self.sped_restart();
 
         self.candidate_pairs = vec![];
 
@@ -921,6 +951,7 @@ impl Agent {
                         Box::new(self.remote_candidates[candidate_pair.remote_index].clone()),
                     ),
                 });
+                self.sped_pair_selected(now);
             }
         } else {
             self.selected_pair = None;
@@ -1156,6 +1187,7 @@ impl Agent {
 
         self.pending_binding_requests.push(BindingRequest {
             timestamp: now,
+            wire_len: m.raw.len(),
             transaction_id: m.transaction_id,
             destination: self.remote_candidates[remote_index].addr(),
             is_use_candidate: m.contains(ATTR_USE_CANDIDATE),
@@ -1176,6 +1208,23 @@ impl Agent {
         local_index: usize,
         remote_index: usize,
     ) {
+        if self.early_checks.resuming {
+            return;
+        }
+        match self.sped_response_timing(now, m, local_index, remote_index) {
+            ResponseTiming::Now => self.build_binding_success(now, m, local_index, remote_index),
+            ResponseTiming::Held => {}
+        }
+    }
+
+    /// Builds and queues the success response to the Binding request `m`.
+    pub(crate) fn build_binding_success(
+        &mut self,
+        now: Instant,
+        m: &Message,
+        local_index: usize,
+        remote_index: usize,
+    ) {
         let addr = self.remote_candidates[remote_index].addr();
         let (ip, port) = (addr.ip(), addr.port());
         let local_pwd = self.ufrag_pwd.local_credentials.pwd.clone();
@@ -1186,6 +1235,10 @@ impl Agent {
                 Box::new(m.clone()),
                 Box::new(BINDING_SUCCESS),
                 Box::new(XorMappedAddress { ip, port }),
+                Box::new(
+                    self.sped
+                        .next_attributes(now, &self.pending_binding_requests),
+                ),
                 Box::new(MessageIntegrity::new_short_term_integrity_with_provider(
                     local_pwd,
                     self.crypto_provider.crypto(),
@@ -1452,6 +1505,12 @@ impl Agent {
             return Err(Error::ErrUnhandledStunpacket);
         }
 
+        if m.typ.class == CLASS_REQUEST
+            && self.ufrag_pwd.remote_credentials.is_none()
+            && self.early_checks.pending.is_some()
+        {
+            return self.answer_early_check(now, m, local_index, remote_addr);
+        }
         let Some(remote_credentials) = &self.ufrag_pwd.remote_credentials else {
             debug!(
                 "[{}]: ufrag_pwd.remote_credentials.is_none",
@@ -1574,6 +1633,14 @@ impl Agent {
             );
 
             if let Some(remote_index) = &remote_candidate_index {
+                // An early check was already answered. Its lack of SPED attributes
+                // cannot decide InBand fallback (draft -01 §3.3.2.2).
+                if !self.early_checks.resuming
+                    || m.contains(ATTR_DTLS_IN_STUN)
+                    || m.contains(ATTR_DTLS_IN_STUN_ACK)
+                {
+                    self.receive_sped(now, m);
+                }
                 self.handle_binding_request(now, m, local_index, *remote_index);
                 authenticated = true;
             }
@@ -1614,6 +1681,17 @@ impl Agent {
         remote_index: usize,
     ) {
         let peer_addr = self.remote_candidates[remote_index].addr();
+        self.send_to_addr(now, &msg.raw, local_index, peer_addr, WriteKind::Binding);
+    }
+
+    fn send_to_addr(
+        &mut self,
+        now: Instant,
+        datagram: &[u8],
+        local_index: usize,
+        peer_addr: SocketAddr,
+        kind: WriteKind,
+    ) {
         // RFC 8445 §6.1.2: checks for a (server/peer-)reflexive candidate must
         // be sent from its base, the bound local socket the candidate was
         // derived from; the mapped address is not a local socket.
@@ -1624,15 +1702,18 @@ impl Agent {
             TransportProtocol::UDP
         };
 
-        self.write_outs.push_back(TaggedBytesMut {
-            now,
-            transport: TransportContext {
-                local_addr,
-                peer_addr,
-                ecn: None,
-                transport_protocol,
+        self.write_outs.push_back(QueuedWrite {
+            kind,
+            datagram: TaggedBytesMut {
+                now,
+                transport: TransportContext {
+                    local_addr,
+                    peer_addr,
+                    ecn: None,
+                    transport_protocol,
+                },
+                message: BytesMut::from(datagram),
             },
-            message: BytesMut::from(&msg.raw[..]),
         });
 
         self.local_candidates[local_index].seen(now, true);

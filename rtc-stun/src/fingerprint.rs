@@ -37,7 +37,7 @@ pub const FINGERPRINT_SIZE: usize = 4; // 32 bit
 /// `Crc::new` computes the lookup table; doing that per call made the table
 /// build cost more than the checksum itself for typical ~100-byte STUN
 /// messages (one fingerprint per ICE connectivity check / consent probe).
-static CRC_32: Crc<u32, Table<16>> = Crc::<u32, Table<16>>::new(&CRC_32_ISO_HDLC);
+pub(crate) static CRC_32: Crc<u32, Table<16>> = Crc::<u32, Table<16>>::new(&CRC_32_ISO_HDLC);
 
 /// Computes the `FINGERPRINT` value over `b`: CRC-32 XORed with [`FINGERPRINT_XOR_VALUE`].
 pub fn fingerprint_value(b: &[u8]) -> u32 {

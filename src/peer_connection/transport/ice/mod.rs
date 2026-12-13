@@ -1,3 +1,4 @@
+use crate::peer_connection::configuration::setting_engine::IceSpedMode;
 use crate::peer_connection::state::ice_connection_state::RTCIceConnectionState;
 use crate::peer_connection::state::ice_gathering_state::RTCIceGatheringState;
 use crate::peer_connection::transport::RTCTransportId;
@@ -6,6 +7,7 @@ use crate::peer_connection::transport::ice::candidate_pair::RTCIceCandidatePair;
 use crate::peer_connection::transport::ice::component::RTCIceComponent;
 use crate::peer_connection::transport::ice::parameters::RTCIceParameters;
 use crate::peer_connection::transport::ice::role::RTCIceRole;
+use crate::peer_connection::transport::ice::sped::IceSped;
 use crate::peer_connection::transport::ice::state::RTCIceTransportState;
 use crypto::RTCCryptoProvider;
 use ice::candidate::Candidate;
@@ -19,10 +21,12 @@ pub(crate) mod candidate;
 pub(crate) mod candidate_pair;
 pub(crate) mod candidate_type;
 pub(crate) mod component;
+pub(crate) mod ice_options;
 pub(crate) mod parameters;
 pub(crate) mod protocol;
 pub(crate) mod role;
 pub(crate) mod server;
+pub(crate) mod sped;
 pub(crate) mod state;
 
 /// ICETransport allows an application access to information about the ICE
@@ -34,6 +38,7 @@ pub(crate) struct IceTransport {
 
     pub(crate) ice_gathering_state: RTCIceGatheringState,
     pub(crate) ice_connection_state: RTCIceConnectionState,
+    pub(crate) sped: IceSped,
 }
 
 impl IceTransport {
@@ -43,6 +48,7 @@ impl IceTransport {
         agent_config: AgentConfig,
         crypto_provider: Arc<dyn RTCCryptoProvider>,
         id: RTCTransportId,
+        sped: IceSpedMode,
     ) -> Result<Self> {
         let agent = Agent::new(now, Arc::new(agent_config), crypto_provider)?;
 
@@ -51,6 +57,7 @@ impl IceTransport {
             id,
             ice_gathering_state: RTCIceGatheringState::New,
             ice_connection_state: RTCIceConnectionState::default(),
+            sped: IceSped::new(sped),
         })
     }
 
@@ -276,6 +283,7 @@ mod tests {
             AgentConfig::default(),
             crypto_provider,
             test_transport_id(TransportKind::Ice),
+            IceSpedMode::Disabled,
         )
         .expect("ice transport")
     }

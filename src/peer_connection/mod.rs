@@ -293,6 +293,7 @@ use crate::peer_connection::transport::ice::IceTransport;
 use crate::peer_connection::transport::ice::candidate::RTCIceCandidateInit;
 use crate::peer_connection::transport::ice::parameters::RTCIceParameters;
 use crate::peer_connection::transport::ice::role::RTCIceRole;
+use crate::peer_connection::transport::ice::sped;
 use crate::peer_connection::transport::sctp::SctpTransport;
 use crate::peer_connection::transport::sctp::capabilities::SCTPTransportCapabilities;
 use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
@@ -866,6 +867,7 @@ impl RTCPeerConnection {
                 false,
             )?
         };
+        d = sped::write_local_ice_options(self.ice_transport(), DescriptionRole::Offer, d);
 
         update_sdp_origin(&mut self.sdp_origin, &mut d);
 
@@ -1031,6 +1033,7 @@ impl RTCPeerConnection {
             connection_role,
             self.setting_engine.ignore_rid_pause_for_recv,
         )?;
+        d = sped::write_local_ice_options(self.ice_transport(), DescriptionRole::Answer, d);
 
         update_sdp_origin(&mut self.sdp_origin, &mut d);
 
@@ -1183,6 +1186,17 @@ impl RTCPeerConnection {
             local_description.parsed = Some(local_description.unmarshal()?);
         }
         self.set_description(&local_description, StateChangeOp::SetLocal)?;
+
+        if local_description.sdp_type == RTCSdpType::Offer
+            && !matches!(self.ice_transport().sped, sped::IceSped::Disabled)
+            && let Some(description) = &local_description.parsed
+            && transport::ice::ice_options::IceOptions::from_description(description)
+                .contains(transport::ice::ice_options::IceOption::Sped)
+        {
+            self.ice_transport_mut().agent.begin_sped_offer();
+        } else if local_description.sdp_type == RTCSdpType::Rollback {
+            self.ice_transport_mut().agent.finish_sped_offer(now);
+        }
 
         let we_answer = local_description.sdp_type == RTCSdpType::Answer;
         if we_answer && let Some(parsed_local_description) = &local_description.parsed {
@@ -1386,6 +1400,7 @@ impl RTCPeerConnection {
             .on_remote_description_applied(remote_sctp_init);
 
         if let Some(parsed_remote_description) = &remote_description.parsed {
+            sped::record_remote_description(self.ice_transport_mut(), parsed_remote_description);
             self.media_engine
                 .update_from_remote_description(parsed_remote_description)?;
 
@@ -1629,6 +1644,11 @@ impl RTCPeerConnection {
                 )?;
             }
 
+            // ICE and DTLS are ready. Finish provisional checks before
+            // either SCTP or RTP initialization can return an error.
+            if we_offer {
+                self.resume_early_checks(now);
+            }
             if we_offer
                 && let Some(parsed_local_description) = self
                     .current_local_description
@@ -2742,6 +2762,34 @@ mod tests {
             1,
             restart_with(false),
             "the default keeps them, which is the pre-existing behaviour"
+        );
+    }
+
+    #[test]
+    fn applying_ice_restart_discards_dtls_writes_waiting_for_the_old_pair() {
+        use crate::peer_connection::message::internal::{
+            DTLSMessage, RTCMessageInternal, TaggedRTCMessageInternal,
+        };
+        let now = Instant::now();
+        let mut pc = RTCPeerConnectionBuilder::new().build(now).unwrap();
+        pc.pipeline_context
+            .ice_handler_context
+            .held_writes
+            .push_back(TaggedRTCMessageInternal {
+                now,
+                transport: Default::default(),
+                message: RTCMessageInternal::Dtls(DTLSMessage::Raw(bytes::BytesMut::from(
+                    &b"old"[..],
+                ))),
+            });
+        pc.stage_ice_restart().unwrap();
+        assert_eq!(pc.pipeline_context.ice_handler_context.held_writes.len(), 1);
+        pc.apply_ice_restart(now).unwrap();
+        assert!(
+            pc.pipeline_context
+                .ice_handler_context
+                .held_writes
+                .is_empty()
         );
     }
 

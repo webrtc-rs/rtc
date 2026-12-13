@@ -301,6 +301,33 @@ impl Default for SctpMaxMessageSize {
     }
 }
 
+/// Whether DTLS handshake packets ride in ICE connectivity checks, so the handshake overlaps
+/// ICE instead of following it ([SPED]).
+///
+/// Which of the two happened is reported by
+/// [`RTCDtlsTransport::ice_sped_outcome`](crate::peer_connection::transport::RTCDtlsTransport::ice_sped_outcome).
+///
+/// [SPED]: https://datatracker.ietf.org/doc/draft-hancke-webrtc-sped/
+#[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IceSpedMode {
+    /// Neither advertise `a=ice-options:sped` nor send or read the STUN attributes.
+    #[default]
+    Disabled,
+
+    /// Advertise `sped`, and embed only when the peer's description has it too (draft -01).
+    Negotiated,
+
+    /// Non-standard interoperability mode for peers known to support SPED without
+    /// signaling it. This can send SPED attributes even when the answer omits `sped`,
+    /// contrary to [SPED draft-01 §3.3.2.1]. Use [`Self::Negotiated`] for SDP negotiation.
+    /// Without an agreement, the first authenticated check or response after
+    /// signaling that lacks both attributes causes fallback while support is unknown.
+    ///
+    /// [SPED draft-01 §3.3.2.1]: https://www.ietf.org/archive/id/draft-hancke-webrtc-sped-01.html#section-3.3.2.1
+    InBand,
+}
+
 /// Whether this endpoint exchanges SCTP INIT chunks in SDP, so the data channel transport
 /// comes up without the SCTP handshake ([SNAP]).
 ///
@@ -399,6 +426,7 @@ pub struct SettingEngine {
     pub(crate) sctp_mtu: Option<u32>,
     /// SCTP streams share the bytes sent by weight (RFC 8260 section 3.6), off by default.
     pub(crate) sctp_weighted_fair_queueing: bool,
+    pub(crate) ice_sped: IceSpedMode,
     pub(crate) sctp_snap: SctpSnapMode,
     /// How many inbound SCTP streams, and so data channels the peer can open, to accept.
     /// `None` uses the rtc-sctp default, 65535.
@@ -1470,6 +1498,27 @@ impl SettingEngineBuilder {
     /// RFC 8831 section 6.4), each channel's share of the bytes in proportion to its weight.
     pub fn with_sctp_weighted_fair_queueing(mut self, enabled: bool) -> Self {
         self.0.sctp_weighted_fair_queueing = enabled;
+        self
+    }
+
+    /// Chooses whether DTLS handshake packets ride in ICE connectivity checks. See
+    /// [`IceSpedMode`]. The default is [`IceSpedMode::Disabled`]. Use
+    /// [`IceSpedMode::Negotiated`] for the draft procedure. [`IceSpedMode::InBand`]
+    /// explicitly opts into non-standard probing without SDP agreement.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rtc::peer_connection::configuration::setting_engine::{
+    ///     IceSpedMode, SettingEngineBuilder,
+    /// };
+    ///
+    /// let setting_engine = SettingEngineBuilder::new()
+    ///     .with_ice_sped(IceSpedMode::Negotiated)
+    ///     .build();
+    /// ```
+    pub fn with_ice_sped(mut self, mode: IceSpedMode) -> Self {
+        self.0.ice_sped = mode;
         self
     }
 
