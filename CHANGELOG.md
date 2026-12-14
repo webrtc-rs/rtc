@@ -222,6 +222,16 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   the connection, no longer gets its `OnOpen` after its `OnClose`. On a stream reset the data
   channel handler also drops the writes it queued for the stream, which opened the stream again with
   no channel behind it.
+- A data channel created after DTLS has come up, but before the SCTP association has, opens. It was
+  opened at once on the association, which the SCTP client creates as DTLS comes up and the server
+  on the peer's INIT. The association dropped an in-band channel's DATA_CHANNEL_OPEN as it was not
+  established yet, and as the channel counted as opened, the association coming up did not open it
+  again: it never opened on either side. A negotiated channel never reported `OnOpen`. The peer
+  connection reports `Connected` in that time, so a channel created on that event could hit it. A
+  channel is now opened at once only once the data channel handler has seen the association come up,
+  and only on that association; before that, it is opened as the association comes up, as one
+  created before negotiation. A negotiated channel created after the association is up still reports
+  no `OnOpen`.
 - SCTP stream resets no longer stall against a peer that has more than one reset request in flight,
   as pion, webrtc-rs 0.17 and rtc 0.21.1 do ([#349](https://github.com/webrtc-rs/rtc/issues/349)).
   When one of its requests was lost or overtaken, the next one was answered "Error - Bad Sequence
