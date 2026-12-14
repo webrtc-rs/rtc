@@ -2030,22 +2030,23 @@ impl RTCPeerConnection {
             .insert(RTCDataChannelInternal::new(params));
 
         // https://www.w3.org/TR/webrtc/#peer-to-peer-data-api (Step #23)
-        // Open the channel's data transport immediately when an SCTP association already
-        // exists. The DTLS role is necessarily resolved by then, so a stream id can be
+        // Open the channel's data transport immediately when the SCTP transport is connected:
+        // the data channel handler has handled `SCTPHandshakeComplete`, the connected
+        // procedure. The DTLS role is necessarily resolved by then, so a stream id can be
         // assigned right here rather than waiting for a connected procedure that has passed.
+        // Before that, the channel waits for it, like every channel created before
+        // negotiation: an association that exists but is not established yet would drop its
+        // DATA_CHANNEL_OPEN, and the channel would count as opened all the same.
         //
-        // The role guard is not redundant with the association check. In practice an
-        // association only exists once a description has been applied, which resolves the
+        // The role guard is not redundant with the connected association check. In practice an
+        // association only comes up once a description has been applied, which resolves the
         // role — but if it somehow is not resolved, there is no correct parity to pick, and
-        // "wait for the connected procedure" is the right answer rather than an error. That is
-        // the ordinary path for every channel created before negotiation.
+        // "wait for the connected procedure" is the right answer rather than an error.
         let dtls_role = self.dtls_transport().role();
         if let Some(handle) = self
-            .sctp_transport()
-            .sctp_associations
-            .keys()
-            .next()
-            .copied()
+            .pipeline_context
+            .datachannel_handler_context
+            .connected_association
             && matches!(dtls_role, RTCDtlsRole::Client | RTCDtlsRole::Server)
         {
             let max_channels = self.sctp_transport().max_channels();
@@ -2059,7 +2060,7 @@ impl RTCPeerConnection {
             if data_channel.ready_state == RTCDataChannelState::Connecting
                 && data_channel.data_channel.is_none()
             {
-                data_channel.dial(handle.0)?;
+                data_channel.dial(handle)?;
             }
         }
 
@@ -2828,20 +2829,24 @@ mod tests {
     }
 
     #[test]
-    fn create_data_channel_dials_immediately_when_sctp_association_present() {
+    fn create_data_channel_dials_immediately_when_sctp_transport_connected() {
         let mut pc = RTCPeerConnectionBuilder::new()
             .build(Instant::now())
             .unwrap();
 
-        // Simulate an SCTP association so create_data_channel sees a transport
-        // that is ready to open streams, and the resolved DTLS role that always accompanies
-        // one in practice — the association is built by `SCTPTransport::start`, which runs
-        // after `prepare_transport` has settled the role. Without it there is no correct
-        // stream-id parity to pick and the channel would rightly defer (RFC 8832 §6).
+        // Simulate an SCTP association the data channel handler has seen come up, so
+        // create_data_channel sees a transport that is ready to open streams, and the resolved
+        // DTLS role that always accompanies one in practice — the association is built by
+        // `SCTPTransport::start`, which runs after `prepare_transport` has settled the role.
+        // Without it there is no correct stream-id parity to pick and the channel would rightly
+        // defer (RFC 8832 §6).
         pc.dtls_transport_mut().dtls_role = RTCDtlsRole::Client;
         pc.sctp_transport_mut()
             .sctp_associations
             .insert(AssociationHandle(0), sctp::Association::default());
+        pc.pipeline_context
+            .datachannel_handler_context
+            .connected_association = Some(0);
 
         let _dc = pc.create_data_channel("test", None).unwrap();
 
@@ -2863,7 +2868,30 @@ mod tests {
         );
     }
 
-    /// The mirror of the case above: with no resolved DTLS role there is no correct parity, so
+    /// An association that exists but has not come up yet would drop the channel's
+    /// DATA_CHANNEL_OPEN, so the channel waits for the connected procedure, which dials it.
+    #[test]
+    fn create_data_channel_waits_for_an_association_still_coming_up() {
+        let mut pc = RTCPeerConnectionBuilder::new()
+            .build(Instant::now())
+            .unwrap();
+        pc.dtls_transport_mut().dtls_role = RTCDtlsRole::Client;
+        pc.sctp_transport_mut()
+            .sctp_associations
+            .insert(AssociationHandle(0), sctp::Association::default());
+
+        let dc = pc.create_data_channel("test", None).unwrap();
+        let id = dc.id();
+
+        let internal = pc.data_channels.get(&id).unwrap();
+        assert!(
+            internal.data_channel.is_none(),
+            "the connected procedure dials the channel"
+        );
+        assert_eq!(internal.ready_state, RTCDataChannelState::Connecting);
+    }
+
+    /// The mirror of the first case: with no resolved DTLS role there is no correct parity, so
     /// the channel is created without a stream id and waits for the connected procedure rather
     /// than being dialed or rejected.
     #[test]
@@ -2874,6 +2902,9 @@ mod tests {
         pc.sctp_transport_mut()
             .sctp_associations
             .insert(AssociationHandle(0), sctp::Association::default());
+        pc.pipeline_context
+            .datachannel_handler_context
+            .connected_association = Some(0);
 
         let dc = pc.create_data_channel("test", None).unwrap();
         let id = dc.id();

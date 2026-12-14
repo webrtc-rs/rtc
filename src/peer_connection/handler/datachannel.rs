@@ -32,6 +32,13 @@ pub(crate) struct DataChannelHandlerContext {
     /// it. Stamping those with the instant of the input that caused them is the right answer;
     /// this field is what a `poll_*` has instead of a parameter.
     now: Instant,
+
+    /// The association whose `SCTPHandshakeComplete` this handler has handled. A channel
+    /// created before that is opened then; one created after it is opened at once, and only on
+    /// this association: one that merely exists may not be established yet, or may never be.
+    /// It is cleared when DTLS closes, not when the association alone closes: a channel created
+    /// after that is opened on the closed association and fails, as it did before this was kept.
+    pub(crate) connected_association: Option<usize>,
 }
 
 impl DataChannelHandlerContext {
@@ -41,6 +48,7 @@ impl DataChannelHandlerContext {
             write_outs: VecDeque::new(),
             event_outs: VecDeque::new(),
             now,
+            connected_association: None,
         }
     }
 
@@ -461,6 +469,7 @@ impl<'a>
         let now = evt.now;
         match evt.event {
             RTCEventInternal::SCTPHandshakeComplete(association_handle) => {
+                self.ctx.connected_association = Some(association_handle);
                 // The W3C "RTCSctpTransport connected procedure": the association is up, so
                 // the DTLS role is resolved and the negotiated stream count is known. This is
                 // the first moment a stream id can be chosen correctly, and therefore the
@@ -540,6 +549,7 @@ impl<'a>
             // The peer closed the DTLS transport, and with it the SCTP transport every channel
             // runs over: every channel is closed now (rtc#255).
             RTCEventInternal::DTLSClosed => {
+                self.ctx.connected_association = None;
                 for dc in self.data_channels.drain() {
                     self.announce_closed(now, dc);
                 }
