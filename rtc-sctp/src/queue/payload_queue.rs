@@ -208,38 +208,38 @@ impl PayloadQueue {
         std::mem::take(&mut self.dup_tsn)
     }
 
-    pub(crate) fn get_gap_ack_blocks(&self, cumulative_tsn: u32) -> Vec<GapAckBlock> {
-        if self.chunk_map.is_empty() {
-            return vec![];
-        }
-
-        let mut b = GapAckBlock::default();
+    /// The first `limit` gap ack blocks above `cumulative_tsn`, nearest first.
+    ///
+    /// O(limit * log n): each block's end is found by binary search, not by walking its run.
+    pub(crate) fn get_gap_ack_blocks(&self, cumulative_tsn: u32, limit: usize) -> Vec<GapAckBlock> {
         let mut gap_ack_blocks = vec![];
-        for (i, tsn) in self.sorted.iter().enumerate() {
-            // At most MAX_TSN_AHEAD
-            let diff = tsn.wrapping_sub(cumulative_tsn) as u16;
-
-            if i == 0 {
-                b.start = diff;
-                b.end = b.start;
-            } else if b.end.checked_add(1) == Some(diff) {
-                b.end += 1;
-            } else {
-                gap_ack_blocks.push(b);
-
-                b.start = diff;
-                b.end = diff;
+        let mut start = 0;
+        while start < self.sorted.len() && gap_ack_blocks.len() < limit {
+            let first = self.sorted[start];
+            // `sorted` holds distinct TSNs in serial order, so index `j` is in the run that
+            // begins at `start` exactly when its TSN is `j - start` past `first`.
+            let (mut lo, mut hi) = (start + 1, self.sorted.len());
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if self.sorted[mid].wrapping_sub(first) as usize == mid - start {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
             }
+            // At most MAX_TSN_AHEAD
+            gap_ack_blocks.push(GapAckBlock {
+                start: first.wrapping_sub(cumulative_tsn) as u16,
+                end: self.sorted[lo - 1].wrapping_sub(cumulative_tsn) as u16,
+            });
+            start = lo;
         }
-
-        gap_ack_blocks.push(b);
-
         gap_ack_blocks
     }
 
     pub(crate) fn get_gap_ack_blocks_string(&self, cumulative_tsn: u32) -> String {
         let mut s = format!("cumTSN={}", cumulative_tsn);
-        for b in self.get_gap_ack_blocks(cumulative_tsn) {
+        for b in self.get_gap_ack_blocks(cumulative_tsn, usize::MAX) {
             s += format!(",{}-{}", b.start, b.end).as_str();
         }
         s

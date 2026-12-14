@@ -1,14 +1,16 @@
-use crate::peer_connection::configuration::setting_engine::SctpMaxMessageSize;
+use crate::peer_connection::configuration::setting_engine::{SctpMaxMessageSize, SctpSnapMode};
 use crate::peer_connection::transport::RTCTransportId;
 use crate::peer_connection::transport::dtls::role::RTCDtlsRole;
 use crate::peer_connection::transport::sctp::capabilities::SCTPTransportCapabilities;
+use crate::peer_connection::transport::sctp::snap::{SctpStart, SnapNegotiation};
 use crate::peer_connection::transport::sctp::state::RTCSctpTransportState;
-use sctp::{Association, AssociationHandle};
+use sctp::{Association, AssociationHandle, ClientConfig};
 use shared::error::Result;
 use shared::{TransportContext, TransportProtocol};
 use std::collections::HashMap;
 
 pub(crate) mod capabilities;
+pub(crate) mod snap;
 pub(crate) mod state;
 
 /// The stream-count ceiling used when no negotiated value is available yet.
@@ -54,6 +56,15 @@ pub(crate) struct SctpTransport {
     // Streams share the bytes sent by weight (RFC 8260 section 3.6), off by default.
     pub(crate) weighted_fair_queueing: bool,
 
+    // Whether the association starts from INITs exchanged in SDP instead of a handshake.
+    pub(crate) snap: SnapNegotiation,
+    // Optional cap on the inbound streams the association accepts. None uses the sctp crate
+    // default (65535).
+    pub(crate) max_inbound_streams: Option<u16>,
+
+    // Time-based loss detection with the undo of a needless cut (RFC 8985), off by default.
+    pub(crate) rack_tlp: bool,
+
     pub(crate) internal_buffer: Vec<u8>,
 }
 
@@ -78,13 +89,42 @@ impl SctpTransport {
             max_receive_buffer_size,
             mtu,
             weighted_fair_queueing: false,
+            snap: SnapNegotiation::Disabled,
+            max_inbound_streams: None,
+
+            rack_tlp: false,
             internal_buffer: vec![],
         }
+    }
+
+    /// Chooses whether descriptions carry this transport's INIT. See [`SctpSnapMode`].
+    pub(crate) fn with_snap(mut self, mode: SctpSnapMode) -> Self {
+        self.snap = SnapNegotiation::new(mode, &self.unnegotiated_transport_config());
+        self
     }
 
     /// Schedules the association `start()` builds by weighted fair queueing.
     pub(crate) fn with_weighted_fair_queueing(mut self, enabled: bool) -> Self {
         self.weighted_fair_queueing = enabled;
+        self
+    }
+
+    /// Caps the inbound streams of the association: the Number of Inbound Streams its INIT or
+    /// INIT ACK advertises, whether that INIT goes in `a=sctp-init` or on the wire.
+    pub(crate) fn with_max_inbound_streams(mut self, streams: Option<u16>) -> Self {
+        self.max_inbound_streams = streams;
+        // `with_snap` writes the INIT to advertise when SNAP is chosen. Should SNAP have been
+        // chosen first, write it again, so the order of the two calls does not matter.
+        if self.snap.is_enabled() {
+            self.snap =
+                SnapNegotiation::new(SctpSnapMode::Enabled, &self.unnegotiated_transport_config());
+        }
+        self
+    }
+
+    /// Turns on time-based loss detection for the association `start()` builds.
+    pub(crate) fn with_rack_tlp(mut self, enabled: bool) -> Self {
+        self.rack_tlp = enabled;
         self
     }
 
@@ -146,6 +186,47 @@ impl SctpTransport {
         self.association()?.negotiated_max_streams()
     }
 
+    /// The transport config before the remote description is known: what this side sets on
+    /// its own, which both the advertised INIT and the config `start()` completes begin from.
+    fn unnegotiated_transport_config(&self) -> ::sctp::TransportConfig {
+        let mut config = ::sctp::TransportConfig::default();
+        if let Some(recv_buf) = self.max_receive_buffer_size {
+            config = config.with_max_receive_buffer_size(recv_buf);
+        }
+        if let Some(streams) = self.max_inbound_streams {
+            config = config.with_max_num_inbound_streams(streams);
+        }
+        config
+    }
+
+    /// Creates the association both descriptions agreed to start without a handshake, if the
+    /// transport was started on that agreement and has not created it yet, so the caller may
+    /// ask on every occasion that proves DTLS is up.
+    ///
+    /// The association is born established with its `Connected` event queued first, so the
+    /// handler's next poll of the associations announces it ahead of any data.
+    pub(crate) fn establish_snap_association(&mut self) {
+        let Some(agreed) = self.snap.take_agreed_inits() else {
+            return;
+        };
+        let (handle, association) = self
+            .sctp_endpoint
+            .as_mut()
+            .expect("start() creates the endpoint before it agrees on the exchanged INITs")
+            .connect_with_snap(
+                ClientConfig::new(agreed.config),
+                TransportContext::default().peer_addr,
+                agreed.local,
+                &agreed.remote,
+            )
+            .expect(
+                "the endpoint start() created for exchanged INITs is fresh and holds no \
+                 other association, so the advertised tag is free, and the placeholder \
+                 remote address has a nonzero port",
+            );
+        self.sctp_associations.insert(handle, association);
+    }
+
     /// Start the SCTPTransport. Since both local and remote parties must mutually
     /// create an SCTPTransport, SCTP SO (Simultaneous Open) is used to establish
     /// a connection over SCTP.
@@ -154,7 +235,7 @@ impl SctpTransport {
         dtls_role: RTCDtlsRole,
         remote_caps: SCTPTransportCapabilities,
         local_port: u16,
-        _remote_port: u16,
+        remote_port: u16,
     ) -> Result<()> {
         if self.is_started {
             return Ok(());
@@ -194,31 +275,30 @@ impl SctpTransport {
         } else {
             ::sctp::StreamScheduler::FirstComeFirstServed
         };
-        let mut sctp_transport_config = ::sctp::TransportConfig::default()
+        let sctp_transport_config = self
+            .unnegotiated_transport_config()
             .with_max_message_size(max_message_size)
             .with_sctp_port(local_port)
-            .with_stream_scheduler(scheduler);
-        if let Some(recv_buf) = self.max_receive_buffer_size {
-            sctp_transport_config = sctp_transport_config.with_max_receive_buffer_size(recv_buf);
-        }
-        //TODO: add remote_port support
+            .with_remote_sctp_port(remote_port)
+            .with_stream_scheduler(scheduler)
+            .with_rack_tlp(self.rack_tlp);
 
-        if dtls_role == RTCDtlsRole::Client {
-            self.sctp_endpoint = Some(sctp::Endpoint::new(
-                TransportContext::default().local_addr, // placeholder; rewritten per-transmit by the ICE handler
-                TransportProtocol::UDP, // placeholder; rewritten per-transmit by the ICE handler
-                sctp_endpoint_config.into(),
-                None,
-            ));
-            self.sctp_transport_config = Some(sctp_transport_config);
-        } else {
-            self.sctp_endpoint = Some(::sctp::Endpoint::new(
-                TransportContext::default().local_addr, // placeholder; rewritten per-transmit by the ICE handler
-                TransportProtocol::UDP, // placeholder; rewritten per-transmit by the ICE handler
-                sctp_endpoint_config.into(),
-                Some(::sctp::ServerConfig::new(sctp_transport_config).into()),
-            ));
-        }
+        let server_config = match self.snap.on_transport_start(sctp_transport_config) {
+            // Neither DTLS role waits for an INIT or sends one: each side creates its
+            // association itself once DTLS is up.
+            SctpStart::ExchangedInits => None,
+            SctpStart::Handshake(config) if dtls_role == RTCDtlsRole::Client => {
+                self.sctp_transport_config = Some(config);
+                None
+            }
+            SctpStart::Handshake(config) => Some(::sctp::ServerConfig::new(config).into()),
+        };
+        self.sctp_endpoint = Some(::sctp::Endpoint::new(
+            TransportContext::default().local_addr, // placeholder; rewritten per-transmit by the ICE handler
+            TransportProtocol::UDP, // placeholder; rewritten per-transmit by the ICE handler
+            sctp_endpoint_config.into(),
+            server_config,
+        ));
 
         Ok(())
     }
@@ -372,6 +452,74 @@ mod tests {
         );
     }
 
+    // The INIT is written before `start()` builds the transport's config, so the setting has
+    // to reach it on its own.
+    #[test]
+    fn the_advertised_init_carries_the_configured_receive_buffer_size() {
+        use crate::peer_connection::sdp::DescriptionRole;
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+
+        let transport = SctpTransport::new(
+            SctpMaxMessageSize::default(),
+            Some(200_000),
+            None,
+            test_transport_id(TransportKind::Sctp),
+            test_transport_id(TransportKind::Dtls),
+        )
+        .with_snap(SctpSnapMode::Enabled);
+
+        let attribute = transport
+            .snap
+            .local_sctp_init(DescriptionRole::Offer)
+            .expect("an offer advertises an INIT");
+
+        let chunk = STANDARD.decode(attribute.into_value()).expect("base64");
+        // RFC 9260 section 3.3.2: a_rwnd follows the chunk header and the initiate tag.
+        assert_eq!(chunk[8..12], 200_000u32.to_be_bytes());
+    }
+
+    #[test]
+    fn the_advertised_init_carries_the_inbound_stream_cap_in_either_order() {
+        use crate::peer_connection::sdp::DescriptionRole;
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+
+        let new_transport = || {
+            SctpTransport::new(
+                SctpMaxMessageSize::default(),
+                None,
+                None,
+                test_transport_id(TransportKind::Sctp),
+                test_transport_id(TransportKind::Dtls),
+            )
+        };
+        for (order, transport) in [
+            (
+                "cap, then SNAP",
+                new_transport()
+                    .with_max_inbound_streams(Some(256))
+                    .with_snap(SctpSnapMode::Enabled),
+            ),
+            (
+                "SNAP, then cap",
+                new_transport()
+                    .with_snap(SctpSnapMode::Enabled)
+                    .with_max_inbound_streams(Some(256)),
+            ),
+        ] {
+            let attribute = transport
+                .snap
+                .local_sctp_init(DescriptionRole::Offer)
+                .expect("an offer advertises an INIT");
+            let chunk = STANDARD.decode(attribute.into_value()).expect("base64");
+            // RFC 9260 section 3.3.2: after the chunk header, the initiate tag and a_rwnd come
+            // the Number of Outbound Streams and the Number of Inbound Streams.
+            assert_eq!(chunk[12..14], 65535u16.to_be_bytes(), "{order}: OS");
+            assert_eq!(chunk[14..16], 256u16.to_be_bytes(), "{order}: MIS");
+        }
+    }
+
     #[test]
     fn start_without_override_uses_default_receive_buffer_size() {
         let mut transport = SctpTransport::new(
@@ -468,6 +616,32 @@ mod tests {
     }
 
     #[test]
+    fn start_caps_inbound_streams_when_asked() {
+        let mut transport = SctpTransport::new(
+            SctpMaxMessageSize::default(),
+            None,
+            None,
+            test_transport_id(TransportKind::Sctp),
+            test_transport_id(TransportKind::Dtls),
+        )
+        .with_max_inbound_streams(Some(256));
+        transport
+            .start(
+                RTCDtlsRole::Client,
+                SCTPTransportCapabilities {
+                    max_message_size: 0,
+                },
+                5000,
+                5000,
+            )
+            .expect("start");
+        let config = transport
+            .sctp_transport_config
+            .expect("client transport config");
+        assert_eq!(256, config.max_num_inbound_streams());
+    }
+
+    #[test]
     fn start_keeps_first_come_first_served_by_default() {
         let transport = SctpTransport::new(
             SctpMaxMessageSize::default(),
@@ -480,5 +654,48 @@ mod tests {
             ::sctp::StreamScheduler::FirstComeFirstServed,
             scheduler_after_start(transport)
         );
+    }
+
+    fn rack_tlp_after_start(transport: SctpTransport, role: RTCDtlsRole) -> bool {
+        let mut transport = transport;
+        transport
+            .start(
+                role,
+                SCTPTransportCapabilities {
+                    max_message_size: 0,
+                },
+                5000,
+                5000,
+            )
+            .expect("start");
+        transport
+            .sctp_transport_config
+            .expect("client transport config")
+            .rack_tlp()
+    }
+
+    #[test]
+    fn start_applies_rack_tlp_when_asked() {
+        let transport = SctpTransport::new(
+            SctpMaxMessageSize::default(),
+            None,
+            None,
+            test_transport_id(TransportKind::Sctp),
+            test_transport_id(TransportKind::Dtls),
+        )
+        .with_rack_tlp(true);
+        assert!(rack_tlp_after_start(transport, RTCDtlsRole::Client));
+    }
+
+    #[test]
+    fn start_leaves_rack_tlp_off_by_default() {
+        let transport = SctpTransport::new(
+            SctpMaxMessageSize::default(),
+            None,
+            None,
+            test_transport_id(TransportKind::Sctp),
+            test_transport_id(TransportKind::Dtls),
+        );
+        assert!(!rack_tlp_after_start(transport, RTCDtlsRole::Client));
     }
 }

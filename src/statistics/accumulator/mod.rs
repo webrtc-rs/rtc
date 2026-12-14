@@ -29,14 +29,30 @@ pub(crate) use rtp_stream::outbound::OutboundRtpStreamAccumulator;
 pub(crate) use transport::TransportStatsAccumulator;
 
 use crate::data_channel::RTCDataChannelId;
+use crate::data_channel::RTCDataChannelState;
 use crate::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
 use crate::rtp_transceiver::{PayloadType, RTCRtpTransceiverId, SSRC};
 use crate::statistics::StatsSelector;
 use crate::statistics::report::{RTCStatsReport, RTCStatsReportEntry};
 use ice::CandidatePairStats;
 use sctp::StreamId;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
+
+/// How many closed data channels keep their statistics.
+pub(crate) const MAX_CLOSED_DATA_CHANNEL_STATS: usize = 64;
+
+/// How much of a closed data channel's label and protocol its statistics keep.
+pub(crate) const MAX_CLOSED_DATA_CHANNEL_LABEL: usize = 256;
+
+/// `s` cut to at most `max` bytes, on a character boundary.
+fn truncated(s: &str, max: usize) -> String {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
 
 /// Master statistics accumulator for a peer connection.
 ///
@@ -79,6 +95,8 @@ pub(crate) struct RTCStatsAccumulator {
 
     /// Data channel stats keyed by channel ID.
     pub(crate) data_channels: HashMap<RTCDataChannelId, DataChannelStatsAccumulator>,
+    /// Closed channels whose statistics are still kept, oldest first.
+    pub(crate) closed_data_channels: VecDeque<RTCDataChannelId>,
 
     /// Inbound RTP stream accumulators keyed by SSRC.
     pub(crate) inbound_rtp_streams: HashMap<SSRC, InboundRtpStreamAccumulator>,
@@ -519,6 +537,31 @@ impl RTCStatsAccumulator {
                 protocol: protocol.to_string(),
                 ..Default::default()
             })
+    }
+
+    /// Records that a data channel closed, keeping its final statistics for
+    /// [`MAX_CLOSED_DATA_CHANNEL_STATS`] channels at most: a peer can open and close channels
+    /// without end, each with a label and protocol of up to 64 KiB. Label and protocol are cut to
+    /// [`MAX_CLOSED_DATA_CHANNEL_LABEL`] bytes.
+    pub(crate) fn on_data_channel_closed(
+        &mut self,
+        id: RTCDataChannelId,
+        label: &str,
+        protocol: &str,
+    ) {
+        let dc = self.get_or_create_data_channel(id, "", "");
+        if dc.state == RTCDataChannelState::Closed {
+            return;
+        }
+        dc.on_state_changed(RTCDataChannelState::Closed);
+        dc.label = truncated(label, MAX_CLOSED_DATA_CHANNEL_LABEL);
+        dc.protocol = truncated(protocol, MAX_CLOSED_DATA_CHANNEL_LABEL);
+        self.closed_data_channels.push_back(id);
+        while self.closed_data_channels.len() > MAX_CLOSED_DATA_CHANNEL_STATS {
+            if let Some(oldest) = self.closed_data_channels.pop_front() {
+                self.data_channels.remove(&oldest);
+            }
+        }
     }
 
     /// Records the SCTP stream identifier a data channel was assigned.

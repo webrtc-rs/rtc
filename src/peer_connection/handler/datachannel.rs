@@ -1,5 +1,6 @@
 use crate::data_channel::RTCDataChannelId;
 use crate::data_channel::internal::RTCDataChannelInternal;
+use crate::data_channel::internal::{MAX_HELD_CHARGE, MIN_HELD_MESSAGE_CHARGE};
 use crate::data_channel::message::RTCDataChannelMessage;
 use crate::data_channel::registry::DataChannelRegistry;
 use crate::data_channel::state::RTCDataChannelState;
@@ -132,15 +133,27 @@ impl<'a> DataChannelHandler<'a> {
     /// The event names the channel by handle, as every application-facing event does; the
     /// stream id was only how SCTP referred to it. A channel already closed by handshake timeout
     /// has already fired `OnClose` and been counted, so it is not announced twice.
+    ///
+    /// A channel can close in the sweep that opens it, as a negotiated channel the peer closes
+    /// as it opens. Its `OnOpen`, not handed on yet, goes by the read path and would follow
+    /// `OnClose`, so it is dropped: the channel goes from connecting straight to closed.
     fn announce_closed(&mut self, now: Instant, dc: RTCDataChannelInternal) {
         if dc.close_emitted {
             return;
         }
         let channel_id = dc.id;
+        self.ctx.read_outs.retain(|out| {
+            !matches!(
+                &out.message,
+                RTCMessageInternal::Dtls(DTLSMessage::DataChannel(ApplicationMessage {
+                    data_channel_id,
+                    data_channel_event: DataChannelEvent::Open,
+                })) if *data_channel_id == channel_id
+            )
+        });
         self.stats.peer_connection.on_data_channel_closed();
-        if let Some(dc_stats) = self.stats.data_channels.get_mut(&channel_id) {
-            dc_stats.on_state_changed(RTCDataChannelState::Closed);
-        }
+        self.stats
+            .on_data_channel_closed(channel_id, &dc.label, &dc.protocol);
         self.ctx.event_outs.push_back(TaggedRTCEventInternal {
             now,
             event: RTCEventInternal::RTCPeerConnectionEvent(RTCPeerConnectionEvent::OnDataChannel(
@@ -227,6 +240,21 @@ impl<'a>
                 // in-band channel just completed its DCEP handshake (initiator side).
                 // If so, promote it to Open and emit the open event.
                 let mut opened = false;
+                // A user message for a channel still waiting for its ACK is held until it opens,
+                // up to a bound.
+                if data_channel_internal.ready_state == RTCDataChannelState::Connecting
+                    && message.ppi != PayloadProtocolIdentifier::Dcep
+                {
+                    let charge = message.payload.len().max(MIN_HELD_MESSAGE_CHARGE);
+                    if data_channel_internal.held_charge + charge > MAX_HELD_CHARGE {
+                        debug!(
+                            "drop message on stream {}: its channel already holds {} bytes awaiting the DATA_CHANNEL_ACK",
+                            stream_id, data_channel_internal.held_charge
+                        );
+                        return Ok(());
+                    }
+                    data_channel_internal.held_charge += charge;
+                }
                 let data_channel = data_channel_internal
                     .data_channel
                     .as_mut()
@@ -237,6 +265,8 @@ impl<'a>
                 {
                     data_channel_internal.ready_state = RTCDataChannelState::Open;
                     data_channel_internal.handshake_deadline = None;
+                    // What it held is delivered below.
+                    data_channel_internal.held_charge = 0;
                     opened = true;
                 }
                 opened
@@ -273,15 +303,6 @@ impl<'a>
                 self.emit_data_channel_opened(now, transport, channel_id)?;
             }
 
-            // Get label/protocol before taking mutable borrow for the loop
-            let (label, protocol) = {
-                let dc = self
-                    .data_channels
-                    .get(&channel_id)
-                    .ok_or(Error::ErrDataChannelNotExisted)?;
-                (dc.label.clone(), dc.protocol.clone())
-            };
-
             // Only deliver application messages once the channel is Open. Messages that
             // arrive while it is still Connecting stay buffered in the underlying
             // DataChannel's read queue; they drain once the channel opens, or are
@@ -304,10 +325,10 @@ impl<'a>
                     let payload_len = data_channel_message.payload.len();
                     debug!("recv application message {:?}", msg.transport.peer_addr);
 
-                    // Track received message stats
-                    self.stats
-                        .get_or_create_data_channel(channel_id, &label, &protocol)
-                        .on_message_received(payload_len);
+                    // Track received message stats. The entry exists from the open on.
+                    if let Some(dc_stats) = self.stats.data_channels.get_mut(&channel_id) {
+                        dc_stats.on_message_received(payload_len);
+                    }
 
                     // https://datatracker.ietf.org/doc/html/rfc8831#section-6.6
                     // When receiving an SCTP user message with one of these [Empty]
@@ -378,14 +399,6 @@ impl<'a>
                 let data_len = data.len();
                 let channel_id = message.data_channel_id;
 
-                // Get label/protocol before taking mutable borrow
-                let dc_internal = self
-                    .data_channels
-                    .get(&channel_id)
-                    .ok_or(Error::ErrDataChannelNotExisted)?;
-                let label = dc_internal.label.clone();
-                let protocol = dc_internal.protocol.clone();
-
                 let data_channel = self
                     .data_channels
                     .get_mut(&channel_id)
@@ -400,10 +413,10 @@ impl<'a>
                     );
                 data_channel.handle_write(data_channel_message)?;
 
-                // Track sent message stats
-                self.stats
-                    .get_or_create_data_channel(channel_id, &label, &protocol)
-                    .on_message_sent(data_len);
+                // Track sent message stats. A closed channel's entry may be gone, and stays gone.
+                if let Some(dc_stats) = self.stats.data_channels.get_mut(&channel_id) {
+                    dc_stats.on_message_sent(data_len);
+                }
 
                 while let Some(data_channel_message) = data_channel.poll_write() {
                     debug!("send data channel message from handle_write");
@@ -500,8 +513,26 @@ impl<'a>
                 }
             }
 
-            RTCEventInternal::SCTPStreamClosed(_association_handle, stream_id) => {
+            RTCEventInternal::SCTPStreamClosed(association_handle, stream_id) => {
                 if let Some(dc) = self.data_channels.remove_by_stream(&stream_id) {
+                    // The peer can reset a stream before this side has handed on the opening
+                    // of its channel, as for a negotiated channel it closes as it opens. What
+                    // is queued for the stream would open it again, with no channel behind it.
+                    let queued = self.ctx.write_outs.len();
+                    self.ctx.write_outs.retain(|out| {
+                        !matches!(
+                            &out.message,
+                            RTCMessageInternal::Dtls(DTLSMessage::Sctp(message))
+                                if message.association_handle == association_handle
+                                    && message.stream_id == stream_id
+                        )
+                    });
+                    let dropped = queued - self.ctx.write_outs.len();
+                    if dropped > 0 {
+                        debug!(
+                            "dropped {dropped} writes queued for stream {stream_id}, which closed"
+                        );
+                    }
                     self.announce_closed(now, dc);
                 }
             }
@@ -590,12 +621,14 @@ impl<'a>
                 dc.ready_state = RTCDataChannelState::Closed;
                 if let Some(data_channel) = dc.data_channel.as_mut() {
                     data_channel.close()?;
+                    // Never delivered now: drop what the channel held.
+                    while data_channel.poll_read().is_some() {}
                 }
+                dc.held_charge = 0;
 
                 self.stats.peer_connection.on_data_channel_closed();
                 self.stats
-                    .get_or_create_data_channel(id, &dc.label, &dc.protocol)
-                    .on_state_changed(RTCDataChannelState::Closed);
+                    .on_data_channel_closed(id, &dc.label, &dc.protocol);
 
                 dc.close_emitted = true;
                 self.ctx.event_outs.push_back(TaggedRTCEventInternal {
@@ -872,6 +905,126 @@ mod tests {
             stats.peer_connection.data_channels_opened, 1,
             "open stats recorded for the negotiated channel"
         );
+    }
+
+    /// The peer can reset a negotiated channel's stream before its opening is handed on: the
+    /// close arrives in the same sweep as `SCTPHandshakeComplete`. Nothing queued for the channel
+    /// may follow the close, neither the write that opens its stream nor its open event.
+    #[test]
+    fn a_channel_closed_before_its_opening_is_handed_on_leaves_nothing_queued() {
+        let now = Instant::now();
+        let mut ctx = DataChannelHandlerContext::new(now);
+        let (mut data_channels, handles) =
+            registry(vec![negotiated_channel(1), negotiated_channel(3)]);
+        let mut stats = RTCStatsAccumulator::new();
+
+        let mut handler = DataChannelHandler::new(
+            &mut ctx,
+            &mut data_channels,
+            &mut stats,
+            None,
+            RTCDtlsRole::Server,
+            None,
+        );
+        for event in [
+            RTCEventInternal::SCTPHandshakeComplete(0),
+            RTCEventInternal::SCTPStreamClosed(0, 1),
+        ] {
+            handler
+                .handle_event(TaggedRTCEventInternal { now, event })
+                .unwrap();
+        }
+
+        let writes: Vec<StreamId> = ctx
+            .write_outs
+            .iter()
+            .filter_map(|m| match &m.message {
+                RTCMessageInternal::Dtls(DTLSMessage::Sctp(message)) => Some(message.stream_id),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !writes.contains(&1) && writes.contains(&3),
+            "only the open channel's stream is written to: {writes:?}"
+        );
+        let opens: Vec<RTCDataChannelId> = ctx
+            .read_outs
+            .iter()
+            .filter_map(|m| match &m.message {
+                RTCMessageInternal::Dtls(DTLSMessage::DataChannel(app))
+                    if matches!(app.data_channel_event, DataChannelEvent::Open) =>
+                {
+                    Some(app.data_channel_id)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            vec![handles[1]],
+            opens,
+            "no open event for the closed channel"
+        );
+        let closes: Vec<RTCDataChannelId> = ctx
+            .event_outs
+            .iter()
+            .filter_map(|e| match &e.event {
+                RTCEventInternal::RTCPeerConnectionEvent(
+                    RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnClose(id)),
+                ) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(vec![handles[0]], closes);
+        assert!(data_channels.get(&handles[0]).is_none());
+    }
+
+    /// The peer can close the whole connection in the sweep that opens its negotiated channels.
+    /// They close then without an open event, which would follow the close.
+    #[test]
+    fn channels_closed_with_the_transport_before_their_opening_is_handed_on_never_open() {
+        let now = Instant::now();
+        let mut ctx = DataChannelHandlerContext::new(now);
+        let (mut data_channels, handles) =
+            registry(vec![negotiated_channel(1), negotiated_channel(3)]);
+        let mut stats = RTCStatsAccumulator::new();
+
+        let mut handler = DataChannelHandler::new(
+            &mut ctx,
+            &mut data_channels,
+            &mut stats,
+            None,
+            RTCDtlsRole::Server,
+            None,
+        );
+        for event in [
+            RTCEventInternal::SCTPHandshakeComplete(0),
+            RTCEventInternal::DTLSClosed,
+        ] {
+            handler
+                .handle_event(TaggedRTCEventInternal { now, event })
+                .unwrap();
+        }
+
+        assert!(
+            !ctx.read_outs.iter().any(|m| matches!(
+                &m.message,
+                RTCMessageInternal::Dtls(DTLSMessage::DataChannel(app))
+                    if matches!(app.data_channel_event, DataChannelEvent::Open)
+            )),
+            "no open event may follow the close"
+        );
+        let mut closes: Vec<RTCDataChannelId> = ctx
+            .event_outs
+            .iter()
+            .filter_map(|e| match &e.event {
+                RTCEventInternal::RTCPeerConnectionEvent(
+                    RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnClose(id)),
+                ) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        closes.sort_unstable();
+        assert_eq!(handles, closes);
     }
 
     /// `emit_data_channel_opened` returns an error when the channel does not exist.
@@ -1363,5 +1516,155 @@ mod tests {
                 assert!(!data_channels.stream_id_in_use(&stream_id));
             }
         }
+    }
+
+    fn read(handler: &mut DataChannelHandler<'_>, message: DataChannelMessage) {
+        let _ = handler.handle_read(TaggedRTCMessageInternal {
+            now: Instant::now(),
+            transport: TransportContext::default(),
+            message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(message)),
+        });
+    }
+
+    /// A peer can open and close channels without end, each with a label and protocol of up to
+    /// 64 KiB: only the most recently closed keep their statistics, with label and protocol cut.
+    #[test]
+    fn statistics_of_closed_channels_are_bounded() {
+        let now = Instant::now();
+        let mut ctx = DataChannelHandlerContext::new(now);
+        let (mut data_channels, _) = registry(vec![]);
+        let mut stats = RTCStatsAccumulator::new();
+        let long = "l".repeat(60_000);
+        {
+            let mut handler = DataChannelHandler::new(
+                &mut ctx,
+                &mut data_channels,
+                &mut stats,
+                None,
+                RTCDtlsRole::Client,
+                None,
+            );
+            for _ in 0..1000 {
+                let mut open = open_message(1);
+                let marshaled = Message::DataChannelOpen(
+                    datachannel::message::message_channel_open::DataChannelOpen {
+                        channel_type:
+                            datachannel::message::message_channel_open::ChannelType::Reliable,
+                        priority:
+                            datachannel::message::message_channel_open::CHANNEL_PRIORITY_NORMAL,
+                        reliability_parameter: 0,
+                        label: long.as_bytes().to_vec(),
+                        protocol: long.as_bytes().to_vec(),
+                    },
+                )
+                .marshal()
+                .unwrap();
+                open.payload = BytesMut::from(&marshaled[..]);
+                read(&mut handler, open);
+                handler
+                    .handle_event(TaggedRTCEventInternal {
+                        now,
+                        event: RTCEventInternal::SCTPStreamClosed(0, 1),
+                    })
+                    .unwrap();
+                while handler.poll_event().is_some() {}
+                while handler.poll_read().is_some() {}
+                while handler.poll_write().is_some() {}
+            }
+        }
+        assert!(data_channels.is_empty());
+        assert_eq!(
+            crate::statistics::accumulator::MAX_CLOSED_DATA_CHANNEL_STATS,
+            stats.data_channels.len()
+        );
+        for dc in stats.data_channels.values() {
+            assert_eq!(RTCDataChannelState::Closed, dc.state);
+            assert!(dc.label.len() <= 256 && dc.protocol.len() <= 256);
+        }
+    }
+
+    /// A channel waiting for its DATA_CHANNEL_ACK holds what the peer sends on it, outside the
+    /// SCTP receive window, so the peer could send without end: it holds 1 MiB at most, each
+    /// message counted at least 256 bytes.
+    #[test]
+    fn a_channel_awaiting_its_ack_holds_a_bounded_amount() {
+        for (size, count) in [(65_536usize, 1000usize), (1, 20_000)] {
+            let now = Instant::now();
+            let mut ctx = DataChannelHandlerContext::new(now);
+            let (mut data_channels, _) = registry(vec![in_band_channel(1)]);
+            let mut stats = RTCStatsAccumulator::new();
+            let mut handler = DataChannelHandler::new(
+                &mut ctx,
+                &mut data_channels,
+                &mut stats,
+                None,
+                RTCDtlsRole::Server,
+                None,
+            );
+            handler
+                .handle_event(TaggedRTCEventInternal {
+                    now,
+                    event: RTCEventInternal::SCTPHandshakeComplete(0),
+                })
+                .unwrap();
+            while handler.poll_write().is_some() {}
+            let payload = vec![7u8; size];
+            for _ in 0..count {
+                read(&mut handler, data_message(0, 1, &payload));
+            }
+            read(&mut handler, ack(0, 1));
+            let (mut delivered, mut charged) = (0usize, 0usize);
+            while let Some(message) = handler.poll_read() {
+                if let RTCMessageInternal::Dtls(DTLSMessage::DataChannel(app)) = message.message
+                    && let DataChannelEvent::Message(message) = app.data_channel_event
+                {
+                    delivered += 1;
+                    charged += message.data.len().max(256);
+                }
+            }
+            assert!(delivered > 0, "{size}");
+            assert!(
+                charged <= 1 << 20,
+                "{size}: {delivered} messages, {charged} charged"
+            );
+        }
+    }
+
+    /// A channel whose handshake times out drops what it held instead of keeping it until its
+    /// stream is reset.
+    #[test]
+    fn a_timed_out_channel_drops_what_it_held() {
+        let now = Instant::now();
+        let mut ctx = DataChannelHandlerContext::new(now);
+        let (mut data_channels, handles) = registry(vec![in_band_channel(1)]);
+        let mut stats = RTCStatsAccumulator::new();
+        {
+            let mut handler = DataChannelHandler::new(
+                &mut ctx,
+                &mut data_channels,
+                &mut stats,
+                Some(Duration::from_secs(1)),
+                RTCDtlsRole::Server,
+                None,
+            );
+            handler
+                .handle_event(TaggedRTCEventInternal {
+                    now,
+                    event: RTCEventInternal::SCTPHandshakeComplete(0),
+                })
+                .unwrap();
+            for _ in 0..100 {
+                read(&mut handler, data_message(0, 1, &[7u8; 1000]));
+            }
+            handler
+                .handle_timeout(now + Duration::from_secs(2))
+                .unwrap();
+        }
+        let dc = data_channels.get_mut(&handles[0]).unwrap();
+        assert_eq!(RTCDataChannelState::Closed, dc.ready_state);
+        assert!(
+            dc.data_channel.as_mut().unwrap().poll_read().is_none(),
+            "nothing held after the timeout"
+        );
     }
 }

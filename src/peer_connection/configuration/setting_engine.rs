@@ -301,6 +301,54 @@ impl Default for SctpMaxMessageSize {
     }
 }
 
+/// Whether DTLS handshake packets ride in ICE connectivity checks, so the handshake overlaps
+/// ICE instead of following it ([SPED]).
+///
+/// Which of the two happened is reported by
+/// [`RTCDtlsTransport::ice_sped_outcome`](crate::peer_connection::transport::RTCDtlsTransport::ice_sped_outcome).
+///
+/// [SPED]: https://datatracker.ietf.org/doc/draft-hancke-webrtc-sped/
+#[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IceSpedMode {
+    /// Neither advertise `a=ice-options:sped` nor send or read the STUN attributes.
+    #[default]
+    Disabled,
+
+    /// Advertise `sped`, and embed only when the peer's description has it too (draft -01).
+    Negotiated,
+
+    /// Non-standard interoperability mode for peers known to support SPED without
+    /// signaling it. This can send SPED attributes even when the answer omits `sped`,
+    /// contrary to [SPED draft-01 §3.3.2.1]. Use [`Self::Negotiated`] for SDP negotiation.
+    /// Without an agreement, the first authenticated check or response after
+    /// signaling that lacks both attributes causes fallback while support is unknown.
+    ///
+    /// [SPED draft-01 §3.3.2.1]: https://www.ietf.org/archive/id/draft-hancke-webrtc-sped-01.html#section-3.3.2.1
+    InBand,
+}
+
+/// Whether this endpoint exchanges SCTP INIT chunks in SDP, so the data channel transport
+/// comes up without the SCTP handshake ([SNAP]).
+///
+/// The handshake is skipped only when both peers put an `a=sctp-init` attribute in their
+/// descriptions; with a peer that does not, the SCTP handshake runs as usual. Which of the
+/// two happened is reported by
+/// [`RTCSctpTransport::snap_outcome`](crate::peer_connection::transport::RTCSctpTransport::snap_outcome).
+///
+/// [SNAP]: https://datatracker.ietf.org/doc/draft-hancke-tsvwg-snap/
+#[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SctpSnapMode {
+    /// Neither advertise an INIT nor read the peer's.
+    #[default]
+    Disabled,
+
+    /// Advertise an INIT in offers, and in answers to offers that carry one, and read the
+    /// remote one.
+    Enabled,
+}
+
 /// Advanced configuration engine for fine-tuning WebRTC behavior.
 ///
 /// `SettingEngine` provides granular control over transport-level settings that
@@ -378,6 +426,14 @@ pub struct SettingEngine {
     pub(crate) sctp_mtu: Option<u32>,
     /// SCTP streams share the bytes sent by weight (RFC 8260 section 3.6), off by default.
     pub(crate) sctp_weighted_fair_queueing: bool,
+    pub(crate) ice_sped: IceSpedMode,
+    pub(crate) sctp_snap: SctpSnapMode,
+    /// How many inbound SCTP streams, and so data channels the peer can open, to accept.
+    /// `None` uses the rtc-sctp default, 65535.
+    pub(crate) sctp_max_inbound_streams: Option<u16>,
+
+    /// Time-based SCTP loss detection with the undo of a needless cut (RFC 8985), off by default.
+    pub(crate) sctp_rack_tlp: bool,
     pub(crate) ignore_rid_pause_for_recv: bool,
     pub(crate) write_ssrc_attributes_for_simulcast: bool,
 }
@@ -1442,6 +1498,69 @@ impl SettingEngineBuilder {
     /// RFC 8831 section 6.4), each channel's share of the bytes in proportion to its weight.
     pub fn with_sctp_weighted_fair_queueing(mut self, enabled: bool) -> Self {
         self.0.sctp_weighted_fair_queueing = enabled;
+        self
+    }
+
+    /// Chooses whether DTLS handshake packets ride in ICE connectivity checks. See
+    /// [`IceSpedMode`]. The default is [`IceSpedMode::Disabled`]. Use
+    /// [`IceSpedMode::Negotiated`] for the draft procedure. [`IceSpedMode::InBand`]
+    /// explicitly opts into non-standard probing without SDP agreement.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rtc::peer_connection::configuration::setting_engine::{
+    ///     IceSpedMode, SettingEngineBuilder,
+    /// };
+    ///
+    /// let setting_engine = SettingEngineBuilder::new()
+    ///     .with_ice_sped(IceSpedMode::Negotiated)
+    ///     .build();
+    /// ```
+    pub fn with_ice_sped(mut self, mode: IceSpedMode) -> Self {
+        self.0.ice_sped = mode;
+        self
+    }
+
+    /// Chooses whether SCTP INIT chunks are exchanged in SDP so the SCTP handshake can be
+    /// skipped. See [`SctpSnapMode`]; the default is [`SctpSnapMode::Disabled`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rtc::peer_connection::configuration::setting_engine::{
+    ///     SctpSnapMode, SettingEngineBuilder,
+    /// };
+    ///
+    /// let setting_engine = SettingEngineBuilder::new()
+    ///     .with_sctp_snap(SctpSnapMode::Enabled)
+    ///     .build();
+    /// ```
+    pub fn with_sctp_snap(mut self, mode: SctpSnapMode) -> Self {
+        self.0.sctp_snap = mode;
+        self
+    }
+
+    /// Limits how many inbound SCTP streams this endpoint accepts, advertised as the Number of
+    /// Inbound Streams in its INIT or INIT ACK (RFC 9260 section 3.3.2). Each data channel uses
+    /// one stream in each direction (RFC 8831 section 6.4), so this bounds the stream ids the peer
+    /// can send on and the channels it can open: `maxChannels` is at most this. The peer's
+    /// streams are held per association, so a server that expects few channels can keep a peer
+    /// from making it hold many. At least 1; the default is 65535.
+    ///
+    /// The cap is in the INIT whether it is exchanged in SDP or on the wire (see
+    /// [`with_sctp_snap`](Self::with_sctp_snap)). RFC 8831 section 6.2 says an association
+    /// SHOULD negotiate 65535 streams; set this only when the application knows how many
+    /// channels it uses.
+    pub fn with_sctp_max_inbound_streams(mut self, streams: u16) -> Self {
+        self.0.sctp_max_inbound_streams = Some(streams.max(1));
+        self
+    }
+
+    /// Has SCTP detect loss by time as well as by gap reports (RFC 8985 RACK-TLP), and restore
+    /// a congestion window cut once the peer's duplicate reports prove the resends needless.
+    pub fn with_sctp_rack_tlp(mut self, enabled: bool) -> Self {
+        self.0.sctp_rack_tlp = enabled;
         self
     }
 

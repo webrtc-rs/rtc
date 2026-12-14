@@ -68,24 +68,28 @@ pub enum StreamScheduler {
 #[derive(Debug, Clone)]
 pub struct TransportConfig {
     sctp_port: u16,
+    remote_sctp_port: u16,
     max_receive_buffer_size: u32,
     max_message_size: u32,
     max_num_outbound_streams: u16,
     max_num_inbound_streams: u16,
     timer_config: TimerConfig,
     stream_scheduler: StreamScheduler,
+    rack_tlp: bool,
 }
 
 impl Default for TransportConfig {
     fn default() -> Self {
         TransportConfig {
             sctp_port: 5000,
+            remote_sctp_port: 5000,
             max_receive_buffer_size: INITIAL_RECV_BUF_SIZE,
             max_message_size: DEFAULT_MAX_MESSAGE_SIZE,
             max_num_outbound_streams: u16::MAX,
             max_num_inbound_streams: u16::MAX,
             timer_config: TimerConfig::default(),
             stream_scheduler: StreamScheduler::default(),
+            rack_tlp: false,
         }
     }
 }
@@ -94,6 +98,18 @@ impl TransportConfig {
     /// Sets the SCTP port. WebRTC always uses 5000.
     pub fn with_sctp_port(mut self, value: u16) -> Self {
         self.sctp_port = value;
+        self
+    }
+
+    /// Sets the peer's SCTP port.
+    ///
+    /// Read only by an association started with
+    /// [`Endpoint::connect_with_snap`](crate::Endpoint::connect_with_snap), which sees no
+    /// INIT packet to learn the port from. An association started by the handshake ignores
+    /// it: the side that sends the INIT addresses port 5000, and the side that receives it
+    /// answers the port the INIT came from.
+    pub fn with_remote_sctp_port(mut self, value: u16) -> Self {
+        self.remote_sctp_port = value;
         self
     }
 
@@ -134,9 +150,21 @@ impl TransportConfig {
         self
     }
 
+    /// Detects loss by time as well as by gap reports (RFC 8985 RACK-TLP), and restores a
+    /// congestion window cut that duplicate reports later prove needless. Off by default.
+    pub fn with_rack_tlp(mut self, enabled: bool) -> Self {
+        self.rack_tlp = enabled;
+        self
+    }
+
     /// The configured SCTP port.
     pub fn sctp_port(&self) -> u16 {
         self.sctp_port
+    }
+
+    /// The configured SCTP port of the peer.
+    pub fn remote_sctp_port(&self) -> u16 {
+        self.remote_sctp_port
     }
 
     /// The configured receive window in bytes.
@@ -167,6 +195,11 @@ impl TransportConfig {
     /// The configured stream scheduler.
     pub fn stream_scheduler(&self) -> StreamScheduler {
         self.stream_scheduler
+    }
+
+    /// Whether time-based loss detection with undo is on.
+    pub fn rack_tlp(&self) -> bool {
+        self.rack_tlp
     }
 }
 

@@ -478,3 +478,99 @@ fn the_pacer_follows_the_estimate() {
          {spacing_after:?}"
     );
 }
+
+const AUDIO_SSRC: u32 = 0x1A1B_1C1D;
+
+/// An Opus stream that did not negotiate transport-cc, as a peer answering it only on video
+/// leaves it.
+fn audio_stream() -> StreamInfo {
+    StreamInfo {
+        ssrc: AUDIO_SSRC,
+        clock_rate: 48_000,
+        mime_type: "audio/opus".to_owned(),
+        payload_type: 111,
+        ..Default::default()
+    }
+}
+
+fn audio_rtp(now: Instant, sequence_number: u16) -> TaggedPacket {
+    TaggedPacket {
+        now,
+        transport: TransportContext::default(),
+        message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
+            header: rtp::header::Header {
+                version: 2,
+                payload_type: 111,
+                sequence_number,
+                timestamp: u32::from(sequence_number) * 960,
+                ssrc: AUDIO_SSRC,
+                ..Default::default()
+            },
+            payload: vec![0xCD; 160].into(),
+        })),
+    }
+}
+
+/// Audio without the transport-wide sequence number, sent between video packets that have one,
+/// is no loss when TWCC feedback acknowledges the video: TWCC can never acknowledge it. Counted as
+/// lost, it made GCC see half the packets lost on a clean path and hold the target at its floor
+/// (issue #378).
+#[test]
+fn a_stream_without_transport_cc_is_not_lost_under_twcc_feedback() {
+    let epoch = Instant::now();
+    let estimator = Recorder::new(BITRATE);
+    let mut chain = chain(estimator.clone());
+    chain.bind_local_stream(&stream());
+    chain.bind_local_stream(&audio_stream());
+
+    for sequence_number in 0..10u16 {
+        chain
+            .handle_write(rtp(epoch, sequence_number))
+            .expect("write");
+        chain
+            .handle_write(audio_rtp(epoch, sequence_number))
+            .expect("write");
+    }
+    let mut released = 0;
+    for step in 0..400u32 {
+        chain
+            .handle_timeout(epoch + Duration::from_millis(u64::from(step)))
+            .expect("timeout");
+        while chain.poll_write().is_some() {
+            released += 1;
+        }
+        if released == 20 {
+            break;
+        }
+    }
+    assert_eq!(20, released, "the pacer released both streams");
+
+    chain
+        .handle_read(twcc_feedback(epoch + Duration::from_millis(500), 0, 10))
+        .expect("read");
+    while chain.poll_read().is_some() {}
+
+    let reports = estimator.reports();
+    let lost = reports.iter().filter(|report| !report.arrived).count();
+    assert_eq!(0, lost, "nothing was lost: {reports:?}");
+    assert!(reports.iter().all(|report| report.ssrc == SSRC));
+    assert!(reports.len() >= 9, "the video packets are reported");
+}
+
+#[test]
+fn uncovered_audio_expires_on_feedback_without_a_timer() {
+    let now = Instant::now();
+    let estimator = Recorder::new(BITRATE);
+    let mut cc = CongestionControlBuilder::new(estimator.clone())
+        .with_prune_horizon(Duration::from_secs(1))
+        .build();
+    cc.bind_local_stream(&audio_stream());
+    cc.handle_write(audio_rtp(now, 1)).unwrap();
+    cc.handle_read(twcc_feedback(now + Duration::from_millis(100), 0, 1))
+        .unwrap();
+    assert_eq!(cc.outstanding(), 1);
+    cc.handle_read(twcc_feedback(now + Duration::from_secs(2), 1, 1))
+        .unwrap();
+    assert_eq!(cc.outstanding(), 0);
+    assert!(estimator.reports().is_empty());
+}

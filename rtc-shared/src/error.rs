@@ -1459,6 +1459,9 @@ pub enum Error {
     /// Abort chunk, with following errors.
     #[error("abort chunk, with following errors: {0}")]
     ErrAbortChunk(String),
+    /// The peer sent more than the receive buffer can hold, and the association was aborted.
+    #[error("sctp: out of resource, association aborted")]
+    ErrOutOfResource,
     /// Shutdown called in non-Established state.
     #[error("shutdown called in non-Established state")]
     ErrShutdownNonEstablished,
@@ -1486,6 +1489,9 @@ pub enum Error {
     /// SCTP packet must not have a destination port of 0.
     #[error("sctp packet must not have a destination port of 0")]
     ErrSctpPacketDestinationPortZero,
+    /// Init chunk received out of band is followed by data that is not its padding.
+    #[error("init chunk received out of band is followed by data that is not its padding")]
+    ErrInitChunkTrailingData,
     /// Init chunk must not be bundled with any other chunk.
     #[error("init chunk must not be bundled with any other chunk")]
     ErrInitChunkBundled,
@@ -2177,6 +2183,18 @@ pub enum Error {
     /// DTLS not established.
     #[error("DTLS not established")]
     ErrSCTPTransportDTLS,
+    /// SDP data section carries more than one `a=sctp-init` attribute.
+    #[error("data section carries more than one a=sctp-init attribute")]
+    ErrSDPSctpInitDuplicated,
+    /// SDP `a=sctp-init` attribute is not base64.
+    #[error("a=sctp-init attribute is not base64")]
+    ErrSDPSctpInitNotBase64,
+    /// SDP `a=sctp-init` attribute differs from the one the SCTP association was agreed on.
+    #[error("a=sctp-init attribute differs from the one the SCTP association was agreed on")]
+    ErrSDPSctpInitChanged,
+    /// SDP `a=sctp-init` attribute added to an SCTP association that was started without one.
+    #[error("a=sctp-init attribute added to an SCTP association that was started without one")]
+    ErrSDPSctpInitUnexpected,
     /// Add_transceiver_SDP called with 0 transceivers.
     #[error("add_transceiver_sdp() called with 0 transceivers")]
     ErrSDPZeroTransceivers,

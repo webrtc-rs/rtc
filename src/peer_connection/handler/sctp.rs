@@ -27,12 +27,10 @@ pub(crate) struct SctpHandlerContext {
     pub(crate) event_outs: VecDeque<TaggedRTCEventInternal>,
 
     // Batch-drain state: handle_read/handle_write/handle_timeout only INGEST (set
-    // `flush_dirty`); the single transmit flush runs in poll_write, once per driver
-    // event-loop iteration. Paired with the driver's burst-read, N received DATA
-    // chunks are processed before one flush, so the ack machine coalesces them into
-    // ONE SACK (1st arms Delay, 2nd+ stay Immediate until flushed) instead of one
-    // SACK per two packets — cutting sendto/recvfrom and amortizing per-iteration
-    // cost. `now` carries the newest timestamp seen into that flush.
+    // `flush_dirty`); poll_write flushes once per driver event-loop iteration, so a
+    // burst from the driver's burst-read leaves in one pass. The association still
+    // SACKs every second DATA packet within it. `now` carries the newest timestamp
+    // seen into that flush.
     flush_dirty: bool,
 
     /// Set by [`SctpHandler::request_abort`]: abort every association at the next `poll_write`.
@@ -77,6 +75,18 @@ pub(crate) struct SctpHandlerContext {
     /// follows at once.
     unannounced: HashSet<AssociationHandle>,
 
+    /// Streams SCTP has removed whose `SCTPStreamClosed` still waits in `event_outs`.
+    ///
+    /// Their inbound data is held back (parked in `pending_readable`) until the event has been
+    /// handed on, for the same reason as [`Self::unannounced`]: the close travels as an event,
+    /// the data as a read. The peer may open its next data channel on the stream id as soon as
+    /// the reset response has left, which can be before the close is polled. That channel's
+    /// DCEP OPEN would otherwise reach the data channel handler while the old channel is still
+    /// registered under the id, which would answer the OPEN and take its messages, or drop it if
+    /// it was closed locally. [`SctpHandler::poll_event`] takes the stream out of here as it
+    /// hands the event on. As with `unannounced`, the data waits in SCTP until events are polled.
+    retiring: HashSet<(AssociationHandle, StreamId)>,
+
     /// Transport context of the most recent inbound datagram, **per association**.
     ///
     /// A resumed drain has no triggering packet to copy this from. A single `last_transport`
@@ -112,6 +122,7 @@ impl SctpHandlerContext {
             pending_readable: HashSet::new(),
             peer_opened_streams: HashSet::new(),
             unannounced: HashSet::new(),
+            retiring: HashSet::new(),
             association_transport: HashMap::new(),
             now,
         }
@@ -163,11 +174,13 @@ impl<'a> SctpHandler<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn forward_association_event(
         events: &mut VecDeque<TaggedRTCEventInternal>,
         pending: &mut HashSet<(AssociationHandle, StreamId)>,
         peer_opened: &mut HashSet<(AssociationHandle, StreamId)>,
         unannounced: &mut HashSet<AssociationHandle>,
+        retiring: &mut HashSet<(AssociationHandle, StreamId)>,
         ch: AssociationHandle,
         event: Event,
         now: Instant,
@@ -190,6 +203,8 @@ impl<'a> SctpHandler<'a> {
                 debug!("association_handle {} is closed due to {}", ch.0, reason);
                 pending.remove(&(ch, id));
                 peer_opened.remove(&(ch, id));
+                // A later use of the id waits for this close (see `retiring`).
+                retiring.insert((ch, id));
                 Some(RTCEventInternal::SCTPStreamClosed(ch.0, id))
             }
             Event::Stream(StreamEvent::Opened { id }) => {
@@ -239,6 +254,7 @@ impl<'a> SctpHandler<'a> {
         ctx_pending: &mut HashSet<(AssociationHandle, StreamId)>,
         peer_opened: &mut HashSet<(AssociationHandle, StreamId)>,
         unannounced: &HashSet<AssociationHandle>,
+        retiring: &HashSet<(AssociationHandle, StreamId)>,
         conn: &mut Association,
         ch: AssociationHandle,
         id: StreamId,
@@ -257,7 +273,10 @@ impl<'a> SctpHandler<'a> {
         // Nor once it is established but its `SCTPHandshakeComplete` has not reached the
         // DataChannel handler yet (see `SctpHandlerContext::unannounced`): that handler opens
         // the negotiated channels on that event, and would drop data for one not open yet.
-        if conn.is_handshaking() || unannounced.contains(&ch) {
+        //
+        // Nor while the close of an earlier use of the stream id has not reached it either
+        // (see `SctpHandlerContext::retiring`): this data belongs to the next channel.
+        if conn.is_handshaking() || unannounced.contains(&ch) || retiring.contains(&(ch, id)) {
             ctx_pending.insert((ch, id));
             return Ok(());
         }
@@ -390,6 +409,7 @@ impl<'a> SctpHandler<'a> {
                 &mut self.ctx.pending_readable,
                 &mut self.ctx.peer_opened_streams,
                 &self.ctx.unannounced,
+                &self.ctx.retiring,
                 conn,
                 ch,
                 id,
@@ -444,13 +464,14 @@ impl<'a> SctpHandler<'a> {
         self.ctx.pending_readable.clear();
         self.ctx.peer_opened_streams.clear();
         self.ctx.unannounced.clear();
+        self.ctx.retiring.clear();
         self.flush_transmits(self.ctx.now);
     }
 
     /// Batch-drain flush: gather every association's pending outbound in one pass
     /// into `write_outs`. Called once per event-loop iteration from poll_write when
     /// `flush_dirty` is set, after a burst of inbound packets has been ingested, so
-    /// their SACKs coalesce into a single datagram.
+    /// what they produced (a SACK per two DATA packets) leaves in one pass.
     fn flush_transmits(&mut self, now: Instant) {
         for conn in self.ctx.sctp_transport.sctp_associations.values_mut() {
             while let Some(x) = conn.poll_transmit(now) {
@@ -499,6 +520,11 @@ impl<'a>
                 );
                 return Ok(());
             }
+
+            // A packet that DTLS decrypted proves DTLS is up as well as the event does, and a
+            // driver that reads every datagram before it polls events delivers the peer's
+            // first DATA here ahead of `DTLSHandshakeComplete`.
+            self.ctx.sctp_transport.establish_snap_association();
 
             // Both are read before `sctp_transport` is split up below, which would otherwise
             // conflict with the borrow of `sctp_associations`.
@@ -561,6 +587,7 @@ impl<'a>
                                     &mut self.ctx.pending_readable,
                                     &mut self.ctx.peer_opened_streams,
                                     &self.ctx.unannounced,
+                                    &self.ctx.retiring,
                                     conn,
                                     *ch,
                                     id,
@@ -574,6 +601,7 @@ impl<'a>
                                 &mut self.ctx.pending_readable,
                                 &mut self.ctx.peer_opened_streams,
                                 &mut self.ctx.unannounced,
+                                &mut self.ctx.retiring,
                                 *ch,
                                 event,
                                 now,
@@ -584,8 +612,8 @@ impl<'a>
                     while let Some(event) = conn.poll_endpoint_event() {
                         endpoint_events.push((*ch, event));
                     }
-                    // Transmit flush is deferred to poll_write (batch-drain) so a
-                    // burst of inbound DATA coalesces into one SACK.
+                    // Transmit flush is deferred to poll_write (batch-drain), once
+                    // per burst of inbound packets.
                 }
 
                 // Teardown safety: each association that emitted an endpoint event
@@ -613,6 +641,7 @@ impl<'a>
                     self.ctx.pending_readable.retain(|(pch, _)| *pch != ch);
                     self.ctx.peer_opened_streams.retain(|(pch, _)| *pch != ch);
                     self.ctx.unannounced.remove(&ch);
+                    self.ctx.retiring.retain(|(pch, _)| *pch != ch);
                 }
             }
 
@@ -833,6 +862,8 @@ impl<'a>
         if dtls_complete {
             debug!("sctp recv dtls handshake complete");
 
+            self.ctx.sctp_transport.establish_snap_association();
+
             if let Some(sctp_transport_config) =
                 self.ctx.sctp_transport.sctp_transport_config.clone()
             {
@@ -876,6 +907,7 @@ impl<'a>
             self.ctx.pending_readable.clear();
             self.ctx.peer_opened_streams.clear();
             self.ctx.unannounced.clear();
+            self.ctx.retiring.clear();
         }
 
         self.ctx.event_outs.push_back(evt);
@@ -893,6 +925,7 @@ impl<'a>
                     &mut self.ctx.pending_readable,
                     &mut self.ctx.peer_opened_streams,
                     &mut self.ctx.unannounced,
+                    &mut self.ctx.retiring,
                     *ch,
                     event,
                     self.ctx.now,
@@ -902,8 +935,15 @@ impl<'a>
         let evt = self.ctx.event_outs.pop_front()?;
         // The next handler takes this event before any read the pipeline pumps after it, so
         // the association's data may follow from now on (see `SctpHandlerContext::unannounced`).
-        if let RTCEventInternal::SCTPHandshakeComplete(handle) = &evt.event {
-            self.ctx.unannounced.remove(&AssociationHandle(*handle));
+        match &evt.event {
+            RTCEventInternal::SCTPHandshakeComplete(handle) => {
+                self.ctx.unannounced.remove(&AssociationHandle(*handle));
+            }
+            // Likewise, a later use of the stream id may follow its close (see `retiring`).
+            RTCEventInternal::SCTPStreamClosed(handle, id) => {
+                self.ctx.retiring.remove(&(AssociationHandle(*handle), *id));
+            }
+            _ => {}
         }
         Some(evt)
     }
@@ -933,6 +973,7 @@ impl<'a>
                     &mut self.ctx.pending_readable,
                     &mut self.ctx.peer_opened_streams,
                     &mut self.ctx.unannounced,
+                    &mut self.ctx.retiring,
                     *ch,
                     event,
                     now,
@@ -963,6 +1004,7 @@ impl<'a>
             self.ctx.pending_readable.retain(|(pch, _)| *pch != ch);
             self.ctx.peer_opened_streams.retain(|(pch, _)| *pch != ch);
             self.ctx.unannounced.remove(&ch);
+            self.ctx.retiring.retain(|(pch, _)| *pch != ch);
         }
 
         for transmit in transmits {
@@ -2173,12 +2215,10 @@ mod tests {
     }
 
     // C4-04 replaced `last_now: Option<Instant>` + `unwrap_or_else(Instant::now)` with a
-    // construction-seeded `now: Instant`. The *point* of the deferred flush is batching — N
-    // inbound DATA chunks ingested before one flush, so the ack machine coalesces them into a
-    // single SACK instead of one per two packets. Nothing in the suite pinned that invariant,
-    // and the workspace has no SCTP throughput benchmark to measure it with, so this asserts it
-    // structurally: a burst of reads must arm the flush once and produce one flush's worth of
-    // output, not one per packet.
+    // construction-seeded `now: Instant`. The *point* of the deferred flush is batching: N
+    // inbound DATA packets ingested before one flush. This asserts it structurally: a burst of
+    // reads must arm the flush once, and that flush carries one SACK per two DATA packets
+    // (RFC 9260 section 6.2), not one for the burst.
     #[test]
     fn a_burst_of_reads_produces_one_flush_not_one_per_packet() {
         let base = Instant::now();
@@ -2230,7 +2270,7 @@ mod tests {
         }
         assert!(
             ctx.write_outs.is_empty(),
-            "ingest must not flush: that is what makes the SACKs coalesce"
+            "ingest must not flush: the flush runs once per burst"
         );
         assert_eq!(
             ctx.now,
@@ -2247,15 +2287,11 @@ mod tests {
             }
             out
         };
-        assert!(
-            !flushed.is_empty(),
-            "the flush must emit the coalesced SACK"
-        );
-        assert!(
-            flushed.len() < dgrams.len(),
-            "batching must emit fewer datagrams than it ingested ({} in, {} out)",
-            dgrams.len(),
-            flushed.len()
+        assert_eq!(
+            dgrams.len() / 2,
+            flushed.len(),
+            "the flush must emit one SACK per two DATA packets ({} in)",
+            dgrams.len()
         );
     }
 
@@ -3551,6 +3587,57 @@ mod tests {
         ));
         assert!(handler.poll_event().is_none());
         assert!(data_channels.get_by_stream_mut(&PEER_STREAM).is_none());
+    }
+
+    #[test]
+    fn a_reused_stream_waits_until_its_old_close_is_handed_on() {
+        let now = Instant::now();
+        let mut e = establish();
+        // The old use of stream 1: a message parked by a full pipeline, then the peer's reset.
+        let data = server_datagrams_carrying(&mut e, 1, 1, now);
+        e.server_conn
+            .stream(1)
+            .expect("server stream")
+            .close(now)
+            .expect("peer reset");
+        let reset = drain_transmits(&mut e.server_conn, now);
+        let mut ctx = client_ctx(now, e.client_ep, e.client_ch, e.client_conn);
+        let datagrams = data.into_iter().chain(reset).collect();
+        client_read(&mut ctx, SCTP_PIPELINE_READ_BACKLOG_LIMIT, datagrams, now);
+        // Reading the message completes the deferred reset. Its close is not polled yet.
+        assert!(SctpHandler::new(&mut ctx, 0).poll_read().is_some());
+        assert!(ctx.event_outs.is_empty());
+
+        // The reset response goes out at once, and the peer opens stream 1 again.
+        let answer = flush(&mut ctx);
+        deliver_to_server(&mut e.server_ep, &mut e.server_conn, answer, now);
+        let reused = server_send(
+            &mut e.server_conn,
+            1,
+            &[(
+                PayloadProtocolIdentifier::Binary,
+                Bytes::from_static(b"next use"),
+            )],
+            now,
+        );
+        client_read(&mut ctx, 0, reused, now);
+        assert!(
+            ctx.read_outs.is_empty(),
+            "the next use of the stream must not overtake the close of the old one"
+        );
+
+        let mut handler = SctpHandler::new(&mut ctx, 0);
+        assert!(matches!(
+            handler.poll_event(),
+            Some(TaggedRTCEventInternal {
+                event: RTCEventInternal::SCTPStreamClosed(association, 1),
+                ..
+            }) if association == e.client_ch.0
+        ));
+        assert!(
+            handler.poll_read().is_some(),
+            "the new data follows once the close has been handed on"
+        );
     }
 
     #[test]

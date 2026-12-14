@@ -1,4 +1,3 @@
-use super::flight0::*;
 use super::flight4::*;
 use super::*;
 use crate::content::*;
@@ -43,9 +42,8 @@ impl Flight for Flight2 {
             // No valid message received. Keep reading
             Ok((seq, msgs)) => (seq, msgs),
 
-            // Client may retransmit the first ClientHello when HelloVerifyRequest is dropped.
-            // Parse as flight 0 in this case.
-            Err(_) => return Flight0 {}.parse(/*tx,*/ state, cache, cfg),
+            // Wait for ClientHello with cookie (repeated Flight 1 is handled by handshaker).
+            Err(_) => return Err((None, None)),
         };
 
         state.handshake_recv_sequence = seq;

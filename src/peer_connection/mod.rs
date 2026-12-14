@@ -271,7 +271,7 @@ use crate::peer_connection::handler::sctp::SctpHandlerContext;
 use crate::peer_connection::sdp::MediaDescriptionExt;
 use crate::peer_connection::sdp::session_description::RTCSessionDescription;
 use crate::peer_connection::sdp::{
-    extract_fingerprint, extract_ice_details, get_application_media,
+    DescriptionRole, extract_fingerprint, extract_ice_details, get_application_media,
     get_application_media_section_max_message_size, get_application_media_section_sctp_port,
     get_mid_value, get_peer_direction, has_ice_trickle_option, is_lite_set, sdp_type::RTCSdpType,
     update_sdp_origin,
@@ -293,6 +293,7 @@ use crate::peer_connection::transport::ice::IceTransport;
 use crate::peer_connection::transport::ice::candidate::RTCIceCandidateInit;
 use crate::peer_connection::transport::ice::parameters::RTCIceParameters;
 use crate::peer_connection::transport::ice::role::RTCIceRole;
+use crate::peer_connection::transport::ice::sped;
 use crate::peer_connection::transport::sctp::SctpTransport;
 use crate::peer_connection::transport::sctp::capabilities::SCTPTransportCapabilities;
 use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
@@ -861,11 +862,12 @@ impl RTCPeerConnection {
             self.generate_unmatched_sdp()?
         } else {
             self.generate_matched_sdp(
-                true, /*includeUnmatched */
+                DescriptionRole::Offer,
                 DEFAULT_DTLS_ROLE_OFFER.to_connection_role(),
                 false,
             )?
         };
+        d = sped::write_local_ice_options(self.ice_transport(), DescriptionRole::Offer, d);
 
         update_sdp_origin(&mut self.sdp_origin, &mut d);
 
@@ -1027,10 +1029,11 @@ impl RTCPeerConnection {
         }
 
         let mut d = self.generate_matched_sdp(
-            false, /*includeUnmatched */
+            DescriptionRole::Answer,
             connection_role,
             self.setting_engine.ignore_rid_pause_for_recv,
         )?;
+        d = sped::write_local_ice_options(self.ice_transport(), DescriptionRole::Answer, d);
 
         update_sdp_origin(&mut self.sdp_origin, &mut d);
 
@@ -1183,6 +1186,17 @@ impl RTCPeerConnection {
             local_description.parsed = Some(local_description.unmarshal()?);
         }
         self.set_description(&local_description, StateChangeOp::SetLocal)?;
+
+        if local_description.sdp_type == RTCSdpType::Offer
+            && !matches!(self.ice_transport().sped, sped::IceSped::Disabled)
+            && let Some(description) = &local_description.parsed
+            && transport::ice::ice_options::IceOptions::from_description(description)
+                .contains(transport::ice::ice_options::IceOption::Sped)
+        {
+            self.ice_transport_mut().agent.begin_sped_offer();
+        } else if local_description.sdp_type == RTCSdpType::Rollback {
+            self.ice_transport_mut().agent.finish_sped_offer(now);
+        }
 
         let we_answer = local_description.sdp_type == RTCSdpType::Answer;
         if we_answer && let Some(parsed_local_description) = &local_description.parsed {
@@ -1372,9 +1386,21 @@ impl RTCPeerConnection {
         if remote_description.sdp_type != RTCSdpType::Rollback {
             remote_description.parsed = Some(remote_description.unmarshal()?);
         }
+        // Read before the description is applied, so a bad `a=sctp-init` rejects it whole;
+        // recorded after, so a description refused for another reason leaves no trace.
+        let remote_sctp_init = self.sctp_transport().snap.check_remote_sctp_init(
+            remote_description
+                .parsed
+                .as_ref()
+                .and_then(get_application_media),
+        )?;
         self.set_description(&remote_description, StateChangeOp::SetRemote)?;
+        self.sctp_transport_mut()
+            .snap
+            .on_remote_description_applied(remote_sctp_init);
 
         if let Some(parsed_remote_description) = &remote_description.parsed {
+            sped::record_remote_description(self.ice_transport_mut(), parsed_remote_description);
             self.media_engine
                 .update_from_remote_description(parsed_remote_description)?;
 
@@ -1426,6 +1452,20 @@ impl RTCPeerConnection {
                             continue;
                         }
 
+                        // A rejected m= section (port 0) is how the peer stops its transceiver,
+                        // so stop ours (W3C: setRemoteDescription stops a transceiver for a
+                        // rejected m-line in a remote offer; RFC 9429 section 4.2.2). Checked
+                        // before the direction, which a rejected section may leave out
+                        // (RFC 3264 section 6). `a=inactive` alone is only a hold.
+                        if media.media_name.port.value == 0
+                            && let Some(i) =
+                                RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers)
+                        {
+                            self.rtp_transceivers[i]
+                                .stop(&self.media_engine, &mut self.interceptor)?;
+                            continue;
+                        }
+
                         let kind = RtpCodecKind::from(media.media_name.media.as_str());
                         let direction = get_peer_direction(media);
                         if kind == RtpCodecKind::Unspecified
@@ -1437,10 +1477,6 @@ impl RTCPeerConnection {
                         let transceiver = if let Some(i) =
                             RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers)
                         {
-                            if direction == RTCRtpTransceiverDirection::Inactive {
-                                self.rtp_transceivers[i]
-                                    .stop(&self.media_engine, &mut self.interceptor)?;
-                            }
                             Some(&mut self.rtp_transceivers[i])
                         } else {
                             RTCPeerConnection::satisfy_type_and_direction(
@@ -1451,28 +1487,6 @@ impl RTCPeerConnection {
                         };
 
                         if let Some(transceiver) = transceiver {
-                            if direction == RTCRtpTransceiverDirection::Recvonly {
-                                if transceiver.direction() == RTCRtpTransceiverDirection::Sendrecv {
-                                    transceiver.set_direction(RTCRtpTransceiverDirection::Sendonly);
-                                } else if transceiver.direction()
-                                    == RTCRtpTransceiverDirection::Recvonly
-                                {
-                                    transceiver.set_direction(RTCRtpTransceiverDirection::Inactive);
-                                }
-                            } else if direction == RTCRtpTransceiverDirection::Sendrecv {
-                                if transceiver.direction() == RTCRtpTransceiverDirection::Sendonly {
-                                    transceiver.set_direction(RTCRtpTransceiverDirection::Sendrecv);
-                                } else if transceiver.direction()
-                                    == RTCRtpTransceiverDirection::Inactive
-                                {
-                                    transceiver.set_direction(RTCRtpTransceiverDirection::Recvonly);
-                                }
-                            } else if direction == RTCRtpTransceiverDirection::Sendonly
-                                && transceiver.direction() == RTCRtpTransceiverDirection::Inactive
-                            {
-                                transceiver.set_direction(RTCRtpTransceiverDirection::Recvonly);
-                            }
-
                             transceiver.set_codec_preferences_from_remote_description(
                                 media,
                                 &self.media_engine,
@@ -1630,6 +1644,11 @@ impl RTCPeerConnection {
                 )?;
             }
 
+            // ICE and DTLS are ready. Finish provisional checks before
+            // either SCTP or RTP initialization can return an error.
+            if we_offer {
+                self.resume_early_checks(now);
+            }
             if we_offer
                 && let Some(parsed_local_description) = self
                     .current_local_description
@@ -2743,6 +2762,34 @@ mod tests {
             1,
             restart_with(false),
             "the default keeps them, which is the pre-existing behaviour"
+        );
+    }
+
+    #[test]
+    fn applying_ice_restart_discards_dtls_writes_waiting_for_the_old_pair() {
+        use crate::peer_connection::message::internal::{
+            DTLSMessage, RTCMessageInternal, TaggedRTCMessageInternal,
+        };
+        let now = Instant::now();
+        let mut pc = RTCPeerConnectionBuilder::new().build(now).unwrap();
+        pc.pipeline_context
+            .ice_handler_context
+            .held_writes
+            .push_back(TaggedRTCMessageInternal {
+                now,
+                transport: Default::default(),
+                message: RTCMessageInternal::Dtls(DTLSMessage::Raw(bytes::BytesMut::from(
+                    &b"old"[..],
+                ))),
+            });
+        pc.stage_ice_restart().unwrap();
+        assert_eq!(pc.pipeline_context.ice_handler_context.held_writes.len(), 1);
+        pc.apply_ice_restart(now).unwrap();
+        assert!(
+            pc.pipeline_context
+                .ice_handler_context
+                .held_writes
+                .is_empty()
         );
     }
 

@@ -6,16 +6,18 @@ use crate::peer_connection::handler::endpoint::EndpointHandlerContext;
 use crate::peer_connection::handler::interceptor::InterceptorHandlerContext;
 use crate::peer_connection::handler::srtp::SrtpHandlerContext;
 use crate::peer_connection::sdp::{
-    MediaSection, PopulateSdpParams, add_candidates_to_media_descriptions, get_by_mid,
-    get_peer_direction, get_rids, have_data_channel, is_ext_map_allow_mixed_set,
+    DescriptionRole, MediaSection, PopulateSdpParams, add_candidates_to_media_descriptions,
+    get_by_mid, get_peer_direction, get_rids, have_data_channel, is_ext_map_allow_mixed_set,
     rtp_extensions_from_media_description, track_details_from_sdp,
 };
 use crate::peer_connection::state::signaling_state::check_next_signaling_state;
+use crate::peer_connection::transport::dtls::client_start::DtlsClientStart;
 use crate::peer_connection::transport::dtls::state::RTCDtlsTransportState;
 use crate::peer_connection::transport::ice::candidate::{
     RTCIceCandidate, rtc_ice_candidates_from_ice_candidates,
 };
 use crate::peer_connection::transport::ice::candidate_type::RTCIceCandidateType;
+use crate::peer_connection::transport::ice::sped;
 use crate::peer_connection::transport::{RTCTransportId, TransportKind};
 use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
 use crate::rtp_transceiver::rtp_sender::RTCRtpCodec;
@@ -118,8 +120,13 @@ impl RTCPeerConnection {
         let sctp_transport_id = RTCTransportId::new(transport_id_nonce, TransportKind::Sctp);
 
         // Create the ICE transport
-        let ice_transport =
-            IceTransport::new(now, agent_config, crypto_provider.clone(), ice_transport_id)?;
+        let ice_transport = IceTransport::new(
+            now,
+            agent_config,
+            crypto_provider.clone(),
+            ice_transport_id,
+            setting_engine.ice_sped,
+        )?;
 
         // Create the DTLS transport
         let certificates = std::mem::take(&mut configuration.certificates);
@@ -147,7 +154,10 @@ impl RTCPeerConnection {
             sctp_transport_id,
             dtls_transport_id,
         )
-        .with_weighted_fair_queueing(setting_engine.sctp_weighted_fair_queueing);
+        .with_weighted_fair_queueing(setting_engine.sctp_weighted_fair_queueing)
+        .with_rack_tlp(setting_engine.sctp_rack_tlp)
+        .with_max_inbound_streams(setting_engine.sctp_max_inbound_streams)
+        .with_snap(setting_engine.sctp_snap);
 
         // Create Pipeline Context
         let ice_handler_context = IceHandlerContext::new(ice_transport);
@@ -240,6 +250,10 @@ impl RTCPeerConnection {
             return Err(Error::ErrNonCertificate);
         };
 
+        let sctp_init = self
+            .sctp_transport()
+            .snap
+            .local_sctp_init(DescriptionRole::Offer);
         let params = PopulateSdpParams {
             media_description_fingerprint: self.setting_engine.sdp_media_level_fingerprints,
             is_ice_lite: self.setting_engine.candidates.ice_lite,
@@ -248,10 +262,12 @@ impl RTCPeerConnection {
             ice_gathering_state: self.ice_transport().ice_gathering_state,
             match_bundle_group: None,
             sctp_max_message_size: self.setting_engine.sctp_max_message_size.as_usize(),
+            sctp_init,
             ignore_rid_pause_for_recv: false,
             write_ssrc_attributes_for_simulcast: self
                 .setting_engine
                 .write_ssrc_attributes_for_simulcast,
+            role: DescriptionRole::Offer,
         };
         RTCPeerConnection::populate_sdp(
             d,
@@ -269,7 +285,7 @@ impl RTCPeerConnection {
     /// this is used everytime we have a remote_description
     pub(super) fn generate_matched_sdp(
         &mut self,
-        include_unmatched: bool,
+        role: DescriptionRole,
         connection_role: ConnectionRole,
         ignore_rid_pause_for_recv: bool,
     ) -> Result<SessionDescription> {
@@ -327,6 +343,7 @@ impl RTCPeerConnection {
                         media_sections.push(MediaSection {
                             mid: mid_value.to_owned(),
                             transceiver_index: i,
+                            offered_direction: direction,
                             match_extensions: extensions,
                             rid_map: get_rids(media),
                             ..Default::default()
@@ -339,7 +356,7 @@ impl RTCPeerConnection {
         }
 
         // If we are offering also include unmatched local transceivers
-        let match_bundle_group = if include_unmatched {
+        let match_bundle_group = if role == DescriptionRole::Offer {
             let already_matched: HashSet<String> =
                 media_sections.iter().map(|s| s.mid.clone()).collect();
 
@@ -385,6 +402,7 @@ impl RTCPeerConnection {
             return Err(Error::ErrNonCertificate);
         };
 
+        let sctp_init = self.sctp_transport().snap.local_sctp_init(role);
         let params = PopulateSdpParams {
             media_description_fingerprint: self.setting_engine.sdp_media_level_fingerprints,
             is_ice_lite: self.setting_engine.candidates.ice_lite,
@@ -393,10 +411,12 @@ impl RTCPeerConnection {
             ice_gathering_state: self.ice_transport().ice_gathering_state,
             match_bundle_group,
             sctp_max_message_size: self.setting_engine.sctp_max_message_size.as_usize(),
+            sctp_init,
             ignore_rid_pause_for_recv,
             write_ssrc_attributes_for_simulcast: self
                 .setting_engine
                 .write_ssrc_attributes_for_simulcast,
+            role,
         };
         RTCPeerConnection::populate_sdp(
             d,
@@ -1153,11 +1173,25 @@ impl RTCPeerConnection {
                                 }
                             }
                         }
-                        RTCSdpType::Answer
-                            if m.attribute(transceiver.direction().to_string().as_str())
-                                .is_none() =>
-                        {
-                            return true;
+                        RTCSdpType::Answer => {
+                            let Some(remote_desc) = &self.current_remote_description else {
+                                return true;
+                            };
+                            let Some(remote_media) = transceiver
+                                .mid()
+                                .as_ref()
+                                .and_then(|mid| get_by_mid(mid.as_str(), remote_desc))
+                            else {
+                                return true;
+                            };
+                            let offered = get_peer_direction(remote_media);
+                            if offered != RTCRtpTransceiverDirection::Unspecified {
+                                let negotiated =
+                                    transceiver.direction().intersect(offered.reverse());
+                                if get_peer_direction(m) != negotiated {
+                                    return true;
+                                }
+                            }
                         }
                         _ => {}
                     };
@@ -1283,8 +1317,13 @@ impl RTCPeerConnection {
             .setting_engine
             .candidates
             .discard_local_candidates_during_ice_restart;
-        self.ice_transport_mut()
-            .apply_restart(now, keep_local_candidates)
+        let ice = &mut self.pipeline_context.ice_handler_context;
+        ice.ice_transport
+            .apply_restart(now, keep_local_candidates)?;
+        // Only an applied restart invalidates writes parked for the old pair.
+        // Staging a new offer must leave the current generation untouched.
+        ice.held_writes.clear();
+        Ok(())
     }
 
     pub(super) fn start_transports(
@@ -1297,13 +1336,24 @@ impl RTCPeerConnection {
         // Update ICE role (may change after ICE restart if peer roles swap)
         self.pipeline_context.stats.transport.ice_role = local_ice_role;
 
+        // SPED starts on the agent before any check is built.
+        let client_start = sped::start(now, self.ice_transport_mut());
+
         // Start the ice transport
         self.ice_transport_mut()
             .start(now, local_ice_role, remote_ice_parameters)?;
 
         // Start the dtls transport
         self.dtls_transport_mut()
-            .start(local_ice_role, remote_dtls_parameters)?;
+            .start(local_ice_role, remote_dtls_parameters, client_start)?;
+        match client_start {
+            DtlsClientStart::WithIce => sped::start_handshake_with_ice(
+                now,
+                &mut self.pipeline_context.ice_handler_context,
+                &mut self.pipeline_context.dtls_handler_context.dtls_transport,
+            )?,
+            DtlsClientStart::OnSelectedPair => {}
+        }
 
         self.update_connection_state(false);
 
