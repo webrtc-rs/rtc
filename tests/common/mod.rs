@@ -17,5 +17,9 @@
 /// is set, which is ignored here, so the first caller wins and an application that installed its
 /// own is unaffected.
 pub fn install_crypto_provider() {
+    // rustls 0.23.48 deprecates ring's provider for its lack of post-quantum key exchange. It's only
+    // here to settle the old `dtls` crate's provider choice (see above), which uses it to verify
+    // certificates, not for key exchange.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
