@@ -105,6 +105,8 @@ jobs:
             args: --no-default-features --features tls-test-support,crypto-ring
           - name: aws-lc-rs
             args: --no-default-features --features tls-test-support,crypto-aws-lc-rs
+          - name: both backends
+            args: --features tls-test-support,crypto-aws-lc-rs
           # Without a backend most existing rtc-turn tests fail, so only the TLS module is run.
           - name: no built-in backend
             args: "--no-default-features --features tls -- tls::"
@@ -122,6 +124,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Test the TURN TLS setting
+        run: cargo test --verbose --package rtc --features turn-tls-test-support --lib setting_engine
+      - name: Check turn-tls without a built-in backend
+        run: cargo check --verbose --package rtc --no-default-features --features turn-tls --all-targets
       - name: No TURN TLS without the feature
         run: |
           if cargo tree -p rtc-turn -e normal | grep rustls ; then
@@ -288,6 +294,15 @@ jobs:
         uses: actions-rs/cargo@v1
         with:
           command: clippy
+      - name: No new clippy warnings with TURN over TLS
+        shell: bash
+        run: |
+          cargo clippy --color never --workspace --all-targets 2>&1 | { grep -E '^ *--> ' || true; } | sort > clippy-default.txt
+          cargo clippy --color never --workspace --all-targets --features rtc/turn-tls-test-support,turn/tls-test-support 2>&1 | { grep -E '^ *--> ' || true; } | sort > clippy-tls.txt
+          if comm -13 clippy-default.txt clippy-tls.txt | grep . ; then
+            echo "clippy reports warnings with the TURN over TLS features that the default build does not."
+            exit 1
+          fi
       - name: Check formating
         uses: actions-rs/cargo@v1
         with:
