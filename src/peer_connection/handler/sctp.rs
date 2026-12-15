@@ -726,6 +726,21 @@ impl<'a>
                 return Err(Error::ErrOutboundPacketTooLarge);
             }
 
+            // SCTP has removed the stream, and the data channel handler wrote this before it heard
+            // of that (see `SctpHandlerContext::retiring`). It belongs to the channel that closed:
+            // a DCEP OPEN would open the stream again with no channel behind it, and a close would
+            // reset it once more, closing whatever the peer opens next on the id.
+            if self.ctx.retiring.contains(&(
+                AssociationHandle(message.association_handle),
+                message.stream_id,
+            )) {
+                debug!(
+                    "dropped a write to stream {}, which closed",
+                    message.stream_id
+                );
+                return Ok(());
+            }
+
             if let Some(conn) = self
                 .ctx
                 .sctp_transport
@@ -3553,7 +3568,7 @@ mod tests {
         assert!(conn.stream(PEER_STREAM).is_err(), "the stream is reset");
         assert!(conn.stream(3).is_ok(), "stream 3 stays open");
 
-        // The channel still opens and closes, although its ACK can't be sent any more.
+        // The channel still opens and closes, although its ACK is not sent any more.
         let mut data_channel_ctx = DataChannelHandlerContext::new(now);
         let mut data_channels = DataChannelRegistry::new();
         let mut stats = RTCStatsAccumulator::new();
@@ -3572,11 +3587,22 @@ mod tests {
             Some(RTCMessageInternal::Dtls(DTLSMessage::DataChannel(app)))
                 if matches!(app.data_channel_event, DataChannelEvent::Open)
         ));
+        // The ACK was written before the close was handed on, so it is dropped as the
+        // closed channel's, rather than opening the stream again.
         let ack = handler.poll_write().expect("the ACK");
-        assert!(matches!(
-            SctpHandler::new(&mut ctx, 0).handle_write(ack),
-            Err(Error::ErrStreamNotExisted)
-        ));
+        assert!(
+            SctpHandler::new(&mut ctx, 0).handle_write(ack).is_ok(),
+            "a write to a stream whose close waits is dropped"
+        );
+        assert!(
+            ctx.sctp_transport
+                .sctp_associations
+                .get_mut(&e.client_ch)
+                .unwrap()
+                .stream(PEER_STREAM)
+                .is_err(),
+            "the stream is not opened again"
+        );
         let close = poll_only_close(&mut ctx, e.client_ch, PEER_STREAM);
         handler.handle_event(close).expect("close the channel");
         assert!(matches!(
@@ -3678,6 +3704,73 @@ mod tests {
             }) if observed_at == now && association == e.client_ch.0
         ));
         assert!(handler.poll_event().is_none());
+    }
+
+    /// The data channel handler can write to a stream that SCTP has just removed, before it hears
+    /// of that: it opens and resets a negotiated channel closed before the association came up,
+    /// while the peer's reset of the stream comes in. Those writes belong to the channel that
+    /// closed. They must neither open the stream again nor reset it once more.
+    #[test]
+    fn writes_to_a_stream_whose_close_is_not_handed_on_are_dropped() {
+        use datachannel::message::message_channel_close::DataChannelClose;
+        let now = Instant::now();
+        let mut e = establish();
+        e.server_conn
+            .open_stream(1, PayloadProtocolIdentifier::Binary)
+            .expect("server stream")
+            .close(now)
+            .expect("peer reset");
+        let reset = drain_transmits(&mut e.server_conn, now);
+        let mut ctx = client_ctx(now, e.client_ep, e.client_ch, e.client_conn);
+        client_read(&mut ctx, SCTP_PIPELINE_READ_BACKLOG_LIMIT, reset, now);
+        // The reciprocal reset goes out; the close waits in `event_outs`.
+        assert!(!flush(&mut ctx).is_empty());
+
+        let mut handler = SctpHandler::new(&mut ctx, 0);
+        for payload in [
+            dcep_open(ChannelType::Reliable, 0),
+            Bytes::from(
+                Message::DataChannelClose(DataChannelClose)
+                    .marshal()
+                    .unwrap(),
+            ),
+        ] {
+            handler
+                .handle_write(TaggedRTCMessageInternal {
+                    now,
+                    transport: TransportContext::default(),
+                    message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(DataChannelMessage {
+                        association_handle: e.client_ch.0,
+                        stream_id: 1,
+                        ppi: PayloadProtocolIdentifier::Dcep,
+                        payload: BytesMut::from(&payload[..]),
+                        negotiated: true,
+                    })),
+                })
+                .unwrap();
+        }
+        assert!(
+            handler
+                .ctx
+                .sctp_transport
+                .sctp_associations
+                .get_mut(&e.client_ch)
+                .unwrap()
+                .stream(1)
+                .is_err(),
+            "the stream is not opened again"
+        );
+        assert!(
+            flush(handler.ctx).is_empty(),
+            "nothing resets the stream once more"
+        );
+        assert!(matches!(
+            handler.poll_event(),
+            Some(TaggedRTCEventInternal {
+                event: RTCEventInternal::SCTPStreamClosed(_, 1),
+                ..
+            })
+        ));
     }
 
     #[test]
