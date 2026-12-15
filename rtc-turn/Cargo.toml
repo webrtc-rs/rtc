@@ -13,11 +13,11 @@ categories.workspace = true
 
 [features]
 default = ["crypto-ring"]
-crypto-ring = ["crypto/crypto-ring", "stun/crypto-ring", "rustls?/ring"]
-crypto-aws-lc-rs = ["crypto/crypto-aws-lc-rs", "stun/crypto-aws-lc-rs", "rustls?/aws-lc-rs"]
+crypto-ring = ["crypto/crypto-ring", "stun/crypto-ring", "rustls?/ring", "rcgen?/ring"]
+crypto-aws-lc-rs = ["crypto/crypto-aws-lc-rs", "stun/crypto-aws-lc-rs", "rustls?/aws-lc-rs", "rcgen?/aws_lc_rs"]
 metrics = []
 tls = ["dep:rustls", "rustls/tls12"]
-tls-test-support = ["tls"]
+tls-test-support = ["tls", "dep:rcgen"]
 
 [dependencies]
 shared = { workspace = true, default-features = false, features = [] }
@@ -28,6 +28,7 @@ crypto.workspace = true
 bytes.workspace = true
 log.workspace = true
 rustls = { workspace = true, optional = true }
+rcgen = { workspace = true, optional = true }
 
 [dev-dependencies]
 env_logger.workspace = true

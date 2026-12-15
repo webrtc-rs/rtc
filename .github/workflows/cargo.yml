@@ -92,6 +92,47 @@ jobs:
       - name: Verify publishable package
         run: cargo package --package rtc-crypto --no-default-features
 
+  rtc_turn_tls:
+    name: rtc-turn tls (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+            args: --features tls-test-support
+          - name: ring
+            args: --no-default-features --features tls-test-support,crypto-ring
+          - name: aws-lc-rs
+            args: --no-default-features --features tls-test-support,crypto-aws-lc-rs
+          # Without a backend most existing rtc-turn tests fail, so only the TLS module is run.
+          - name: no built-in backend
+            args: "--no-default-features --features tls -- tls::"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test TURN over TLS
+        run: cargo test --verbose --package rtc-turn ${{ matrix.args }}
+
+  rtc_turn_tls_feature:
+    name: rtc turn-tls
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: No TURN TLS without the feature
+        run: |
+          if cargo tree -p rtc-turn -e normal | grep rustls ; then
+            echo "rtc-turn depends on rustls with default features."
+            exit 1
+          fi
+          if cargo tree -p rtc -e features -i rtc-turn | grep 'rtc-turn feature "tls"' ; then
+            echo "rtc enables rtc-turn's tls feature with default features."
+            exit 1
+          fi
+
   workspace_provider_matrix:
     name: Workspace (${{ matrix.name }})
     runs-on: ubuntu-latest

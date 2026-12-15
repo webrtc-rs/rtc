@@ -3,9 +3,19 @@ mod tls_test;
 
 mod config;
 mod server_name;
+mod session;
+
+#[cfg(all(
+    feature = "tls-test-support",
+    any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")
+))]
+pub mod test_support;
 
 pub use config::{TurnTlsConfig, TurnTlsConfigError, TurnTlsTrust};
 pub use server_name::{InvalidTurnTlsServerName, TurnTlsServerName};
+pub use session::{
+    HandshakeProgress, TurnTlsClosed, TurnTlsHandshake, TurnTlsStartError, TurnTlsStream,
+};
 
 /// The rustls API.
 ///

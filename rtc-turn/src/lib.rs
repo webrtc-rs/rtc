@@ -65,6 +65,7 @@ pub mod client;
 /// The TURN-specific STUN attributes, methods and ChannelData framing.
 pub mod proto;
 pub mod server;
-/// TURN over TLS (`turns:`) configuration: trust, server names and the rustls client config.
+/// TURN over TLS (`turns:`), behind the `tls` feature: trust, server names, the rustls client
+/// config, and the Sans-I/O handshake and stream session.
 #[cfg(feature = "tls")]
 pub mod tls;

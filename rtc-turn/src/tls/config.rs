@@ -8,6 +8,13 @@ pub enum TurnTlsTrust {
     /// Verifies the server's chain against these trust anchors with the WebPKI verifier.
     Roots(Arc<rustls::RootCertStore>),
     /// Delegates verification of the server's certificate to this verifier.
+    ///
+    /// A rejection is reported as [`CertificateRejected`] only when the verifier returns
+    /// [`rustls::Error::InvalidCertificate`]; any other error it returns is reported as
+    /// [`Protocol`].
+    ///
+    /// [`CertificateRejected`]: super::TurnTlsClosed::CertificateRejected
+    /// [`Protocol`]: super::TurnTlsClosed::Protocol
     Verifier(Arc<dyn rustls::client::danger::ServerCertVerifier>),
 }
 
@@ -23,7 +30,7 @@ impl fmt::Debug for TurnTlsTrust {
 /// The TLS client configuration a TURN client uses to connect to a `turns:` server.
 #[derive(Clone)]
 pub struct TurnTlsConfig {
-    client_config: Arc<rustls::ClientConfig>,
+    pub(super) client_config: Arc<rustls::ClientConfig>,
 }
 
 impl fmt::Debug for TurnTlsConfig {

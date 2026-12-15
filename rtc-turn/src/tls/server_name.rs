@@ -4,7 +4,7 @@ use std::net::IpAddr;
 
 /// The name a TURN client checks the server's certificate against: a DNS name or an IP address.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct TurnTlsServerName(ServerName<'static>);
+pub struct TurnTlsServerName(pub(super) ServerName<'static>);
 
 impl TurnTlsServerName {
     /// Parses a DNS name or an IP address literal, with or without the brackets of a URI host;
