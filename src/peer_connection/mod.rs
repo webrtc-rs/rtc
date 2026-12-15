@@ -290,7 +290,7 @@ use crate::peer_connection::transport::dtls::role::{
 };
 use crate::peer_connection::transport::dtls::{DtlsTransport, RTCDtlsTransportConfig};
 use crate::peer_connection::transport::ice::IceTransport;
-use crate::peer_connection::transport::ice::candidate::{RTCIceCandidate, RTCIceCandidateInit};
+use crate::peer_connection::transport::ice::candidate::RTCIceCandidateInit;
 use crate::peer_connection::transport::ice::parameters::RTCIceParameters;
 use crate::peer_connection::transport::ice::role::RTCIceRole;
 use crate::peer_connection::transport::ice::sped;
@@ -1600,12 +1600,7 @@ impl RTCPeerConnection {
             }
 
             for candidate in candidates {
-                let rtc_candidate = RTCIceCandidate::from(&candidate);
-                if self.ice_transport_mut().add_remote_candidate(candidate)? {
-                    self.pipeline_context
-                        .stats
-                        .register_remote_candidate(&rtc_candidate, &remote_ufrag);
-                }
+                self.add_remote_candidate_to_agent(candidate, &remote_ufrag)?;
             }
 
             if !is_renegotiation {

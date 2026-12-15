@@ -1362,21 +1362,27 @@ impl RTCPeerConnection {
 
     pub(super) fn add_ice_remote_candidate(&mut self, candidate_value: &str) -> Result<()> {
         let candidate: Candidate = unmarshal_candidate(candidate_value)?;
-
-        let rtc_candidate: RTCIceCandidate = (&candidate).into();
-        if !self.ice_transport_mut().add_remote_candidate(candidate)? {
-            return Ok(());
-        }
-
-        let (ufrag, _) = self
-            .pipeline_context
-            .ice_handler_context
-            .ice_transport
-            .get_remote_user_credentials();
-        self.pipeline_context
-            .stats
-            .register_remote_candidate(&rtc_candidate, ufrag);
+        let (ufrag, _) = self.ice_transport().get_remote_user_credentials();
+        let ufrag = ufrag.to_owned();
+        self.add_remote_candidate_to_agent(candidate, &ufrag)?;
         Ok(())
+    }
+
+    /// Adds a remote candidate to the ICE agent and, if the agent took it, registers its stats
+    /// with `username_fragment`. Returns whether the agent took it.
+    pub(super) fn add_remote_candidate_to_agent(
+        &mut self,
+        candidate: Candidate,
+        username_fragment: &str,
+    ) -> Result<bool> {
+        let rtc_candidate = RTCIceCandidate::from(&candidate);
+        let added = self.ice_transport_mut().add_remote_candidate(candidate)?;
+        if added {
+            self.pipeline_context
+                .stats
+                .register_remote_candidate(&rtc_candidate, username_fragment);
+        }
+        Ok(added)
     }
 
     pub(super) fn add_ice_local_candidate(
