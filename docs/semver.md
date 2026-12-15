@@ -33,13 +33,13 @@ The subcrates are in scope for this policy, not an afterthought.
 
 ## Inventory
 
-134 public enums, all with an explicit decision:
+139 public enums, all with an explicit decision:
 
 | Area | `#[non_exhaustive]` | Kept exhaustive |
 |---|---:|---:|
 | `rtc/src` | 40 | 0 |
-| protocol subcrates | 72 | 22 |
-| **total** | **112** | **22** |
+| protocol subcrates | 76 | 23 |
+| **total** | **116** | **23** |
 
 ### `rtc/src` — all 40 marked
 
@@ -47,7 +47,7 @@ Every directly declared enum in the core is `#[non_exhaustive]`: the W3C-facing 
 configuration, transport, statistics, event, and message enums. All of these track external
 specifications (W3C WebRTC, IANA registries, RFC state machines) that add values over time.
 
-### Protocol subcrates — kept exhaustive (22)
+### Protocol subcrates — kept exhaustive (23)
 
 These are the deliberate exceptions. Each is closed by construction, and exhaustive matching
 is worth more to callers than room for a variant we have no way to add.
@@ -61,6 +61,7 @@ is worth more to callers than room for a variant we have no way to add.
 | `rtc-ice` | `Role` | Controlling / Controlled (RFC 8445). |
 | `rtc-stun` | `EmbeddedAck` | A received `DTLS-IN-STUN-ACK` is absent, unreadable, or a list. |
 | `rtc-stun` | `EmbeddedDtls` | A received `DTLS-IN-STUN` is absent, empty, not a DTLS packet, or a packet. |
+| `rtc-turn` | `HandshakeProgress` | A TLS handshake either needs more bytes or has finished; a failure is the `Err` arm. |
 | `rtc-shared` | `EcnCodepoint` | Exactly four values in a two-bit field (RFC 3168). |
 | `rtc-rtcp` | `ChunkType` | One-bit RLE discriminator. |
 | `rtc-rtcp` | `TTLorHopLimitType` | Two-bit field. |
@@ -76,7 +77,7 @@ is worth more to callers than room for a variant we have no way to add.
 | `rtc-sdp` | `Direction` | sendrecv / sendonly / recvonly / inactive (RFC 4566). |
 | `rtc-sdp` | `ConnectionRole` | active / passive / actpass / holdconn (RFC 4145). |
 
-### Protocol subcrates — marked (72)
+### Protocol subcrates — marked (76)
 
 Everything else, falling into four families:
 
@@ -88,15 +89,17 @@ Everything else, falling into four families:
   `H264NalUnitType`, `H265NalUnitType`, `UnitType`, `CandidateType`, `NetworkType`,
   `TcpType`, `SchemeType`, `ProtoType`, …
 - **State machines**: `ConnectionState`, `GatheringState`, `CandidatePairState`,
-  `RecvSendState`, `ReliabilityType`, `SpedStatus`, …
+  `RecvSendState`, `ReliabilityType`, `SpedStatus`, `TestTlsClientState`, …
 - **Event streams**: `Event` (ice, turn, sctp), `EndpointEvent`, `DatagramEvent`,
   `StunEvent`, `ClientAgent`, `MdnsEvent`, `StreamEvent`, …
-- **Error taxonomies**: `Error` (shared, media), `AssociationError`, `ConnectError`.
+- **Error taxonomies**: `Error` (shared, media), `AssociationError`, `ConnectError`,
+  `TurnTlsConfigError`, `TurnTlsClosed`.
 
 Also marked: wire sum types that gain arms when the protocol does — `Content`,
 `HandshakeMessage`, `Extension`, `Message`, `Payload`, `H265Payload`, `HeaderExtension`,
 `H26xNAL`, `Packet`, `CryptoPrivateKeyKind`, `NextHop`, `Kind`, `TransportProtocol`,
-`IvfCodec`, `OggHeaderType`, `MulticastDnsMode`, `ClientAuthType`, `CipherSuiteHash`, the
+`IvfCodec`, `OggHeaderType`, `MulticastDnsMode`, `ClientAuthType`, `CipherSuiteHash`,
+`TurnTlsTrust` (the ways to trust a TURN server can grow), the
 Windows interface-info enums in `rtc-shared::ifaces`, and `SpedMode` and `PendingAtConclusion`
 in `rtc-ice`, which follow draft-hancke-webrtc-sped as it changes.
 
