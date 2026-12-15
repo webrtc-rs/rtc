@@ -173,3 +173,36 @@ fn test_client_rejects_psk_and_certificate_but_server_accepts_both() -> Result<(
 
     Ok(())
 }
+
+#[test]
+fn test_config_build_custom_maximum_retransmit_number() -> Result<()> {
+    let provider = crypto::default_provider().map_err(crypto_error)?;
+
+    let default_handshake = ConfigBuilder::default()
+        .with_crypto_provider(provider.clone())
+        .build(true, None)?;
+    assert_eq!(default_handshake.maximum_retransmit_number(), 7);
+    assert_eq!(
+        default_handshake.retransmit_interval(),
+        std::time::Duration::from_secs(1)
+    );
+
+    let extended_handshake = ConfigBuilder::default()
+        .with_crypto_provider(provider.clone())
+        .with_flight_interval(std::time::Duration::from_millis(250))
+        .with_maximum_retransmit_number(15)
+        .build(true, None)?;
+    assert_eq!(
+        extended_handshake.retransmit_interval(),
+        std::time::Duration::from_millis(250)
+    );
+    assert_eq!(extended_handshake.maximum_retransmit_number(), 15);
+
+    let no_retry_handshake = ConfigBuilder::default()
+        .with_crypto_provider(provider)
+        .with_maximum_retransmit_number(0)
+        .build(true, None)?;
+    assert_eq!(no_retry_handshake.maximum_retransmit_number(), 0);
+
+    Ok(())
+}

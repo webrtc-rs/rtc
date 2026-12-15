@@ -413,6 +413,12 @@ pub struct SettingEngine {
     pub(crate) srtp_protection_profiles: Vec<SrtpProtectionProfile>,
     pub(crate) srtp_profile_selection: SrtpProfileSelection,
     pub(crate) dtls_cipher_suites: Vec<CipherSuiteId>,
+    /// Interval between DTLS handshake flight retransmissions.
+    /// `None` (or `Duration::ZERO`) uses the `rtc-dtls` default (1 s).
+    pub(crate) dtls_flight_interval: Option<Duration>,
+    /// Maximum number of DTLS handshake flight retransmissions before failing.
+    /// `None` uses the `rtc-dtls` default (7).
+    pub(crate) dtls_maximum_retransmit_number: Option<usize>,
     pub(crate) receive_mtu: usize,
     pub(crate) mid_generator: Option<Arc<dyn Fn(isize) -> String + Send + Sync>>,
     /// Determines the max size of any message that may be sent through an SCTP transport.
@@ -606,6 +612,40 @@ impl SettingEngineBuilder {
     /// that filters down to nothing usable fails with `ErrNoAvailableCipherSuites`.
     pub fn with_dtls_cipher_suites(mut self, cipher_suites: Vec<CipherSuiteId>) -> Self {
         self.0.dtls_cipher_suites = cipher_suites;
+        self
+    }
+
+    /// Sets the interval between DTLS handshake flight retransmissions.
+    ///
+    /// When unset (or `Duration::ZERO`), `rtc-dtls` uses its default of 1 second.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+    ///
+    /// let setting_engine = SettingEngineBuilder::new()
+    ///     .with_dtls_flight_interval(Duration::from_millis(500))
+    ///     .build();
+    /// ```
+    pub fn with_dtls_flight_interval(mut self, interval: Duration) -> Self {
+        self.0.dtls_flight_interval = Some(interval);
+        self
+    }
+
+    /// Sets the maximum number of DTLS handshake flight retransmissions before failing.
+    ///
+    /// When unset, `rtc-dtls` uses its default of 7 retries per flight. Passing `0` disables
+    /// retries so the first retransmission timeout fails the handshake.
+    ///
+    /// ```
+    /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+    ///
+    /// let setting_engine = SettingEngineBuilder::new()
+    ///     .with_dtls_maximum_retransmit_number(15)
+    ///     .build();
+    /// ```
+    pub fn with_dtls_maximum_retransmit_number(mut self, max_retransmits: usize) -> Self {
+        self.0.dtls_maximum_retransmit_number = Some(max_retransmits);
         self
     }
 
