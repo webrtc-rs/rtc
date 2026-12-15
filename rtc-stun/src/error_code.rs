@@ -91,7 +91,7 @@ impl Getter for ErrorCodeAttribute {
 }
 
 // ErrorCode is code for ERROR-CODE attribute.
-#[derive(PartialEq, Eq, Hash, Copy, Clone, Default)]
+#[derive(PartialEq, Eq, Hash, Copy, Clone, Default, Debug)]
 /// A STUN error code, as carried in `ERROR-CODE`.
 pub struct ErrorCode(pub u16);
 
