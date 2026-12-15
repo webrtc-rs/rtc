@@ -192,6 +192,17 @@ pub struct Client {
     events: VecDeque<Event>,
 }
 
+/// Returns the typed rejection an Allocate error response carries, if it has a readable
+/// ERROR-CODE attribute.
+fn allocate_rejection(response: &Message) -> Option<Error> {
+    let mut code = ErrorCodeAttribute::default();
+    code.get_from(response).ok()?;
+    Some(Error::ErrTurnAllocateRejected {
+        code: code.code.0,
+        reason: String::from_utf8_lossy(&code.reason).into_owned(),
+    })
+}
+
 impl Client {
     /// Returns a new TURN client.
     ///
@@ -697,6 +708,7 @@ impl Client {
                 let nonce = match Nonce::get_from_as(&response, ATTR_NONCE) {
                     Ok(nonce) => nonce,
                     Err(err) => {
+                        let err = allocate_rejection(&response).unwrap_or(err);
                         self.events
                             .push_back(Event::AllocateError(response.transaction_id, err));
                         return Ok(());
@@ -705,6 +717,7 @@ impl Client {
                 self.realm = match Realm::get_from_as(&response, ATTR_REALM) {
                     Ok(realm) => realm,
                     Err(err) => {
+                        let err = allocate_rejection(&response).unwrap_or(err);
                         self.events
                             .push_back(Event::AllocateError(response.transaction_id, err));
                         return Ok(());
@@ -757,12 +770,8 @@ impl Client {
             }
             TransactionType::AllocateRequest { nonce, allocation } => {
                 if response.typ.class == CLASS_ERROR_RESPONSE {
-                    let mut code = ErrorCodeAttribute::default();
-                    let err = if code.get_from(&response).is_err() {
-                        Error::Other(format!("{}", response.typ))
-                    } else {
-                        Error::Other(format!("{} (error {})", response.typ, code))
-                    };
+                    let err = allocate_rejection(&response)
+                        .unwrap_or_else(|| Error::Other(format!("{}", response.typ)));
                     self.events.push_back(Event::AllocateError(allocation, err));
                     return Ok(());
                 }

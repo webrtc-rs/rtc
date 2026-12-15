@@ -33,19 +33,32 @@ The subcrates are in scope for this policy, not an afterthought.
 
 ## Inventory
 
-134 public enums, all with an explicit decision:
+135 public enums, all with an explicit decision:
 
 | Area | `#[non_exhaustive]` | Kept exhaustive |
 |---|---:|---:|
-| `rtc/src` | 40 | 0 |
+| `rtc/src` | 41 | 0 |
 | protocol subcrates | 72 | 22 |
-| **total** | **112** | **22** |
+| **total** | **113** | **22** |
 
-### `rtc/src` — all 40 marked
+### `rtc/src` — all 41 marked
 
 Every directly declared enum in the core is `#[non_exhaustive]`: the W3C-facing state,
 configuration, transport, statistics, event, and message enums. All of these track external
 specifications (W3C WebRTC, IANA registries, RFC state machines) that add values over time.
+
+`RTCIceCandidateErrorCause` is an error taxonomy: gathering gains failure modes as transports
+and server types are added, so it is marked like the rest.
+
+### `rtc/src` — non-exhaustive structs
+
+| Struct | Why |
+|---|---|
+| `RTCPeerConnectionIceErrorEvent` | Its W3C scalars (`error_code`, `error_text`, `address`, `port`) are derived from `cause` and a local address. Fields stay public for reading; `#[non_exhaustive]` plus `new` stops code outside the crate from building an event whose scalars disagree with its cause. |
+
+Adding `#[non_exhaustive]` and removing `Default` from `RTCPeerConnectionIceErrorEvent` is a
+breaking change. Nothing in the library emitted the event before `cause` was added, so no
+caller loses an event it received; only code that built one itself must switch to `new`.
 
 ### Protocol subcrates — kept exhaustive (22)
 

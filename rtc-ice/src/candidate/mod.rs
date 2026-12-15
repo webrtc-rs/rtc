@@ -360,6 +360,11 @@ impl Candidate {
         self.url.as_deref()
     }
 
+    /// Sets the STUN or TURN server this candidate was gathered from.
+    pub fn set_url(&mut self, url: Option<String>) {
+        self.url = url;
+    }
+
     /// Returns the string representation of the ICECandidate.
     pub fn marshal(&self) -> String {
         let mut val = format!(

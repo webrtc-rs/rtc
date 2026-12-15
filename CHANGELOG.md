@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A rejected TURN Allocate carries the server's STUN error code**
+  ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
+  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). `rtc_turn::client::Client`
+  reports an Allocate answered with an error response as `Event::AllocateError` with the new
+  `shared::error::Error::ErrTurnAllocateRejected { code, reason }`: the STUN error code and the
+  server's reason phrase, for authenticated and anonymous Allocates alike. Its `Display` is
+  `Allocate rejected with STUN error {code}: {reason}`; an authenticated rejection used to be
+  `Error::Other` with the text `"{message type} (error {code}: {reason})"`, so code that matched
+  that string must match the variant instead.
 - **SPED: the DTLS handshake can ride ICE connectivity checks**
   ([draft-hancke-webrtc-sped](https://datatracker.ietf.org/doc/draft-hancke-webrtc-sped/),
   [rtc#325](https://github.com/webrtc-rs/rtc/issues/325)). With
@@ -70,6 +79,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: the ICE candidate error event has a typed cause**
+  ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
+  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)).
+  `RTCPeerConnectionIceErrorEvent` gains `cause: RTCIceCandidateErrorCause`
+  (`#[non_exhaustive]`), and its W3C fields are derived from it: `error_code` is the server's
+  STUN error code for a rejected allocation and 701 otherwise, and `error_text` is a fixed
+  description. The event is now `#[non_exhaustive]` without
+  `Default` and is built with `RTCPeerConnectionIceErrorEvent::new(url, local, cause)`; reading
+  its fields is unchanged. This is breaking by cargo-semver-checks' rules for code that builds
+  the event itself; `rtc` never emits it, so no caller loses an event it received.
 - An SCTP receiver counts each held chunk at least 256 bytes against its receive buffer, so a burst
   of more than about buffer/256 unread small messages is dropped and retransmitted rather than held.
 - **No library code resolves a default crypto provider.** `crypto::default_provider()` is now
@@ -148,6 +167,17 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- **Local relay candidates report their relay protocol, and local srflx and relay candidates
+  their server URL**
+  ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
+  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). A relay candidate's
+  `relay_protocol` follows its server URL (`Udp`, `Tcp` or `Tls`; `Unspecified` for `turns:` over
+  UDP) in its candidate stats, on the `OnIceCandidateEvent` candidate and in
+  `ice_transport().get_local_candidates()` and the selected pair, instead of always being
+  `Unspecified`. A local srflx or relay candidate added with `RTCIceCandidateInit::url` now
+  carries that URL in `RTCIceCandidate::url` on the same paths, where it was always `None`; its
+  stats already did. Other candidate types report no URL, and a host candidate added with a URL
+  now reports none on `OnIceCandidateEvent` either, as W3C specifies.
 - Congestion control no longer counts packets of a stream without transport-wide CC as lost
   ([#378](https://github.com/webrtc-rs/rtc/issues/378)). With video on TWCC and audio without it,
   as `livekit-server` answers, every audio packet sent between two acknowledged video packets was

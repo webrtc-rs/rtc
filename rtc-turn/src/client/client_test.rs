@@ -1822,6 +1822,146 @@ fn test_the_authenticated_retry_carries_a_fresh_id_and_reports_under_the_one_all
     Ok(())
 }
 
+#[test]
+fn a_rejected_allocate_reports_its_stun_error_code() -> Result<()> {
+    use stun::error_code::{CODE_ALLOC_QUOTA_REACHED, CODE_UNAUTHORIZED};
+
+    let start = Instant::now();
+    let local_addr: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    let server_addr: SocketAddr = "127.0.0.1:3478".parse().unwrap();
+    let mut client = Client::new(
+        ClientConfig {
+            turn_serv_addr: server_addr.to_string(),
+            local_addr,
+            transport_protocol: TransportProtocol::UDP,
+            username: "user".to_owned(),
+            password: "pass".to_owned(),
+            ..Default::default()
+        },
+        test_crypto_provider(),
+    )?;
+    let from_server = |message: &Message| TransportMessage {
+        now: start,
+        transport: TransportContext {
+            local_addr,
+            peer_addr: server_addr,
+            transport_protocol: TransportProtocol::UDP,
+            ecn: None,
+        },
+        message: BytesMut::from(&message.raw[..]),
+    };
+    let decode = |transmit: TransportMessage<BytesMut>| -> Result<Message> {
+        let mut sent = Message::new();
+        sent.raw = transmit.message.to_vec();
+        sent.decode()?;
+        Ok(sent)
+    };
+
+    client.allocate(start)?;
+    let anonymous = decode(
+        client
+            .poll_write()
+            .expect("the anonymous Allocate goes out"),
+    )?;
+    let mut challenge = Message::new();
+    challenge.build(&[
+        Box::new(anonymous.transaction_id),
+        Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_ERROR_RESPONSE)),
+        Box::new(ErrorCodeAttribute {
+            code: CODE_UNAUTHORIZED,
+            reason: b"Unauthorized".to_vec(),
+        }),
+        Box::new(Nonce::new(ATTR_NONCE, "nonce".to_owned())),
+        Box::new(Realm::new(ATTR_REALM, "realm".to_owned())),
+        Box::new(FINGERPRINT),
+    ])?;
+    client.handle_read(from_server(&challenge))?;
+
+    let retry = decode(
+        client
+            .poll_write()
+            .expect("the authenticated retry goes out"),
+    )?;
+    let mut refusal = Message::new();
+    refusal.build(&[
+        Box::new(retry.transaction_id),
+        Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_ERROR_RESPONSE)),
+        Box::new(ErrorCodeAttribute {
+            code: CODE_ALLOC_QUOTA_REACHED,
+            reason: b"Allocation Quota Reached".to_vec(),
+        }),
+        Box::new(FINGERPRINT),
+    ])?;
+    client.handle_read(from_server(&refusal))?;
+
+    match client.poll_event() {
+        Some(Event::AllocateError(_, Error::ErrTurnAllocateRejected { code, reason })) => {
+            assert_eq!((code, reason.as_str()), (486, "Allocation Quota Reached"));
+            Ok(())
+        }
+        other => panic!("expected AllocateError with STUN error 486, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_rejected_anonymous_allocate_reports_its_stun_error_code() -> Result<()> {
+    use stun::error_code::CODE_FORBIDDEN;
+
+    let start = Instant::now();
+    let local_addr: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    let server_addr: SocketAddr = "127.0.0.1:3478".parse().unwrap();
+    let mut client = Client::new(
+        ClientConfig {
+            turn_serv_addr: server_addr.to_string(),
+            local_addr,
+            transport_protocol: TransportProtocol::UDP,
+            username: "user".to_owned(),
+            password: "pass".to_owned(),
+            ..Default::default()
+        },
+        test_crypto_provider(),
+    )?;
+
+    let tid = client.allocate(start)?;
+    let mut anonymous = Message::new();
+    anonymous.raw = client
+        .poll_write()
+        .expect("the anonymous Allocate goes out")
+        .message
+        .to_vec();
+    anonymous.decode()?;
+
+    let mut refusal = Message::new();
+    refusal.build(&[
+        Box::new(anonymous.transaction_id),
+        Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_ERROR_RESPONSE)),
+        Box::new(ErrorCodeAttribute {
+            code: CODE_FORBIDDEN,
+            reason: b"Forbidden".to_vec(),
+        }),
+        Box::new(FINGERPRINT),
+    ])?;
+    client.handle_read(TransportMessage {
+        now: start,
+        transport: TransportContext {
+            local_addr,
+            peer_addr: server_addr,
+            transport_protocol: TransportProtocol::UDP,
+            ecn: None,
+        },
+        message: BytesMut::from(&refusal.raw[..]),
+    })?;
+
+    match client.poll_event() {
+        Some(Event::AllocateError(id, Error::ErrTurnAllocateRejected { code, reason })) => {
+            assert_eq!(id, tid);
+            assert_eq!((code, reason.as_str()), (403, "Forbidden"));
+            Ok(())
+        }
+        other => panic!("expected AllocateError with STUN error 403, got {other:?}"),
+    }
+}
+
 const TURN_SERVER: &str = "192.0.2.1:3478";
 const STUN_SERVER: &str = "192.0.2.2:3478";
 const STRANGER: &str = "192.0.2.3:3478";
