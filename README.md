@@ -330,6 +330,7 @@ over SRTP and is subject to none of SCTP's flow control.
 - ✅ **Statistics** - `getStats` per the W3C WebRTC Statistics API
 - ✅ **Interceptors** - Composable RTP/RTCP pipeline (NACK, TWCC, reports, bandwidth estimation)
 - ✅ **Pluggable crypto** - `ring` or `aws-lc-rs` built in, or bring your own provider
+- ✅ **TURN over TLS** - `turns:` configuration and a Sans-I/O TLS session for an I/O layer, behind the `turn-tls` feature (off by default)
 
 ## What's New in 0.21
 
