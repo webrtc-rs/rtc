@@ -597,3 +597,92 @@ fn lost_hello_verify_request_is_sent_again_for_the_repeated_client_hello() -> Te
     );
     Ok(())
 }
+
+#[test]
+fn configured_maximum_retransmit_number_controls_handshake_retry_budget() -> TestResult {
+    let provider = default_provider()?;
+    let certificate =
+        Certificate::generate_self_signed(vec!["localhost".into()], provider.crypto())?;
+    let base_config = ConfigBuilder::default()
+        .with_crypto_provider(provider)
+        .with_certificates(vec![certificate])
+        .with_insecure_skip_verify(true)
+        .with_client_auth(ClientAuthType::RequireAnyClientCert);
+
+    let client_addr: SocketAddr = "127.0.0.1:44011".parse()?;
+    let server_addr: SocketAddr = "127.0.0.1:44012".parse()?;
+    let flight_interval = Duration::from_millis(250);
+
+    let mut client = Endpoint::new(client_addr, TransportProtocol::UDP, None);
+    let mut server = Endpoint::new(
+        server_addr,
+        TransportProtocol::UDP,
+        Some(Arc::new(base_config.clone().build(false, None)?)),
+    );
+
+    let start = Instant::now();
+    client.connect(
+        start,
+        server_addr,
+        Arc::new(
+            base_config
+                .clone()
+                .with_flight_interval(flight_interval)
+                .with_maximum_retransmit_number(10)
+                .build(true, None)?,
+        ),
+        None,
+    )?;
+
+    // Drop the initial ClientHello and the first 9 retransmits (more than the default 7).
+    let _ = drain_transmits(&mut client);
+    let mut now = start;
+    for _ in 0..9 {
+        let deadline = client.poll_timeout(&server_addr).expect("client timer");
+        assert_eq!(deadline, now + flight_interval);
+        now = deadline;
+        client.handle_timeout(server_addr, deadline)?;
+        assert!(
+            !drain_transmits(&mut client).is_empty(),
+            "client must keep retransmitting within the configured 10-retry budget"
+        );
+    }
+
+    // Deliver the 10th retransmit and finish the handshake.
+    let deadline = client.poll_timeout(&server_addr).expect("10th retry timer");
+    assert_eq!(deadline, now + flight_interval);
+    now = deadline;
+    client.handle_timeout(server_addr, deadline)?;
+    let mut completed = false;
+    for _ in 0..8 {
+        completed |= transfer(&mut client, &mut server, client_addr, now)?;
+        completed |= transfer(&mut server, &mut client, server_addr, now)?;
+    }
+    assert!(
+        completed,
+        "handshake must complete within the extended retry budget"
+    );
+
+    // Explicitly passing `0` disables retransmissions so the first timeout fails.
+    let mut zero_retry_client = Endpoint::new(client_addr, TransportProtocol::UDP, None);
+    zero_retry_client.connect(
+        start,
+        server_addr,
+        Arc::new(
+            base_config
+                .with_maximum_retransmit_number(0)
+                .build(true, None)?,
+        ),
+        None,
+    )?;
+    let _ = drain_transmits(&mut zero_retry_client);
+    let first_deadline = zero_retry_client
+        .poll_timeout(&server_addr)
+        .expect("zero-retry client timer");
+    let err = zero_retry_client
+        .handle_timeout(server_addr, first_deadline)
+        .expect_err("zero retries must fail on first timeout");
+    assert!(matches!(err, Error::ErrInvalidFsmTransition));
+
+    Ok(())
+}
