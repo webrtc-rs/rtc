@@ -30,6 +30,7 @@ pub(crate) use transport::TransportStatsAccumulator;
 
 use crate::data_channel::RTCDataChannelId;
 use crate::data_channel::RTCDataChannelState;
+use crate::peer_connection::transport::ice::candidate::RTCIceCandidate;
 use crate::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
 use crate::rtp_transceiver::{PayloadType, RTCRtpTransceiverId, SSRC};
 use crate::statistics::StatsSelector;
@@ -586,28 +587,48 @@ impl RTCStatsAccumulator {
             .entry(format!("RTCIceCandidatePair_{}_{}", local_id, remote_id))
             .or_insert_with(|| IceCandidatePairAccumulator {
                 transport_id: self.transport.transport_id.clone(),
-                local_candidate_id: local_id.to_string(),
-                remote_candidate_id: remote_id.to_string(),
+                local_candidate_id: IceCandidateAccumulator::generate_local_id(local_id),
+                remote_candidate_id: IceCandidateAccumulator::generate_remote_id(remote_id),
                 ..Default::default()
             })
     }
 
-    /// Registers a local ICE candidate.
+    /// Registers a local ICE candidate, gathered from `url` if it came from a STUN or TURN server.
     pub(crate) fn register_local_candidate(
         &mut self,
-        id: String,
-        candidate: IceCandidateAccumulator,
+        candidate: &RTCIceCandidate,
+        username_fragment: &str,
+        url: Option<&str>,
     ) {
-        self.local_candidates.insert(id, candidate);
+        let accumulator = IceCandidateAccumulator::new(
+            self.transport.transport_id.clone(),
+            candidate,
+            username_fragment,
+            url,
+        );
+        self.local_candidates.insert(
+            IceCandidateAccumulator::generate_local_id(&candidate.id),
+            accumulator,
+        );
     }
 
-    /// Registers a remote ICE candidate.
+    /// Registers a remote ICE candidate unless it is already registered.
     pub(crate) fn register_remote_candidate(
         &mut self,
-        id: String,
-        candidate: IceCandidateAccumulator,
+        candidate: &RTCIceCandidate,
+        username_fragment: &str,
     ) {
-        self.remote_candidates.insert(id, candidate);
+        let transport_id = &self.transport.transport_id;
+        self.remote_candidates
+            .entry(IceCandidateAccumulator::generate_remote_id(&candidate.id))
+            .or_insert_with(|| {
+                IceCandidateAccumulator::new(
+                    transport_id.clone(),
+                    candidate,
+                    username_fragment,
+                    None,
+                )
+            });
     }
 
     /// Registers a certificate.
