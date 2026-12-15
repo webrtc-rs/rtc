@@ -1,7 +1,7 @@
 //! ICE candidate and candidate pair statistics accumulators.
 
 use crate::peer_connection::transport::ice::candidate::{
-    RTCIceServerTransportProtocol, RTCIceTcpCandidateType,
+    RTCIceCandidate, RTCIceServerTransportProtocol, RTCIceTcpCandidateType,
 };
 use crate::peer_connection::transport::ice::candidate_type::RTCIceCandidateType;
 use crate::statistics::stats::ice_candidate::RTCIceCandidateStats;
@@ -44,6 +44,53 @@ pub struct IceCandidateAccumulator {
 }
 
 impl IceCandidateAccumulator {
+    /// Returns the stats id of the local candidate whose ICE candidate id is `candidate_id`.
+    ///
+    /// Format: `RTCLocalIceCandidate_{candidate_id}`
+    pub fn generate_local_id(candidate_id: &str) -> String {
+        format!("RTCLocalIceCandidate_{}", candidate_id)
+    }
+
+    /// Returns the stats id of the remote candidate whose ICE candidate id is `candidate_id`.
+    ///
+    /// Format: `RTCRemoteIceCandidate_{candidate_id}`
+    pub fn generate_remote_id(candidate_id: &str) -> String {
+        format!("RTCRemoteIceCandidate_{}", candidate_id)
+    }
+
+    /// Creates the accumulator for `candidate` on `transport_id`.
+    ///
+    /// `url` is kept only for candidates of type srflx or relay, as the W3C stats spec allows;
+    /// the stats priority is the high 16 bits of the candidate's priority.
+    pub fn new(
+        transport_id: String,
+        candidate: &RTCIceCandidate,
+        username_fragment: &str,
+        url: Option<&str>,
+    ) -> Self {
+        let url = match candidate.typ {
+            RTCIceCandidateType::Srflx | RTCIceCandidateType::Relay => {
+                url.map(str::to_owned).unwrap_or_default()
+            }
+            _ => String::new(),
+        };
+        Self {
+            transport_id,
+            address: (!candidate.address.is_empty()).then(|| candidate.address.clone()),
+            port: candidate.port,
+            protocol: candidate.protocol.to_string(),
+            candidate_type: candidate.typ,
+            priority: (candidate.priority >> 16) as u16,
+            url,
+            relay_protocol: candidate.relay_protocol,
+            foundation: candidate.foundation.clone(),
+            related_address: candidate.related_address.clone(),
+            related_port: candidate.related_port,
+            username_fragment: username_fragment.to_owned(),
+            tcp_type: candidate.tcp_type,
+        }
+    }
+
     /// Creates a snapshot of the accumulated stats at the given timestamp.
     pub fn snapshot(&self, now: Instant, id: &str, is_local: bool) -> RTCIceCandidateStats {
         RTCIceCandidateStats {
