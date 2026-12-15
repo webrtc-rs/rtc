@@ -7,8 +7,9 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::io::{Read, Write};
 use std::sync::Arc;
 
-/// A TLS 1.2 or 1.3 application data record too short to hold an authentication tag.
-pub(crate) const CORRUPT_APPLICATION_DATA_RECORD: [u8; 6] = [23, 3, 3, 0, 1, 0];
+/// A TLS 1.2 or 1.3 application data record too short to hold an authentication tag, which
+/// fails the connection of whichever side receives it.
+pub const CORRUPT_APPLICATION_DATA_RECORD: [u8; 6] = [23, 3, 3, 0, 1, 0];
 
 /// A freshly generated certificate authority that issues server certificates for tests.
 pub struct TestCa {
@@ -19,6 +20,27 @@ pub struct TestCa {
 /// The server side of a TLS connection, driven in memory by a test.
 pub struct TestTlsServer {
     connection: rustls::ServerConnection,
+}
+
+/// What the server learned from the client's bytes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TestTlsObserved {
+    /// The plaintext the client sent before it ended the connection, if it did.
+    pub plaintext: Vec<u8>,
+    /// The state of the client's side of the connection after these bytes.
+    pub client: TestTlsClientState,
+}
+
+/// The state of the client's side of the connection as the server sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TestTlsClientState {
+    /// The client has neither closed the connection nor sent a fatal alert.
+    Open,
+    /// The client sent `close_notify`.
+    ClosedCleanly,
+    /// The client sent a fatal alert with this description.
+    Alerted(rustls::AlertDescription),
 }
 
 impl TestCa {
@@ -143,25 +165,43 @@ impl TestTlsServer {
 
     /// Processes TLS bytes from the client and returns the plaintext they carried.
     ///
+    /// Panics if the client's bytes are not valid TLS or the client sent a fatal alert.
+    pub fn receive(&mut self, tls_bytes: &[u8]) -> Vec<u8> {
+        let observed = self.observe(tls_bytes);
+        if let TestTlsClientState::Alerted(description) = observed.client {
+            panic!("the client sent a fatal alert: {description:?}");
+        }
+        observed.plaintext
+    }
+
+    /// Processes TLS bytes from the client until they are consumed or the client has closed the
+    /// connection or sent a fatal alert, and returns the plaintext read before that point with the
+    /// client's resulting state.
+    ///
     /// Panics if the client's bytes are not valid TLS.
-    pub fn receive(&mut self, mut tls_bytes: &[u8]) -> Vec<u8> {
+    pub fn observe(&mut self, mut tls_bytes: &[u8]) -> TestTlsObserved {
         let mut plaintext = Vec::new();
-        while !tls_bytes.is_empty() {
+        loop {
+            let processed = self.connection.process_new_packets();
+            let mut chunk = [0u8; 4096];
+            while let Ok(read @ 1..) = self.connection.reader().read(&mut chunk) {
+                plaintext.extend_from_slice(&chunk[..read]);
+            }
+            let client = match processed {
+                Ok(state) if state.peer_has_closed() => TestTlsClientState::ClosedCleanly,
+                Ok(_) => TestTlsClientState::Open,
+                Err(rustls::Error::AlertReceived(description)) => {
+                    TestTlsClientState::Alerted(description)
+                }
+                Err(err) => panic!("the client sent invalid TLS: {err}"),
+            };
+            if client != TestTlsClientState::Open || tls_bytes.is_empty() {
+                return TestTlsObserved { plaintext, client };
+            }
             self.connection
                 .read_tls(&mut tls_bytes)
                 .expect("server read_tls");
-            let state = self
-                .connection
-                .process_new_packets()
-                .expect("server process_new_packets");
-            let start = plaintext.len();
-            plaintext.resize(start + state.plaintext_bytes_to_read(), 0);
-            self.connection
-                .reader()
-                .read_exact(&mut plaintext[start..])
-                .expect("server read plaintext");
         }
-        plaintext
     }
 
     /// Queues plaintext for the client, sent once the handshake allows it.

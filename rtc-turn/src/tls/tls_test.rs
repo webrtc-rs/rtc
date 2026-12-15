@@ -66,7 +66,9 @@ fn a_rustls_config_error_names_its_source_only_once() {
 ))]
 mod with_test_server {
     use super::super::config::built_in_provider;
-    use super::super::test_support::{CORRUPT_APPLICATION_DATA_RECORD, TestCa, TestTlsServer};
+    use super::super::test_support::{
+        CORRUPT_APPLICATION_DATA_RECORD, TestCa, TestTlsClientState, TestTlsObserved, TestTlsServer,
+    };
     use super::*;
 
     fn start(config: &TurnTlsConfig, name: &str) -> TurnTlsHandshake {
@@ -434,6 +436,67 @@ mod with_test_server {
         assert!(matches!(closed, Err(TurnTlsClosed::Protocol(_))));
     }
 
+    #[test]
+    fn application_data_is_observed_with_the_client_open() {
+        let ca = TestCa::generate();
+        let mut server = ca.server(&["turn.example.com"]);
+        let mut stream = handshake(&ca.config(), "turn.example.com", &mut server).unwrap();
+        stream.encrypt(b"data").unwrap();
+        assert_eq!(
+            server.observe(&stream.take_outgoing()),
+            TestTlsObserved {
+                plaintext: b"data".to_vec(),
+                client: TestTlsClientState::Open,
+            }
+        );
+    }
+
+    #[test]
+    fn a_client_close_is_observed_as_closed_cleanly() {
+        let ca = TestCa::generate();
+        let mut server = ca.server(&["turn.example.com"]);
+        let mut stream = handshake(&ca.config(), "turn.example.com", &mut server).unwrap();
+        stream.close();
+        assert_eq!(
+            server.observe(&stream.take_outgoing()),
+            TestTlsObserved {
+                plaintext: Vec::new(),
+                client: TestTlsClientState::ClosedCleanly,
+            }
+        );
+    }
+
+    #[test]
+    fn plaintext_before_a_client_close_is_observed_with_the_close() {
+        let ca = TestCa::generate();
+        let mut server = ca.server(&["turn.example.com"]);
+        let mut stream = handshake(&ca.config(), "turn.example.com", &mut server).unwrap();
+        stream.encrypt(b"last").unwrap();
+        stream.close();
+        assert_eq!(
+            server.observe(&stream.take_outgoing()),
+            TestTlsObserved {
+                plaintext: b"last".to_vec(),
+                client: TestTlsClientState::ClosedCleanly,
+            }
+        );
+    }
+
+    #[test]
+    fn a_client_that_rejects_a_record_is_observed_alerting() {
+        let ca = TestCa::generate();
+        let mut server = ca.server(&["turn.example.com"]);
+        let mut stream = handshake(&ca.config(), "turn.example.com", &mut server).unwrap();
+        assert!(stream.decrypt(&CORRUPT_APPLICATION_DATA_RECORD).is_err());
+        assert_eq!(
+            server.observe(&stream.take_outgoing()),
+            TestTlsObserved {
+                plaintext: Vec::new(),
+                client: TestTlsClientState::Alerted(rustls::AlertDescription::BadRecordMac),
+            }
+        );
+    }
+
     /// A session ticket whose `NewSessionTicket` fits rustls's handshake message limit while its
     /// records, with their headers and tags, overflow the buffer rustls joins them in, so
     /// `read_tls` fails.
@@ -473,5 +536,196 @@ mod with_test_server {
             stream.decrypt(&[]),
             Err(TurnTlsClosed::Protocol(_))
         ));
+    }
+}
+
+#[cfg(all(
+    feature = "tls-test-support",
+    any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")
+))]
+mod allocate_through_tls {
+    use super::super::test_support::{TestCa, TestTlsServer};
+    use super::*;
+    use crate::client::{Client, ClientConfig, Event as ClientEvent};
+    use crate::server::{Authenticator, Event as ServerEvent, Server, ServerConfig};
+    use bytes::BytesMut;
+    use sansio::Protocol;
+    use shared::turn_framing::TurnStreamDecoder;
+    use shared::{FiveTuple, TransportContext, TransportMessage, TransportProtocol};
+    use std::net::SocketAddr;
+    use std::time::Instant;
+    use stun::integrity::MessageIntegrity;
+
+    const SERVER_ADDR: &str = "192.0.2.1:5349";
+    const CLIENT_ADDR: &str = "192.0.2.10:50000";
+    const RELAY_ADDR: &str = "198.51.100.1:50000";
+
+    /// Accepts only `alice` with password `password`, and any peer.
+    struct Alice;
+
+    impl Authenticator for Alice {
+        fn credential_key(&self, username: &str, realm: &str) -> Option<Vec<u8>> {
+            (username == "alice").then(|| {
+                MessageIntegrity::long_term_integrity_key(
+                    username.into(),
+                    realm.into(),
+                    "password".into(),
+                    crypto::default_provider().unwrap().crypto(),
+                )
+                .unwrap()
+            })
+        }
+
+        fn allow_peer(&self, _username: &str, _peer: SocketAddr) -> bool {
+            true
+        }
+    }
+
+    /// A TLS-terminating front for the in-process TURN server: it decrypts the client's bytes,
+    /// reassembles TURN messages from the stream, and frames and encrypts the server's replies.
+    struct TlsTurnServer {
+        tls: TestTlsServer,
+        decoder: TurnStreamDecoder,
+        turn: Server,
+        frames_received: usize,
+        allocated_for: Option<FiveTuple>,
+    }
+
+    impl TlsTurnServer {
+        /// Decrypts TLS bytes from the client and hands every complete TURN message to the server.
+        fn receive(&mut self, now: Instant, tls_bytes: &[u8]) {
+            self.decoder.extend_from_slice(&self.tls.receive(tls_bytes));
+            while let Some(frame) = self.decoder.next_message().unwrap() {
+                self.frames_received += 1;
+                self.turn
+                    .handle_datagram(now, transport_presented_to_server(), &frame)
+                    .unwrap();
+                self.drain_events(now);
+            }
+        }
+
+        /// Binds a relay for every Allocate and encrypts every reply for the client.
+        fn drain_events(&mut self, now: Instant) {
+            while let Some(event) = self.turn.poll_event() {
+                match event {
+                    ServerEvent::AllocateRelay {
+                        allocation_id,
+                        client,
+                        ..
+                    } => {
+                        self.allocated_for = Some(client);
+                        self.turn
+                            .complete_allocate(now, allocation_id, Ok(RELAY_ADDR.parse().unwrap()))
+                            .unwrap();
+                    }
+                    ServerEvent::SendToClient { data, .. } => self.tls.send(&data),
+                    other => panic!("unexpected server event {other:?}"),
+                }
+            }
+        }
+    }
+
+    /// The transport the front presents to the server, which accepts only UDP control: each TURN
+    /// message reassembled from the TLS stream is handed over as a UDP datagram.
+    fn transport_presented_to_server() -> TransportContext {
+        TransportContext {
+            local_addr: SERVER_ADDR.parse().unwrap(),
+            peer_addr: CLIENT_ADDR.parse().unwrap(),
+            transport_protocol: TransportProtocol::UDP,
+            ecn: None,
+        }
+    }
+
+    /// A TCP TURN client completes an Allocate with every byte carried through the TLS session,
+    /// against the in-process server behind a test front that hands it each message as a UDP
+    /// datagram.
+    #[test]
+    fn a_turn_client_allocates_through_a_tls_stream() {
+        let now = Instant::now();
+        let ca = TestCa::generate();
+        let mut server = TlsTurnServer {
+            tls: ca.server(&["turn.example.com"]),
+            decoder: TurnStreamDecoder::new(),
+            turn: Server::new(
+                ServerConfig::default(),
+                Arc::new(Alice),
+                crypto::default_provider().unwrap(),
+                now,
+            )
+            .unwrap(),
+            frames_received: 0,
+            allocated_for: None,
+        };
+        let mut client = Client::new(
+            ClientConfig {
+                turn_serv_addr: SERVER_ADDR.to_owned(),
+                local_addr: CLIENT_ADDR.parse().unwrap(),
+                transport_protocol: TransportProtocol::TCP,
+                username: "alice".to_owned(),
+                password: "password".to_owned(),
+                ..Default::default()
+            },
+            crypto::default_provider().unwrap(),
+        )
+        .unwrap();
+        let allocation = client.allocate(now).unwrap();
+
+        let mut handshake = TurnTlsHandshake::start(
+            &ca.config(),
+            &TurnTlsServerName::parse("turn.example.com").unwrap(),
+        )
+        .unwrap();
+        let mut stream = loop {
+            server.receive(now, &handshake.take_outgoing());
+            match handshake.advance(&server.tls.take_outgoing()).unwrap() {
+                HandshakeProgress::Pending(next) => handshake = next,
+                HandshakeProgress::Established(stream) => break stream,
+            }
+        };
+        assert_eq!(server.frames_received, 0);
+
+        let mut client_decoder = TurnStreamDecoder::new();
+        let mut relayed = None;
+        while relayed.is_none() {
+            while let Some(transmit) = client.poll_write() {
+                stream.encrypt(&transmit.message).unwrap();
+            }
+            let outgoing = stream.take_outgoing();
+            assert!(
+                !outgoing.is_empty(),
+                "the client stalled before its Allocate succeeded"
+            );
+            server.receive(now, &outgoing);
+            client_decoder.extend_from_slice(&stream.decrypt(&server.tls.take_outgoing()).unwrap());
+            while let Some(frame) = client_decoder.next_message().unwrap() {
+                client
+                    .handle_read(TransportMessage {
+                        now,
+                        transport: TransportContext {
+                            local_addr: CLIENT_ADDR.parse().unwrap(),
+                            peer_addr: SERVER_ADDR.parse().unwrap(),
+                            transport_protocol: TransportProtocol::TCP,
+                            ecn: None,
+                        },
+                        message: BytesMut::from(&frame[..]),
+                    })
+                    .unwrap();
+            }
+            while let Some(event) = client.poll_event() {
+                match event {
+                    ClientEvent::AllocateResponse(id, addr) if id == allocation => {
+                        relayed = Some(addr)
+                    }
+                    other => panic!("unexpected client event {other:?}"),
+                }
+            }
+        }
+
+        assert_eq!(relayed, Some(RELAY_ADDR.parse().unwrap()));
+        assert_eq!(server.turn.allocation_count(), 1);
+        assert_eq!(
+            server.allocated_for,
+            Some(FiveTuple::from(transport_presented_to_server()))
+        );
     }
 }
