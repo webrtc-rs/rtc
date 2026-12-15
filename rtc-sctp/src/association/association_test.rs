@@ -840,6 +840,58 @@ fn timed_test_association() -> Association {
     a
 }
 
+#[test]
+fn congestion_avoidance_bounds_credit_by_the_window() -> Result<()> {
+    let now = Instant::now();
+    let payload = Bytes::from(vec![0; 1024]);
+    let protocol = PayloadProtocolIdentifier::Binary;
+    for (window, messages, grows) in [(u32::MAX, 2, false), (8192, 2, false), (2048, 3, true)] {
+        let mut sender = timed_test_association();
+        sender.cwnd = window;
+        sender.ssthresh = 1024;
+        sender.partial_bytes_acked = window - 1;
+        let mut stream = sender.open_stream(1, protocol)?;
+        for _ in 0..messages {
+            stream.write_sctp(now, &payload, protocol)?;
+        }
+        let sent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(sent.len(), 2);
+        let mut sack = ChunkSelectiveAck {
+            cumulative_tsn_ack: sent[0].tsn,
+            advertised_receiver_window_credit: 2048,
+            ..Default::default()
+        };
+        sender.handle_sack(&sack, now)?;
+        if grows {
+            assert_eq!(sender.cwnd, window + sender.mtu);
+            assert_eq!(sender.partial_bytes_acked, 1023);
+        } else {
+            assert_eq!(sender.cwnd, window);
+            assert_eq!(sender.partial_bytes_acked, window);
+        }
+        sack.cumulative_tsn_ack = sent[1].tsn;
+        sender.handle_sack(&sack, now)?;
+        assert_eq!(sender.partial_bytes_acked, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn t3_expiry_clears_congestion_avoidance_credit() -> Result<()> {
+    let mut sender = timed_test_association();
+    let now = Instant::now();
+    let protocol = PayloadProtocolIdentifier::Binary;
+    sender
+        .open_stream(1, protocol)?
+        .write_sctp(now, &Bytes::from_static(b"data"), protocol)?;
+    assert_eq!(data_chunks(&sender.gather_outbound(now).0), 1);
+    sender.partial_bytes_acked = 100;
+    let deadline = sender.timers.get(Timer::T3RTX).expect("DATA starts T3");
+    sender.handle_timeout(deadline);
+    assert_eq!(sender.partial_bytes_acked, 0);
+    Ok(())
+}
+
 fn data_chunks(packets: &[Bytes]) -> usize {
     packets
         .iter()

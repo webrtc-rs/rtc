@@ -2308,27 +2308,23 @@ impl Association {
                 );
             }
         } else {
-            // RFC 4096, sec 7.2.2.  Congestion Avoidance
-            //   o  Whenever cwnd is greater than ssthresh, upon each SACK arrival
-            //      that advances the Cumulative TSN Ack Point, increase
-            //      partial_bytes_acked by the total number of bytes of all new chunks
-            //      acknowledged in that SACK including chunks acknowledged by the new
-            //      Cumulative TSN Ack and by Gap Ack Blocks.
-            self.partial_bytes_acked += total_bytes_acked as u32;
-
-            //   o  When partial_bytes_acked is equal to or greater than cwnd and
-            //      before the arrival of the SACK the sender had cwnd or more bytes
-            //      of data outstanding (i.e., before arrival of the SACK, flight size
-            //      was greater than or equal to cwnd), increase cwnd by MTU, and
-            //      reset partial_bytes_acked to (partial_bytes_acked - cwnd).
-            if self.partial_bytes_acked >= self.cwnd && !self.pending_queue.is_empty() {
-                self.partial_bytes_acked -= self.cwnd;
-                self.cwnd += self.mtu;
+            // The sum can exceed u32 before we subtract the old window.
+            let mut credit = u64::from(self.partial_bytes_acked) + total_bytes_acked as u64;
+            if credit >= u64::from(self.cwnd) && !self.pending_queue.is_empty() {
+                credit -= u64::from(self.cwnd);
+                self.cwnd = self.cwnd.saturating_add(self.mtu);
                 trace!(
                     "[{}] updated cwnd={} ssthresh={} acked={} (CA)",
                     self.side, self.cwnd, self.ssthresh, total_bytes_acked
                 );
             }
+            // RFC 9260 section 7.2.2 limits unused credit to one window
+            // and clears it when the peer has acknowledged all DATA.
+            self.partial_bytes_acked = if self.inflight_queue.is_empty() {
+                0
+            } else {
+                credit.min(u64::from(self.cwnd)) as u32
+            };
         }
     }
 
@@ -4142,6 +4138,7 @@ impl Association {
 
                 self.ssthresh = std::cmp::max(self.cwnd / 2, 4 * self.mtu);
                 self.cwnd = self.mtu;
+                self.partial_bytes_acked = 0;
                 if let Some(rack) = self.rack.as_mut() {
                     rack.forget_cuts();
                     self.will_send_probe = false;
