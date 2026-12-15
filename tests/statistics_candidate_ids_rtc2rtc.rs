@@ -158,9 +158,28 @@ fn remote_candidate_ports(report: &RTCStatsReport) -> Vec<u16> {
         .collect()
 }
 
+/// Runs an offer/answer exchange between connected peers, initiated by the offerer.
+fn renegotiate(offerer: &mut Peer, answerer: &mut Peer, now: Instant) -> Result<()> {
+    let offer = offerer.pc.create_offer(None)?;
+    offerer.pc.set_local_description(now, offer.clone())?;
+    answerer.pc.set_remote_description(now, offer)?;
+    let answer = answerer.pc.create_answer(None)?;
+    answerer.pc.set_local_description(now, answer.clone())?;
+    offerer.pc.set_remote_description(now, answer)?;
+    Ok(())
+}
+
 /// Connects two peers with `delivery` and returns their stats reports taken once the candidates
 /// are exchanged, before any datagram, and once both peers are connected.
 fn connect(delivery: Delivery) -> Result<(Reports, Reports)> {
+    connect_and_renegotiate(delivery, 0)
+}
+
+/// As [`connect`], renegotiating `renegotiations` times once connected, before the last reports.
+fn connect_and_renegotiate(
+    delivery: Delivery,
+    renegotiations: usize,
+) -> Result<(Reports, Reports)> {
     let start = Instant::now();
     let mut now = start;
     let mut offerer = Peer::new("127.0.0.1:50020".parse()?, RTCDtlsRole::Server, now)?;
@@ -228,6 +247,10 @@ fn connect(delivery: Delivery) -> Result<(Reports, Reports)> {
         "both peers should connect"
     );
 
+    for _ in 0..renegotiations {
+        renegotiate(&mut offerer, &mut answerer, now)?;
+    }
+
     let connected = (
         offerer.pc.get_stats(now, StatsSelector::None),
         answerer.pc.get_stats(now, StatsSelector::None),
@@ -246,6 +269,22 @@ fn remote_candidates_delivered_in_sdp_are_reported() -> Result<()> {
 #[test]
 fn remote_candidates_added_with_add_remote_candidate_are_reported() -> Result<()> {
     let ((offerer, answerer), _) = connect(Delivery::AddRemoteCandidate)?;
+    assert_eq!(remote_candidate_ports(&offerer), vec![50021]);
+    assert_eq!(remote_candidate_ports(&answerer), vec![50020]);
+    Ok(())
+}
+
+#[test]
+fn a_renegotiation_repeating_sdp_candidates_reports_each_once() -> Result<()> {
+    let (_, (offerer, answerer)) = connect_and_renegotiate(Delivery::Sdp, 1)?;
+    assert_eq!(remote_candidate_ports(&offerer), vec![50021]);
+    assert_eq!(remote_candidate_ports(&answerer), vec![50020]);
+    Ok(())
+}
+
+#[test]
+fn a_trickled_candidate_repeated_in_a_later_sdp_is_reported_once() -> Result<()> {
+    let (_, (offerer, answerer)) = connect_and_renegotiate(Delivery::AddRemoteCandidate, 1)?;
     assert_eq!(remote_candidate_ports(&offerer), vec![50021]);
     assert_eq!(remote_candidate_ports(&answerer), vec![50020]);
     Ok(())
