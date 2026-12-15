@@ -1426,7 +1426,13 @@ impl RTCPeerConnection {
         candidate_value: &str,
         url: Option<&str>,
     ) -> Result<()> {
-        let candidate: Candidate = unmarshal_candidate(candidate_value)?;
+        let mut candidate: Candidate = unmarshal_candidate(candidate_value)?;
+        let url = match candidate.candidate_type() {
+            ice::candidate::CandidateType::ServerReflexive
+            | ice::candidate::CandidateType::Relay => url,
+            _ => None,
+        };
+        candidate.set_url(url.map(str::to_owned));
         if !self.ice_transport_mut().add_local_candidate(candidate)? {
             return Ok(());
         }

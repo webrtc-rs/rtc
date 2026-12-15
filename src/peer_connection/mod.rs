@@ -2766,6 +2766,72 @@ mod tests {
     }
 
     #[test]
+    fn a_local_relay_candidate_keeps_its_server_url_and_relay_protocol() {
+        use crate::peer_connection::transport::{
+            RTCIceCandidateType, RTCIceServerTransportProtocol,
+        };
+
+        let mut pc = RTCPeerConnectionBuilder::new()
+            .build(Instant::now())
+            .unwrap();
+        pc.add_local_candidate(RTCIceCandidateInit {
+            candidate:
+                "candidate:2 1 udp 16777215 203.0.113.5 50000 typ relay raddr 192.0.2.1 rport 5000"
+                    .to_owned(),
+            url: Some("turns:h:443?transport=tcp".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let candidates = pc.ice_transport().get_local_candidates().unwrap();
+        let relay = candidates
+            .iter()
+            .find(|c| c.typ == RTCIceCandidateType::Relay)
+            .expect("the relay candidate is held by the agent");
+        assert_eq!(relay.url.as_deref(), Some("turns:h:443?transport=tcp"));
+        assert_eq!(relay.relay_protocol, RTCIceServerTransportProtocol::Tls);
+    }
+
+    #[test]
+    fn only_local_srflx_and_relay_candidates_keep_their_server_url() {
+        use crate::peer_connection::transport::{
+            RTCIceCandidateType, RTCIceServerTransportProtocol,
+        };
+
+        let mut pc = RTCPeerConnectionBuilder::new()
+            .build(Instant::now())
+            .unwrap();
+        for candidate in [
+            "candidate:1 1 udp 2130706431 192.0.2.1 5000 typ host",
+            "candidate:3 1 udp 1694498815 198.51.100.7 6000 typ srflx raddr 192.0.2.1 rport 5000",
+            "candidate:2 1 udp 16777215 203.0.113.5 50000 typ relay raddr 192.0.2.1 rport 5000",
+        ] {
+            pc.add_local_candidate(RTCIceCandidateInit {
+                candidate: candidate.to_owned(),
+                url: Some("turns:h:443?transport=tcp".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+
+        let candidates = pc.ice_transport().get_local_candidates().unwrap();
+        let of_type = |typ| {
+            candidates
+                .iter()
+                .find(|c| c.typ == typ)
+                .expect("the candidate is held by the agent")
+        };
+        assert_eq!(of_type(RTCIceCandidateType::Host).url, None);
+        assert_eq!(
+            of_type(RTCIceCandidateType::Srflx).url.as_deref(),
+            Some("turns:h:443?transport=tcp")
+        );
+        let relay = of_type(RTCIceCandidateType::Relay);
+        assert_eq!(relay.url.as_deref(), Some("turns:h:443?transport=tcp"));
+        assert_eq!(relay.relay_protocol, RTCIceServerTransportProtocol::Tls);
+    }
+
+    #[test]
     fn applying_ice_restart_discards_dtls_writes_waiting_for_the_old_pair() {
         use crate::peer_connection::message::internal::{
             DTLSMessage, RTCMessageInternal, TaggedRTCMessageInternal,

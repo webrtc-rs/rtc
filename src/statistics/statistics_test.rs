@@ -1126,6 +1126,51 @@ fn test_stats_selector_includes_ice_candidates() {
     assert_eq!(pairs[0].state, RTCStatsIceCandidatePairState::Succeeded);
 }
 
+#[test]
+fn local_candidate_stats_report_the_relay_protocol_of_the_server_url() {
+    use crate::peer_connection::RTCPeerConnectionBuilder;
+    use crate::peer_connection::transport::{
+        RTCIceCandidateInit, RTCIceCandidateType, RTCIceServerTransportProtocol,
+    };
+
+    let now = Instant::now();
+    let mut pc = RTCPeerConnectionBuilder::new().build(now).unwrap();
+    pc.add_local_candidate(RTCIceCandidateInit {
+        candidate: "candidate:1 1 udp 2130706431 192.0.2.1 5000 typ host".to_owned(),
+        ..Default::default()
+    })
+    .unwrap();
+    pc.add_local_candidate(RTCIceCandidateInit {
+        candidate:
+            "candidate:2 1 udp 16777215 203.0.113.5 50000 typ relay raddr 192.0.2.1 rport 5000"
+                .to_owned(),
+        url: Some("turns:h:443?transport=tcp".to_owned()),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let report = pc.get_stats(now, StatsSelector::None);
+    let relay_protocol_of = |typ: RTCIceCandidateType| {
+        report
+            .iter_by_type(RTCStatsType::LocalCandidate)
+            .find_map(|entry| match entry {
+                RTCStatsReportEntry::LocalCandidate(c) if c.candidate_type == typ => {
+                    Some(c.relay_protocol)
+                }
+                _ => None,
+            })
+            .expect("local candidate stats")
+    };
+    assert_eq!(
+        relay_protocol_of(RTCIceCandidateType::Relay),
+        RTCIceServerTransportProtocol::Tls
+    );
+    assert_eq!(
+        relay_protocol_of(RTCIceCandidateType::Host),
+        RTCIceServerTransportProtocol::Unspecified
+    );
+}
+
 // ============================================================================
 // Module Level Integration Tests for StatsSelector
 // ============================================================================

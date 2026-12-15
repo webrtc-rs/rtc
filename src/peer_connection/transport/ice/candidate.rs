@@ -4,6 +4,7 @@ use std::fmt;
 use super::candidate_type::RTCIceCandidateType;
 use super::protocol::RTCIceProtocol;
 use ice::tcp_type::TcpType;
+use ice::url::{ProtoType, SchemeType, Url};
 use shared::error::{Error, Result};
 
 pub use ice::candidate::{
@@ -82,6 +83,25 @@ pub enum RTCIceServerTransportProtocol {
     Tls,
 }
 
+impl RTCIceServerTransportProtocol {
+    /// Returns the protocol used to reach the TURN server named by `url`.
+    ///
+    /// `turns:` over TCP is TLS, `turn:` follows its `transport` parameter (UDP by
+    /// default), and any other or unparsable URL, including `turns:` over UDP (DTLS),
+    /// is `Unspecified`.
+    pub(crate) fn from_server_url(url: &str) -> Self {
+        let Ok(url) = Url::parse_url(url) else {
+            return Self::Unspecified;
+        };
+        match (url.scheme, url.proto) {
+            (SchemeType::Turns, ProtoType::Tcp) => Self::Tls,
+            (SchemeType::Turn, ProtoType::Udp) => Self::Udp,
+            (SchemeType::Turn, ProtoType::Tcp) => Self::Tcp,
+            _ => Self::Unspecified,
+        }
+    }
+}
+
 /// ICECandidate represents a ice candidate
 ///
 /// ## Specifications
@@ -150,7 +170,12 @@ impl From<&Candidate> for RTCIceCandidate {
             tcp_type: c.tcp_type().into(),
             related_address,
             related_port,
-            relay_protocol: Default::default(),
+            relay_protocol: match (typ, c.url()) {
+                (RTCIceCandidateType::Relay, Some(url)) => {
+                    RTCIceServerTransportProtocol::from_server_url(url)
+                }
+                _ => RTCIceServerTransportProtocol::Unspecified,
+            },
             url: c.url().map(|u| u.to_string()),
         }
     }
@@ -319,5 +344,91 @@ mod test {
                 assert_eq!(actual_candidate_init, candidate_init);
             }
         }
+    }
+
+    #[test]
+    fn relay_protocol_follows_the_server_url() {
+        use RTCIceServerTransportProtocol::*;
+        assert_eq!(
+            RTCIceServerTransportProtocol::from_server_url("turn:h:3478"),
+            Udp
+        );
+        assert_eq!(
+            RTCIceServerTransportProtocol::from_server_url("turn:h:3478?transport=udp"),
+            Udp
+        );
+        assert_eq!(
+            RTCIceServerTransportProtocol::from_server_url("turn:h:3478?transport=tcp"),
+            Tcp
+        );
+        assert_eq!(
+            RTCIceServerTransportProtocol::from_server_url("turns:h:443?transport=tcp"),
+            Tls
+        );
+        assert_eq!(
+            RTCIceServerTransportProtocol::from_server_url("turns:h:5349"),
+            Tls
+        );
+        assert_eq!(
+            RTCIceServerTransportProtocol::from_server_url("turns:h:5349?transport=udp"),
+            Unspecified
+        );
+        assert_eq!(
+            RTCIceServerTransportProtocol::from_server_url("stun:h:3478"),
+            Unspecified
+        );
+        assert_eq!(
+            RTCIceServerTransportProtocol::from_server_url("not a url"),
+            Unspecified
+        );
+    }
+
+    #[test]
+    fn a_local_candidate_carries_the_relay_protocol_of_its_server_url() {
+        fn base_config(candidate_id: &str) -> CandidateConfig {
+            CandidateConfig {
+                candidate_id: candidate_id.to_owned(),
+                network: "udp".to_owned(),
+                address: "203.0.113.5".to_owned(),
+                port: 50000,
+                component: 1,
+                ..Default::default()
+            }
+        }
+        fn relay(url: &str) -> RTCIceServerTransportProtocol {
+            let candidate = CandidateRelayConfig {
+                base_config: base_config("relay"),
+                rel_addr: "192.0.2.1".to_owned(),
+                rel_port: 5000,
+                url: Some(url.to_owned()),
+            }
+            .new_candidate_relay()
+            .unwrap();
+            RTCIceCandidate::from(&candidate).relay_protocol
+        }
+        use RTCIceServerTransportProtocol::*;
+        assert_eq!(relay("turns:h:443?transport=tcp"), Tls);
+        assert_eq!(relay("turn:h:3478"), Udp);
+        assert_eq!(relay("turn:h:3478?transport=tcp"), Tcp);
+        assert_eq!(relay("turns:h:5349?transport=udp"), Unspecified);
+
+        let srflx = CandidateServerReflexiveConfig {
+            base_config: base_config("srflx"),
+            rel_addr: "192.0.2.1".to_owned(),
+            rel_port: 5000,
+            url: Some("turns:h:443?transport=tcp".to_owned()),
+        }
+        .new_candidate_server_reflexive()
+        .unwrap();
+        assert_eq!(RTCIceCandidate::from(&srflx).relay_protocol, Unspecified);
+
+        let mut host = CandidateHostConfig {
+            base_config: base_config("host"),
+            ..Default::default()
+        }
+        .new_candidate_host()
+        .unwrap();
+        host.set_url(Some("turns:h:443?transport=tcp".to_owned()));
+        assert_eq!(RTCIceCandidate::from(&host).relay_protocol, Unspecified);
     }
 }
