@@ -401,6 +401,8 @@ pub struct SettingEngine {
     pub(crate) timeout: Timeout,
     pub(crate) data_channel: DataChannel,
     pub(crate) turn_allocation_refresh_interval_cap: Option<Duration>,
+    #[cfg(feature = "turn-tls")]
+    pub(crate) turn_tls: Option<turn::tls::TurnTlsConfig>,
     pub(crate) candidates: Candidates,
     pub(crate) multicast_dns: MulticastDNS,
     pub(crate) replay_protection: ReplayProtection,
@@ -469,6 +471,14 @@ impl SettingEngine {
     /// the server.
     pub fn turn_allocation_refresh_interval_cap(&self) -> Option<Duration> {
         self.turn_allocation_refresh_interval_cap
+    }
+
+    /// Returns the TLS configuration an I/O layer uses for `turns:` servers.
+    ///
+    /// `None` means no TLS decision was made.
+    #[cfg(feature = "turn-tls")]
+    pub fn turn_tls(&self) -> Option<&turn::tls::TurnTlsConfig> {
+        self.turn_tls.as_ref()
     }
 
     /// Whether an ICE restart discards the local candidates gathered by the previous generation.
@@ -616,6 +626,13 @@ impl SettingEngineBuilder {
     /// one second are rounded up by the TURN client.
     pub fn with_turn_allocation_refresh_interval_cap(mut self, cap: Duration) -> Self {
         self.0.turn_allocation_refresh_interval_cap = Some(cap);
+        self
+    }
+
+    /// Sets the TLS configuration an I/O layer uses for `turns:` servers.
+    #[cfg(feature = "turn-tls")]
+    pub fn with_turn_tls(mut self, config: turn::tls::TurnTlsConfig) -> Self {
+        self.0.turn_tls = Some(config);
         self
     }
 
@@ -1629,6 +1646,18 @@ mod tests {
             setting_engine.turn_allocation_refresh_interval_cap(),
             Some(cap)
         );
+    }
+
+    #[cfg(all(
+        feature = "turn-tls-test-support",
+        any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")
+    ))]
+    #[test]
+    fn test_turn_tls() {
+        assert!(SettingEngine::default().turn_tls().is_none());
+        let config = turn::tls::test_support::TestCa::generate().config();
+        let setting_engine = SettingEngineBuilder::new().with_turn_tls(config).build();
+        assert!(setting_engine.turn_tls().is_some());
     }
 
     #[test]
