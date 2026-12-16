@@ -1,4 +1,5 @@
 use super::*;
+use bytes::BytesMut;
 use shared::marshal::*;
 
 /// The built-in provider, for tests only. Library code never resolves a default: every public
@@ -309,5 +310,152 @@ fn test_forged_rtp_is_rejected_without_a_trace() -> Result<()> {
         assert_eq!(decrypt_context.get_roc(1), Some(1));
         assert_eq!(decrypt_context.srtp_ssrc_states.len(), 1);
     }
+    Ok(())
+}
+
+const MASTER_KEY: &[u8] = &[
+    96, 180, 31, 4, 119, 137, 128, 252, 75, 194, 252, 44, 63, 56, 61, 55,
+];
+const MASTER_SALT: &[u8] = &[247, 26, 49, 94, 99, 29, 79, 94, 5, 111, 252, 216, 62, 195];
+
+/// The in-place and allocating encrypt variants must produce identical packets, and the in-place
+/// decrypt must recover the plaintext — for both profiles, byte for byte. Replays and tampered
+/// ciphertexts must be rejected exactly like the allocating variants.
+#[test]
+fn encrypt_and_decrypt_rtp_in_place_matches_allocating() -> Result<()> {
+    for profile in [
+        ProtectionProfile::Aes128CmHmacSha1_80,
+        ProtectionProfile::AeadAes128Gcm,
+    ] {
+        let mut ctx = Context::new(
+            MASTER_KEY,
+            &MASTER_SALT[..profile.salt_len().min(MASTER_SALT.len())],
+            profile,
+            None,
+            None,
+            test_crypto_provider().crypto(),
+        )?;
+
+        let mut plaintext = BytesMut::new();
+        plaintext.extend_from_slice(&RTP_TEST_CASE_DECRYPTED);
+        plaintext.extend_from_slice(&[0x10; 190]); // a realistic 190-byte payload
+
+        let header = rtp::header::Header {
+            sequence_number: 5000,
+            timestamp: 5000u32,
+            ssrc: 0x1122_3344,
+            payload_type: 96,
+            marker: true,
+            ..Default::default()
+        };
+
+        // The allocating reference result.
+        let reference = ctx.encrypt_rtp_with_header(&plaintext, &header)?;
+
+        // The in-place result from a fresh context: reserve the tag capacity the way a
+        // zero-allocation caller would.
+        let mut ctx = Context::new(
+            MASTER_KEY,
+            &MASTER_SALT[..profile.salt_len().min(MASTER_SALT.len())],
+            profile,
+            None,
+            None,
+            test_crypto_provider().crypto(),
+        )?;
+        let mut packet = BytesMut::with_capacity(plaintext.len() + profile.rtp_auth_tag_len());
+        packet.extend_from_slice(&plaintext);
+        ctx.encrypt_rtp_with_header_in_place(&mut packet, &header)?;
+
+        assert_eq!(packet, reference, "in-place protect must match allocating");
+
+        // In-place decrypt recovers the plaintext and drops the tag.
+        ctx.decrypt_rtp_with_header_in_place(&mut packet, &header)?;
+        assert_eq!(packet, plaintext, "in-place unprotect must match plaintext");
+
+        // A replay of the same packet must be rejected, exactly like the allocating variant.
+        assert!(
+            ctx.decrypt_rtp_with_header_in_place(&mut packet, &header)
+                .is_err(),
+            "in-place decrypt must reject replays"
+        );
+
+        // A tampered ciphertext must fail authentication.
+        let mut ctx = Context::new(
+            MASTER_KEY,
+            &MASTER_SALT[..profile.salt_len().min(MASTER_SALT.len())],
+            profile,
+            None,
+            None,
+            test_crypto_provider().crypto(),
+        )?;
+        let mut packet = BytesMut::with_capacity(plaintext.len() + profile.rtp_auth_tag_len());
+        packet.extend_from_slice(&plaintext);
+        ctx.encrypt_rtp_with_header_in_place(&mut packet, &header)?;
+        let last = packet.len() - 1;
+        packet[last] ^= 0xff;
+        assert!(
+            ctx.decrypt_rtp_with_header_in_place(&mut packet, &header)
+                .is_err(),
+            "in-place decrypt must reject tampered packets"
+        );
+    }
+    Ok(())
+}
+
+/// Mirrors the AEAD bench flow (extension bit set without an extension body,
+/// decrypt via the allocating variant) to pin the bench panic.
+#[test]
+fn aead_bench_flow_repro() -> Result<()> {
+    let profile = ProtectionProfile::AeadAes128Gcm;
+    let mut salt = MASTER_SALT.to_vec();
+    salt.resize(profile.salt_len(), 0x5a);
+    let mut encrypt_ctx = Context::new(
+        MASTER_KEY,
+        &salt,
+        profile,
+        None,
+        None,
+        test_crypto_provider().crypto(),
+    )?;
+    let mut decrypt_ctx = Context::new(
+        MASTER_KEY,
+        &salt,
+        profile,
+        None,
+        None,
+        test_crypto_provider().crypto(),
+    )?;
+
+    let mut pld = bytes::BytesMut::new();
+    for i in 0..1200 {
+        pld.extend_from_slice(&[i as u8]);
+    }
+    let pkt = rtp::packet::Packet {
+        header: rtp::header::Header {
+            version: 2,
+            sequence_number: 1,
+            timestamp: 1u32,
+            ssrc: 0xcafebabe,
+            extension_profile: 48862,
+            ..Default::default()
+        },
+        payload: pld.clone().freeze(),
+    };
+    let raw = pkt.marshal().unwrap();
+    println!("raw b0={:#x} v={} len={}", raw[0], raw[0] >> 6, raw.len());
+    println!("raw len={} b0={:#x} v={}", raw.len(), raw[0], raw[0] >> 6);
+    let protected = encrypt_ctx.encrypt_rtp(&raw).unwrap();
+    assert_eq!(
+        protected[0] >> 6,
+        2,
+        "protected packet must keep RTP version"
+    );
+    println!(
+        "protected len={} b0={:#x} first4={:02x?}",
+        protected.len(),
+        protected[0],
+        &protected[..4]
+    );
+    decrypt_ctx.decrypt_rtp(&protected).unwrap();
     Ok(())
 }
