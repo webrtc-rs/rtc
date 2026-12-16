@@ -877,6 +877,38 @@ fn congestion_avoidance_bounds_credit_by_the_window() -> Result<()> {
 }
 
 #[test]
+fn congestion_avoidance_clears_credit_while_forward_tsn_is_pending() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 2800;
+    sender.ssthresh = 1024;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    stream.write_sctp(now, &Bytes::from_static(&[1; 1024]), protocol)?;
+    stream.set_reliability_params(false, ReliabilityType::Timed, 10)?;
+    stream.write_sctp(now, &Bytes::from_static(&[2; 2500]), protocol)?;
+    let sent = transmitted_data(&sender.gather_outbound(now).0);
+    assert_eq!(sent.len(), 2);
+
+    // The unsent tail needs a TSN for abandonment, but holds no payload.
+    let expiry = now + Duration::from_millis(10);
+    sender.gather_outbound(expiry);
+    sender.handle_sack(
+        &ChunkSelectiveAck {
+            cumulative_tsn_ack: sent[1].tsn,
+            advertised_receiver_window_credit: 65536,
+            ..Default::default()
+        },
+        expiry,
+    )?;
+    assert_eq!(sender.inflight_queue.len(), 1);
+    assert_eq!(sender.inflight_queue.get_num_bytes(), 0);
+    assert_eq!(sender.partial_bytes_acked, 0);
+    assert!(sender.timers.get(Timer::T3RTX).is_some());
+    Ok(())
+}
+
+#[test]
 fn t3_expiry_clears_congestion_avoidance_credit() -> Result<()> {
     let mut sender = timed_test_association();
     let now = Instant::now();

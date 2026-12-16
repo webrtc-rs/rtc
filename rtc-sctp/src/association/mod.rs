@@ -1769,6 +1769,10 @@ impl Association {
 
         // acknowledged payload bytes were already released from the in-flight queue
         let bytes_outstanding = self.inflight_queue.get_num_bytes() as u32;
+        // An abandoned TSN can keep T3 active after the last payload drains.
+        if bytes_outstanding == 0 {
+            self.partial_bytes_acked = 0;
+        }
         if bytes_outstanding >= d.advertised_receiver_window_credit {
             self.rwnd = 0;
         } else {
@@ -2318,13 +2322,8 @@ impl Association {
                     self.side, self.cwnd, self.ssthresh, total_bytes_acked
                 );
             }
-            // RFC 9260 section 7.2.2 limits unused credit to one window
-            // and clears it when the peer has acknowledged all DATA.
-            self.partial_bytes_acked = if self.inflight_queue.is_empty() {
-                0
-            } else {
-                credit.min(u64::from(self.cwnd)) as u32
-            };
+            // RFC 9260 section 7.2.2 limits unused credit to one window.
+            self.partial_bytes_acked = credit.min(u64::from(self.cwnd)) as u32;
         }
     }
 
