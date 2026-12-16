@@ -148,6 +148,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `rtc-sctp` bounds the acknowledged byte count during congestion avoidance. Long-lived
+  connections with an empty send queue could overflow `partial_bytes_acked` and panic
+  or lose credit toward congestion window growth.
 - Congestion control no longer counts packets of a stream without transport-wide CC as lost
   ([#378](https://github.com/webrtc-rs/rtc/issues/378)). With video on TWCC and audio without it,
   as `livekit-server` answers, every audio packet sent between two acknowledged video packets was
