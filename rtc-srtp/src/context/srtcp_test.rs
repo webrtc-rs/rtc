@@ -425,3 +425,124 @@ fn test_unencrypted_rtcp_with_a_valid_tag() -> Result<()> {
     }
     Ok(())
 }
+
+/// The in-place SRTCP variants must produce identical packets to the allocating ones and
+/// recover the plaintext. The AES_CM leg validates against the RFC 3711 test vectors; the
+/// AEAD leg does an encrypt->decrypt roundtrip (there are no AEAD vectors in RTCP_TEST_CASES).
+#[test]
+fn encrypt_and_decrypt_rtcp_in_place_matches_allocating() -> Result<()> {
+    // AES_CM_HMAC_SHA1_80: byte-for-byte parity with the vectors.
+    let profile = ProtectionProfile::Aes128CmHmacSha1_80;
+    let mut encrypt_context = Context::new(
+        &RTCP_TEST_MASTER_KEY,
+        &RTCP_TEST_MASTER_SALT[..profile.salt_len()],
+        profile,
+        None,
+        None,
+        test_crypto_provider().crypto(),
+    )?;
+    let mut decrypt_context = Context::new(
+        &RTCP_TEST_MASTER_KEY,
+        &RTCP_TEST_MASTER_SALT[..profile.salt_len()],
+        profile,
+        None,
+        None,
+        test_crypto_provider().crypto(),
+    )?;
+    for test_case in &*RTCP_TEST_CASES {
+        encrypt_context.set_index(test_case.ssrc, test_case.index);
+        let reference = encrypt_context.encrypt_rtcp(&test_case.decrypted)?;
+
+        let mut encrypt_context = Context::new(
+            &RTCP_TEST_MASTER_KEY,
+            &RTCP_TEST_MASTER_SALT[..profile.salt_len()],
+            profile,
+            None,
+            None,
+            test_crypto_provider().crypto(),
+        )?;
+        encrypt_context.set_index(test_case.ssrc, test_case.index);
+        let mut packet = BytesMut::with_capacity(
+            test_case.decrypted.len() + profile.rtcp_auth_tag_len() + SRTCP_INDEX_SIZE,
+        );
+        packet.extend_from_slice(&test_case.decrypted);
+        encrypt_context.encrypt_rtcp_in_place(&mut packet)?;
+
+        assert_eq!(
+            packet, reference,
+            "in-place SRTCP protect must match allocating"
+        );
+
+        decrypt_context.decrypt_rtcp_in_place(&mut packet)?;
+        assert_eq!(
+            packet, test_case.decrypted,
+            "in-place SRTCP unprotect must match plaintext"
+        );
+    }
+
+    // A replay must be rejected by the in-place variant, exactly like the allocating one.
+    let mut decrypt_context = Context::new(
+        &RTCP_TEST_MASTER_KEY,
+        &RTCP_TEST_MASTER_SALT[..ProtectionProfile::Aes128CmHmacSha1_80.salt_len()],
+        ProtectionProfile::Aes128CmHmacSha1_80,
+        None,
+        None,
+        test_crypto_provider().crypto(),
+    )?;
+    let mut packet = BytesMut::new();
+    packet.extend_from_slice(&RTCP_TEST_CASES[0].encrypted);
+    decrypt_context.decrypt_rtcp_in_place(&mut packet)?;
+    assert!(
+        decrypt_context.decrypt_rtcp_in_place(&mut packet).is_err(),
+        "in-place SRTCP decrypt must reject replays"
+    );
+
+    // AEAD_GCM: the same in-place <-> allocating parity via a roundtrip (no vectors for AEAD).
+    let profile = ProtectionProfile::AeadAes128Gcm;
+    let salt = &RTCP_TEST_MASTER_SALT[..profile.salt_len()];
+    let mut encrypt_context = Context::new(
+        &RTCP_TEST_MASTER_KEY,
+        salt,
+        profile,
+        None,
+        None,
+        test_crypto_provider().crypto(),
+    )?;
+    encrypt_context.set_index(RTCP_TEST_CASES[0].ssrc, RTCP_TEST_CASES[0].index);
+    let reference = encrypt_context.encrypt_rtcp(&RTCP_TEST_CASES[0].decrypted)?;
+
+    let mut encrypt_context = Context::new(
+        &RTCP_TEST_MASTER_KEY,
+        salt,
+        profile,
+        None,
+        None,
+        test_crypto_provider().crypto(),
+    )?;
+    encrypt_context.set_index(RTCP_TEST_CASES[0].ssrc, RTCP_TEST_CASES[0].index);
+    let mut packet = BytesMut::with_capacity(
+        RTCP_TEST_CASES[0].decrypted.len() + profile.rtcp_auth_tag_len() + SRTCP_INDEX_SIZE,
+    );
+    packet.extend_from_slice(&RTCP_TEST_CASES[0].decrypted);
+    encrypt_context.encrypt_rtcp_in_place(&mut packet)?;
+    assert_eq!(
+        packet, reference,
+        "in-place AEAD SRTCP protect must match allocating"
+    );
+
+    let mut decrypt_context = Context::new(
+        &RTCP_TEST_MASTER_KEY,
+        salt,
+        profile,
+        None,
+        None,
+        test_crypto_provider().crypto(),
+    )?;
+    decrypt_context.decrypt_rtcp_in_place(&mut packet)?;
+    assert_eq!(
+        packet, RTCP_TEST_CASES[0].decrypted,
+        "in-place AEAD SRTCP unprotect must match plaintext"
+    );
+
+    Ok(())
+}
