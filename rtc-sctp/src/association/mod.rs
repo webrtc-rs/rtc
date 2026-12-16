@@ -1757,6 +1757,7 @@ impl Association {
             cum_tsn_ack_point_advanced = true;
             self.on_cumulative_tsn_ack_point_advanced(total_bytes_acked, now);
         }
+        self.clear_idle_congestion_credit();
 
         self.release_stream_buffers(&bytes_acked_per_stream);
 
@@ -1769,10 +1770,6 @@ impl Association {
 
         // acknowledged payload bytes were already released from the in-flight queue
         let bytes_outstanding = self.inflight_queue.get_num_bytes() as u32;
-        // An abandoned TSN can keep T3 active after the last payload drains.
-        if bytes_outstanding == 0 {
-            self.partial_bytes_acked = 0;
-        }
         if bytes_outstanding >= d.advertised_receiver_window_credit {
             self.rwnd = 0;
         } else {
@@ -2324,6 +2321,14 @@ impl Association {
             }
             // RFC 9260 section 7.2.2 limits unused credit to one window.
             self.partial_bytes_acked = credit.min(u64::from(self.cwnd)) as u32;
+        }
+    }
+
+    fn clear_idle_congestion_credit(&mut self) {
+        // A SACK can drain a flight before the next write poll refills it.
+        // Abandoned TSNs and reset markers can outlive the last payload.
+        if self.inflight_queue.get_num_bytes() == 0 && self.pending_queue.get_num_bytes() == 0 {
+            self.partial_bytes_acked = 0;
         }
     }
 
@@ -3598,6 +3603,7 @@ impl Association {
     }
 
     fn on_messages_abandoned(&mut self, now: Instant) {
+        self.clear_idle_congestion_credit();
         self.advance_peer_ack_point();
         // RFC 3758 C5: recovery must continue even with no DATA left to retry.
         if sna32gt(

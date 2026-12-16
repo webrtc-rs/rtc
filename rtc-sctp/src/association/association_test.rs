@@ -871,8 +871,51 @@ fn congestion_avoidance_bounds_credit_by_the_window() -> Result<()> {
         }
         sack.cumulative_tsn_ack = sent[1].tsn;
         sender.handle_sack(&sack, now)?;
+        if grows {
+            let remaining = transmitted_data(&sender.gather_outbound(now).0);
+            assert_eq!(remaining.len(), 1);
+            sack.cumulative_tsn_ack = remaining[0].tsn;
+            sender.handle_sack(&sack, now)?;
+        }
         assert_eq!(sender.partial_bytes_acked, 0);
     }
+    Ok(())
+}
+
+#[test]
+fn congestion_avoidance_accumulates_credit_across_backlogged_flights() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 2500;
+    sender.ssthresh = 1024;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    stream.set_reliability_params(false, ReliabilityType::Timed, 100)?;
+    for _ in 0..5 {
+        stream.write_sctp(now, &Bytes::from_static(&[0; 1024]), protocol)?;
+    }
+
+    // Each flight fills the window to within one chunk. One SACK clears
+    // the whole flight before the sender can poll for its next write.
+    for _ in 0..2 {
+        let sent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(sent.len(), 2);
+        sender.handle_sack(
+            &ChunkSelectiveAck {
+                cumulative_tsn_ack: sent[1].tsn,
+                advertised_receiver_window_credit: 65536,
+                ..Default::default()
+            },
+            now,
+        )?;
+    }
+    assert_eq!(sender.cwnd, 2500 + sender.mtu);
+    assert_eq!(sender.partial_bytes_acked, 4096 - 2500);
+    // The fifth chunk expires before the next write. No credit should
+    // survive until a new message arrives.
+    sender.gather_outbound(now + Duration::from_millis(100));
+    assert_eq!(sender.buffered_amount(), 0);
+    assert_eq!(sender.partial_bytes_acked, 0);
     Ok(())
 }
 
