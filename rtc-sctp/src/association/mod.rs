@@ -221,6 +221,8 @@ pub struct Association {
     max_payload_size: u32,
     cumulative_tsn_ack_point: u32,
     advanced_peer_tsn_ack_point: u32,
+    /// Earliest repeat of the current FORWARD TSN. Only a pending send needs a wakeup.
+    forward_tsn_repeat_at: Option<Instant>,
     use_forward_tsn: bool,
     /// Max stream-sequence-number per *ordered* stream among abandoned chunks
     /// currently in the forward-TSN window `(cumulative_tsn_ack_point,
@@ -354,6 +356,7 @@ impl Default for Association {
             max_payload_size: 0,
             cumulative_tsn_ack_point: 0,
             advanced_peer_tsn_ack_point: 0,
+            forward_tsn_repeat_at: None,
             use_forward_tsn: false,
             fwd_tsn_stream_map: FxHashMap::default(),
             confirmed_reset_tsns: FxHashMap::default(),
@@ -603,6 +606,10 @@ impl Association {
             .next_timeout()
             .into_iter()
             .chain(self.next_reconfig_result_retry())
+            .chain(
+                self.forward_tsn_repeat_at
+                    .filter(|_| self.will_send_forward_tsn && self.sends_sacks()),
+            )
             .min()
     }
 
@@ -647,6 +654,12 @@ impl Association {
     /// `Instant` that was output by `poll_timeout`; however spurious extra calls will simply
     /// no-op and therefore are safe.
     pub fn handle_timeout(&mut self, now: Instant) {
+        if self
+            .forward_tsn_repeat_at
+            .is_some_and(|deadline| deadline <= now)
+        {
+            self.forward_tsn_repeat_at = None;
+        }
         self.resume_reset_query(now);
         for &timer in &Timer::VALUES {
             let (expired, failure, n_rtos) = self.timers.is_expired(timer, now);
@@ -786,7 +799,7 @@ impl Association {
     /// Smoothed round-trip time, or zero before the first RTT measurement.
     /// Retransmission timeout backoff does not change this estimate.
     pub fn rtt(&self) -> Duration {
-        Duration::from_millis(self.rto_mgr.srtt)
+        Duration::from_millis(self.rto_mgr.srtt().unwrap_or_default())
     }
 
     /// The local IP address which was used when the peer established
@@ -2898,7 +2911,7 @@ impl Association {
                     return (vec![], false);
                 }
                 raw_packets = self.gather_outbound_sack_packets(raw_packets);
-                raw_packets = self.gather_outbound_forward_tsn_packets(raw_packets);
+                raw_packets = self.gather_outbound_forward_tsn_packets(raw_packets, now);
                 (raw_packets, true)
             }
             AssociationState::ShutdownPending
@@ -2920,7 +2933,7 @@ impl Association {
                     return (vec![], false);
                 }
                 raw_packets = self.gather_outbound_sack_packets(raw_packets);
-                raw_packets = self.gather_outbound_forward_tsn_packets(raw_packets);
+                raw_packets = self.gather_outbound_forward_tsn_packets(raw_packets, now);
                 self.gather_outbound_shutdown_packets(raw_packets, now)
             }
             AssociationState::ShutdownAckSent => {
@@ -3205,25 +3218,32 @@ impl Association {
         raw_packets
     }
 
-    fn gather_outbound_forward_tsn_packets(&mut self, mut raw_packets: Vec<Bytes>) -> Vec<Bytes> {
-        /*log::debug!(
-            "[{}] gatherOutboundForwardTSNPackets {}",
-            self.name,
-            self.will_send_forward_tsn
-        );*/
-        if self.will_send_forward_tsn {
-            self.will_send_forward_tsn = false;
-            if sna32gt(
-                self.advanced_peer_tsn_ack_point,
-                self.cumulative_tsn_ack_point,
-            ) {
-                let fwd_tsn = self.create_forward_tsn();
-                if let Ok(raw) = self.marshal_control_chunk(&fwd_tsn) {
-                    raw_packets.push(raw);
-                } else {
-                    warn!("[{}] failed to serialize a Forward TSN packet", self.side);
-                }
-            }
+    fn gather_outbound_forward_tsn_packets(
+        &mut self,
+        mut raw_packets: Vec<Bytes>,
+        now: Instant,
+    ) -> Vec<Bytes> {
+        if !self.will_send_forward_tsn
+            || self
+                .forward_tsn_repeat_at
+                .is_some_and(|deadline| now < deadline)
+        {
+            return raw_packets;
+        }
+
+        self.will_send_forward_tsn = false;
+        if let Ok(raw) = self.marshal_control_chunk(&self.create_forward_tsn()) {
+            raw_packets.push(raw);
+            // RFC 3758 §3.5 F2/F3 permits waiting one RTT. A measured RTT
+            // below one millisecond rounds to zero in the RTO estimator.
+            let delay = self
+                .rto_mgr
+                .srtt()
+                .unwrap_or(ACK_INTERVAL)
+                .clamp(1, ACK_INTERVAL);
+            self.forward_tsn_repeat_at = Some(now + Duration::from_millis(delay));
+        } else {
+            warn!("[{}] failed to serialize a Forward TSN packet", self.side);
         }
 
         raw_packets
@@ -3411,6 +3431,7 @@ impl Association {
             }
             let (unordered, si, ssn) = (c.unordered, c.stream_identifier, c.stream_sequence_number);
             self.advanced_peer_tsn_ack_point = tsn;
+            self.forward_tsn_repeat_at = None;
             if self
                 .confirmed_reset_tsns
                 .get(&si)
@@ -3420,12 +3441,12 @@ impl Association {
             }
             tsn = tsn.wrapping_add(1);
         }
-        if sna32gt(
+        self.will_send_forward_tsn = sna32gt(
             self.advanced_peer_tsn_ack_point,
             self.cumulative_tsn_ack_point,
-        ) {
-            self.will_send_forward_tsn = true;
-        } else {
+        );
+        if !self.will_send_forward_tsn {
+            self.forward_tsn_repeat_at = None;
             self.fwd_tsn_stream_map.clear();
         }
     }
@@ -4161,6 +4182,7 @@ impl Association {
                 //  SHOULD try to advance the "Advanced.Peer.Ack.Point" by following
                 //  the procedures outlined in C2 - C5.
                 if self.use_forward_tsn {
+                    self.forward_tsn_repeat_at = None;
                     self.advance_peer_ack_point();
                 }
 
