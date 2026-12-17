@@ -879,6 +879,55 @@ fn sent_sacks(a: &mut Association, now: Instant) -> Vec<ChunkSelectiveAck> {
 }
 
 #[test]
+fn buffer_accounting_tracks_gap_acks_and_abandonment() -> Result<()> {
+    use crate::chunk::chunk_selective_ack::GapAckBlock;
+    use PayloadProtocolIdentifier::{Binary, BinaryEmpty, Dcep, StringEmpty};
+
+    for (data_channel, queued, remaining) in [(false, 9, 5), (true, 6, 4)] {
+        let mut sender = timed_test_association();
+        if data_channel {
+            sender.data_channel_buffer_accounting = true;
+        }
+        let now = Instant::now();
+        let first = sender.my_next_tsn;
+        let mut stream = sender.open_stream(1, Dcep)?;
+        stream.set_reliability_params(false, ReliabilityType::Rexmit, 0)?;
+        stream.write_sctp(now, &Bytes::from_static(&[2]), Dcep)?;
+        stream.write_sctp(now, &Bytes::from_static(&[0]), BinaryEmpty)?;
+        stream.write_sctp(now, &Bytes::from_static(&[0]), StringEmpty)?;
+        stream.write_sctp(now, &Bytes::from_static(b"ok"), Binary)?;
+        stream.write_sctp(now, &Bytes::from_static(b"lost"), Binary)?;
+        assert_eq!(stream.buffered_amount()?, queued);
+        sender.gather_outbound(now);
+
+        // Acknowledge DCEP, the empty string and "ok". The next timeout
+        // abandons the empty binary message and "lost".
+        sender.handle_sack(
+            &ChunkSelectiveAck {
+                cumulative_tsn_ack: first,
+                advertised_receiver_window_credit: 65536,
+                gap_ack_blocks: vec![GapAckBlock { start: 2, end: 3 }],
+                ..Default::default()
+            },
+            now,
+        )?;
+        assert_eq!(sender.stream(1)?.buffered_amount()?, remaining);
+        let timeout = sender.poll_timeout().expect("outstanding data arms T3");
+        sender.handle_timeout(timeout);
+        sender.gather_outbound(timeout);
+        assert_eq!(sender.stream(1)?.buffered_amount()?, 0);
+        let released: usize = std::iter::from_fn(|| sender.poll())
+            .filter_map(|event| match event {
+                Event::Stream(StreamEvent::BufferedAmountReleased { n_bytes, .. }) => Some(n_bytes),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(released, queued);
+    }
+    Ok(())
+}
+
+#[test]
 fn test_queued_message_keeps_its_original_reliability_policy() -> Result<()> {
     use ReliabilityType::{Reliable, Rexmit, Timed};
     for (original, value, replacement, ppi, forward_tsn, retransmit) in [
