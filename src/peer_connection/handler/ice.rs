@@ -63,6 +63,66 @@ impl<'a> IceHandler<'a> {
         "IceHandler"
     }
 
+    pub(super) fn drain_agent_events(&mut self) {
+        use sansio::Protocol;
+        while let Some(evt) = self
+            .ctx
+            .agent_events
+            .pop_front()
+            .or_else(|| self.ctx.ice_transport.agent.poll_event())
+        {
+            // The agent stamps its own events, so this drain *propagates* that instant rather
+            // than retaining one: the condition was observed when the agent saw it, not when
+            // the pipeline got round to polling for it.
+            let now = evt.now;
+            match evt.event {
+                ::ice::Event::ConnectionStateChange(state) => {
+                    let ice_connection_state = state.into();
+                    self.ctx.ice_transport.ice_connection_state = ice_connection_state;
+
+                    // Update transport stats for ICE state change
+                    // Use the original ice state which converts to RTCIceTransportState
+                    self.stats.transport.on_ice_state_changed(state.into());
+
+                    self.ctx.event_outs.push_back(TaggedRTCEventInternal {
+                        now,
+                        event: RTCEventInternal::RTCPeerConnectionEvent(
+                            RTCPeerConnectionEvent::OnIceConnectionStateChangeEvent(
+                                ice_connection_state,
+                            ),
+                        ),
+                    });
+                }
+                ::ice::Event::SelectedCandidatePairChange(local, remote) => {
+                    debug!(
+                        "ice selected candidate pair {:?} <-> {:?}",
+                        local.addr(),
+                        remote.addr()
+                    );
+
+                    // Create/update the candidate pair accumulator
+                    let pair = self
+                        .stats
+                        .get_or_create_candidate_pair(local.id(), remote.id());
+                    pair.nominated = true;
+                    pair.state = RTCStatsIceCandidatePairState::Succeeded;
+
+                    // Cache the pair's stats key so the per-packet path can look
+                    // the accumulator up by borrow instead of re-formatting (and
+                    // allocating) the key on every read/write.
+                    let key = format!("RTCIceCandidatePair_{}_{}", local.id(), remote.id());
+                    self.ctx.selected_pair_key = Some(key.clone());
+                    // Update transport stats for selected candidate pair change
+                    self.stats.transport.on_selected_candidate_pair_changed(key);
+                }
+                ::ice::Event::RoleChange(is_controlling) => {
+                    self.stats.transport.on_ice_role_changed(is_controlling);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Sends `msg` on the selected pair, or holds or drops it before selection. Infallible, so
     /// the writes held until selection are flushed without an error path.
     fn write(&mut self, mut msg: TaggedRTCMessageInternal) {
@@ -174,15 +234,6 @@ impl<'a>
     }
 
     fn poll_write(&mut self) -> Option<Self::Wout> {
-        while let Some(transmit) = self.ctx.ice_transport.agent.poll_write() {
-            self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
-                now: transmit.now,
-                transport: transmit.transport,
-                message: RTCMessageInternal::Stun(STUNMessage::Raw(transmit.message)),
-            });
-        }
-        // After the agent's own writes, so DTLS records follow the handshake flight it sends
-        // direct at selection.
         if self
             .ctx
             .ice_transport
@@ -204,68 +255,9 @@ impl<'a>
     }
 
     fn poll_event(&mut self) -> Option<Self::Eout> {
-        if let Some(evt) = self
-            .ctx
-            .agent_events
-            .pop_front()
-            .or_else(|| self.ctx.ice_transport.agent.poll_event())
-        {
-            // The agent stamps its own events, so this drain *propagates* that instant rather
-            // than retaining one: the condition was observed when the agent saw it, not when
-            // the pipeline got round to polling for it.
-            let now = evt.now;
-            match evt.event {
-                ::ice::Event::ConnectionStateChange(state) => {
-                    let ice_connection_state = state.into();
-                    self.ctx.ice_transport.ice_connection_state = ice_connection_state;
-
-                    // Update transport stats for ICE state change
-                    // Use the original ice state which converts to RTCIceTransportState
-                    self.stats.transport.on_ice_state_changed(state.into());
-
-                    self.ctx.event_outs.push_back(TaggedRTCEventInternal {
-                        now,
-                        event: RTCEventInternal::RTCPeerConnectionEvent(
-                            RTCPeerConnectionEvent::OnIceConnectionStateChangeEvent(
-                                ice_connection_state,
-                            ),
-                        ),
-                    });
-                }
-                ::ice::Event::SelectedCandidatePairChange(local, remote) => {
-                    debug!(
-                        "ice selected candidate pair {:?} <-> {:?}",
-                        local.addr(),
-                        remote.addr()
-                    );
-
-                    // Create/update the candidate pair accumulator
-                    let pair = self
-                        .stats
-                        .get_or_create_candidate_pair(local.id(), remote.id());
-                    pair.nominated = true;
-                    pair.state = RTCStatsIceCandidatePairState::Succeeded;
-
-                    // Cache the pair's stats key so the per-packet path can look
-                    // the accumulator up by borrow instead of re-formatting (and
-                    // allocating) the key on every read/write.
-                    let key = format!("RTCIceCandidatePair_{}_{}", local.id(), remote.id());
-                    self.ctx.selected_pair_key = Some(key.clone());
-                    // Update transport stats for selected candidate pair change
-                    self.stats.transport.on_selected_candidate_pair_changed(key);
-
-                    self.ctx.event_outs.push_back(TaggedRTCEventInternal {
-                        now,
-                        event: RTCEventInternal::ICESelectedCandidatePairChange,
-                    });
-                }
-                ::ice::Event::RoleChange(is_controlling) => {
-                    self.stats.transport.on_ice_role_changed(is_controlling);
-                }
-                _ => {}
-            }
+        if self.ctx.event_outs.is_empty() {
+            self.drain_agent_events();
         }
-
         self.ctx.event_outs.pop_front()
     }
 

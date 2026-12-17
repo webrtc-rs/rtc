@@ -552,9 +552,6 @@ pub(crate) enum RTCEventInternal {
     /// Public peer connection event
     RTCPeerConnectionEvent(RTCPeerConnectionEvent),
 
-    /// ICE selected candidate pair has changed
-    ICESelectedCandidatePairChange,
-
     /// DTLS handshake completed successfully
     ///
     /// Parameters:
