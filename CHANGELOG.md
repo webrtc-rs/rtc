@@ -222,6 +222,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   the connection, no longer gets its `OnOpen` after its `OnClose`. On a stream reset the data
   channel handler also drops the writes it queued for the stream, which opened the stream again with
   no channel behind it.
+- SCTP coalesces requests to repeat an unchanged FORWARD TSN for one smoothed RTT
+  (1–200 ms), or 200 ms before the first sample. `poll_timeout` exposes the repeat
+  deadline. A new forward point or a retransmission timeout still triggers an
+  immediate send. The RTT estimator accepts a first sample of zero milliseconds
+  and retains fractional milliseconds between updates.
 - SCTP stream resets no longer stall against a peer that has more than one reset request in flight,
   as pion, webrtc-rs 0.17 and rtc 0.21.1 do ([#349](https://github.com/webrtc-rs/rtc/issues/349)).
   When one of its requests was lost or overtaken, the next one was answered "Error - Bad Sequence

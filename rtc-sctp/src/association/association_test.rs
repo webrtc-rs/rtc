@@ -1103,11 +1103,22 @@ fn test_timed_abandonment_preserves_t3_restart_for_outstanding_data() -> Result<
             ..Default::default()
         };
         a.handle_sack(&sack, at)?;
-        assert_eq!(Some(at + Duration::from_secs(2)), a.poll_timeout());
-        a.handle_sack(&sack, at + Duration::from_millis(100))?;
+        // A gap SACK can schedule a FORWARD TSN repeat before T3.
+        let next = if gap_ack {
+            timeout + Duration::from_millis(200)
+        } else {
+            at + Duration::from_secs(2)
+        };
+        assert_eq!(a.poll_timeout(), Some(next));
         assert_eq!(
             Some(at + Duration::from_secs(2)),
-            a.poll_timeout(),
+            a.timers.get(Timer::T3RTX)
+        );
+        a.handle_sack(&sack, at + Duration::from_millis(100))?;
+        assert_eq!(a.poll_timeout(), Some(next));
+        assert_eq!(
+            Some(at + Duration::from_secs(2)),
+            a.timers.get(Timer::T3RTX),
             "duplicate SACK must not restart T3"
         );
     }
@@ -1628,9 +1639,28 @@ fn test_t3_recovers_with_acked_timed_zero_data() -> Result<()> {
             .write_sctp(now, &Bytes::from_static(b"lost timed message"), ppi)?;
         a.gather_outbound(now);
         for round in 1..=8 {
+            let expiry = a
+                .timers
+                .get(Timer::T3RTX)
+                .expect("unacknowledged DATA needs a T3 timer");
             now = a
                 .poll_timeout()
-                .expect("unacknowledged DATA needs a T3 timer");
+                .expect("a pending transmission needs a wakeup");
+            if now < expiry {
+                assert!(gap_ack);
+                a.handle_timeout(now);
+                let repeat = a.gather_outbound(now).0;
+                assert_eq!(repeat.len(), 1);
+                assert!(
+                    Packet::unmarshal(&repeat[0])?.chunks[0]
+                        .as_any()
+                        .is::<ChunkForwardTsn>()
+                );
+                now = a
+                    .poll_timeout()
+                    .expect("T3 must remain armed after a repeat");
+            }
+            assert_eq!(now, expiry);
             a.handle_timeout(now);
             let packets = a.gather_outbound(now).0;
             assert_eq!(
@@ -1747,6 +1777,9 @@ mod retransmission_review_test;
 
 #[path = "forward_tsn_receive_test.rs"]
 mod forward_tsn_receive_test;
+
+#[path = "forward_tsn_send_test.rs"]
+mod forward_tsn_send_test;
 
 #[test]
 fn test_reconfig_backoff_must_double_once() -> Result<()> {

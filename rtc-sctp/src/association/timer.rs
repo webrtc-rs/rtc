@@ -190,15 +190,16 @@ impl TimerTable {
 const RTO_INITIAL: u64 = 1000; // msec
 const RTO_MIN: u64 = 1000; // msec
 const RTO_MAX: u64 = 60000; // msec
-const RTO_ALPHA: u64 = 1;
-const RTO_BETA: u64 = 2;
-const RTO_BASE: u64 = 8;
+const RTO_ALPHA: f64 = 1.0 / 8.0;
+const RTO_BETA: f64 = 1.0 / 4.0;
 
 /// rtoManager manages Rtx timeout values.
 /// This is an implementation of RFC 9260 sec 6.3.1.
 #[derive(Default, Debug)]
 pub(crate) struct RtoManager {
-    pub(crate) srtt: u64,
+    // Keep fractional milliseconds between samples. Rounding each update
+    // can pin the estimate at zero on a low-latency path.
+    srtt_ms: Option<f64>,
     pub(crate) rttvar: f64,
     pub(crate) rto: u64,
     pub(crate) no_update: bool,
@@ -213,27 +214,28 @@ impl RtoManager {
         }
     }
 
-    /// set_new_rtt takes a newly measured RTT then adjust the RTO in msec.
+    pub(crate) fn srtt(&self) -> Option<u64> {
+        self.srtt_ms.map(|value| value.round() as u64)
+    }
+
+    /// Update RTTVAR from the previous estimate before updating SRTT.
     pub(crate) fn set_new_rtt(&mut self, rtt: u64) -> u64 {
         if self.no_update {
-            return self.srtt;
+            return self.srtt().unwrap_or_default();
         }
 
-        if self.srtt == 0 {
-            // First measurement
-            self.srtt = rtt;
-            self.rttvar = rtt as f64 / 2.0;
+        let sample = rtt as f64;
+        let estimate = if let Some(previous) = self.srtt_ms {
+            let error = sample - previous;
+            self.rttvar += RTO_BETA * (error.abs() - self.rttvar);
+            previous + RTO_ALPHA * error
         } else {
-            // Subsequent rtt measurement
-            self.rttvar = ((RTO_BASE - RTO_BETA) as f64 * self.rttvar
-                + RTO_BETA as f64 * (self.srtt as i64 - rtt as i64).abs() as f64)
-                / RTO_BASE as f64;
-            self.srtt = ((RTO_BASE - RTO_ALPHA) * self.srtt + RTO_ALPHA * rtt) / RTO_BASE;
-        }
-
-        self.rto = (self.srtt + (4.0 * self.rttvar) as u64).clamp(RTO_MIN, RTO_MAX);
-
-        self.srtt
+            self.rttvar = sample / 2.0;
+            sample
+        };
+        self.srtt_ms = Some(estimate);
+        self.rto = ((estimate + 4.0 * self.rttvar) as u64).clamp(RTO_MIN, RTO_MAX);
+        estimate.round() as u64
     }
 
     /// get_rto simply returns the current RTO in msec.
@@ -254,7 +256,7 @@ impl RtoManager {
             return;
         }
 
-        self.srtt = 0;
+        self.srtt_ms = None;
         self.rttvar = 0.0;
         self.rto = RTO_INITIAL;
     }
