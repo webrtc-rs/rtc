@@ -840,6 +840,133 @@ fn timed_test_association() -> Association {
     a
 }
 
+#[test]
+fn congestion_avoidance_bounds_credit_by_the_window() -> Result<()> {
+    let now = Instant::now();
+    let payload = Bytes::from(vec![0; 1024]);
+    let protocol = PayloadProtocolIdentifier::Binary;
+    for (window, messages, grows) in [(u32::MAX, 2, false), (8192, 2, false), (2048, 3, true)] {
+        let mut sender = timed_test_association();
+        sender.cwnd = window;
+        sender.ssthresh = 1024;
+        sender.partial_bytes_acked = window - 1;
+        let mut stream = sender.open_stream(1, protocol)?;
+        for _ in 0..messages {
+            stream.write_sctp(now, &payload, protocol)?;
+        }
+        let sent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(sent.len(), 2);
+        let mut sack = ChunkSelectiveAck {
+            cumulative_tsn_ack: sent[0].tsn,
+            advertised_receiver_window_credit: 2048,
+            ..Default::default()
+        };
+        sender.handle_sack(&sack, now)?;
+        if grows {
+            assert_eq!(sender.cwnd, window + sender.mtu);
+            assert_eq!(sender.partial_bytes_acked, 1023);
+        } else {
+            assert_eq!(sender.cwnd, window);
+            assert_eq!(sender.partial_bytes_acked, window);
+        }
+        sack.cumulative_tsn_ack = sent[1].tsn;
+        sender.handle_sack(&sack, now)?;
+        if grows {
+            let remaining = transmitted_data(&sender.gather_outbound(now).0);
+            assert_eq!(remaining.len(), 1);
+            sack.cumulative_tsn_ack = remaining[0].tsn;
+            sender.handle_sack(&sack, now)?;
+        }
+        assert_eq!(sender.partial_bytes_acked, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn congestion_avoidance_accumulates_credit_across_backlogged_flights() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 2500;
+    sender.ssthresh = 1024;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    stream.set_reliability_params(false, ReliabilityType::Timed, 100)?;
+    for _ in 0..5 {
+        stream.write_sctp(now, &Bytes::from_static(&[0; 1024]), protocol)?;
+    }
+
+    // Each flight fills the window to within one chunk. One SACK clears
+    // the whole flight before the sender can poll for its next write.
+    for _ in 0..2 {
+        let sent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(sent.len(), 2);
+        sender.handle_sack(
+            &ChunkSelectiveAck {
+                cumulative_tsn_ack: sent[1].tsn,
+                advertised_receiver_window_credit: 65536,
+                ..Default::default()
+            },
+            now,
+        )?;
+    }
+    assert_eq!(sender.cwnd, 2500 + sender.mtu);
+    assert_eq!(sender.partial_bytes_acked, 4096 - 2500);
+    // The fifth chunk expires before the next write. No credit should
+    // survive until a new message arrives.
+    sender.gather_outbound(now + Duration::from_millis(100));
+    assert_eq!(sender.buffered_amount(), 0);
+    assert_eq!(sender.partial_bytes_acked, 0);
+    Ok(())
+}
+
+#[test]
+fn congestion_avoidance_clears_credit_while_forward_tsn_is_pending() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 2800;
+    sender.ssthresh = 1024;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    stream.write_sctp(now, &Bytes::from_static(&[1; 1024]), protocol)?;
+    stream.set_reliability_params(false, ReliabilityType::Timed, 10)?;
+    stream.write_sctp(now, &Bytes::from_static(&[2; 2500]), protocol)?;
+    let sent = transmitted_data(&sender.gather_outbound(now).0);
+    assert_eq!(sent.len(), 2);
+
+    // The unsent tail needs a TSN for abandonment, but holds no payload.
+    let expiry = now + Duration::from_millis(10);
+    sender.gather_outbound(expiry);
+    sender.handle_sack(
+        &ChunkSelectiveAck {
+            cumulative_tsn_ack: sent[1].tsn,
+            advertised_receiver_window_credit: 65536,
+            ..Default::default()
+        },
+        expiry,
+    )?;
+    assert_eq!(sender.inflight_queue.len(), 1);
+    assert_eq!(sender.inflight_queue.get_num_bytes(), 0);
+    assert_eq!(sender.partial_bytes_acked, 0);
+    assert!(sender.timers.get(Timer::T3RTX).is_some());
+    Ok(())
+}
+
+#[test]
+fn t3_expiry_clears_congestion_avoidance_credit() -> Result<()> {
+    let mut sender = timed_test_association();
+    let now = Instant::now();
+    let protocol = PayloadProtocolIdentifier::Binary;
+    sender
+        .open_stream(1, protocol)?
+        .write_sctp(now, &Bytes::from_static(b"data"), protocol)?;
+    assert_eq!(data_chunks(&sender.gather_outbound(now).0), 1);
+    sender.partial_bytes_acked = 100;
+    let deadline = sender.timers.get(Timer::T3RTX).expect("DATA starts T3");
+    sender.handle_timeout(deadline);
+    assert_eq!(sender.partial_bytes_acked, 0);
+    Ok(())
+}
+
 fn data_chunks(packets: &[Bytes]) -> usize {
     packets
         .iter()
