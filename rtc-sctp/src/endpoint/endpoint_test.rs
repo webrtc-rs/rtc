@@ -2210,7 +2210,12 @@ fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
     establish_session_pair(&mut pair, client_ch, server_ch, si)?;
 
     {
-        pair.client_conn_mut(client_ch).stats.reset();
+        let client = pair.client_conn_mut(client_ch);
+        assert!(client.ssthresh >= max_receive_buffer_size);
+        // Leave room for congestion avoidance before the receive window
+        // limits the flight. The initial threshold spans that whole window.
+        client.ssthresh = max_receive_buffer_size / 4;
+        client.stats.reset();
         pair.server_conn_mut(server_ch).stats.reset();
     }
 
@@ -2231,6 +2236,7 @@ fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
 
     // Repeat calling br.Tick() until the buffered amount becomes 0
     let mut n_packets_received = 0u32;
+    let mut first_window_in_avoidance = None;
     while pair.client_conn_mut(client_ch).buffered_amount() > 0
         && n_packets_received < n_packets_to_send
     {
@@ -2244,6 +2250,10 @@ fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
         );*/
 
         pair.step();
+        let client = pair.client_conn_mut(client_ch);
+        if client.cwnd > client.ssthresh {
+            first_window_in_avoidance.get_or_insert(client.cwnd);
+        }
 
         while let Some(chunks) = pair.server_stream(server_ch, si)?.read_sctp()? {
             let (n, ppi) = (chunks.len(), chunks.ppi);
@@ -2278,12 +2288,11 @@ fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
             a.cwnd > a.ssthresh,
             "should be in congestion avoidance mode"
         );
-        assert!(
-            a.ssthresh >= max_receive_buffer_size,
-            "{} should not be less than the initial size of 128KB {}",
-            a.ssthresh,
-            max_receive_buffer_size
-        );
+        assert_eq!(a.stats.get_num_cwnd_cuts(), 0);
+        assert_eq!(a.ssthresh, max_receive_buffer_size / 4);
+        let first = first_window_in_avoidance.expect("sender reached congestion avoidance");
+        assert!(a.cwnd > first, "window stayed at {first} after slow start");
+        assert!(a.cwnd <= max_receive_buffer_size + a.mtu);
 
         debug!("nSACKs      : {}", a.stats.get_num_sacks());
         debug!("nT3Timeouts: {}", a.stats.get_num_t3timeouts());

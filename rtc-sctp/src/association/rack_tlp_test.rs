@@ -416,6 +416,34 @@ fn every(period: u64, offset: u64, fate: Fate) -> Box<dyn FnMut(&Sent) -> Fate> 
 }
 
 #[test]
+fn batched_sacks_preserve_the_credit_of_a_full_flight() {
+    for interval in [0, 1, 5, 10] {
+        let mut simulation = Sim::connect(TransportConfig::default(), Box::new(|_| Fate::Deliver));
+        simulation.send(usize::MAX / 2);
+        let duration = Duration::from_secs(2);
+        if interval == 0 {
+            simulation.run_for(duration);
+        } else {
+            // A driver can process several incoming SACKs before it polls for writes.
+            let end = simulation.now + duration;
+            while simulation.now < end {
+                simulation.step();
+                simulation.now += Duration::from_millis(interval);
+            }
+            simulation.step();
+        }
+        let reading = simulation.reading();
+        println!("poll interval {interval} ms: {reading:?}");
+        assert_eq!(reading.t3, 0);
+        // Allow for slow start and the extra latency of polling both peers.
+        assert!(
+            reading.bytes_read >= LINE_RATE as usize,
+            "poll interval {interval} ms: {reading:?}"
+        );
+    }
+}
+
+#[test]
 fn reordering_alone_leaves_no_cut_standing() {
     let mut sim = Sim::connect(rack_tlp(), every(100, 37, Fate::Early));
     sim.send(usize::MAX / 2);
