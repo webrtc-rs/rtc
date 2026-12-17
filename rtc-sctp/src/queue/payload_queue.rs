@@ -85,7 +85,10 @@ pub(crate) struct PayloadQueue {
     n_bytes: usize,
     padded_bytes: usize,
     // A retry retains its payload but leaves the flight until sent again.
+    // T3 and fast recovery schedule independently. Each marked chunk
+    // belongs to one index and contributes its padded size exactly once.
     retries: BTreeMap<u32, usize>,
+    t3_retries: BTreeMap<u32, usize>,
     padded_retry_bytes: usize,
     expiries: BTreeSet<(Instant, u32)>,
     /// Sent fragments of messages eligible for abandonment. A whole message
@@ -295,12 +298,24 @@ impl PayloadQueue {
 
     pub(crate) fn mark_all_to_retrasmit(&mut self) {
         self.retries.clear();
+        self.t3_retries.clear();
         self.padded_retry_bytes = 0;
         for c in self.chunk_map.values_mut() {
             if !c.is_outstanding() {
                 continue;
             }
             c.retransmit = true;
+            self.t3_retries.insert(c.tsn, c.padded_size());
+            self.padded_retry_bytes += c.padded_size();
+        }
+    }
+
+    pub(crate) fn mark_t3_retry(&mut self, tsn: u32) {
+        if let Some(chunk) = self.chunk_map.get(&tsn)
+            && self.t3_retries.insert(tsn, chunk.padded_size()).is_none()
+            && self.retries.remove(&tsn).is_none()
+        {
+            self.padded_retry_bytes += chunk.padded_size();
         }
     }
 
@@ -311,13 +326,18 @@ impl PayloadQueue {
             .expect("only retained DATA can be marked");
         if (chunk.retransmit || chunk.is_fast_retransmit_candidate())
             && self.retries.insert(tsn, chunk.padded_size()).is_none()
+            && self.t3_retries.remove(&tsn).is_none()
         {
             self.padded_retry_bytes += chunk.padded_size();
         }
     }
 
     fn remove_retry(&mut self, tsn: u32) {
-        if let Some(bytes) = self.retries.remove(&tsn) {
+        if let Some(bytes) = self
+            .retries
+            .remove(&tsn)
+            .or_else(|| self.t3_retries.remove(&tsn))
+        {
             self.padded_retry_bytes -= bytes;
         }
     }
@@ -338,6 +358,24 @@ impl PayloadQueue {
             .iter()
             .copied()
             .find(|tsn| self.get(*tsn).is_some_and(ChunkPayloadData::is_outstanding))
+    }
+
+    pub(crate) fn has_retries(&self) -> bool {
+        !self.t3_retries.is_empty() || !self.retries.is_empty()
+    }
+
+    /// T3 runs before fast recovery. Within each queue, use TSN order
+    /// starting at the oldest retained chunk, including across wraparound.
+    pub(crate) fn next_retry(
+        &self,
+        eligible: impl Fn(&ChunkPayloadData) -> bool,
+    ) -> Option<&ChunkPayloadData> {
+        let first = *self.sorted.front()?;
+        [&self.t3_retries, &self.retries]
+            .into_iter()
+            .flat_map(|queue| queue.range(first..).chain(queue.range(..first)))
+            .filter_map(|(&tsn, _)| self.get(tsn))
+            .find(|chunk| eligible(chunk))
     }
 
     pub(crate) fn first_retry(&self) -> Option<u32> {
