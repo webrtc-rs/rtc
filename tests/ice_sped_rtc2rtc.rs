@@ -135,6 +135,7 @@ fn digest(datagram: &[u8]) -> PacketDigest {
 /// wrote it, and whether its DTLS handshake had completed.
 #[derive(Debug, Clone)]
 struct Sent {
+    now: Instant,
     wire: Wire,
     turn: usize,
     selected: bool,
@@ -274,6 +275,7 @@ impl Peer {
         let mut written = Vec::new();
         while let Some(datagram) = self.pc.poll_write() {
             self.sent.push(Sent {
+                now,
                 wire: Wire::classify(&datagram.message),
                 turn: self.turns,
                 selected,
@@ -927,6 +929,13 @@ fn a_peer_without_sped_handshakes_as_before() -> Result<()> {
                 client.first_handshake_flight(),
                 Some((Carried::Bare, HandshakeType::ClientHello)),
                 "{case}: the ClientHello goes bare"
+            );
+            // On a lossless link DTLS should finish without a timer after ICE nomination.
+            let selected = call.answerer.sent.iter().find(|p| p.selected).unwrap();
+            let connected = call.answerer.sent.iter().find(|p| p.connected).unwrap();
+            assert_eq!(
+                connected.now, selected.now,
+                "{case}: DTLS waited for a timer"
             );
             for peer in [&call.offerer, &call.answerer] {
                 assert!(

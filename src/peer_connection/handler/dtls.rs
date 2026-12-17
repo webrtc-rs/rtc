@@ -74,14 +74,21 @@ impl<'a> DtlsHandler<'a> {
             return Ok(());
         };
         dtls_endpoint.close(now)?;
+        Self::queue_transmits(dtls_endpoint, &mut self.ctx.write_outs);
+        Ok(())
+    }
+
+    fn queue_transmits(
+        dtls_endpoint: &mut dtls::endpoint::Endpoint,
+        write_outs: &mut VecDeque<TaggedRTCMessageInternal>,
+    ) {
         while let Some(transmit) = dtls_endpoint.poll_transmit() {
-            self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
+            write_outs.push_back(TaggedRTCMessageInternal {
                 now: transmit.now,
                 transport: transmit.transport,
                 message: RTCMessageInternal::Dtls(DTLSMessage::Raw(transmit.message)),
             });
         }
-        Ok(())
     }
 
     pub(crate) fn new(ctx: &'a mut DtlsHandlerContext, stats: &'a mut RTCStatsAccumulator) -> Self {
@@ -235,13 +242,7 @@ impl<'a>
                 dtls_message,
             );
             // A read can emit an alert even when it returns an error.
-            while let Some(transmit) = dtls_endpoint.poll_transmit() {
-                self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
-                    now: transmit.now,
-                    transport: transmit.transport,
-                    message: RTCMessageInternal::Dtls(DTLSMessage::Raw(transmit.message)),
-                });
-            }
+            Self::queue_transmits(dtls_endpoint, &mut self.ctx.write_outs);
 
             for message in result? {
                 match message {
@@ -354,13 +355,7 @@ impl<'a>
                 .ok_or(Error::ErrDtlsTransportNotStarted)?;
 
             dtls_endpoint.write(msg.now, msg.transport.peer_addr, &dtls_message)?;
-            while let Some(transmit) = dtls_endpoint.poll_transmit() {
-                self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
-                    now: transmit.now,
-                    transport: transmit.transport,
-                    message: RTCMessageInternal::Dtls(DTLSMessage::Raw(transmit.message)),
-                });
-            }
+            Self::queue_transmits(dtls_endpoint, &mut self.ctx.write_outs);
         } else {
             // Bypass
             debug!("Bypass dtls write {:?}", msg.transport.peer_addr);
@@ -398,6 +393,8 @@ impl<'a>
                         dtls_handshake_config,
                         None,
                     )?;
+                    // Send the ClientHello now instead of waiting for the first retransmission.
+                    Self::queue_transmits(dtls_endpoint, &mut self.ctx.write_outs);
                 };
             }
         } else {
@@ -419,13 +416,7 @@ impl<'a>
         for remote in remotes {
             dtls_endpoint.handle_timeout(remote, now)?;
         }
-        while let Some(transmit) = dtls_endpoint.poll_transmit() {
-            self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
-                now: transmit.now,
-                transport: transmit.transport,
-                message: RTCMessageInternal::Dtls(DTLSMessage::Raw(transmit.message)),
-            });
-        }
+        Self::queue_transmits(dtls_endpoint, &mut self.ctx.write_outs);
 
         Ok(())
     }

@@ -174,8 +174,10 @@ impl<'a>
     }
 
     fn poll_write(&mut self) -> Option<Self::Wout> {
-        while let Some(transmit) = self.ctx.ice_transport.agent.poll_write() {
-            self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
+        // Send the nomination response before the DTLS ClientHello queued in the same turn.
+        // Until the peer selects the pair, it can discard the ClientHello.
+        if let Some(transmit) = self.ctx.ice_transport.agent.poll_write() {
+            return Some(TaggedRTCMessageInternal {
                 now: transmit.now,
                 transport: transmit.transport,
                 message: RTCMessageInternal::Stun(STUNMessage::Raw(transmit.message)),
