@@ -3,7 +3,7 @@ use crate::chunk::chunk_selective_ack::GapAckBlock;
 use crate::util::*;
 
 use rustc_hash::FxHashMap;
-use std::collections::{VecDeque, hash_map::Entry};
+use std::collections::{BTreeMap, VecDeque, hash_map::Entry};
 
 /// Repeats kept between SACKs, as Chrome's dcSCTP and usrsctp keep.
 pub(crate) const MAX_DUPLICATE_TSNS: usize = 20;
@@ -78,6 +78,10 @@ pub(crate) struct PayloadQueue {
     pub(crate) sorted: VecDeque<u32>,
     dup_tsn: Vec<u32>,
     n_bytes: usize,
+    // A lost chunk retains its payload until the peer acknowledges it or
+    // the sender abandons it. It leaves the flight until retransmission.
+    retries: BTreeMap<u32, usize>,
+    retry_bytes: usize,
     /// Sent fragments of messages eligible for abandonment. A whole message
     /// uses its candidate TSN directly; only fragmented messages need a group.
     message_tsns: FxHashMap<MessageId, MessageTsns>,
@@ -169,6 +173,7 @@ impl PayloadQueue {
             }
         }
         let c = entry.remove();
+        self.remove_retry(tsn);
         self.sorted.pop_front();
         self.n_bytes -= c.user_data.len();
         Some(c)
@@ -253,6 +258,7 @@ impl PayloadQueue {
 
     /// Release each payload byte once, preserving its acknowledgment state.
     pub(crate) fn release_payload(&mut self, tsn: u32) -> usize {
+        self.remove_retry(tsn);
         if let Some(c) = self.chunk_map.get_mut(&tsn) {
             let n = c.user_data.len();
             self.n_bytes -= n;
@@ -268,12 +274,55 @@ impl PayloadQueue {
     }
 
     pub(crate) fn mark_all_to_retrasmit(&mut self) {
-        for c in self.chunk_map.values_mut() {
-            if !c.is_outstanding() {
-                continue;
+        self.retries.clear();
+        self.retry_bytes = 0;
+        for chunk in self.chunk_map.values_mut() {
+            if chunk.is_outstanding() {
+                chunk.retransmit = true;
+                self.retries.insert(chunk.tsn, chunk.user_data.len());
+                self.retry_bytes += chunk.user_data.len();
             }
-            c.retransmit = true;
         }
+    }
+
+    pub(crate) fn mark_retry(&mut self, tsn: u32) {
+        let chunk = self
+            .chunk_map
+            .get(&tsn)
+            .expect("only retained DATA can be marked");
+        if (chunk.retransmit || chunk.is_fast_retransmit_candidate())
+            && self.retries.insert(tsn, chunk.user_data.len()).is_none()
+        {
+            self.retry_bytes += chunk.user_data.len();
+        }
+    }
+
+    fn remove_retry(&mut self, tsn: u32) {
+        if let Some(bytes) = self.retries.remove(&tsn) {
+            self.retry_bytes -= bytes;
+        }
+    }
+
+    pub(crate) fn retransmit(&mut self, tsn: u32) -> Option<&mut ChunkPayloadData> {
+        self.remove_retry(tsn);
+        self.get_mut(tsn)
+    }
+
+    pub(crate) fn flight_size(&self) -> usize {
+        self.n_bytes - self.retry_bytes
+    }
+
+    pub(crate) fn next_retry(
+        &self,
+        eligible: impl Fn(&ChunkPayloadData) -> bool,
+    ) -> Option<&ChunkPayloadData> {
+        // TSNs wrap at u32::MAX. Start at the oldest retained TSN.
+        let first = *self.sorted.front()?;
+        self.retries
+            .range(first..)
+            .chain(self.retries.range(..first))
+            .filter_map(|(&tsn, _)| self.get(tsn))
+            .find(|chunk| eligible(chunk))
     }
 
     pub(crate) fn get_num_bytes(&self) -> usize {
