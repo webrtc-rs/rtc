@@ -1044,7 +1044,7 @@ fn test_fast_retry_does_not_abandon_unsent_fragment_tail_of_new_rexmit_zero() ->
                 now,
             )?;
         }
-        assert!(a.will_retransmit_fast);
+        assert_eq!(a.inflight_queue.first_retry(), Some(old.tsn));
         let mut fresh = a.open_stream(2, ppi)?;
         fresh.set_reliability_params(false, policy, 0)?;
         fresh.write_sctp(now, &Bytes::from(vec![0x33; 16000]), ppi)?;
@@ -1572,7 +1572,8 @@ fn test_rexmit_budget_counts_fast_and_timer_retransmissions() -> Result<()> {
             for attempt in 0..=max_retransmits {
                 let at = if fast_first && attempt == 0 {
                     a.inflight_queue.get_mut(first_tsn).unwrap().miss_indicator = 3;
-                    a.will_retransmit_fast = true;
+                    a.queue_retry(first_tsn);
+                    a.fast_retransmit = FastRetransmit::FirstPacket;
                     now + Duration::from_millis(1)
                 } else {
                     let at = a.timers.get(Timer::T3RTX).unwrap();
@@ -1744,6 +1745,9 @@ mod timer_deadline_test;
 
 #[path = "retransmission_review_test.rs"]
 mod retransmission_review_test;
+
+#[path = "fast_recovery_test.rs"]
+mod fast_recovery_test;
 
 #[path = "forward_tsn_receive_test.rs"]
 mod forward_tsn_receive_test;
