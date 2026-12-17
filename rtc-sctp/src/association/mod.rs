@@ -1757,6 +1757,7 @@ impl Association {
             cum_tsn_ack_point_advanced = true;
             self.on_cumulative_tsn_ack_point_advanced(total_bytes_acked, now);
         }
+        self.clear_idle_congestion_credit();
 
         self.release_stream_buffers(&bytes_acked_per_stream);
 
@@ -2308,27 +2309,26 @@ impl Association {
                 );
             }
         } else {
-            // RFC 4096, sec 7.2.2.  Congestion Avoidance
-            //   o  Whenever cwnd is greater than ssthresh, upon each SACK arrival
-            //      that advances the Cumulative TSN Ack Point, increase
-            //      partial_bytes_acked by the total number of bytes of all new chunks
-            //      acknowledged in that SACK including chunks acknowledged by the new
-            //      Cumulative TSN Ack and by Gap Ack Blocks.
-            self.partial_bytes_acked += total_bytes_acked as u32;
-
-            //   o  When partial_bytes_acked is equal to or greater than cwnd and
-            //      before the arrival of the SACK the sender had cwnd or more bytes
-            //      of data outstanding (i.e., before arrival of the SACK, flight size
-            //      was greater than or equal to cwnd), increase cwnd by MTU, and
-            //      reset partial_bytes_acked to (partial_bytes_acked - cwnd).
-            if self.partial_bytes_acked >= self.cwnd && !self.pending_queue.is_empty() {
-                self.partial_bytes_acked -= self.cwnd;
-                self.cwnd += self.mtu;
+            // The sum can exceed u32 before we subtract the old window.
+            let mut credit = u64::from(self.partial_bytes_acked) + total_bytes_acked as u64;
+            if credit >= u64::from(self.cwnd) && !self.pending_queue.is_empty() {
+                credit -= u64::from(self.cwnd);
+                self.cwnd = self.cwnd.saturating_add(self.mtu);
                 trace!(
                     "[{}] updated cwnd={} ssthresh={} acked={} (CA)",
                     self.side, self.cwnd, self.ssthresh, total_bytes_acked
                 );
             }
+            // RFC 9260 section 7.2.2 limits unused credit to one window.
+            self.partial_bytes_acked = credit.min(u64::from(self.cwnd)) as u32;
+        }
+    }
+
+    fn clear_idle_congestion_credit(&mut self) {
+        // A SACK can drain a flight before the next write poll refills it.
+        // Abandoned TSNs and reset markers can outlive the last payload.
+        if self.inflight_queue.get_num_bytes() == 0 && self.pending_queue.get_num_bytes() == 0 {
+            self.partial_bytes_acked = 0;
         }
     }
 
@@ -3603,6 +3603,7 @@ impl Association {
     }
 
     fn on_messages_abandoned(&mut self, now: Instant) {
+        self.clear_idle_congestion_credit();
         self.advance_peer_ack_point();
         // RFC 3758 C5: recovery must continue even with no DATA left to retry.
         if sna32gt(
@@ -4142,6 +4143,7 @@ impl Association {
 
                 self.ssthresh = std::cmp::max(self.cwnd / 2, 4 * self.mtu);
                 self.cwnd = self.mtu;
+                self.partial_bytes_acked = 0;
                 if let Some(rack) = self.rack.as_mut() {
                     rack.forget_cuts();
                     self.will_send_probe = false;
