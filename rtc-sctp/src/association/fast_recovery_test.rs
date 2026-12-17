@@ -1,0 +1,367 @@
+use super::{data_chunks, timed_test_association, transmitted_data};
+use crate::association::Association;
+use crate::association::stream::ReliabilityType;
+use crate::association::timer::Timer;
+use crate::chunk::chunk_payload_data::PayloadProtocolIdentifier;
+use crate::chunk::chunk_selective_ack::{ChunkSelectiveAck, GapAckBlock};
+use bytes::Bytes;
+use shared::error::Result;
+use std::time::{Duration, Instant};
+
+fn sender_with_flight(first: u32, count: usize, now: Instant) -> Result<Association> {
+    let mut sender = timed_test_association();
+    sender.my_next_tsn = first;
+    sender.cumulative_tsn_ack_point = first.wrapping_sub(1);
+    sender.advanced_peer_tsn_ack_point = first.wrapping_sub(1);
+    sender.cwnd = 12 * 1024;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    for _ in 0..count {
+        stream.write_sctp(now, &Bytes::from_static(&[0; 1024]), protocol)?;
+    }
+    assert_eq!(data_chunks(&sender.gather_outbound(now).0), count);
+    Ok(sender)
+}
+
+fn sack(cumulative_tsn_ack: u32, gap: Option<(u16, u16)>) -> ChunkSelectiveAck {
+    ChunkSelectiveAck {
+        cumulative_tsn_ack,
+        advertised_receiver_window_credit: 65536,
+        gap_ack_blocks: gap
+            .into_iter()
+            .map(|(start, end)| GapAckBlock { start, end })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn an_advancing_sack_reports_only_holes_below_its_highest_gap_ack() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = sender_with_flight(u32::MAX - 1, 4, now)?;
+    sender.handle_sack(&sack(u32::MAX - 2, Some((3, 3))), now)?;
+    sender.enter_fast_recovery(1);
+
+    // Both SACKs acknowledge TSN 0. The second still reports MAX missing,
+    // but says nothing about TSN 1.
+    sender.handle_sack(&sack(u32::MAX - 1, Some((2, 2))), now)?;
+    let misses = |sender: &Association, tsn| {
+        sender
+            .inflight_queue
+            .get(tsn)
+            .expect("in flight")
+            .miss_indicator
+    };
+    assert_eq!(misses(&sender, u32::MAX), 2);
+    assert_eq!(misses(&sender, 1), 0);
+    sender.handle_sack(&sack(0, None), now)?;
+    assert_eq!(misses(&sender, 1), 0);
+    Ok(())
+}
+
+#[test]
+fn new_gap_acks_in_recovery_trigger_one_retry_as_the_window_allows() -> Result<()> {
+    let now = Instant::now();
+    for count in [5, 11] {
+        let mut sender = sender_with_flight(100, count, now)?;
+        sender.enter_fast_recovery(sender.my_next_tsn - 1);
+        let window = sender.cwnd;
+        // Repeating a gap block adds no new evidence for TSN 100.
+        for end in [2, 2, 3] {
+            sender.handle_sack(&sack(99, Some((2, end))), now)?;
+            assert_eq!(data_chunks(&sender.gather_outbound(now).0), 0);
+        }
+        sender.handle_sack(&sack(99, Some((2, 4))), now)?;
+        if count == 11 {
+            // Eight chunks still occupy a six-chunk window.
+            assert_eq!(data_chunks(&sender.gather_outbound(now).0), 0);
+            sender.handle_sack(&sack(99, Some((2, 9))), now)?;
+        }
+        let resent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(resent.len(), 1);
+        assert_eq!(resent[0].tsn, 100);
+        assert_eq!(data_chunks(&sender.gather_outbound(now).0), 0);
+        assert_eq!(sender.cwnd, window);
+        assert_eq!(sender.stats.get_num_cwnd_cuts(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn only_the_first_packet_can_exceed_the_window_and_retries_precede_new_data() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = sender_with_flight(100, 12, now)?;
+    for end in 3..=5 {
+        sender.handle_sack(&sack(99, Some((3, end))), now)?;
+    }
+    // TSNs 100 and 101 are missing. Even without them, the flight exceeds
+    // the reduced window. Only one of them fits in the first packet.
+    let sent = |sender: &mut Association| {
+        transmitted_data(&sender.gather_outbound(now).0)
+            .into_iter()
+            .map(|chunk| chunk.tsn)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sent(&mut sender), [100]);
+    assert!(sent(&mut sender).is_empty());
+    // A duplicate report cannot free room for TSN 101.
+    sender.handle_sack(&sack(99, Some((3, 5))), now)?;
+    sender.inflight_queue.track_lookups = true;
+    assert!(sent(&mut sender).is_empty());
+    assert_eq!(sender.inflight_queue.lookups.get(), 0);
+    sender.inflight_queue.track_lookups = false;
+    sender.stream(1)?.write_sctp(
+        now,
+        &Bytes::from_static(b"new"),
+        PayloadProtocolIdentifier::Binary,
+    )?;
+    sender.handle_sack(&sack(99, Some((3, 9))), now)?;
+    assert_eq!(sent(&mut sender), [101, 112]);
+    Ok(())
+}
+
+#[test]
+fn a_third_miss_in_the_original_flight_triggers_one_retry() -> Result<()> {
+    let now = Instant::now();
+    for count in [7, 8] {
+        let mut sender = sender_with_flight(100, count, now)?;
+        for end in 2..=4 {
+            sender.handle_sack(&sack(99, Some((2, end))), now)?;
+        }
+        let first = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].tsn, 100);
+        for end in 6..=count as u16 {
+            let mut report = sack(99, Some((2, 4)));
+            report.gap_ack_blocks.push(GapAckBlock { start: 6, end });
+            sender.handle_sack(&report, now)?;
+        }
+        // The first SACK past 103 still reports a hole in the original flight.
+        if count == 7 {
+            sender.handle_sack(&sack(103, Some((2, 3))), now)?;
+        }
+        let retries = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(retries.len(), 1);
+        assert_eq!(retries[0].tsn, 104);
+        assert_eq!(sender.stats.get_num_cwnd_cuts(), 1);
+        assert!(sender.in_fast_recovery);
+        sender.handle_sack(&sack(99 + count as u32, None), now)?;
+        assert!(!sender.in_fast_recovery);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_filled_hole_cannot_pass_the_first_packet_allowance_to_a_later_loss() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = sender_with_flight(100, 12, now)?;
+    for end in 2..=3 {
+        sender.handle_sack(&sack(99, Some((2, end))), now)?;
+    }
+    let mut report = sack(99, Some((2, 3)));
+    report.gap_ack_blocks.push(GapAckBlock { start: 5, end: 5 });
+    sender.handle_sack(&report, now)?;
+    sender.handle_sack(&sack(102, Some((2, 2))), now)?;
+    assert!(sender.gather_outbound(now).0.is_empty());
+    sender.handle_sack(&sack(102, Some((2, 3))), now)?;
+    assert_eq!(sender.inflight_queue.first_retry(), Some(103));
+    assert!(sender.gather_outbound(now).0.is_empty());
+    sender.handle_sack(&sack(102, Some((2, 6))), now)?;
+    assert_eq!(transmitted_data(&sender.gather_outbound(now).0)[0].tsn, 103);
+    Ok(())
+}
+
+#[test]
+fn a_blocked_retry_releases_new_data_when_its_message_expires() -> Result<()> {
+    let now = Instant::now();
+    for use_forward_tsn in [false, true] {
+        let mut sender = timed_test_association();
+        sender.use_forward_tsn = use_forward_tsn;
+        sender.cwnd = 12 * sender.max_payload_size;
+        let protocol = PayloadProtocolIdentifier::Binary;
+        let mut timed = sender.open_stream(1, protocol)?;
+        timed.set_reliability_params(false, ReliabilityType::Timed, 100)?;
+        timed.write_sctp(now, &Bytes::from(vec![1; 20_000]), protocol)?;
+        let sent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(sent.len(), 12);
+        for end in 3..=5 {
+            sender.handle_sack(&sack(sent[0].tsn.wrapping_sub(1), Some((3, end))), now)?;
+        }
+
+        // Only the first retry fits the recovery allowance. The second must
+        // stop holding back reliable DATA when the fragmented message expires.
+        sender.open_stream(2, protocol)?.write_sctp(
+            now,
+            &Bytes::from_static(b"fresh"),
+            protocol,
+        )?;
+        let retry = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].tsn, sent[0].tsn);
+        let expiry = now + Duration::from_millis(100);
+        assert!(
+            sender
+                .poll_transmit(expiry - Duration::from_millis(1))
+                .is_none()
+        );
+        if !use_forward_tsn {
+            assert_eq!(sender.poll_timeout(), sender.timers.get(Timer::T3RTX));
+            assert!(sender.poll_transmit(expiry).is_none());
+            continue;
+        }
+        assert_eq!(sender.poll_timeout(), Some(expiry));
+        sender.handle_timeout(expiry);
+        let released = transmitted_data(&sender.gather_outbound(expiry).0);
+        assert_eq!(released.len(), 1);
+        assert_eq!(released[0].stream_identifier, 2);
+        assert_eq!(sender.stream(1)?.buffered_amount()?, 0);
+        assert_eq!(sender.stats.get_num_t3timeouts(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_expired_fragment_tail_makes_room_for_a_reliable_retry() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = sender_with_flight(100, 2, now)?;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut timed = sender.open_stream(2, protocol)?;
+    timed.set_reliability_params(false, ReliabilityType::Timed, 100)?;
+    timed.write_sctp(now, &Bytes::from(vec![1; 20_000]), protocol)?;
+    sender.gather_outbound(now);
+    for end in 3..=5 {
+        sender.handle_sack(&sack(99, Some((3, end))), now)?;
+    }
+    let first = transmitted_data(&sender.gather_outbound(now).0);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].tsn, 100);
+
+    // Neither missing chunk expires. The timed message on stream 2
+    // holds the window space that the second retry needs.
+    sender
+        .open_stream(3, protocol)?
+        .write_sctp(now, &Bytes::from_static(b"new"), protocol)?;
+    let expiry = now + Duration::from_millis(100);
+    assert_eq!(sender.poll_timeout(), Some(expiry));
+    sender.handle_timeout(expiry);
+    let sent = transmitted_data(&sender.gather_outbound(expiry).0);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].tsn, 101);
+    assert_eq!(sent[1].stream_identifier, 3);
+    assert_eq!(sender.stream(2)?.buffered_amount()?, 0);
+    assert_eq!(sender.stats.get_num_t3timeouts(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_timeout_before_the_next_poll_supersedes_fast_retransmission() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = sender_with_flight(100, 5, now)?;
+    for end in 3..=5 {
+        sender.handle_sack(&sack(99, Some((3, end))), now)?;
+    }
+    assert!(sender.in_fast_recovery);
+    let deadline = sender.timers.get(Timer::T3RTX).expect("outstanding DATA");
+    sender.handle_timeout(deadline);
+    let sent = transmitted_data(&sender.gather_outbound(deadline).0);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].tsn, 100);
+    assert_eq!(sender.stats.get_num_fast_retrans(), 0);
+    Ok(())
+}
+
+#[test]
+fn expiry_of_fully_sent_data_releases_a_blocked_retry() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = sender_with_flight(100, 2, now)?;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut timed = sender.open_stream(2, protocol)?;
+    timed.set_reliability_params(false, ReliabilityType::Timed, 100)?;
+    timed.write_sctp(now, &Bytes::from(vec![1; 9_800]), protocol)?;
+    let flight = transmitted_data(&sender.gather_outbound(now).0);
+    assert!(flight.last().expect("timed DATA").ending_fragment);
+    for end in 3..=5 {
+        sender.handle_sack(&sack(99, Some((3, end))), now)?;
+    }
+    let first = transmitted_data(&sender.gather_outbound(now).0);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].tsn, 100);
+    let deadline = now + Duration::from_millis(100);
+    assert_eq!(sender.poll_timeout(), Some(deadline));
+    sender.handle_timeout(deadline);
+    let retry = transmitted_data(&sender.gather_outbound(deadline).0);
+    assert_eq!(retry.len(), 1);
+    assert_eq!(retry[0].tsn, 101);
+    assert_eq!(sender.stream(2)?.buffered_amount()?, 0);
+    assert_eq!(sender.stats.get_num_t3timeouts(), 0);
+    Ok(())
+}
+
+#[test]
+fn draining_retries_one_slot_at_a_time_only_visits_the_head() -> Result<()> {
+    let now = Instant::now();
+    let count = 128u16;
+    let mut sender = timed_test_association();
+    sender.my_next_tsn = 100;
+    sender.cumulative_tsn_ack_point = 99;
+    sender.advanced_peer_tsn_ack_point = 99;
+    sender.cwnd = u32::from(count + 3) * 1024;
+    sender.rwnd = sender.cwnd;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    for _ in 0..count + 3 {
+        stream.write_sctp(now, &Bytes::from_static(&[0; 1024]), protocol)?;
+    }
+    assert_eq!(
+        data_chunks(&sender.gather_outbound(now).0),
+        usize::from(count + 3)
+    );
+    for offset in 1..=3 {
+        sender.handle_sack(&sack(99, Some((count + 1, count + offset))), now)?;
+    }
+    let first = data_chunks(&sender.gather_outbound(now).0);
+    assert_eq!(first, 65);
+    for acked in 1..=count - first as u16 {
+        let end = count + 3 - acked;
+        sender.handle_sack(&sack(99 + u32::from(acked), Some((end - 2, end))), now)?;
+        sender.inflight_queue.lookups.set(0);
+        sender.inflight_queue.track_lookups = true;
+        let batch = transmitted_data(&sender.gather_outbound(now).0);
+        sender.inflight_queue.track_lookups = false;
+        assert_eq!(batch.len(), 1);
+        assert!(
+            sender.inflight_queue.lookups.get() <= 16,
+            "rescanned blocked retries"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn new_data_lost_during_recovery_can_start_the_next_recovery() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = sender_with_flight(100, 4, now)?;
+    for end in 2..=4 {
+        sender.handle_sack(&sack(99, Some((2, end))), now)?;
+    }
+    assert_eq!(transmitted_data(&sender.gather_outbound(now).0)[0].tsn, 100);
+    for _ in 0..4 {
+        sender.stream(1)?.write_sctp(
+            now,
+            &Bytes::from_static(&[0; 1024]),
+            PayloadProtocolIdentifier::Binary,
+        )?;
+    }
+    assert_eq!(data_chunks(&sender.gather_outbound(now).0), 4);
+    for end in [6, 7] {
+        let mut report = sack(99, Some((2, 4)));
+        report.gap_ack_blocks.push(GapAckBlock { start: 6, end });
+        sender.handle_sack(&report, now)?;
+    }
+    sender.handle_sack(&sack(103, Some((2, 4))), now)?;
+    let retry = transmitted_data(&sender.gather_outbound(now).0);
+    assert_eq!(retry[0].tsn, 104);
+    assert_eq!(sender.stats.get_num_cwnd_cuts(), 2);
+    assert!(sender.in_fast_recovery);
+    Ok(())
+}
