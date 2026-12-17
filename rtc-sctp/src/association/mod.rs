@@ -165,6 +165,7 @@ pub struct Association {
     state: AssociationState,
     handshake_completed: bool,
     max_message_size: u32,
+    data_channel_buffer_accounting: bool,
     inflight_queue_length: usize,
     will_send_shutdown: bool,
     bytes_received: usize,
@@ -304,6 +305,7 @@ impl Default for Association {
             state: AssociationState::default(),
             handshake_completed: false,
             max_message_size: 0,
+            data_channel_buffer_accounting: false,
             inflight_queue_length: 0,
             will_send_shutdown: false,
             bytes_received: 0,
@@ -535,6 +537,7 @@ impl Association {
             handshake_completed: false,
             max_receive_buffer_size: config.max_receive_buffer_size(),
             max_message_size: config.max_message_size(),
+            data_channel_buffer_accounting: config.data_channel_buffer_accounting(),
             my_max_num_outbound_streams: config.max_num_outbound_streams(),
             my_max_num_inbound_streams: config.max_num_inbound_streams(),
             max_payload_size,
@@ -2127,7 +2130,7 @@ impl Association {
                     total_bytes_acked += n_bytes_acked;
                     // A late SACK for a retired stream must not release bytes
                     // belonging to a new channel that reused its SID.
-                    if self.is_current_stream_data(&c) {
+                    if self.is_buffered_stream_data(&c) {
                         *bytes_acked_per_stream
                             .entry(c.stream_identifier)
                             .or_default() += n_bytes_acked;
@@ -2203,7 +2206,7 @@ impl Association {
                             });
                         }
                         total_bytes_acked += n_bytes_acked;
-                        if self.is_current_stream_data(c) {
+                        if self.is_buffered_stream_data(c) {
                             *bytes_acked_per_stream
                                 .entry(c.stream_identifier)
                                 .or_default() += n_bytes_acked;
@@ -3437,10 +3440,37 @@ impl Association {
                 .is_some_and(|deadline| now >= deadline)
     }
 
-    fn is_current_stream_data(&self, c: &ChunkPayloadData) -> bool {
-        self.streams
-            .get(&c.stream_identifier)
-            .is_some_and(|s| s.generation == c.stream_generation)
+    // A single SACK can release control and application messages on the same
+    // stream. Filter each chunk before summing, without changing transport credit.
+    fn counts_toward_buffer(&self, payload_type: PayloadProtocolIdentifier) -> bool {
+        !self.data_channel_buffer_accounting
+            || !matches!(
+                payload_type,
+                PayloadProtocolIdentifier::Dcep
+                    | PayloadProtocolIdentifier::BinaryEmpty
+                    | PayloadProtocolIdentifier::StringEmpty
+            )
+    }
+
+    fn is_buffered_stream_data(&self, chunk: &ChunkPayloadData) -> bool {
+        self.counts_for_stream(
+            chunk.stream_identifier,
+            chunk.stream_generation,
+            chunk.payload_type,
+        )
+    }
+
+    fn counts_for_stream(
+        &self,
+        stream_id: u16,
+        generation: u64,
+        payload_type: PayloadProtocolIdentifier,
+    ) -> bool {
+        self.counts_toward_buffer(payload_type)
+            && self
+                .streams
+                .get(&stream_id)
+                .is_some_and(|stream| stream.generation == generation)
     }
 
     /// A positive deadline can expire at any time. Timed(0) and Rexmit limits
@@ -3557,7 +3587,7 @@ impl Association {
                 inflight.push(c.tsn);
                 self.inflight_queue.push_no_check(c);
             } else {
-                if self.is_current_stream_data(&c) {
+                if self.is_buffered_stream_data(&c) {
                     *released_per_stream.entry(c.stream_identifier).or_default() +=
                         c.user_data.len() as i64;
                 }
@@ -3569,13 +3599,9 @@ impl Association {
                 changed |= !c.abandoned();
                 c.mark_abandoned();
                 let (si, generation) = (c.stream_identifier, c.stream_generation);
+                let payload_type = c.payload_type;
                 let released = self.inflight_queue.release_payload(tsn) as i64;
-                if released > 0
-                    && self
-                        .streams
-                        .get(&si)
-                        .is_some_and(|s| s.generation == generation)
-                {
+                if released > 0 && self.counts_for_stream(si, generation, payload_type) {
                     *released_per_stream.entry(si).or_default() += released;
                 }
             }

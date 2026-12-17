@@ -76,6 +76,7 @@ pub struct TransportConfig {
     timer_config: TimerConfig,
     stream_scheduler: StreamScheduler,
     rack_tlp: bool,
+    data_channel_buffer_accounting: bool,
 }
 
 impl Default for TransportConfig {
@@ -90,6 +91,7 @@ impl Default for TransportConfig {
             timer_config: TimerConfig::default(),
             stream_scheduler: StreamScheduler::default(),
             rack_tlp: false,
+            data_channel_buffer_accounting: false,
         }
     }
 }
@@ -157,6 +159,14 @@ impl TransportConfig {
         self
     }
 
+    /// Counts only WebRTC application bytes in stream buffer amounts, thresholds and
+    /// release events. This excludes DCEP and the padding byte of an empty message.
+    /// By default, streams count all SCTP payload bytes.
+    pub fn with_data_channel_buffer_accounting(mut self, enabled: bool) -> Self {
+        self.data_channel_buffer_accounting = enabled;
+        self
+    }
+
     /// The configured SCTP port.
     pub fn sctp_port(&self) -> u16 {
         self.sctp_port
@@ -200,6 +210,11 @@ impl TransportConfig {
     /// Whether time-based loss detection with undo is on.
     pub fn rack_tlp(&self) -> bool {
         self.rack_tlp
+    }
+
+    /// Whether stream buffers count only WebRTC application bytes.
+    pub fn data_channel_buffer_accounting(&self) -> bool {
+        self.data_channel_buffer_accounting
     }
 }
 
