@@ -263,6 +263,8 @@ pub struct Association {
     // slow start threshold
     pub(crate) ssthresh: u32,
     partial_bytes_acked: u32,
+    // Several SACKs can drain one full flight before the next write poll.
+    window_full_before_sacks: bool,
     pub(crate) in_fast_recovery: bool,
     fast_recover_exit_point: u32,
 
@@ -390,6 +392,7 @@ impl Default for Association {
             // slow start threshold
             ssthresh: 0,
             partial_bytes_acked: 0,
+            window_full_before_sacks: false,
             in_fast_recovery: false,
             fast_recover_exit_point: 0,
 
@@ -1769,6 +1772,7 @@ impl Association {
         let previous_cwnd = self.cwnd;
         let (bytes_acked_per_stream, total_bytes_acked, htna) =
             self.process_selective_ack(d, now)?;
+        let window_full = total_bytes_acked > 0 && self.window_full_before_sacks;
         self.rack_on_sack(d, now);
 
         let mut cum_tsn_ack_point_advanced = false;
@@ -1793,7 +1797,8 @@ impl Association {
                 }
             }
             cum_tsn_ack_point_advanced = true;
-            self.on_cumulative_tsn_ack_point_advanced(total_bytes_acked, now);
+            self.on_cumulative_tsn_ack_point_advanced(now);
+            self.grow_congestion_window(total_bytes_acked, window_full);
         }
 
         self.release_stream_buffers(&bytes_acked_per_stream);
@@ -1823,6 +1828,18 @@ impl Association {
         // A duplicate SACK alone cannot make room for a blocked retry.
         if total_bytes_acked > 0 || self.cwnd > previous_cwnd {
             self.unblock_retries();
+        }
+
+        // RFC 9260 section 7.2.4 orders growth before loss detection only
+        // when the cumulative acknowledgment also advances.
+        if !cum_tsn_ack_point_advanced && total_bytes_acked > 0 {
+            self.grow_congestion_window(total_bytes_acked, window_full);
+        }
+        self.clear_idle_congestion_credit();
+        // Retained retry payloads still consume receive credit, but cannot
+        // carry congestion window utilization into the next SACK.
+        if self.inflight_queue.flight_size() == 0 {
+            self.window_full_before_sacks = false;
         }
 
         if self.use_forward_tsn {
@@ -2144,6 +2161,19 @@ impl Association {
         // 6.3.2 R3 applies to that outstanding DATA, including gap acknowledgments.
         let earliest_outstanding = self.inflight_queue.first_outstanding();
 
+        // A cumulative or gap ACK can remove the retry that limited the
+        // flight. Take the snapshot before the first payload release. For
+        // gap-only SACKs, defer it until the existing walk finds new DATA.
+        let mut full = if self.in_fast_recovery
+            && sna32lt(d.cumulative_tsn_ack, self.fast_recover_exit_point)
+        {
+            Some(false)
+        } else if sna32lt(self.cumulative_tsn_ack_point, d.cumulative_tsn_ack) {
+            Some(self.congestion_window_full(now))
+        } else {
+            None
+        };
+
         // New ack point, so pop all ACKed packets from inflight_queue
         // We add 1 because the "currentAckPoint" has already been popped from the inflight queue
         // For the first SACK we take care of this by setting the ackpoint to cumAck - 1
@@ -2226,6 +2256,7 @@ impl Association {
 
                 let newly_acknowledged = self.inflight_queue.acknowledge(tsn);
                 let payload_bytes = if newly_acknowledged {
+                    full.get_or_insert_with(|| self.congestion_window_full(now));
                     self.inflight_queue.release_payload(tsn)
                 } else {
                     0
@@ -2304,11 +2335,14 @@ impl Association {
             // TSN remains outstanding.
             self.timers.set(Timer::T3RTX, None);
         }
+        if total_bytes_acked > 0 {
+            self.window_full_before_sacks = full.unwrap_or(false);
+        }
         Ok((bytes_acked_per_stream, total_bytes_acked, htna))
     }
 
-    fn on_cumulative_tsn_ack_point_advanced(&mut self, total_bytes_acked: i64, now: Instant) {
-        // RFC 4096, sec 6.3.2.  Retransmission Timer Rules
+    fn on_cumulative_tsn_ack_point_advanced(&mut self, now: Instant) {
+        // RFC 9260 section 6.3.2. Retransmission timer rules.
         //   R2)  Whenever all outstanding data sent to an address have been
         //        acknowledged, turn off the T3-rtx timer of that address.
         if self.inflight_queue.is_empty() {
@@ -2323,60 +2357,104 @@ impl Association {
             self.timers
                 .start_if_idle(Timer::T3RTX, now, self.rto_mgr.get_rto());
         }
+    }
 
-        // Update congestion control parameters
+    fn congestion_window_full(&self, now: Instant) -> bool {
+        let flight = self.inflight_queue.flight_size();
+        let window = self.cwnd as usize;
+        // A whole DATA chunk must fit. A receive window that blocks it
+        // does not show that the sender has filled its congestion window.
+        if flight >= window {
+            return true;
+        }
+        let room = window - flight;
+        // During slow start, a batch of SACKs can arrive before the driver
+        // lets us refill a full flight. Retain that utilization only while
+        // both the peer's window and the pending DATA allow a refill.
+        // Congestion avoidance uses the flight before this SACK (§7.2.2).
+        if self.window_full_before_sacks
+            && self.cwnd <= self.ssthresh
+            && !self.inflight_queue.has_retries()
+            && self.rwnd as usize >= room
+            && self.pending_queue.get_num_bytes() >= room
+            && self.pending_queue.peek().is_some_and(|chunk| {
+                chunk.user_data.len() <= self.rwnd as usize
+                    && !self.pending_message_expired(chunk, now)
+            })
+        {
+            return true;
+        }
+        if padded_data_size(self.rwnd.min(self.max_payload_size) as usize) <= room {
+            return false;
+        }
+        let next = self
+            .inflight_queue
+            .next_retry(|chunk| !self.retransmission_policy_exhausted(chunk, now, true))
+            .or_else(|| {
+                self.pending_queue
+                    .peek_eligible(|chunk| !self.pending_message_expired(chunk, now))
+            });
+        next.is_some_and(|chunk| {
+            chunk.user_data.len() <= self.rwnd as usize && chunk.padded_size() > room
+        })
+    }
+
+    fn reset_congestion_window(&mut self, window: u32) {
+        self.cwnd = window;
+        self.window_full_before_sacks = false;
+        self.partial_bytes_acked = 0;
+    }
+
+    fn grow_congestion_window(&mut self, total_bytes_acked: i64, window_full: bool) {
+        if self.in_fast_recovery {
+            return;
+        }
         if self.cwnd <= self.ssthresh {
-            // RFC 4096, sec 7.2.1.  Slow-Start
-            //   o  When cwnd is less than or equal to ssthresh, an SCTP endpoint MUST
-            //		use the slow-start algorithm to increase cwnd only if the current
-            //      congestion window is being fully utilized, an incoming SACK
-            //      advances the Cumulative TSN Ack Point, and the data sender is not
-            //      in Fast Recovery.  Only when these three conditions are met can
-            //      the cwnd be increased; otherwise, the cwnd MUST not be increased.
-            //		If these conditions are met, then cwnd MUST be increased by, at
-            //      most, the lesser of 1) the total size of the previously
-            //      outstanding DATA chunk(s) acknowledged, and 2) the destination's
-            //      path MTU.
-            if !self.in_fast_recovery && !self.pending_queue.is_empty() {
-                self.cwnd += std::cmp::min(total_bytes_acked as u32, self.cwnd); // TCP way
-                // self.cwnd += min32(uint32(total_bytes_acked), self.mtu) // SCTP way (slow)
+            if window_full {
+                self.cwnd = self
+                    .cwnd
+                    .saturating_add(std::cmp::min(total_bytes_acked as u32, self.cwnd));
                 trace!(
                     "[{}] updated cwnd={} ssthresh={} acked={} (SS)",
                     self.side, self.cwnd, self.ssthresh, total_bytes_acked
                 );
             } else {
                 trace!(
-                    "[{}] cwnd did not grow: cwnd={} ssthresh={} acked={} FR={} pending={}",
+                    "[{}] cwnd did not grow: cwnd={} ssthresh={} acked={} FR={} full={}",
                     self.side,
                     self.cwnd,
                     self.ssthresh,
                     total_bytes_acked,
                     self.in_fast_recovery,
-                    self.pending_queue.len()
+                    window_full
                 );
             }
         } else {
-            // RFC 4096, sec 7.2.2.  Congestion Avoidance
-            //   o  Whenever cwnd is greater than ssthresh, upon each SACK arrival
-            //      that advances the Cumulative TSN Ack Point, increase
-            //      partial_bytes_acked by the total number of bytes of all new chunks
-            //      acknowledged in that SACK including chunks acknowledged by the new
-            //      Cumulative TSN Ack and by Gap Ack Blocks.
-            self.partial_bytes_acked += total_bytes_acked as u32;
-
-            //   o  When partial_bytes_acked is equal to or greater than cwnd and
-            //      before the arrival of the SACK the sender had cwnd or more bytes
-            //      of data outstanding (i.e., before arrival of the SACK, flight size
-            //      was greater than or equal to cwnd), increase cwnd by MTU, and
-            //      reset partial_bytes_acked to (partial_bytes_acked - cwnd).
-            if self.partial_bytes_acked >= self.cwnd && !self.pending_queue.is_empty() {
-                self.partial_bytes_acked -= self.cwnd;
-                self.cwnd += self.mtu;
+            // The sum can exceed u32 before we subtract the old window.
+            let mut credit = u64::from(self.partial_bytes_acked) + total_bytes_acked as u64;
+            if total_bytes_acked > 0 && credit >= u64::from(self.cwnd) && window_full {
+                credit -= u64::from(self.cwnd);
+                // RFC 9260 §7.2.2 allows one maximum DATA chunk. Exclude
+                // the common header and leave room for four-byte alignment.
+                let pmdcs = self.mtu.saturating_sub(COMMON_HEADER_SIZE) & !3;
+                self.cwnd = self.cwnd.saturating_add(pmdcs);
+                self.window_full_before_sacks = false;
                 trace!(
                     "[{}] updated cwnd={} ssthresh={} acked={} (CA)",
                     self.side, self.cwnd, self.ssthresh, total_bytes_acked
                 );
             }
+            // RFC 9260 section 7.2.2 limits unused credit to one window.
+            self.partial_bytes_acked = credit.min(u64::from(self.cwnd)) as u32;
+        }
+    }
+
+    fn clear_idle_congestion_credit(&mut self) {
+        // RFC 9260 §7.2.2 resets credit once all transmitted DATA is
+        // acknowledged. Unsent DATA has not earned credit. A pending
+        // retry still retains its payload even while outside the flight.
+        if self.inflight_queue.get_num_bytes() == 0 {
+            self.partial_bytes_acked = 0;
         }
     }
 
@@ -2460,8 +2538,7 @@ impl Association {
             self.timers.stop(Timer::Probe);
         }
         self.ssthresh = std::cmp::max(self.cwnd / 2, 4 * self.mtu);
-        self.cwnd = self.ssthresh;
-        self.partial_bytes_acked = 0;
+        self.reset_congestion_window(self.ssthresh);
         self.stats.inc_cwnd_cuts();
 
         trace!(
@@ -2475,6 +2552,7 @@ impl Association {
 
     /// Restores the window and threshold from before the cuts an undo record holds.
     fn undo_cut(&mut self, undo: Undo) {
+        self.window_full_before_sacks = false;
         self.cwnd = self.cwnd.max(undo.cwnd);
         self.ssthresh = self.ssthresh.max(undo.ssthresh);
         for _ in 0..undo.cuts {
@@ -2563,7 +2641,9 @@ impl Association {
             if let Some(c) = self.inflight_queue.get_mut(*tsn) {
                 c.retransmit = true;
             }
-            if !self.t3_retransmit_pending {
+            if self.t3_retransmit_pending {
+                self.inflight_queue.mark_t3_retry(*tsn);
+            } else {
                 self.queue_retry(*tsn);
             }
         }
@@ -2601,8 +2681,7 @@ impl Association {
             rack.tlp_resent_tsn = None;
             if !self.in_fast_recovery {
                 self.ssthresh = std::cmp::max(self.cwnd / 2, 4 * self.mtu);
-                self.cwnd = self.ssthresh;
-                self.partial_bytes_acked = 0;
+                self.reset_congestion_window(self.ssthresh);
                 self.stats.inc_cwnd_cuts();
             }
         }
@@ -2932,6 +3011,7 @@ impl Association {
     /// gather_outbound gathers outgoing packets. The returned bool value set to
     /// false means the association should be closed down after the final send.
     fn gather_outbound(&mut self, now: Instant) -> (Vec<Bytes>, bool) {
+        self.window_full_before_sacks = false;
         let mut raw_packets = vec![];
 
         if !self.control_queue.is_empty() {
@@ -3731,6 +3811,7 @@ impl Association {
     }
 
     fn on_messages_abandoned(&mut self, now: Instant) {
+        self.clear_idle_congestion_credit();
         self.advance_peer_ack_point();
         // RFC 3758 C5: recovery must continue even with no DATA left to retry.
         if sna32gt(
@@ -3864,7 +3945,7 @@ impl Association {
                 }
 
                 // RFC 9260 section 6.1 C gives retransmissions priority over new DATA.
-                if self.inflight_queue.first_retry().is_some()
+                if self.inflight_queue.has_retries()
                     || self.inflight_queue.flight_size() + c.padded_size() > self.cwnd as usize
                 {
                     break;
@@ -4284,7 +4365,7 @@ impl Association {
                 //      cwnd = 1*MTU
 
                 self.ssthresh = std::cmp::max(self.cwnd / 2, 4 * self.mtu);
-                self.cwnd = self.mtu;
+                self.reset_congestion_window(self.mtu);
                 if let Some(rack) = self.rack.as_mut() {
                     rack.forget_cuts();
                     self.will_send_probe = false;

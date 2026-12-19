@@ -157,6 +157,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `rtc-sctp` caps unused congestion avoidance credit at one window. This prevents
+  `partial_bytes_acked` from overflowing on long-lived connections. Credit resets
+  on T3 expiry or when all transmitted DATA is acknowledged or abandoned, even
+  if unsent DATA remains queued. Each congestion avoidance increment excludes
+  the SCTP common header and is limited to one maximum DATA chunk.
 - Congestion control no longer counts packets of a stream without transport-wide CC as lost
   ([#378](https://github.com/webrtc-rs/rtc/issues/378)). With video on TWCC and audio without it,
   as `livekit-server` answers, every audio packet sent between two acknowledged video packets was
@@ -205,6 +210,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   type starts with the bits 00 or 01 ends the parameters read from the chunk, as RFC 9260
   section 3.2.1 says; the chunk itself is still processed. It was rejected whole, which dropped
   the INIT on the wire and refused a remote description whose `a=sctp-init` carried one.
+- SCTP counts new gap acknowledgments toward congestion window growth even if the
+  cumulative acknowledgment stalls. During slow start, batched SACKs can share
+  a full flight's utilization while queued DATA and receive credit allow a refill.
+  Unsent retries and receive-limited backlogs no longer trigger growth on their own.
+  A late SACK uses the retry that was waiting before the acknowledgment.
 - SCTP takes the peer's parameters from an INIT and from an INIT ACK the same way. An INIT that
   announces partial reliability with the Forward-TSN-Supported parameter alone (RFC 3758) now
   enables it, as an INIT ACK already did; an INIT enabled it only when FORWARD-TSN was listed in
