@@ -122,6 +122,7 @@ pub struct ConfigBuilder {
     client_auth: ClientAuthType,
     extended_master_secret: ExtendedMasterSecretType,
     flight_interval: Duration,
+    maximum_retransmit_number: Option<usize>,
     psk: Option<PskCallback>,
     psk_identity_hint: Option<Vec<u8>>,
     insecure_skip_verify: bool,
@@ -148,6 +149,7 @@ impl Default for ConfigBuilder {
             client_auth: ClientAuthType::default(),
             extended_master_secret: ExtendedMasterSecretType::default(),
             flight_interval: Duration::default(),
+            maximum_retransmit_number: None,
             psk: None,
             psk_identity_hint: None,
             insecure_skip_verify: false,
@@ -237,10 +239,22 @@ impl ConfigBuilder {
         self
     }
 
-    /// flight_interval controls how often we send outbound handshake messages
-    /// defaults to time.Second
+    /// Sets the initial handshake retransmission timeout. Each retry doubles the
+    /// timeout up to 60 seconds, or the initial value if higher. A loss-free
+    /// exchange restores the initial timeout (RFC 6347 §4.2.4.1).
+    /// Defaults to one second. Building fails if the interval exceeds `u64::MAX` nanoseconds.
     pub fn with_flight_interval(mut self, flight_interval: Duration) -> Self {
         self.flight_interval = flight_interval;
+        self
+    }
+
+    /// maximum_retransmit_number controls how many times a handshake flight may be
+    /// retransmitted before the handshake fails.
+    /// Defaults to `DEFAULT_MAXIMUM_RETRANSMIT_NUMBER` (7) when unset.
+    /// Passing `0` fails the pending handshake on its first retransmit timeout.
+    /// This does not disable required final-flight replies after completion (RFC 6347 §4.2.4).
+    pub fn with_maximum_retransmit_number(mut self, maximum_retransmit_number: usize) -> Self {
+        self.maximum_retransmit_number = Some(maximum_retransmit_number);
         self
     }
 
@@ -437,6 +451,14 @@ impl ConfigBuilder {
             return Err(Error::ErrIdentityNoPsk);
         }
 
+        // Keep the interval representable on nanosecond clocks without reading
+        // a system clock. The caller supplies the actual Instant at run time.
+        if self.flight_interval > Duration::from_nanos(u64::MAX) {
+            return Err(Error::Other(
+                "DTLS flight interval exceeds u64::MAX nanoseconds".into(),
+            ));
+        }
+
         self.offered_cipher_suites(is_client)?;
 
         Ok(())
@@ -551,7 +573,9 @@ impl ConfigBuilder {
         // That is exactly what a loaded CI machine produces: under `-Cinstrument-coverage` on a
         // two-vCPU runner, a round trip between two in-process peers can easily exceed the 1 s
         // interval, and the connection dies with the misleading `ErrInvalidFsmTransition`.
-        let maximum_retransmit_number = DEFAULT_MAXIMUM_RETRANSMIT_NUMBER;
+        let maximum_retransmit_number = self
+            .maximum_retransmit_number
+            .unwrap_or(DEFAULT_MAXIMUM_RETRANSMIT_NUMBER);
 
         let replay_protection_window = if self.replay_protection_window == 0 {
             DEFAULT_REPLAY_PROTECTION_WINDOW
@@ -760,6 +784,16 @@ impl HandshakeConfig {
 
     pub(crate) fn provider(&self) -> &Arc<dyn RTCCryptoProvider> {
         &self.crypto_provider
+    }
+
+    /// Returns the initial handshake timeout before exponential backoff.
+    pub fn retransmit_interval(&self) -> Duration {
+        self.retransmit_interval
+    }
+
+    /// Returns the maximum number of handshake flight retransmissions before failing.
+    pub fn maximum_retransmit_number(&self) -> usize {
+        self.maximum_retransmit_number
     }
 
     pub(crate) fn get_certificate(&self, server_name: &str) -> Result<Certificate> {

@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rtc_sctp::Endpoint::connect_with_snap` starts an association from a `LocalInit` and the
   peer's `RemoteInit` with no packets exchanged, for callers that carry the INIT chunks out of
   band themselves. `TransportConfig::with_remote_sctp_port` sets the peer's port for it.
+- `rtc_sctp::TransportConfig::with_data_channel_buffer_accounting` enables application-byte
+  accounting for data channels. `TransportConfig::data_channel_buffer_accounting` reports
+  the setting. Standalone SCTP still counts all payload bytes by default.
 - `SettingEngineBuilder::with_sctp_max_inbound_streams` limits the inbound SCTP streams, and so
   the data channels, a peer can use. It applies with SNAP too: the INIT in `a=sctp-init` carries
   it.
@@ -70,6 +73,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- DTLS handshake retransmissions now use exponential backoff per
+  [RFC 6347 §4.2.4.1](https://www.rfc-editor.org/rfc/rfc6347#section-4.2.4.1).
+  With the default one-second initial timeout and seven retries, an unanswered
+  first flight now times out after 183 seconds instead of eight. Use
+  `SettingEngineBuilder::with_dtls_flight_interval` and
+  `with_dtls_maximum_retransmit_number` to tune the initial timeout and retry limit.
 - An SCTP receiver counts each held chunk at least 256 bytes against its receive buffer, so a burst
   of more than about buffer/256 unread small messages is dropped and retransmitted rather than held.
 - **No library code resolves a default crypto provider.** `crypto::default_provider()` is now
@@ -151,6 +160,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 - RTCP source descriptions with a MID, RtpStreamId or RepairedRtpStreamId item are parsed, and items
   of unknown type are skipped ([#381](https://github.com/webrtc-rs/rtc/issues/381)). They failed with
   `PacketTooShort`, which dropped the whole compound packet, including its sender report.
+- `rtc-sctp` caps unused congestion avoidance credit at one window. This prevents
+  `partial_bytes_acked` from overflowing on long-lived connections. Credit resets
+  on T3 expiry or when all transmitted DATA is acknowledged or abandoned, even
+  if unsent DATA remains queued. Each congestion avoidance increment excludes
+  the SCTP common header and is limited to one maximum DATA chunk.
 - Congestion control no longer counts packets of a stream without transport-wide CC as lost
   ([#378](https://github.com/webrtc-rs/rtc/issues/378)). With video on TWCC and audio without it,
   as `livekit-server` answers, every audio packet sent between two acknowledged video packets was
@@ -177,6 +191,13 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   `[[Direction]]` slot). The rewrites existed to steer answer generation, which wrote the
   preference verbatim; with answers following RFC 9429 section 5.3.1, the preference is preserved
   and un-holding works without recreating the session.
+- During fast recovery, `rtc-sctp` counts new gap reports even when the cumulative
+  acknowledgment stalls. It no longer marks chunks beyond the highest reported TSN as
+  lost. RACK and gap reports share one retry queue. The sender retries missing chunks
+  before new DATA. Recovery covers the original flight. A loss of later DATA can
+  start a new recovery when the old one ends. Expiring DATA can free space for a
+  blocked retry on another stream. Recheck `poll_timeout` after each
+  `poll_transmit`, including a call that returns `None`.
 - An SCTP receiver SACKs every second DATA packet again within a burst read before one flush
   (RFC 9260 section 6.2). Since [#124](https://github.com/webrtc-rs/rtc/pull/124) a burst got one
   SACK, which held a browser upload over a 30 ms round trip to 0.20 MB/s (6.8 MB/s now).
@@ -185,15 +206,28 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   was reset first and the messages were dropped after `send()` had returned `Ok`. `close()` now
   queues the pending messages in SCTP first, as the W3C closing procedure requires, and `send()`
   on a closing or closed channel returns `ErrDataChannelClosed` instead of being dropped.
+- WebRTC data channels exclude DCEP messages and empty message padding from send buffer
+  counts. A delayed acknowledgment can no longer reduce `outstanding_bytes` for a later
+  message that is still queued.
 - SCTP accepts an INIT or INIT ACK that carries a parameter it does not recognize. One whose
   type starts with the bits 00 or 01 ends the parameters read from the chunk, as RFC 9260
   section 3.2.1 says; the chunk itself is still processed. It was rejected whole, which dropped
   the INIT on the wire and refused a remote description whose `a=sctp-init` carried one.
+- SCTP counts new gap acknowledgments toward congestion window growth even if the
+  cumulative acknowledgment stalls. During slow start, batched SACKs can share
+  a full flight's utilization while queued DATA and receive credit allow a refill.
+  Unsent retries and receive-limited backlogs no longer trigger growth on their own.
+  A late SACK uses the retry that was waiting before the acknowledgment.
 - SCTP takes the peer's parameters from an INIT and from an INIT ACK the same way. An INIT that
   announces partial reliability with the Forward-TSN-Supported parameter alone (RFC 3758) now
   enables it, as an INIT ACK already did; an INIT enabled it only when FORWARD-TSN was listed in
   Supported Extensions. An INIT ACK that arrives for other ports is now ignored before anything is
   taken from it; it used to replace the peer's verification tag, TSN and stream limits first.
+- When ICE pair selection starts DTLS, the client makes ClientHello available to
+  `poll_write` immediately. Pending ICE responses go first so the peer can select
+  its pair, including when in-band SPED falls back to direct DTLS. This works
+  even if the driver polls writes before events. An applied ICE restart discards
+  pending Binding messages with the previous credentials.
 - DTLS verifies an ECDSA signature on the curve of the peer certificate's key, whichever hash the
   signature algorithm names. A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246
   section 7.4.1.4.1), but the curve was inferred from it, with a key-length exception only for
@@ -225,6 +259,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   the connection, no longer gets its `OnOpen` after its `OnClose`. On a stream reset the data
   channel handler also drops the writes it queued for the stream, which opened the stream again with
   no channel behind it.
+- SCTP coalesces requests to repeat an unchanged FORWARD TSN for one smoothed RTT
+  (1–200 ms), or 200 ms before the first sample. `poll_timeout` exposes the repeat
+  deadline. A new forward point or a retransmission timeout still triggers an
+  immediate send. The RTT estimator accepts a first sample of zero milliseconds
+  and retains fractional milliseconds between updates.
 - SCTP stream resets no longer stall against a peer that has more than one reset request in flight,
   as pion, webrtc-rs 0.17 and rtc 0.21.1 do ([#349](https://github.com/webrtc-rs/rtc/issues/349)).
   When one of its requests was lost or overtaken, the next one was answered "Error - Bad Sequence

@@ -27,6 +27,7 @@ use rtc::peer_connection::transport::{
 use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
 use rtc::sansio::Protocol;
 use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
+use rtc::statistics::StatsSelector;
 use rtc::stun::attributes::ATTR_USE_CANDIDATE;
 use rtc::stun::dtls_in_stun::{DtlsPacket, EmbeddedAck, EmbeddedDtls, PacketDigest};
 use rtc::stun::message::{Message, TransactionId, is_stun_message};
@@ -182,6 +183,7 @@ struct Peer {
     received: Vec<String>,
     sent: Vec<Sent>,
     turns: usize,
+    selection_turn: Option<usize>,
 }
 
 impl Peer {
@@ -242,6 +244,7 @@ impl Peer {
             received: Vec::new(),
             sent: Vec::new(),
             turns: 0,
+            selection_turn: None,
         })
     }
 
@@ -270,6 +273,10 @@ impl Peer {
             }
         }
         let selected = self.has_selected_pair();
+        // Selection can occur in a turn with no outbound datagrams.
+        if selected {
+            self.selection_turn.get_or_insert(self.turns);
+        }
         let connected = self.handshake_completed();
         let mut written = Vec::new();
         while let Some(datagram) = self.pc.poll_write() {
@@ -397,15 +404,18 @@ impl Peer {
         })
     }
 
-    /// The turn this peer first wrote with a selected pair, and the turn it first sent a
-    /// handshake datagram of type `typ` outside STUN.
-    fn selected_and_first_bare(&self, typ: HandshakeType) -> (Option<usize>, Option<usize>) {
-        let selected = self.sent.iter().find(|sent| sent.selected);
-        let bare = self.sent.iter().find(|sent| match &sent.wire {
-            Wire::BareHandshake(data) => first_handshake_type(data) == Some(typ),
+    fn assert_client_hello_on_selection(&self, case: &str) {
+        let hello = self.sent.iter().find(|sent| match &sent.wire {
+            Wire::BareHandshake(data) => {
+                first_handshake_type(data) == Some(HandshakeType::ClientHello)
+            }
             Wire::Stun { .. } | Wire::Other => false,
         });
-        (selected.map(|sent| sent.turn), bare.map(|sent| sent.turn))
+        assert_eq!(
+            hello.map(|sent| sent.turn),
+            Some(self.selection_turn.expect("ICE selected a pair")),
+            "{case}: the first bare ClientHello must leave in the same turn as pair selection"
+        );
     }
 }
 
@@ -928,6 +938,7 @@ fn a_peer_without_sped_handshakes_as_before() -> Result<()> {
                 Some((Carried::Bare, HandshakeType::ClientHello)),
                 "{case}: the ClientHello goes bare"
             );
+            client.assert_client_hello_on_selection(&case);
             for peer in [&call.offerer, &call.answerer] {
                 assert!(
                     !peer.sent_any_sped_attribute(),
@@ -956,6 +967,163 @@ fn a_peer_without_sped_handshakes_as_before() -> Result<()> {
             call.answerer.pc.close()?;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_restart_before_the_first_write_discards_the_old_nomination_response() -> Result<()> {
+    for mode in [None, Some(IceSpedMode::Negotiated)] {
+        for close in [false, true] {
+            restart_before_write(mode, close)?;
+        }
+    }
+    Ok(())
+}
+
+fn restart_before_write(mode: Option<IceSpedMode>, close: bool) -> Result<()> {
+    let mut call = Call::new(mode, mode, RTCDtlsRole::Client)?;
+    call.negotiate()?;
+    let (offerer, answerer) = (&mut call.offerer, &mut call.answerer);
+    let mut now = call.start;
+    for _ in 0..MAX_TURNS {
+        let checks = offerer.turn(now)?;
+        let nomination = checks
+            .iter()
+            .filter_map(|packet| stun_transaction(&packet.message))
+            .find_map(|(id, nominates)| nominates.then_some(id));
+        answerer.deliver(offerer.addr, checks, now);
+        for packet in answerer.inbox.drain(..) {
+            answerer.pc.handle_read(packet)?;
+        }
+        if let Some(nomination) = nomination
+            && answerer.has_selected_pair()
+        {
+            // A signaling callback can restart ICE after selection but before
+            // the driver has polled for the response to the old nomination.
+            while answerer.pc.poll_event().is_some() {}
+            if close {
+                answerer
+                    .pc
+                    .data_channel(answerer.channel)
+                    .expect("negotiated channel")
+                    .close()?;
+            }
+            answerer.pc.restart_ice();
+            let restart = answerer.pc.create_offer(None)?;
+            answerer.pc.set_local_description(now, restart)?;
+            assert!(!answerer.has_selected_pair());
+            while let Some(packet) = answerer.pc.poll_write() {
+                if let Some((id, _)) = stun_transaction(&packet.message) {
+                    assert_ne!(id, nomination, "old nomination response survived restart");
+                }
+                // SPED may already have handed its DTLS flight to a selected pair.
+                if mode.is_none() {
+                    assert_ne!(
+                        first_handshake_type(&packet.message),
+                        Some(HandshakeType::ClientHello),
+                        "ClientHello escaped on the previous pair"
+                    );
+                }
+            }
+            return Ok(());
+        }
+        offerer.deliver(answerer.addr, answerer.turn(now)?, now);
+        now += Duration::from_millis(1);
+        offerer.pc.handle_timeout(now)?;
+        answerer.pc.handle_timeout(now)?;
+    }
+    panic!("the answerer never selected the nominated pair");
+}
+
+#[test]
+fn a_driver_that_polls_writes_first_gets_client_hello_on_selection() -> Result<()> {
+    for role in [RTCDtlsRole::Client, RTCDtlsRole::Server] {
+        let mut call = Call::new(None, None, role)?;
+        call.negotiate()?;
+        let mut now = call.start;
+        let (client, server) = if role == RTCDtlsRole::Client {
+            (&mut call.answerer, &mut call.offerer)
+        } else {
+            (&mut call.offerer, &mut call.answerer)
+        };
+        for _ in 0..MAX_TURNS {
+            client.deliver(server.addr, server.turn(now)?, now);
+            for packet in client.inbox.drain(..) {
+                client.pc.handle_read(packet)?;
+            }
+            let written: Vec<_> = std::iter::from_fn(|| client.pc.poll_write()).collect();
+            if client.has_selected_pair() {
+                assert!(
+                    written.iter().any(|packet| {
+                        first_handshake_type(&packet.message) == Some(HandshakeType::ClientHello)
+                    }),
+                    "missing ClientHello before the event poll for {role:?}"
+                );
+                while client.pc.poll_event().is_some() {}
+                let report = client.pc.get_stats(now, StatsSelector::None);
+                let pair = report
+                    .candidate_pairs()
+                    .find(|pair| pair.nominated)
+                    .expect("selected pair");
+                assert_eq!(pair.packets_sent, 1, "count the first ClientHello once");
+                assert!(pair.bytes_sent > 0);
+                break;
+            }
+            while client.pc.poll_event().is_some() {}
+            server.deliver(client.addr, written, now);
+            now += Duration::from_millis(1);
+            client.pc.handle_timeout(now)?;
+            server.pc.handle_timeout(now)?;
+        }
+        assert!(client.has_selected_pair(), "ICE never selected a pair");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_dtls_client_answers_nomination_before_sending_client_hello() -> Result<()> {
+    for mode in [None, Some(IceSpedMode::InBand)] {
+        assert_nomination_precedes_client_hello(mode)?;
+    }
+    Ok(())
+}
+
+fn assert_nomination_precedes_client_hello(mode: Option<IceSpedMode>) -> Result<()> {
+    let mut call = Call::new(Some(IceSpedMode::Disabled), mode, RTCDtlsRole::Client)?;
+    call.negotiate()?;
+    call.run()?;
+    call.assert_connected("answerer starts DTLS");
+    call.answerer
+        .assert_client_hello_on_selection("answerer starts DTLS");
+
+    let nomination = call
+        .offerer
+        .sent
+        .iter()
+        .find_map(|sent| match sent.wire {
+            Wire::Stun {
+                nominates: true,
+                transaction_id,
+                ..
+            } => Some(transaction_id),
+            _ => None,
+        })
+        .expect("the offerer nominated a pair");
+    // Without SPED, the offerer drops a ClientHello received before it selects the pair.
+    let response_first = call
+        .answerer
+        .sent
+        .iter()
+        .take_while(|sent| !matches!(sent.wire, Wire::BareHandshake(_)))
+        .any(|sent| {
+            matches!(sent.wire,
+                Wire::Stun { transaction_id, .. } if transaction_id == nomination
+            )
+        });
+    assert!(
+        response_first,
+        "the answerer sent ClientHello before the nomination response"
+    );
     Ok(())
 }
 
@@ -998,16 +1166,10 @@ fn in_band_falls_back_when_the_peer_does_not_respond() -> Result<()> {
                 "{case}"
             );
             // An InBand client's first check carries its ClientHello before it can know; the
-            // peer ignores it and the fallback sends it direct in the very turn the client
-            // first writes with a pair.
+            // peer ignores it and the fallback sends it directly on pair selection.
             let (client, _) = call.dtls_client_and_server(answering_dtls_role);
             if std::ptr::eq(client, in_band) {
-                let (selected, first_bare) =
-                    client.selected_and_first_bare(HandshakeType::ClientHello);
-                assert!(
-                    selected.is_some() && first_bare == selected,
-                    "{case}: selected in turn {selected:?}, first bare ClientHello in turn {first_bare:?}"
-                );
+                client.assert_client_hello_on_selection(&case);
             }
             assert_eq!(in_band.bare_handshakes_before_selection(), 0, "{case}");
 

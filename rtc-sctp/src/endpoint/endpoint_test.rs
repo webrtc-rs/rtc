@@ -2193,8 +2193,11 @@ fn test_assoc_congestion_control_fast_retransmission() -> Result<()> {
 
 #[test]
 fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
-    //let _guard = subscribe();
+    exercise_congestion_avoidance(false)?;
+    exercise_congestion_avoidance(true)
+}
 
+fn exercise_congestion_avoidance(batched: bool) -> Result<()> {
     let max_receive_buffer_size: u32 = 64 * 1024;
     let si: u16 = 6;
     let n_packets_to_send: u32 = 2000;
@@ -2210,7 +2213,12 @@ fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
     establish_session_pair(&mut pair, client_ch, server_ch, si)?;
 
     {
-        pair.client_conn_mut(client_ch).stats.reset();
+        let client = pair.client_conn_mut(client_ch);
+        assert!(client.ssthresh >= max_receive_buffer_size);
+        // Leave room for congestion avoidance before the receive window
+        // limits the flight. The initial threshold spans that whole window.
+        client.ssthresh = max_receive_buffer_size / 4;
+        client.stats.reset();
         pair.server_conn_mut(server_ch).stats.reset();
     }
 
@@ -2231,6 +2239,7 @@ fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
 
     // Repeat calling br.Tick() until the buffered amount becomes 0
     let mut n_packets_received = 0u32;
+    let mut first_window_in_avoidance = None;
     while pair.client_conn_mut(client_ch).buffered_amount() > 0
         && n_packets_received < n_packets_to_send
     {
@@ -2243,7 +2252,19 @@ fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
             n_packets_to_send
         );*/
 
+        // The zero-delay link delivers a whole flight of SACKs together.
+        // Also let the sender refill after the first SACK, so the flight
+        // stays nonempty when the rest of the acknowledgments arrive.
+        if !batched && pair.client.inbound.len() > 1 {
+            let mut rest = pair.client.inbound.split_off(1);
+            pair.drive_client();
+            pair.client.inbound.append(&mut rest);
+        }
         pair.step();
+        let client = pair.client_conn_mut(client_ch);
+        if client.cwnd > client.ssthresh {
+            first_window_in_avoidance.get_or_insert(client.cwnd);
+        }
 
         while let Some(chunks) = pair.server_stream(server_ch, si)?.read_sctp()? {
             let (n, ppi) = (chunks.len(), chunks.ppi);
@@ -2278,12 +2299,18 @@ fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
             a.cwnd > a.ssthresh,
             "should be in congestion avoidance mode"
         );
-        assert!(
-            a.ssthresh >= max_receive_buffer_size,
-            "{} should not be less than the initial size of 128KB {}",
-            a.ssthresh,
-            max_receive_buffer_size
-        );
+        assert_eq!(a.stats.get_num_cwnd_cuts(), 0);
+        assert_eq!(a.ssthresh, max_receive_buffer_size / 4);
+        let first = first_window_in_avoidance.expect("sender reached congestion avoidance");
+        if batched {
+            // Each flight drains completely before earning a full window
+            // of credit. Unsent DATA cannot carry it into the next flight.
+            assert_eq!(a.cwnd, first);
+        } else {
+            assert!(a.cwnd > first, "window stayed at {first} after slow start");
+        }
+        let pmdcs = a.mtu - crate::config::COMMON_HEADER_SIZE;
+        assert!(a.cwnd <= max_receive_buffer_size + pmdcs);
 
         debug!("nSACKs      : {}", a.stats.get_num_sacks());
         debug!("nT3Timeouts: {}", a.stats.get_num_t3timeouts());

@@ -171,12 +171,9 @@ impl Agent {
     /// Forgets what belonged to the session before an ICE restart: held responses, the
     /// request being handled, and packets waiting for a pair. The SPED phase is kept.
     pub(crate) fn sped_restart(&mut self) {
-        // A triggered check may already contain an ACK for the discarded
-        // input. Never transmit it with credentials from the old generation.
-        if self.early_checks.pending.is_some() || self.sped_status() != SpedStatus::NotStarted {
-            self.write_outs
-                .retain(|out| !matches!(out.kind, super::WriteKind::Binding));
-        }
+        // Binding messages use the old ICE credentials, with or without SPED.
+        self.write_outs
+            .retain(|out| !matches!(out.kind, super::WriteKind::Binding));
         self.early_checks = Default::default();
         self.event_outs
             .retain(|event| !matches!(event.event, Event::EmbeddedDtlsPacket(_)));

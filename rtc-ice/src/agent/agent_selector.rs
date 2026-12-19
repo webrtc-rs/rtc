@@ -583,10 +583,11 @@ impl ControlledSelector for Agent {
                 // priorities, so the latest nomination stands: it is the pair the peer
                 // is now sending on and checking, and so the one consent can be kept on.
                 self.candidate_pairs[pair_index].state = CandidatePairState::Succeeded;
+                // Selection can release a waiting SPED fallback flight.
+                self.send_binding_success(now, m, local_index, remote_index);
                 if self.get_selected_pair() != Some(pair_index) {
                     self.set_selected_pair(Some(now), Some(pair_index));
                 }
-                self.send_binding_success(now, m, local_index, remote_index);
             } else if use_candidate {
                 // https://tools.ietf.org/html/rfc8445#section-7.3.1.5
 
@@ -595,10 +596,12 @@ impl ControlledSelector for Agent {
                     // previously sent by this pair produced a successful response and
                     // generated a valid pair (Section 7.2.5.3.2).  The agent sets the
                     // nominated flag value of the valid pair to true.
+                    // The peer must select the pair before receiving a direct
+                    // ClientHello that SPED held until nomination.
+                    self.send_binding_success(now, m, local_index, remote_index);
                     if self.get_selected_pair().is_none() {
                         self.set_selected_pair(Some(now), Some(pair_index));
                     }
-                    self.send_binding_success(now, m, local_index, remote_index);
                 } else {
                     // If the received Binding request triggered a new check to be
                     // enqueued in the triggered-check queue (Section 7.3.1.4), once the

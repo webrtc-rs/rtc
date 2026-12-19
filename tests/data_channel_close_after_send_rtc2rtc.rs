@@ -138,10 +138,7 @@ impl Peer {
     }
 }
 
-/// The offerer creates the channel in-band; `creator_closes` picks which side then closes it.
-fn run(creator_closes: bool) -> Result<()> {
-    let start = Instant::now();
-    let mut now = start;
+fn peers(now: Instant, creator_closes: bool, peer_closes: bool) -> Result<(Peer, Peer)> {
     let mut offerer = Peer::new(
         "127.0.0.1:50010".parse()?,
         RTCDtlsRole::Server,
@@ -151,7 +148,7 @@ fn run(creator_closes: bool) -> Result<()> {
     let mut answerer = Peer::new(
         "127.0.0.1:50011".parse()?,
         RTCDtlsRole::Client,
-        !creator_closes,
+        peer_closes,
         now,
     )?;
     offerer
@@ -164,17 +161,27 @@ fn run(creator_closes: bool) -> Result<()> {
     let answer = answerer.pc.create_answer(None)?;
     answerer.pc.set_local_description(now, answer.clone())?;
     offerer.pc.set_remote_description(now, answer)?;
+    Ok((offerer, answerer))
+}
 
+fn exchange(offerer: &mut Peer, answerer: &mut Peer, now: Instant) -> Result<()> {
+    answerer.deliver(offerer.addr, offerer.turn(now)?, now);
+    offerer.deliver(answerer.addr, answerer.turn(now)?, now);
+    Ok(())
+}
+
+/// The offerer creates the channel in-band; `creator_closes` picks which side then closes it.
+fn run(creator_closes: bool) -> Result<()> {
+    let start = Instant::now();
+    let mut now = start;
+    let (mut offerer, mut answerer) = peers(now, creator_closes, !creator_closes)?;
     let mut turns = 0;
     while !(offerer.closed && answerer.closed)
         && now.duration_since(start) < DEADLINE
         && turns < MAX_TURNS
     {
         turns += 1;
-        let written = offerer.turn(now)?;
-        answerer.deliver(offerer.addr, written, now);
-        let written = answerer.turn(now)?;
-        offerer.deliver(answerer.addr, written, now);
+        exchange(&mut offerer, &mut answerer, now)?;
         if offerer.inbox.is_empty() && answerer.inbox.is_empty() {
             let next = [offerer.pc.poll_timeout(), answerer.pc.poll_timeout()]
                 .into_iter()
@@ -221,4 +228,40 @@ fn messages_sent_right_before_close_reach_the_accepting_peer() -> Result<()> {
 #[test]
 fn messages_sent_right_before_close_reach_the_creating_peer() -> Result<()> {
     run(false)
+}
+
+#[test]
+fn delayed_ack_for_open_releases_only_application_bytes() -> Result<()> {
+    let mut now = Instant::now();
+    let (mut offerer, mut answerer) = peers(now, false, false)?;
+    for _ in 0..MAX_TURNS {
+        exchange(&mut offerer, &mut answerer, now)?;
+        if offerer.channel.is_some() {
+            break;
+        }
+        now += Duration::from_millis(1);
+        offerer.pc.handle_timeout(now)?;
+        answerer.pc.handle_timeout(now)?;
+    }
+    let id = offerer.channel.expect("the in-band channel opened");
+    let mut channel = offerer.pc.data_channel(id).expect("open channel");
+    channel.send_text(now, "")?;
+    channel.send_text(now, "first")?;
+    exchange(&mut offerer, &mut answerer, now)?;
+
+    // The next SACK covers the DCEP OPEN and the first messages. The peer
+    // cannot have acknowledged the message queued after it sent the SACK.
+    let mut channel = offerer.pc.data_channel(id).expect("open channel");
+    channel.send_text(now, "pending")?;
+    assert_eq!(channel.outstanding_bytes(), "first".len() + "pending".len());
+    offerer.turn(now)?;
+    assert_eq!(
+        offerer
+            .pc
+            .data_channel(id)
+            .expect("open channel")
+            .outstanding_bytes(),
+        "pending".len()
+    );
+    Ok(())
 }

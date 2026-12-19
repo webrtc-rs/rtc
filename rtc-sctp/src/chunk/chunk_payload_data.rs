@@ -315,7 +315,21 @@ impl Chunk for ChunkPayloadData {
     }
 }
 
+/// RFC 9260 §7.2 counts the DATA header and padding against cwnd. A
+/// retained TSN with its payload already released carries no charge.
+pub(crate) fn padded_data_size(payload_len: usize) -> usize {
+    if payload_len == 0 {
+        0
+    } else {
+        (crate::config::DATA_CHUNK_HEADER_SIZE as usize + payload_len).next_multiple_of(4)
+    }
+}
+
 impl ChunkPayloadData {
+    pub(crate) fn padded_size(&self) -> usize {
+        padded_data_size(self.user_data.len())
+    }
+
     pub(crate) fn abandoned(&self) -> bool {
         self.abandoned
     }
