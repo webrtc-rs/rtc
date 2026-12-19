@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rtc_sctp::Endpoint::connect_with_snap` starts an association from a `LocalInit` and the
   peer's `RemoteInit` with no packets exchanged, for callers that carry the INIT chunks out of
   band themselves. `TransportConfig::with_remote_sctp_port` sets the peer's port for it.
+- `rtc_sctp::TransportConfig::with_data_channel_buffer_accounting` enables application-byte
+  accounting for data channels. `TransportConfig::data_channel_buffer_accounting` reports
+  the setting. Standalone SCTP still counts all payload bytes by default.
 - `SettingEngineBuilder::with_sctp_max_inbound_streams` limits the inbound SCTP streams, and so
   the data channels, a peer can use. It applies with SNAP too: the INIT in `a=sctp-init` carries
   it.
@@ -188,6 +191,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   was reset first and the messages were dropped after `send()` had returned `Ok`. `close()` now
   queues the pending messages in SCTP first, as the W3C closing procedure requires, and `send()`
   on a closing or closed channel returns `ErrDataChannelClosed` instead of being dropped.
+- WebRTC data channels exclude DCEP messages and empty message padding from send buffer
+  counts. A delayed acknowledgment can no longer reduce `outstanding_bytes` for a later
+  message that is still queued.
 - SCTP accepts an INIT or INIT ACK that carries a parameter it does not recognize. One whose
   type starts with the bits 00 or 01 ends the parameters read from the chunk, as RFC 9260
   section 3.2.1 says; the chunk itself is still processed. It was rejected whole, which dropped
