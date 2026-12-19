@@ -57,7 +57,7 @@ pub(crate) trait Cipher: Send {
     ///
     /// The buffer must have spare capacity for the tag (`rtp_auth_tag_len` bytes for
     /// AES_CM_HMAC_SHA1 profiles, `aead_auth_tag_len` for AEAD); reserve it beforehand to keep
-    /// the call allocation-free.
+    /// the call allocation-free. On error the contents of `packet` are unspecified.
     fn encrypt_rtp_in_place(
         &mut self,
         packet: &mut BytesMut,
@@ -78,6 +78,10 @@ pub(crate) trait Cipher: Send {
     /// Decrypt RTP payload in place: `packet` holds the full protected packet (header +
     /// encrypted payload + auth tag). On return the payload region is decrypted and the auth
     /// tag removed, so `packet` holds the header and the plaintext payload.
+    ///
+    /// On error the contents of `packet` are unspecified: an AEAD backend may already have
+    /// overwritten the payload when authentication fails. Implementations must not leave
+    /// unauthenticated plaintext there, and callers must discard the packet (RFC 3711 §3.3).
     fn decrypt_rtp_in_place(
         &mut self,
         packet: &mut BytesMut,
@@ -100,7 +104,8 @@ pub(crate) trait Cipher: Send {
     /// E-flag/index trailer, per the profile's layout).
     ///
     /// The buffer must have spare capacity for the trailer (`rtcp_auth_tag_len` +
-    /// `SRTCP_INDEX_SIZE`); reserve it beforehand to keep the call allocation-free.
+    /// `SRTCP_INDEX_SIZE`); reserve it beforehand to keep the call allocation-free. On error the
+    /// contents of `packet` are unspecified.
     fn encrypt_rtcp_in_place(
         &mut self,
         packet: &mut BytesMut,
@@ -121,6 +126,9 @@ pub(crate) trait Cipher: Send {
     /// Decrypt RTCP payload in place: `packet` holds the full protected SRTCP packet. On return
     /// the packet holds the plaintext RTCP packet (the auth tag and the E-flag/index trailer
     /// removed).
+    ///
+    /// On error the contents of `packet` are unspecified, as for
+    /// [`decrypt_rtp_in_place`](Self::decrypt_rtp_in_place).
     fn decrypt_rtcp_in_place(
         &mut self,
         packet: &mut BytesMut,

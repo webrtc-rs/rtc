@@ -1,9 +1,7 @@
 use bytes::BytesMut;
 use criterion::measurement::WallTime;
 use criterion::{BenchmarkGroup, Criterion, criterion_main};
-use rtc_srtp::{
-    context::Context, option::srtp_no_replay_protection, protection_profile::ProtectionProfile,
-};
+use rtc_srtp::{context::Context, protection_profile::ProtectionProfile};
 use rtp::header::RTP_VERSION;
 use shared::marshal::Marshal;
 

@@ -137,6 +137,8 @@ impl Context {
     /// # Errors
     ///
     /// Fails if the SRTP context has no key for this SSRC or the cipher rejects the input.
+    ///
+    /// On error the contents of `packet` are unspecified.
     pub fn encrypt_rtp_in_place(&mut self, packet: &mut BytesMut) -> Result<()> {
         let mut buf = &packet[..];
         let header = rtp::Header::unmarshal(&mut buf)?;
@@ -180,6 +182,11 @@ impl Context {
     ///
     /// Fails if authentication fails, if the packet is a replay, or if it is too short to hold
     /// the profile's auth tag.
+    ///
+    /// On error the contents of `packet` are unspecified and the packet must be discarded
+    /// (RFC 3711 §3.3): with an AEAD profile a failed authentication may already have
+    /// overwritten the payload, and a replay recognised after authentication leaves it
+    /// decrypted. Do not forward or reuse the bytes as if they were still the received packet.
     pub fn decrypt_rtp_in_place(&mut self, packet: &mut BytesMut) -> Result<()> {
         let mut buf = &packet[..];
         let header = rtp::Header::unmarshal(&mut buf)?;
@@ -187,7 +194,8 @@ impl Context {
     }
 
     /// In-place variant of [`decrypt_rtp_with_header`](Self::decrypt_rtp_with_header): the parsed
-    /// header must belong to `packet`.
+    /// header must belong to `packet`. Errors leave `packet` as
+    /// [`decrypt_rtp_in_place`](Self::decrypt_rtp_in_place) describes.
     pub fn decrypt_rtp_with_header_in_place(
         &mut self,
         packet: &mut BytesMut,

@@ -87,6 +87,8 @@ impl Context {
     /// # Errors
     ///
     /// Fails if the RTCP packet is too short to hold the RTCP header.
+    ///
+    /// On error the contents of `packet` are unspecified.
     pub fn encrypt_rtcp_in_place(&mut self, packet: &mut BytesMut) -> Result<()> {
         if packet.len() < 8 {
             return Err(Error::ErrTooShortRtcp);
@@ -116,6 +118,11 @@ impl Context {
     /// # Errors
     ///
     /// Fails if authentication fails, if the packet is a replay, or if it is too short.
+    ///
+    /// On error the contents of `packet` are unspecified and the packet must be discarded
+    /// (RFC 3711 §3.3): with an AEAD profile a failed authentication may already have
+    /// overwritten the payload, and a replay recognised after authentication leaves it
+    /// decrypted. Do not forward or reuse the bytes as if they were still the received packet.
     pub fn decrypt_rtcp_in_place(&mut self, packet: &mut BytesMut) -> Result<()> {
         let min_len = 8
             + SRTCP_INDEX_SIZE

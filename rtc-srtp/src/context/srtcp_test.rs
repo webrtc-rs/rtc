@@ -546,3 +546,60 @@ fn encrypt_and_decrypt_rtcp_in_place_matches_allocating() -> Result<()> {
 
     Ok(())
 }
+
+/// With replay protection on, the in-place SRTCP decrypt rejects a second copy of a packet it
+/// has accepted, for both profiles, and a copy whose tag fails does not take the genuine
+/// packet's place in the replay window.
+#[test]
+fn in_place_rtcp_decrypt_rejects_replays() -> Result<()> {
+    use crate::option::{srtcp_replay_protection, srtp_replay_protection};
+
+    for profile in [
+        ProtectionProfile::Aes128CmHmacSha1_80,
+        ProtectionProfile::AeadAes128Gcm,
+    ] {
+        let salt = &RTCP_TEST_MASTER_SALT[..profile.salt_len()];
+        let context = |replay_protection: bool| {
+            Context::new(
+                &RTCP_TEST_MASTER_KEY,
+                salt,
+                profile,
+                replay_protection.then(|| srtp_replay_protection(64)),
+                replay_protection.then(|| srtcp_replay_protection(64)),
+                test_crypto_provider().crypto(),
+            )
+        };
+        let mut sender = context(false)?;
+        let mut receiver = context(true)?;
+
+        let plaintext = &RTCP_TEST_CASES[0].decrypted;
+        let mut packet = BytesMut::from(&plaintext[..]);
+        sender.encrypt_rtcp_in_place(&mut packet)?;
+        let protected = packet;
+
+        let mut tampered = protected.clone();
+        tampered[8] ^= 1;
+        assert!(
+            receiver.decrypt_rtcp_in_place(&mut tampered).is_err(),
+            "{profile:?}: a tampered packet must fail authentication"
+        );
+
+        let mut genuine = protected.clone();
+        receiver.decrypt_rtcp_in_place(&mut genuine)?;
+        assert_eq!(
+            &genuine[..],
+            &plaintext[..],
+            "{profile:?}: the genuine packet decrypts"
+        );
+
+        let mut replayed = protected.clone();
+        assert!(
+            matches!(
+                receiver.decrypt_rtcp_in_place(&mut replayed),
+                Err(Error::SrtcpSsrcDuplicated(..))
+            ),
+            "{profile:?}: a second copy must be rejected as a replay"
+        );
+    }
+    Ok(())
+}
