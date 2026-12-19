@@ -17,8 +17,11 @@ use std::time::Instant;
 pub struct IceCandidateAccumulator {
     /// The transport ID this candidate belongs to.
     pub transport_id: String,
-    /// The IP address of the candidate.
+    /// The IP address of the candidate, as reported in stats.
     pub address: Option<String>,
+    /// The address of a remote candidate the ICE agent learned from the network, held back
+    /// from `address` until the application supplies a candidate with the same address.
+    pub learned_address: Option<String>,
     /// The port number of the candidate.
     pub port: u16,
     /// The protocol used (UDP/TCP).
@@ -77,6 +80,7 @@ impl IceCandidateAccumulator {
         Self {
             transport_id,
             address: (!candidate.address.is_empty()).then(|| candidate.address.clone()),
+            learned_address: None,
             port: candidate.port,
             protocol: candidate.protocol.to_string(),
             candidate_type: candidate.typ,

@@ -38,6 +38,9 @@ enum Delivery {
     AddRemoteCandidate,
     /// The answerer gets the offerer's candidate only from the offerer's connectivity checks.
     PeerReflexive,
+    /// As `PeerReflexive`, and the offerer's candidate reaches the answerer through
+    /// `add_remote_candidate` once both peers are connected.
+    PeerReflexiveThenTrickled,
 }
 
 struct Peer {
@@ -212,7 +215,9 @@ fn connect_and_renegotiate(
             .add_local_candidate(answerer_candidate.clone())?;
         offerer.pc.add_remote_candidate(answerer_candidate)?;
         if delivery == Delivery::AddRemoteCandidate {
-            answerer.pc.add_remote_candidate(offerer_candidate)?;
+            answerer
+                .pc
+                .add_remote_candidate(offerer_candidate.clone())?;
         }
     }
 
@@ -247,6 +252,9 @@ fn connect_and_renegotiate(
         "both peers should connect"
     );
 
+    if delivery == Delivery::PeerReflexiveThenTrickled {
+        answerer.pc.add_remote_candidate(offerer_candidate)?;
+    }
     for _ in 0..renegotiations {
         renegotiate(&mut offerer, &mut answerer, now)?;
     }
@@ -297,6 +305,8 @@ fn the_selected_pair_names_candidates_delivered_in_sdp() -> Result<()> {
         let (local, remote) = selected_pair_candidates(report);
         assert_eq!(local.candidate_type, RTCIceCandidateType::Host);
         assert_eq!(remote.candidate_type, RTCIceCandidateType::Host);
+        // The application supplied the remote candidate, so its address may be reported.
+        assert_eq!(remote.address.as_deref(), Some("127.0.0.1"));
     }
     Ok(())
 }
@@ -308,6 +318,8 @@ fn the_selected_pair_names_candidates_added_with_add_remote_candidate() -> Resul
         let (local, remote) = selected_pair_candidates(report);
         assert_eq!(local.candidate_type, RTCIceCandidateType::Host);
         assert_eq!(remote.candidate_type, RTCIceCandidateType::Host);
+        // The application supplied the remote candidate, so its address may be reported.
+        assert_eq!(remote.address.as_deref(), Some("127.0.0.1"));
     }
     Ok(())
 }
@@ -320,5 +332,18 @@ fn the_selected_pair_names_a_peer_reflexive_remote_candidate() -> Result<()> {
     let (local, remote) = selected_pair_candidates(&answerer);
     assert_eq!(local.candidate_type, RTCIceCandidateType::Host);
     assert_eq!(remote.candidate_type, RTCIceCandidateType::Prflx);
+    // W3C webrtc-stats: a remote candidate's address MUST be null until the application
+    // supplies it; the answerer learned this one from a connectivity check.
+    assert_eq!(remote.address, None);
+    assert_eq!(remote.port, 50020);
+    Ok(())
+}
+
+#[test]
+fn a_peer_reflexive_address_is_reported_once_the_application_supplies_it() -> Result<()> {
+    let (_, (_, answerer)) = connect(Delivery::PeerReflexiveThenTrickled)?;
+    let (_, remote) = selected_pair_candidates(&answerer);
+    assert_eq!(remote.candidate_type, RTCIceCandidateType::Prflx);
+    assert_eq!(remote.address.as_deref(), Some("127.0.0.1"));
     Ok(())
 }

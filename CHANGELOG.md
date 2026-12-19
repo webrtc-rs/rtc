@@ -167,7 +167,8 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   `RTCLocalIceCandidate_{id}` and `RTCRemoteIceCandidate_{id}`, so no pair could be joined to its
   candidates. Remote candidates that arrive in the remote description, and a peer-reflexive remote
   candidate of the selected pair, are now reported as remote candidates too; before, only those
-  passed to `add_remote_candidate` were.
+  passed to `add_remote_candidate` were. A peer-reflexive remote candidate reports no address
+  until the application supplies a candidate with that address, as W3C webrtc-stats requires.
 - Congestion control no longer counts packets of a stream without transport-wide CC as lost
   ([#378](https://github.com/webrtc-rs/rtc/issues/378)). With video on TWCC and audio without it,
   as `livekit-server` answers, every audio packet sent between two acknowledged video packets was

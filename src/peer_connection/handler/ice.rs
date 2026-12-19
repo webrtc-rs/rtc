@@ -108,8 +108,12 @@ impl<'a> IceHandler<'a> {
                     pair.nominated = true;
                     pair.state = RTCStatsIceCandidatePairState::Succeeded;
                     let (remote_ufrag, _) = self.ctx.ice_transport.get_remote_user_credentials();
-                    self.stats
-                        .register_remote_candidate(&RTCIceCandidate::from(&*remote), remote_ufrag);
+                    // Registered already if the application supplied it; otherwise the agent
+                    // learned it from a connectivity check (peer-reflexive).
+                    self.stats.register_learned_remote_candidate(
+                        &RTCIceCandidate::from(&*remote),
+                        remote_ufrag,
+                    );
 
                     // Cache the pair's stats key so the per-packet path can look
                     // the accumulator up by borrow instead of re-formatting (and

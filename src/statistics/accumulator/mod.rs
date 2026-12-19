@@ -612,22 +612,64 @@ impl RTCStatsAccumulator {
         );
     }
 
-    /// Registers a remote ICE candidate unless it is already registered.
+    /// Registers a remote ICE candidate the application supplied, in a remote description or
+    /// with `add_remote_candidate`, unless it is already registered.
+    ///
+    /// The application now knows the candidate's address, so remote candidates learned from the
+    /// network with the same address report it from here on (W3C webrtc-stats, `address`).
     pub(crate) fn register_remote_candidate(
         &mut self,
         candidate: &RTCIceCandidate,
         username_fragment: &str,
     ) {
+        if !candidate.address.is_empty() {
+            for learned in self.remote_candidates.values_mut() {
+                if learned.learned_address.as_deref() == Some(candidate.address.as_str()) {
+                    learned.address = learned.learned_address.take();
+                }
+            }
+        }
+        self.insert_remote_candidate(candidate, username_fragment, false);
+    }
+
+    /// Registers a remote ICE candidate the ICE agent learned from the network, such as a
+    /// peer-reflexive candidate, unless it is already registered.
+    ///
+    /// Its address stays out of stats until the application supplies a candidate with that
+    /// address: by default a remote candidate's address MUST be null (W3C webrtc-stats,
+    /// `address`), which matters most for peer-reflexive candidates.
+    pub(crate) fn register_learned_remote_candidate(
+        &mut self,
+        candidate: &RTCIceCandidate,
+        username_fragment: &str,
+    ) {
+        let supplied = self
+            .remote_candidates
+            .values()
+            .any(|known| known.address.as_deref() == Some(candidate.address.as_str()));
+        self.insert_remote_candidate(candidate, username_fragment, !supplied);
+    }
+
+    fn insert_remote_candidate(
+        &mut self,
+        candidate: &RTCIceCandidate,
+        username_fragment: &str,
+        hide_address: bool,
+    ) {
         let transport_id = &self.transport.transport_id;
         self.remote_candidates
             .entry(IceCandidateAccumulator::generate_remote_id(&candidate.id))
             .or_insert_with(|| {
-                IceCandidateAccumulator::new(
+                let mut accumulator = IceCandidateAccumulator::new(
                     transport_id.clone(),
                     candidate,
                     username_fragment,
                     None,
-                )
+                );
+                if hide_address {
+                    accumulator.learned_address = accumulator.address.take();
+                }
+                accumulator
             });
     }
 
