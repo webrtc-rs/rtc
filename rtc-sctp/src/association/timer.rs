@@ -192,6 +192,7 @@ const RTO_MIN: u64 = 1000; // msec
 const RTO_MAX: u64 = 60000; // msec
 const RTO_ALPHA: f64 = 1.0 / 8.0;
 const RTO_BETA: f64 = 1.0 / 4.0;
+const RTT_CLOCK_GRANULARITY_MS: f64 = 1.0;
 
 /// rtoManager manages Rtx timeout values.
 /// This is an implementation of RFC 9260 sec 6.3.1.
@@ -233,6 +234,10 @@ impl RtoManager {
             self.rttvar = sample / 2.0;
             sample
         };
+        // RFC 9260 §6.3.1 G1 applies only when RTTVAR is exactly zero.
+        if self.rttvar == 0.0 {
+            self.rttvar = RTT_CLOCK_GRANULARITY_MS;
+        }
         self.srtt_ms = Some(estimate);
         self.rto = ((estimate + 4.0 * self.rttvar) as u64).clamp(RTO_MIN, RTO_MAX);
         estimate.round() as u64
@@ -284,6 +289,24 @@ fn calculate_next_timeout(rto: u64, n_rtos: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_rtt_variation_uses_the_clock_granularity() {
+        let mut rto = RtoManager::new();
+        // A submillisecond RTT reaches the estimator as zero milliseconds.
+        rto.set_new_rtt(0);
+        assert_eq!(rto.srtt(), Some(0));
+        assert_eq!(rto.rttvar, 1.0);
+
+        // The minimum RTO masks the adjustment until a larger sample arrives.
+        rto.set_new_rtt(960);
+        assert_eq!(rto.srtt(), Some(120));
+        assert_eq!(rto.get_rto(), 1083);
+
+        rto.reset();
+        rto.set_new_rtt(1);
+        assert_eq!(rto.rttvar, 0.5, "preserve nonzero fractional variation");
+    }
 
     #[test]
     fn rto_backoff_respects_pinned_rto() {
