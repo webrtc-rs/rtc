@@ -157,6 +157,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- RTCP source descriptions with a MID, RtpStreamId or RepairedRtpStreamId item are parsed, and items
+  of unknown type are skipped ([#381](https://github.com/webrtc-rs/rtc/issues/381)). They failed with
+  `PacketTooShort`, which dropped the whole compound packet, including its sender report.
 - `rtc-sctp` caps unused congestion avoidance credit at one window. This prevents
   `partial_bytes_acked` from overflowing on long-lived connections. Credit resets
   on T3 expiry or when all transmitted DATA is acknowledged or abandoned, even
