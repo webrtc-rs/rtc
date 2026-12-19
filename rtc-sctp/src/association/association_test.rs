@@ -1327,7 +1327,7 @@ fn congestion_avoidance_bounds_credit_by_the_window() -> Result<()> {
 }
 
 #[test]
-fn congestion_avoidance_accumulates_credit_across_backlogged_flights() -> Result<()> {
+fn congestion_avoidance_resets_credit_when_only_unsent_data_remains() -> Result<()> {
     let now = Instant::now();
     let mut sender = timed_test_association();
     sender.cwnd = 2500;
@@ -1341,20 +1341,22 @@ fn congestion_avoidance_accumulates_credit_across_backlogged_flights() -> Result
 
     // Each flight fills the window to within one chunk. One SACK clears
     // the whole flight before the sender can poll for its next write.
-    for _ in 0..2 {
+    for advertised in [65536, 0] {
         let sent = transmitted_data(&sender.gather_outbound(now).0);
         assert_eq!(sent.len(), 2);
         sender.handle_sack(
             &ChunkSelectiveAck {
                 cumulative_tsn_ack: sent[1].tsn,
-                advertised_receiver_window_credit: 65536,
+                advertised_receiver_window_credit: advertised,
                 ..Default::default()
             },
             now,
         )?;
+        assert_eq!(sender.inflight_queue.get_num_bytes(), 0);
+        assert!(sender.pending_queue.get_num_bytes() > 0);
+        assert_eq!(sender.partial_bytes_acked, 0);
+        assert_eq!(sender.cwnd, 2500, "no credit from the previous flight");
     }
-    assert_eq!(sender.cwnd, 2500 + sender.mtu);
-    assert_eq!(sender.partial_bytes_acked, 4096 - 2500);
     // The fifth chunk expires before the next write. No credit should
     // survive until a new message arrives.
     sender.gather_outbound(now + Duration::from_millis(100));

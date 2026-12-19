@@ -2447,9 +2447,10 @@ impl Association {
     }
 
     fn clear_idle_congestion_credit(&mut self) {
-        // A SACK can drain a flight before the next write poll refills it.
-        // Abandoned TSNs and reset markers can outlive the last payload.
-        if self.inflight_queue.get_num_bytes() == 0 && self.pending_queue.get_num_bytes() == 0 {
+        // RFC 9260 §7.2.2 resets credit once all transmitted DATA is
+        // acknowledged. Unsent DATA has not earned credit. A pending
+        // retry still retains its payload even while outside the flight.
+        if self.inflight_queue.get_num_bytes() == 0 {
             self.partial_bytes_acked = 0;
         }
     }

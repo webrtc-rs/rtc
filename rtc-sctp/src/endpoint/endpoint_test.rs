@@ -2193,8 +2193,11 @@ fn test_assoc_congestion_control_fast_retransmission() -> Result<()> {
 
 #[test]
 fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
-    //let _guard = subscribe();
+    exercise_congestion_avoidance(false)?;
+    exercise_congestion_avoidance(true)
+}
 
+fn exercise_congestion_avoidance(batched: bool) -> Result<()> {
     let max_receive_buffer_size: u32 = 64 * 1024;
     let si: u16 = 6;
     let n_packets_to_send: u32 = 2000;
@@ -2249,6 +2252,14 @@ fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
             n_packets_to_send
         );*/
 
+        // The zero-delay link delivers a whole flight of SACKs together.
+        // Also let the sender refill after the first SACK, so the flight
+        // stays nonempty when the rest of the acknowledgments arrive.
+        if !batched && pair.client.inbound.len() > 1 {
+            let mut rest = pair.client.inbound.split_off(1);
+            pair.drive_client();
+            pair.client.inbound.append(&mut rest);
+        }
         pair.step();
         let client = pair.client_conn_mut(client_ch);
         if client.cwnd > client.ssthresh {
@@ -2291,7 +2302,13 @@ fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
         assert_eq!(a.stats.get_num_cwnd_cuts(), 0);
         assert_eq!(a.ssthresh, max_receive_buffer_size / 4);
         let first = first_window_in_avoidance.expect("sender reached congestion avoidance");
-        assert!(a.cwnd > first, "window stayed at {first} after slow start");
+        if batched {
+            // Each flight drains completely before earning a full window
+            // of credit. Unsent DATA cannot carry it into the next flight.
+            assert_eq!(a.cwnd, first);
+        } else {
+            assert!(a.cwnd > first, "window stayed at {first} after slow start");
+        }
         assert!(a.cwnd <= max_receive_buffer_size + a.mtu);
 
         debug!("nSACKs      : {}", a.stats.get_num_sacks());
