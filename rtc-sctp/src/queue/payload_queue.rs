@@ -1,4 +1,6 @@
-use crate::chunk::chunk_payload_data::{ChunkPayloadData, MessageId, MessageReliability};
+use crate::chunk::chunk_payload_data::{
+    ChunkPayloadData, MessageId, MessageReliability, padded_data_size,
+};
 use crate::chunk::chunk_selective_ack::GapAckBlock;
 use crate::util::*;
 
@@ -78,10 +80,13 @@ pub(crate) struct PayloadQueue {
     /// showed up as ~9% of the end-to-end transfer profile as memmove).
     pub(crate) sorted: VecDeque<u32>,
     dup_tsn: Vec<u32>,
+    // Flow control and stream buffers use payload bytes. Congestion control
+    // uses the padded size of each retained DATA chunk, excluding common headers.
     n_bytes: usize,
+    padded_bytes: usize,
     // A retry retains its payload but leaves the flight until sent again.
     retries: BTreeMap<u32, usize>,
-    retry_bytes: usize,
+    padded_retry_bytes: usize,
     expiries: BTreeSet<(Instant, u32)>,
     /// Sent fragments of messages eligible for abandonment. A whole message
     /// uses its candidate TSN directly; only fragmented messages need a group.
@@ -143,6 +148,7 @@ impl PayloadQueue {
             self.expiries.insert((deadline, p.tsn));
         }
         self.n_bytes += p.user_data.len();
+        self.padded_bytes += p.padded_size();
         self.insert_sorted(p.tsn);
         self.chunk_map.insert(p.tsn, p);
         //self.length += 1;
@@ -185,6 +191,7 @@ impl PayloadQueue {
         }
         self.sorted.pop_front();
         self.n_bytes -= c.user_data.len();
+        self.padded_bytes -= c.padded_size();
         Some(c)
     }
 
@@ -274,6 +281,7 @@ impl PayloadQueue {
             }
             let n = c.user_data.len();
             self.n_bytes -= n;
+            self.padded_bytes -= padded_data_size(n);
             c.user_data.clear();
             n
         } else {
@@ -287,7 +295,7 @@ impl PayloadQueue {
 
     pub(crate) fn mark_all_to_retrasmit(&mut self) {
         self.retries.clear();
-        self.retry_bytes = 0;
+        self.padded_retry_bytes = 0;
         for c in self.chunk_map.values_mut() {
             if !c.is_outstanding() {
                 continue;
@@ -302,15 +310,15 @@ impl PayloadQueue {
             .get(&tsn)
             .expect("only retained DATA can be marked");
         if (chunk.retransmit || chunk.is_fast_retransmit_candidate())
-            && self.retries.insert(tsn, chunk.user_data.len()).is_none()
+            && self.retries.insert(tsn, chunk.padded_size()).is_none()
         {
-            self.retry_bytes += chunk.user_data.len();
+            self.padded_retry_bytes += chunk.padded_size();
         }
     }
 
     fn remove_retry(&mut self, tsn: u32) {
         if let Some(bytes) = self.retries.remove(&tsn) {
-            self.retry_bytes -= bytes;
+            self.padded_retry_bytes -= bytes;
         }
     }
 
@@ -320,7 +328,7 @@ impl PayloadQueue {
     }
 
     pub(crate) fn flight_size(&self) -> usize {
-        self.n_bytes - self.retry_bytes
+        self.padded_bytes - self.padded_retry_bytes
     }
 
     pub(crate) fn first_retry(&self) -> Option<u32> {

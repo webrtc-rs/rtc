@@ -745,7 +745,7 @@ fn rack_and_gap_reports_share_the_first_recovery_packet() -> Result<()> {
     sender.gather_outbound(start);
     sender.handle_sack(&sack(initial, None, vec![]), start + ms(40))?;
 
-    sender.cwnd = 12 * 1024;
+    sender.cwnd = 12 * (1024 + DATA_CHUNK_HEADER_SIZE);
     let now = start + ms(50);
     for _ in 0..12 {
         sender

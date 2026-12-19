@@ -158,7 +158,7 @@ fn candidate_abandonment_covers_wrapped_fragments_after_partial_ack() -> Result<
             a.my_next_tsn = u32::MAX - 1;
             a.cumulative_tsn_ack_point = u32::MAX - 2;
             a.advanced_peer_tsn_ack_point = u32::MAX - 2;
-            a.cwnd = 3 * a.max_payload_size;
+            a.cwnd = 3 * (a.max_payload_size + DATA_CHUNK_HEADER_SIZE);
             let size = 4 * a.max_payload_size as usize;
             let now = Instant::now();
             let ppi = PayloadProtocolIdentifier::Binary;

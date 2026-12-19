@@ -16,8 +16,10 @@ use crate::chunk::{
     chunk_heartbeat_ack::ChunkHeartbeatAck,
     chunk_init::ChunkInit,
     chunk_init::ChunkInitAck,
-    chunk_payload_data::ChunkPayloadData,
-    chunk_payload_data::{MessageId, MessageReliability, PayloadProtocolIdentifier},
+    chunk_payload_data::{
+        ChunkPayloadData, MessageId, MessageReliability, PayloadProtocolIdentifier,
+        padded_data_size,
+    },
     chunk_reconfig::ChunkReconfig,
     chunk_selective_ack::{ChunkSelectiveAck, SELECTIVE_ACK_HEADER_SIZE},
     chunk_shutdown::ChunkShutdown,
@@ -2151,14 +2153,14 @@ impl Association {
                         });
                     }
 
-                    let n_bytes_acked = c.user_data.len() as i64;
-                    total_bytes_acked += n_bytes_acked;
+                    let payload_bytes = c.user_data.len();
+                    total_bytes_acked += c.padded_size() as i64;
                     // A late SACK for a retired stream must not release bytes
                     // belonging to a new channel that reused its SID.
                     if self.is_current_stream_data(&c) {
                         *bytes_acked_per_stream
                             .entry(c.stream_identifier)
-                            .or_default() += n_bytes_acked;
+                            .or_default() += payload_bytes as i64;
                     }
 
                     // RFC 4960 sec 6.3.1.  RTO Calculation
@@ -2211,11 +2213,12 @@ impl Association {
                 let tsn = d.cumulative_tsn_ack.wrapping_add(i as u32);
 
                 let newly_acknowledged = self.inflight_queue.acknowledge(tsn);
-                let n_bytes_acked = if newly_acknowledged {
-                    self.inflight_queue.release_payload(tsn) as i64
+                let payload_bytes = if newly_acknowledged {
+                    self.inflight_queue.release_payload(tsn)
                 } else {
                     0
                 };
+                let n_bytes_acked = padded_data_size(payload_bytes) as i64;
 
                 if let Some(c) = self.inflight_queue.get(tsn) {
                     if newly_acknowledged {
@@ -2235,7 +2238,7 @@ impl Association {
                         if self.is_current_stream_data(c) {
                             *bytes_acked_per_stream
                                 .entry(c.stream_identifier)
-                                .or_default() += n_bytes_acked;
+                                .or_default() += payload_bytes as i64;
                         }
 
                         trace!("[{}] tsn={} has been sacked", self.side, c.tsn);
@@ -3118,10 +3121,9 @@ impl Association {
                 .inflight_queue
                 .get(tsn)
                 .ok_or(Error::ErrTsnRequestNotExist)?
-                .user_data
-                .len();
+                .padded_size();
             if first_packet {
-                packet_bytes += (DATA_CHUNK_HEADER_SIZE as usize + size).next_multiple_of(4);
+                packet_bytes += size;
                 first_packet = packet_bytes <= self.mtu as usize;
             }
             if !first_packet && self.inflight_queue.flight_size() + size > self.cwnd as usize {
@@ -3356,13 +3358,13 @@ impl Association {
         now: Instant,
         raw_packets: &mut Vec<Bytes>,
     ) -> Result<()> {
-        let awnd = std::cmp::min(self.cwnd, self.rwnd);
         let mut chunks: Vec<ChunkPayloadData> = vec![];
-        let mut bytes_to_send = 0;
+        let mut payload_bytes = 0;
+        let mut padded_bytes = 0;
         let mut done = false;
         let mut i = 0;
         // Assume we will re-send every flagged chunk; flip back on if we stop
-        // early (a marked chunk that doesn't fit awnd, or a zero-window probe)
+        // early (a marked chunk that doesn't fit either window, or a zero-window probe)
         // so the next gather_outbound still scans.
         let mut chunks_remaining = false;
         while !done {
@@ -3381,7 +3383,8 @@ impl Association {
                             .get(chunk.tsn)
                             .is_some_and(|c| !c.abandoned())
                     });
-                    bytes_to_send = chunks.iter().map(|c| c.user_data.len()).sum();
+                    payload_bytes = chunks.iter().map(|c| c.user_data.len()).sum();
+                    padded_bytes = chunks.iter().map(ChunkPayloadData::padded_size).sum();
                     i += 1;
                     continue;
                 }
@@ -3393,12 +3396,15 @@ impl Association {
                     // Send it as a zero window probe
                     done = true;
                     chunks_remaining = true;
-                } else if bytes_to_send + c.user_data.len() > awnd as usize {
+                } else if payload_bytes + c.user_data.len() > self.rwnd as usize
+                    || padded_bytes + c.padded_size() > self.cwnd as usize
+                {
                     chunks_remaining = true;
                     break;
                 }
 
-                bytes_to_send += c.user_data.len();
+                payload_bytes += c.user_data.len();
+                padded_bytes += c.padded_size();
             } else {
                 break; // end of pending data
             }
@@ -3802,7 +3808,7 @@ impl Association {
 
                 // RFC 9260 section 6.1 C gives retransmissions priority over new DATA.
                 if self.inflight_queue.first_retry().is_some()
-                    || self.inflight_queue.get_num_bytes() + data_len > self.cwnd as usize
+                    || self.inflight_queue.flight_size() + c.padded_size() > self.cwnd as usize
                 {
                     break;
                 }
@@ -3896,8 +3902,7 @@ impl Association {
             // deciding on raw payload sizes admitted bundles that marshalled
             // past the MTU (e.g. payloads of 1147 + 16 pass a payload-only
             // check at an MTU of 1191 but serialize to a 1208-byte packet).
-            let wire =
-                (DATA_CHUNK_HEADER_SIZE as usize + chunk.user_data.len()).next_multiple_of(4);
+            let wire = chunk.padded_size();
             // Close the current bundle before a chunk whose padded wire size
             // would push the datagram past the MTU.
             if bundle_len + wire > self.mtu as usize && i > bundle_start {

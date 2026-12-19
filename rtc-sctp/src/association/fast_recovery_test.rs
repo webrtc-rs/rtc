@@ -4,6 +4,7 @@ use crate::association::stream::ReliabilityType;
 use crate::association::timer::Timer;
 use crate::chunk::chunk_payload_data::PayloadProtocolIdentifier;
 use crate::chunk::chunk_selective_ack::{ChunkSelectiveAck, GapAckBlock};
+use crate::config::DATA_CHUNK_HEADER_SIZE;
 use bytes::Bytes;
 use shared::error::Result;
 use std::time::{Duration, Instant};
@@ -13,7 +14,7 @@ fn sender_with_flight(first: u32, count: usize, now: Instant) -> Result<Associat
     sender.my_next_tsn = first;
     sender.cumulative_tsn_ack_point = first.wrapping_sub(1);
     sender.advanced_peer_tsn_ack_point = first.wrapping_sub(1);
-    sender.cwnd = 12 * 1024;
+    sender.cwnd = 12 * (1024 + DATA_CHUNK_HEADER_SIZE);
     let protocol = PayloadProtocolIdentifier::Binary;
     let mut stream = sender.open_stream(1, protocol)?;
     for _ in 0..count {
@@ -177,7 +178,7 @@ fn a_blocked_retry_releases_new_data_when_its_message_expires() -> Result<()> {
     for use_forward_tsn in [false, true] {
         let mut sender = timed_test_association();
         sender.use_forward_tsn = use_forward_tsn;
-        sender.cwnd = 12 * sender.max_payload_size;
+        sender.cwnd = 12 * (sender.max_payload_size + DATA_CHUNK_HEADER_SIZE);
         let protocol = PayloadProtocolIdentifier::Binary;
         let mut timed = sender.open_stream(1, protocol)?;
         timed.set_reliability_params(false, ReliabilityType::Timed, 100)?;
@@ -305,7 +306,7 @@ fn draining_retries_one_slot_at_a_time_only_visits_the_head() -> Result<()> {
     sender.my_next_tsn = 100;
     sender.cumulative_tsn_ack_point = 99;
     sender.advanced_peer_tsn_ack_point = 99;
-    sender.cwnd = u32::from(count + 3) * 1024;
+    sender.cwnd = u32::from(count + 3) * (1024 + DATA_CHUNK_HEADER_SIZE);
     sender.rwnd = sender.cwnd;
     let protocol = PayloadProtocolIdentifier::Binary;
     let mut stream = sender.open_stream(1, protocol)?;
@@ -363,5 +364,75 @@ fn new_data_lost_during_recovery_can_start_the_next_recovery() -> Result<()> {
     assert_eq!(retry[0].tsn, 104);
     assert_eq!(sender.stats.get_num_cwnd_cuts(), 2);
     assert!(sender.in_fast_recovery);
+    Ok(())
+}
+
+#[test]
+fn small_retries_charge_padded_data_chunks_to_cwnd_only() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    let first = sender.my_next_tsn;
+    sender.cwnd = 12 * 1024;
+    let ppi = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, ppi)?;
+    // Six packets of 70 one-byte DATA chunks, followed by three packets
+    // whose arrival reports every small chunk missing.
+    for _ in 0..420 {
+        stream.write_sctp(now, &Bytes::from_static(&[1]), ppi)?;
+    }
+    for _ in 0..3 {
+        stream.write_sctp(now, &Bytes::from_static(&[2; 1024]), ppi)?;
+    }
+    let original = sender.gather_outbound(now).0;
+    assert_eq!(original.len(), 9);
+    for end in 421..=423 {
+        sender.handle_sack(&sack(first.wrapping_sub(1), Some((421, end))), now)?;
+    }
+    let retries = sender.gather_outbound(now).0;
+    // Each DATA occupies 16 header bytes, 1 payload byte and 3 padding bytes.
+    let window = sender.cwnd as usize;
+    assert_eq!(window, 6144);
+    assert_eq!(data_chunks(&retries), window / 20);
+    assert_eq!(sender.inflight_queue.flight_size(), (window / 20) * 20);
+    assert_eq!(sender.stream(1)?.buffered_amount()?, 420);
+    assert_eq!(sender.rwnd, 65536 - 420);
+    assert!(sender.poll_transmit(now).is_none());
+
+    // One cumulative ACK frees exactly one slot. A subsequent cumulative
+    // ACK covering earlier gap ACKs must not release their charge twice.
+    sender.handle_sack(&sack(first, Some((420, 422))), now)?;
+    assert_eq!(data_chunks(&sender.gather_outbound(now).0), 1);
+    assert_eq!(sender.stream(1)?.buffered_amount()?, 419);
+    sender.handle_sack(&sack(first.wrapping_add(422), None), now)?;
+    assert_eq!(sender.inflight_queue.flight_size(), 0);
+    assert_eq!(sender.stream(1)?.buffered_amount()?, 0);
+    Ok(())
+}
+
+#[test]
+fn new_data_and_t3_use_padded_cwnd_but_payload_rwnd() -> Result<()> {
+    let now = Instant::now();
+    for (cwnd, rwnd) in [(40, 100), (100, 2)] {
+        let mut sender = timed_test_association();
+        sender.cwnd = cwnd;
+        sender.rwnd = rwnd;
+        let ppi = PayloadProtocolIdentifier::Binary;
+        let mut stream = sender.open_stream(1, ppi)?;
+        for _ in 0..3 {
+            stream.write_sctp(now, &Bytes::from_static(&[1]), ppi)?;
+        }
+        assert_eq!(data_chunks(&sender.gather_outbound(now).0), 2);
+        assert_eq!(sender.rwnd, rwnd - 2);
+        assert_eq!(sender.inflight_queue.flight_size(), 40);
+        assert_eq!(sender.stream(1)?.buffered_amount()?, 3);
+
+        sender.inflight_queue.mark_all_to_retrasmit();
+        sender.t3_retransmit_pending = true;
+        sender.cwnd = cwnd / 2;
+        sender.rwnd = rwnd / 2;
+        assert_eq!(data_chunks(&sender.gather_outbound(now).0), 1);
+        assert!(sender.t3_retransmit_pending);
+        assert_eq!(sender.stream(1)?.buffered_amount()?, 3);
+    }
     Ok(())
 }

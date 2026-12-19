@@ -1184,7 +1184,7 @@ fn test_timed_abandonment_covers_pending_tail_and_retries_forward_tsn() -> Resul
     for unordered in [false, true] {
         for ack_prefix in [false, true] {
             let mut a = timed_test_association();
-            a.cwnd = a.max_payload_size;
+            a.cwnd = a.max_payload_size + DATA_CHUNK_HEADER_SIZE;
             let now = Instant::now();
             let first_tsn = a.my_next_tsn;
             let ppi = PayloadProtocolIdentifier::Binary;
@@ -1464,7 +1464,7 @@ fn test_message_abandonment_is_idempotent_after_partial_and_late_acks() -> Resul
         let mut a = timed_test_association();
         let now = Instant::now();
         let ppi = PayloadProtocolIdentifier::Binary;
-        a.cwnd = 2 * a.max_payload_size + 1;
+        a.cwnd = 2 * (a.max_payload_size + DATA_CHUNK_HEADER_SIZE) + padded_data_size(1) as u32;
         let cumulative_ack = a.my_next_tsn.wrapping_sub(1);
         a.open_stream(2, ppi)?
             .write_sctp(now, &Bytes::from_static(b"x"), ppi)?;
