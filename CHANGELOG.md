@@ -148,6 +148,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- RTCP source descriptions with a MID, RtpStreamId or RepairedRtpStreamId item are parsed, and items
+  of unknown type are skipped ([#381](https://github.com/webrtc-rs/rtc/issues/381)). They failed with
+  `PacketTooShort`, which dropped the whole compound packet, including its sender report.
 - Congestion control no longer counts packets of a stream without transport-wide CC as lost
   ([#378](https://github.com/webrtc-rs/rtc/issues/378)). With video on TWCC and audio without it,
   as `livekit-server` answers, every audio packet sent between two acknowledged video packets was
