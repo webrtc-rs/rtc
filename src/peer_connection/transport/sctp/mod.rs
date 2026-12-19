@@ -281,6 +281,7 @@ impl SctpTransport {
             .with_sctp_port(local_port)
             .with_remote_sctp_port(remote_port)
             .with_stream_scheduler(scheduler)
+            .with_data_channel_buffer_accounting(true)
             .with_rack_tlp(self.rack_tlp);
 
         let server_config = match self.snap.on_transport_start(sctp_transport_config) {

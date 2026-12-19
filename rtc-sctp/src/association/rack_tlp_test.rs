@@ -416,6 +416,34 @@ fn every(period: u64, offset: u64, fate: Fate) -> Box<dyn FnMut(&Sent) -> Fate> 
 }
 
 #[test]
+fn batched_sacks_preserve_the_credit_of_a_full_flight() {
+    for interval in [0, 1, 5, 10] {
+        let mut simulation = Sim::connect(TransportConfig::default(), Box::new(|_| Fate::Deliver));
+        simulation.send(usize::MAX / 2);
+        let duration = Duration::from_secs(2);
+        if interval == 0 {
+            simulation.run_for(duration);
+        } else {
+            // A driver can process several incoming SACKs before it polls for writes.
+            let end = simulation.now + duration;
+            while simulation.now < end {
+                simulation.step();
+                simulation.now += Duration::from_millis(interval);
+            }
+            simulation.step();
+        }
+        let reading = simulation.reading();
+        println!("poll interval {interval} ms: {reading:?}");
+        assert_eq!(reading.t3, 0);
+        // Allow for slow start and the extra latency of polling both peers.
+        assert!(
+            reading.bytes_read >= LINE_RATE as usize,
+            "poll interval {interval} ms: {reading:?}"
+        );
+    }
+}
+
+#[test]
 fn reordering_alone_leaves_no_cut_standing() {
     let mut sim = Sim::connect(rack_tlp(), every(100, 37, Fate::Early));
     sim.send(usize::MAX / 2);
@@ -680,6 +708,110 @@ fn late_duplicates_cannot_undo_a_cut_on_current_or_stale_sacks() -> Result<()> {
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
+}
+
+#[test]
+fn filling_a_gap_cancels_the_retry_but_probes_wait_for_the_flight() -> Result<()> {
+    let start = Instant::now();
+    let mut sender = established_sender(start);
+    let protocol = PayloadProtocolIdentifier::Binary;
+    // Give RACK an RTT sample so that it waits for reordering on the first gap.
+    let initial = sender.my_next_tsn;
+    sender.open_stream(STREAM, protocol)?.write_sctp(
+        start,
+        &Bytes::from_static(b"initial"),
+        protocol,
+    )?;
+    sender.gather_outbound(start);
+    sender.handle_sack(&sack(initial, None, vec![]), start + ms(40))?;
+
+    let now = start + ms(50);
+    let first = sender.my_next_tsn;
+    let mut stream = sender.stream(STREAM)?;
+    for _ in 0..5 {
+        stream.write_sctp(now, &Bytes::from_static(b"data"), protocol)?;
+    }
+    sender.gather_outbound(now);
+    let arrival = now + ms(40);
+    for end in 2..=4 {
+        sender.handle_sack(
+            &sack(first.wrapping_sub(1), Some((2, end)), vec![]),
+            arrival,
+        )?;
+    }
+    assert_eq!(sender.inflight_queue.first_retry(), Some(first));
+    sender.handle_sack(&sack(first.wrapping_add(3), None, vec![]), arrival)?;
+    assert_eq!(sender.inflight_queue.first_retry(), None);
+    assert!(
+        sender.in_fast_recovery,
+        "the last chunk is still outstanding"
+    );
+    assert!(sender.timers.get(Timer::Probe).is_none());
+    sender
+        .stream(STREAM)?
+        .write_sctp(arrival, &Bytes::from_static(b"tail"), protocol)?;
+    let sent = transmitted_data(&sender.gather_outbound(arrival).0);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].tsn, first.wrapping_add(5));
+    sender.handle_sack(&sack(first.wrapping_add(4), None, vec![]), arrival)?;
+    assert!(!sender.in_fast_recovery);
+    assert!(sender.timers.get(Timer::Probe).is_some());
+    Ok(())
+}
+
+#[test]
+fn rack_and_gap_reports_share_the_first_recovery_packet() -> Result<()> {
+    let start = Instant::now();
+    let mut sender = established_sender(start);
+    let initial = sender.my_next_tsn;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    sender.open_stream(STREAM, protocol)?.write_sctp(
+        start,
+        &Bytes::from_static(b"sample"),
+        protocol,
+    )?;
+    sender.gather_outbound(start);
+    sender.handle_sack(&sack(initial, None, vec![]), start + ms(40))?;
+
+    sender.cwnd = 12 * (1024 + DATA_CHUNK_HEADER_SIZE);
+    let now = start + ms(50);
+    for _ in 0..12 {
+        sender
+            .stream(STREAM)?
+            .write_sctp(now, &Bytes::from_static(&[0; 1024]), protocol)?;
+    }
+    sender.gather_outbound(now);
+    let arrival = now + ms(40);
+    for end in 2..=3 {
+        sender.handle_sack(&sack(initial, Some((2, end)), vec![]), arrival)?;
+    }
+    // The third SACK marks the first hole by gap reports and the second by time.
+    let mut report = sack(initial, Some((2, 3)), vec![]);
+    report
+        .gap_ack_blocks
+        .push(crate::chunk::chunk_selective_ack::GapAckBlock { start: 5, end: 5 });
+    sender.handle_sack(&report, arrival)?;
+    let first = transmitted_data(&sender.gather_outbound(arrival).0);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].tsn, initial.wrapping_add(1));
+    assert_eq!(
+        sender.inflight_queue.first_retry(),
+        Some(initial.wrapping_add(4))
+    );
+    assert!(sender.gather_outbound(arrival).0.is_empty());
+    sender.handle_sack(
+        &sack(initial.wrapping_add(3), Some((2, 6)), vec![]),
+        arrival,
+    )?;
+    let second = transmitted_data(&sender.gather_outbound(arrival).0);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].tsn, initial.wrapping_add(4));
+    assert_eq!(
+        sender.stats.get_num_fast_retrans(),
+        1,
+        "RACK retries are counted separately"
+    );
+    Ok(())
 }
 
 #[test]

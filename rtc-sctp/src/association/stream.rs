@@ -248,8 +248,13 @@ impl Stream<'_> {
         let id = self.association.allocate_message_id()?;
         let (p, _) = source.pop_chunk(self.association.max_message_size() as usize);
 
+        let buffered_bytes = if self.association.counts_toward_buffer(ppi) {
+            p.len()
+        } else {
+            0
+        };
         if let Some(s) = self.association.streams.get_mut(&self.stream_identifier) {
-            let (is_buffered_amount_high, chunks) = s.packetize(now, &p, ppi);
+            let (is_buffered_amount_high, chunks) = s.packetize(now, &p, ppi, buffered_bytes);
 
             if is_buffered_amount_high {
                 trace!("StreamEvent::BufferedAmountHigh");
@@ -406,7 +411,9 @@ impl Stream<'_> {
         }
     }
 
-    /// buffered_amount returns the number of bytes of data currently queued to be sent over this stream.
+    /// Returns the stream's queued payload bytes. With
+    /// [data channel accounting](crate::TransportConfig::with_data_channel_buffer_accounting),
+    /// this excludes DCEP and empty-message padding.
     pub fn buffered_amount(&self) -> Result<usize> {
         if let Some(s) = self.association.streams.get(&self.stream_identifier) {
             Ok(s.buffered_amount)
@@ -554,6 +561,7 @@ impl StreamState {
         now: Instant,
         raw: &Bytes,
         ppi: PayloadProtocolIdentifier,
+        buffered_bytes: usize,
     ) -> (bool, Vec<ChunkPayloadData>) {
         let mut i = 0;
         let mut remaining = raw.len();
@@ -608,13 +616,12 @@ impl StreamState {
         }
 
         let old_amount = self.buffered_amount;
-        let n_bytes_added = raw.len();
-        self.buffered_amount += raw.len();
+        self.buffered_amount += buffered_bytes;
         let new_amount = self.buffered_amount;
 
         trace!(
             "[{}] new_amount = {}, old_amount = {}, buffered_amount_high = {}, n_bytes_added = {}",
-            self.side, new_amount, old_amount, self.buffered_amount_high, n_bytes_added,
+            self.side, new_amount, old_amount, self.buffered_amount_high, buffered_bytes,
         );
 
         let is_buffered_amount_high =

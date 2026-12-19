@@ -38,118 +38,100 @@ impl Cipher for CipherAeadAesGcm {
         self.profile.aead_auth_tag_len()
     }
 
-    fn encrypt_rtp(&mut self, payload: &[u8], header: &rtp::Header, roc: u32) -> Result<BytesMut> {
-        // Copy the whole packet once, then encrypt the payload region in place
-        // with the header region as AAD and a detached tag appended afterwards.
+    fn encrypt_rtp_in_place(
+        &mut self,
+        packet: &mut BytesMut,
+        header: &rtp::Header,
+        roc: u32,
+    ) -> Result<()> {
         let header_len = header.marshal_size();
         let nonce = self.rtp_initialization_vector(header, roc);
 
-        let mut writer = BytesMut::with_capacity(payload.len() + self.aead_auth_tag_len());
-        writer.extend_from_slice(payload);
-
-        let (aad, plaintext) = writer.split_at_mut(header_len);
         let mut tag = [0; CIPHER_AEAD_AES_GCM_AUTH_TAG_LEN];
+        let (aad, plaintext) = packet.split_at_mut(header_len);
         self.srtp_cipher
             .seal_in_place(&nonce, aad, plaintext, &mut tag)
             .map_err(crypto_error)?;
-
-        writer.extend_from_slice(&tag);
-        Ok(writer)
+        packet.extend_from_slice(&tag);
+        Ok(())
     }
 
-    fn decrypt_rtp(
+    fn decrypt_rtp_in_place(
         &mut self,
-        ciphertext: &[u8],
+        packet: &mut BytesMut,
         header: &rtp::Header,
         roc: u32,
-    ) -> Result<BytesMut> {
+    ) -> Result<()> {
         let tag_len = self.aead_auth_tag_len();
-        if ciphertext.len() < tag_len {
-            return Err(Error::ErrFailedToVerifyAuthTag);
-        }
-
         let payload_offset = header.marshal_size();
-        if ciphertext.len() < payload_offset + tag_len {
-            // Too short to hold header + tag; the AEAD would reject it and the
-            // slice split below would panic.
+        if packet.len() < payload_offset + tag_len {
             return Err(Error::ErrFailedToVerifyAuthTag);
         }
 
         let nonce = self.rtp_initialization_vector(header, roc);
 
-        let tag_offset = ciphertext.len() - tag_len;
-        let tag = &ciphertext[tag_offset..];
-        let mut writer = BytesMut::with_capacity(tag_offset);
-        writer.extend_from_slice(&ciphertext[..tag_offset]);
-
-        let (aad, encrypted_payload) = writer.split_at_mut(payload_offset);
+        let tag_offset = packet.len() - tag_len;
+        let (aad_and_ciphertext, tag) = packet.split_at_mut(tag_offset);
+        let (aad, encrypted_payload) = aad_and_ciphertext.split_at_mut(payload_offset);
         self.srtp_cipher
             .open_in_place(&nonce, aad, encrypted_payload, tag)
             .map_err(|_| Error::ErrFailedToVerifyAuthTag)?;
-        Ok(writer)
+        packet.truncate(tag_offset);
+        Ok(())
     }
 
-    fn encrypt_rtcp(
+    fn encrypt_rtcp_in_place(
         &mut self,
-        decrypted: &[u8],
+        packet: &mut BytesMut,
         srtcp_index: usize,
         ssrc: u32,
-    ) -> Result<BytesMut> {
+    ) -> Result<()> {
         let iv = self.rtcp_initialization_vector(srtcp_index, ssrc);
-        let aad = self.rtcp_additional_authenticated_data(decrypted, srtcp_index);
-
-        let mut writer =
-            BytesMut::with_capacity(decrypted.len() + self.aead_auth_tag_len() + SRTCP_INDEX_SIZE);
-        writer.extend_from_slice(decrypted);
+        let aad = self.rtcp_additional_authenticated_data(packet, srtcp_index);
 
         let mut tag = [0; CIPHER_AEAD_AES_GCM_AUTH_TAG_LEN];
+        let (_, payload) = packet.split_at_mut(8);
         self.srtcp_cipher
-            .seal_in_place(&iv, &aad, &mut writer[8..], &mut tag)
+            .seal_in_place(&iv, &aad, payload, &mut tag)
             .map_err(crypto_error)?;
-
-        writer.extend_from_slice(&tag);
-        writer.extend_from_slice(&aad[8..]);
-
-        Ok(writer)
+        packet.extend_from_slice(&tag);
+        packet.extend_from_slice(&aad[8..]);
+        Ok(())
     }
 
-    fn decrypt_rtcp(
+    fn decrypt_rtcp_in_place(
         &mut self,
-        encrypted: &[u8],
+        packet: &mut BytesMut,
         srtcp_index: usize,
         ssrc: u32,
-    ) -> Result<BytesMut> {
+    ) -> Result<()> {
         let tag_len = self.aead_auth_tag_len();
-        if encrypted.len() < tag_len + SRTCP_INDEX_SIZE {
+        if packet.len() < tag_len + SRTCP_INDEX_SIZE {
             return Err(Error::ErrFailedToVerifyAuthTag);
         }
 
         // The AAD below is that of an encrypted packet, so the E flag has to say that it is one.
         // Packets that are only authenticated (RFC 7714 section 9.3) are not supported.
-        if encrypted[encrypted.len() - SRTCP_INDEX_SIZE] & RTCP_ENCRYPTION_FLAG == 0 {
+        if packet[packet.len() - SRTCP_INDEX_SIZE] & RTCP_ENCRYPTION_FLAG == 0 {
             return Err(Error::ErrFailedToVerifyAuthTag);
         }
 
         let nonce = self.rtcp_initialization_vector(srtcp_index, ssrc);
-        let aad = self.rtcp_additional_authenticated_data(encrypted, srtcp_index);
+        let aad = self.rtcp_additional_authenticated_data(packet, srtcp_index);
 
-        let tag_start = encrypted.len() - SRTCP_INDEX_SIZE - tag_len;
+        let tag_start = packet.len() - SRTCP_INDEX_SIZE - tag_len;
         if tag_start < 8 {
-            // Too short to hold the SRTCP header + tag; the AEAD would reject it.
             return Err(Error::ErrFailedToVerifyAuthTag);
         }
 
-        let tag = &encrypted[tag_start..tag_start + tag_len];
-        let mut writer = BytesMut::with_capacity(tag_start);
-        writer.extend_from_slice(&encrypted[..tag_start]);
-
-        {
-            let (_, encrypted_payload) = writer.split_at_mut(8);
-            self.srtcp_cipher
-                .open_in_place(&nonce, &aad, encrypted_payload, tag)
-                .map_err(|_| Error::ErrFailedToVerifyAuthTag)?;
-        }
-        Ok(writer)
+        let (head_payload, tag_index) = packet.split_at_mut(tag_start);
+        let tag = &tag_index[..tag_len];
+        let (_, payload) = head_payload.split_at_mut(8);
+        self.srtcp_cipher
+            .open_in_place(&nonce, &aad, payload, tag)
+            .map_err(|_| Error::ErrFailedToVerifyAuthTag)?;
+        packet.truncate(tag_start);
+        Ok(())
     }
 
     fn get_rtcp_index(&self, input: &[u8]) -> usize {
