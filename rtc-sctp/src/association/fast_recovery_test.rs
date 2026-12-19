@@ -436,3 +436,70 @@ fn new_data_and_t3_use_padded_cwnd_but_payload_rwnd() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn retransmitting_the_earliest_hole_restarts_t3_at_send_time() -> Result<()> {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut sender = sender_with_flight(100, 8, start)?;
+    for end in 2..=4 {
+        sender.handle_sack(&sack(99, Some((2, end))), at(40))?;
+    }
+    assert_eq!(
+        transmitted_data(&sender.gather_outbound(at(40)).0)[0].tsn,
+        100
+    );
+
+    // Once 100 is acknowledged, 104 is the first outstanding TSN. Its
+    // third missing report arrives shortly before the old deadline.
+    sender.handle_sack(&sack(103, Some((2, 2))), at(80))?;
+    let old = sender.timers.get(Timer::T3RTX).unwrap();
+    assert_eq!(old, at(1080));
+    sender.handle_sack(&sack(103, Some((2, 3))), at(90))?;
+    sender.handle_sack(&sack(103, Some((2, 4))), at(1070))?;
+    assert_eq!(sender.timers.get(Timer::T3RTX), Some(old));
+    let retry = transmitted_data(&sender.gather_outbound(at(1079)).0);
+    assert_eq!(retry.len(), 1);
+    assert_eq!(retry[0].tsn, 104);
+    let window = sender.cwnd;
+
+    sender.handle_timeout(old);
+    assert!(
+        sender.poll_transmit(old).is_none(),
+        "no duplicate retry after 1 ms"
+    );
+    assert_eq!(sender.stats.get_num_t3timeouts(), 0);
+    assert_eq!(sender.cwnd, window);
+    assert_eq!(sender.timers.get(Timer::T3RTX), Some(at(2079)));
+    sender.handle_timeout(at(2079));
+    assert_eq!(
+        transmitted_data(&sender.gather_outbound(at(2079)).0)[0].tsn,
+        104
+    );
+    assert_eq!(sender.stats.get_num_t3timeouts(), 1);
+    Ok(())
+}
+
+#[test]
+fn retrying_a_later_hole_does_not_postpone_t3_for_the_first() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = sender_with_flight(100, 8, now)?;
+    for end in 2..=4 {
+        sender.handle_sack(&sack(99, Some((2, end))), now)?;
+    }
+    assert_eq!(transmitted_data(&sender.gather_outbound(now).0)[0].tsn, 100);
+    let original = sender.timers.get(Timer::T3RTX);
+    let later = now + Duration::from_millis(150);
+    // TSN 100 remains outstanding while the peer reports the second loss.
+    for end in 6..=8 {
+        let mut report = sack(99, Some((2, 4)));
+        report.gap_ack_blocks.push(GapAckBlock { start: 6, end });
+        sender.handle_sack(&report, later)?;
+    }
+    assert_eq!(
+        transmitted_data(&sender.gather_outbound(later).0)[0].tsn,
+        104
+    );
+    assert_eq!(sender.timers.get(Timer::T3RTX), original);
+    Ok(())
+}

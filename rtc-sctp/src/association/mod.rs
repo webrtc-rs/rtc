@@ -2126,11 +2126,7 @@ impl Association {
         let mut newly_acked_data = false;
         // Abandoned DATA can precede the earliest outstanding TSN. RFC 9260
         // 6.3.2 R3 applies to that outstanding DATA, including gap acknowledgments.
-        let earliest_outstanding = self.inflight_queue.sorted.iter().copied().find(|tsn| {
-            self.inflight_queue
-                .get(*tsn)
-                .is_some_and(ChunkPayloadData::is_outstanding)
-        });
+        let earliest_outstanding = self.inflight_queue.first_outstanding();
 
         // New ack point, so pop all ACKed packets from inflight_queue
         // We add 1 because the "currentAckPoint" has already been popped from the inflight queue
@@ -3059,7 +3055,17 @@ impl Association {
         }
 
         match self.take_fast_retries(now) {
-            Ok(retries) => self.bundle_data_chunks_into_packets(retries, &mut raw_packets),
+            Ok(retries) => {
+                // RFC 9260 §7.2.4 step 4. Retries are in TSN order, so only
+                // the first one sent can restart T3. Marking a hole or
+                // waiting for window space must not postpone the deadline.
+                if let Some(first) = retries.first()
+                    && self.inflight_queue.first_outstanding() == Some(first.tsn)
+                {
+                    self.timers.start(Timer::T3RTX, now, self.rto_mgr.get_rto());
+                }
+                self.bundle_data_chunks_into_packets(retries, &mut raw_packets);
+            }
             Err(err) => {
                 self.fail_message_queue(err);
                 return vec![];

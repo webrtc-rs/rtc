@@ -331,6 +331,15 @@ impl PayloadQueue {
         self.padded_bytes - self.padded_retry_bytes
     }
 
+    /// A gap-acknowledged or abandoned TSN may still be retained at the
+    /// front of the queue. T3 tracks the first DATA still awaiting delivery.
+    pub(crate) fn first_outstanding(&self) -> Option<u32> {
+        self.sorted
+            .iter()
+            .copied()
+            .find(|tsn| self.get(*tsn).is_some_and(ChunkPayloadData::is_outstanding))
+    }
+
     pub(crate) fn first_retry(&self) -> Option<u32> {
         if self.retries.is_empty() {
             return None;
