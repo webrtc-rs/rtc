@@ -35,9 +35,9 @@ use crate::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
 use crate::rtp_transceiver::{PayloadType, RTCRtpTransceiverId, SSRC};
 use crate::statistics::StatsSelector;
 use crate::statistics::report::{RTCStatsReport, RTCStatsReportEntry};
-use ice::CandidatePairStats;
+use ice::{Agent, CandidatePairStats};
 use sctp::StreamId;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 /// How many closed data channels keep their statistics.
@@ -87,6 +87,10 @@ pub(crate) struct RTCStatsAccumulator {
 
     /// Remote ICE candidates keyed by candidate ID.
     pub(crate) remote_candidates: HashMap<String, IceCandidateAccumulator>,
+
+    /// The selected pair of an ICE generation that a restart replaced. W3C webrtc-stats keeps
+    /// it until the transport switches to a pair of the new generation.
+    previous_generation_pair: Option<String>,
 
     /// Certificate stats keyed by fingerprint.
     pub(crate) certificates: HashMap<String, CertificateStatsAccumulator>,
@@ -673,6 +677,87 @@ impl RTCStatsAccumulator {
             });
     }
 
+    /// Applies an ICE restart to the candidate and pair stats (W3C webrtc-stats, lifetimes of
+    /// `candidate-pair`, `local-candidate` and `remote-candidate`).
+    ///
+    /// Every pair but `current_pair` is deleted now; `current_pair` is deleted once a pair of
+    /// the new generation is selected. A candidate is deleted once it is no longer one of the
+    /// agent's candidates (`live_local` and `live_remote`, by stats id) nor in a remaining pair.
+    /// Local candidates the restart keeps take the new `local_username_fragment`.
+    pub(crate) fn on_ice_restart(
+        &mut self,
+        current_pair: Option<&str>,
+        live_local: &HashSet<String>,
+        live_remote: &HashSet<String>,
+        local_username_fragment: &str,
+    ) {
+        self.ice_candidate_pairs
+            .retain(|key, _| Some(key.as_str()) == current_pair);
+        self.previous_generation_pair = current_pair
+            .filter(|key| self.ice_candidate_pairs.contains_key(*key))
+            .map(str::to_owned);
+        self.delete_unused_candidates(live_local, live_remote);
+        for (id, candidate) in &mut self.local_candidates {
+            if live_local.contains(id) {
+                candidate.username_fragment = local_username_fragment.to_owned();
+            }
+        }
+    }
+
+    /// Deletes the previous generation's selected pair, if any, now that `selected_pair` of the
+    /// new generation carries the transport, and the candidates that only it still used.
+    pub(crate) fn on_new_generation_pair_selected(
+        &mut self,
+        selected_pair: &str,
+        live_local: &HashSet<String>,
+        live_remote: &HashSet<String>,
+    ) {
+        let Some(previous) = self.previous_generation_pair.take() else {
+            return;
+        };
+        if previous != selected_pair {
+            self.ice_candidate_pairs.remove(&previous);
+            self.delete_unused_candidates(live_local, live_remote);
+        }
+    }
+
+    /// The stats ids of `agent`'s current local and remote candidates.
+    pub(crate) fn live_candidate_ids(agent: &Agent) -> (HashSet<String>, HashSet<String>) {
+        (
+            agent
+                .get_local_candidates()
+                .iter()
+                .map(|c| IceCandidateAccumulator::generate_local_id(c.id()))
+                .collect(),
+            agent
+                .get_remote_candidates()
+                .iter()
+                .map(|c| IceCandidateAccumulator::generate_remote_id(c.id()))
+                .collect(),
+        )
+    }
+
+    fn delete_unused_candidates(
+        &mut self,
+        live_local: &HashSet<String>,
+        live_remote: &HashSet<String>,
+    ) {
+        let (used_local, used_remote): (HashSet<String>, HashSet<String>) = self
+            .ice_candidate_pairs
+            .values()
+            .map(|pair| {
+                (
+                    pair.local_candidate_id.clone(),
+                    pair.remote_candidate_id.clone(),
+                )
+            })
+            .unzip();
+        self.local_candidates
+            .retain(|id, _| live_local.contains(id) || used_local.contains(id));
+        self.remote_candidates
+            .retain(|id, _| live_remote.contains(id) || used_remote.contains(id));
+    }
+
     /// Registers a certificate.
     pub(crate) fn register_certificate(
         &mut self,
@@ -854,6 +939,9 @@ impl RTCStatsAccumulator {
         cp_stats: &CandidatePairStats,
     ) {
         let pair = self.get_or_create_candidate_pair(local_id, remote_id);
+        pair.state = cp_stats.state.into();
+        // The selected pair is marked nominated when it is selected; keep that.
+        pair.nominated |= cp_stats.nominated;
         pair.requests_sent = cp_stats.requests_sent;
         pair.requests_received = cp_stats.requests_received;
         pair.responses_sent = cp_stats.responses_sent;

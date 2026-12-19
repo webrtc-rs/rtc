@@ -1320,6 +1320,17 @@ impl RTCPeerConnection {
         let ice = &mut self.pipeline_context.ice_handler_context;
         ice.ice_transport
             .apply_restart(now, keep_local_candidates)?;
+        // W3C webrtc-stats: a restart deletes the old generation's pairs, except the current
+        // one until a new pair carries the transport, and the candidates no longer in use.
+        let (live_local, live_remote) =
+            RTCStatsAccumulator::live_candidate_ids(&ice.ice_transport.agent);
+        let (local_ufrag, _) = ice.ice_transport.get_local_user_credentials();
+        self.pipeline_context.stats.on_ice_restart(
+            ice.selected_pair_key.as_deref(),
+            &live_local,
+            &live_remote,
+            local_ufrag,
+        );
         // Only an applied restart invalidates writes parked for the old pair.
         // Staging a new offer must leave the current generation untouched.
         ice.held_writes.clear();
@@ -1425,42 +1436,33 @@ impl RTCPeerConnection {
         Ok(())
     }
 
-    /// Update STUN transaction stats from the ICE agent to the stats accumulator.
+    /// Updates the candidate pair stats from the ICE agent, for every pair it holds.
     ///
-    /// This is called automatically by `get_stats()` to ensure ICE candidate pair
-    /// statistics (RTT, requests/responses sent/received) are up to date.
+    /// Called by `get_stats()`. W3C webrtc-stats reports each candidate pair of the transport,
+    /// not only the selected one; state, nomination, connectivity checks and round-trip times
+    /// come from the agent. A pair's remote candidate the agent learned from a connectivity
+    /// check (peer-reflexive) is registered here, so the pair's `remote_candidate_id` resolves.
     pub(super) fn update_ice_agent_stats(&mut self, now: Instant) {
-        if let Some((local, remote)) = self
-            .pipeline_context
-            .ice_handler_context
-            .ice_transport
-            .agent
-            .get_selected_candidate_pair()
-        {
-            let pair_id = format!("RTCIceCandidatePair_{}_{}", local.id(), remote.id());
-
-            // Get candidate pair stats from the ice agent
-            for cp_stats in self
-                .pipeline_context
-                .ice_handler_context
-                .ice_transport
-                .agent
-                .get_candidate_pairs_stats(now)
+        let ice_transport = &self.pipeline_context.ice_handler_context.ice_transport;
+        let agent = &ice_transport.agent;
+        let (remote_ufrag, _) = ice_transport.get_remote_user_credentials();
+        let stats = &mut self.pipeline_context.stats;
+        for cp_stats in agent.get_candidate_pairs_stats(now) {
+            if let Some(remote) = agent
+                .get_remote_candidates()
+                .iter()
+                .find(|c| c.id() == cp_stats.remote_candidate_id)
             {
-                let ice_pair_id = format!(
-                    "RTCIceCandidatePair_{}_{}",
-                    cp_stats.local_candidate_id, cp_stats.remote_candidate_id
+                stats.register_learned_remote_candidate(
+                    &RTCIceCandidate::from(remote),
+                    remote_ufrag,
                 );
-                if ice_pair_id == pair_id {
-                    // Sync STUN stats from ice agent to RTC accumulator
-                    self.pipeline_context.stats.update_ice_agent_stats(
-                        local.id(),
-                        remote.id(),
-                        &cp_stats,
-                    );
-                    break;
-                }
             }
+            stats.update_ice_agent_stats(
+                &cp_stats.local_candidate_id,
+                &cp_stats.remote_candidate_id,
+                &cp_stats,
+            );
         }
     }
 

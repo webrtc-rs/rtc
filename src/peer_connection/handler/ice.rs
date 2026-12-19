@@ -119,6 +119,10 @@ impl<'a> IceHandler<'a> {
                     // the accumulator up by borrow instead of re-formatting (and
                     // allocating) the key on every read/write.
                     let key = format!("RTCIceCandidatePair_{}_{}", local.id(), remote.id());
+                    let (live_local, live_remote) =
+                        RTCStatsAccumulator::live_candidate_ids(&self.ctx.ice_transport.agent);
+                    self.stats
+                        .on_new_generation_pair_selected(&key, &live_local, &live_remote);
                     self.ctx.selected_pair_key = Some(key.clone());
                     // Update transport stats for selected candidate pair change
                     self.stats.transport.on_selected_candidate_pair_changed(key);
