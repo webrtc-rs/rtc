@@ -871,6 +871,50 @@ fn the_next_chunk_uses_payload_for_rwnd_and_padded_size_for_cwnd() -> Result<()>
 }
 
 #[test]
+fn batched_sacks_stop_growing_a_receive_or_application_limited_window() -> Result<()> {
+    let now = Instant::now();
+    for (threshold, expected) in [(8192, 5120), (1024, 4096)] {
+        // With no pending DATA the application is limiting the sender.
+        // With a backlog the peer either closes its window or allows
+        // only 500 more payload bytes beyond the three in-flight chunks.
+        for (chunks, advertised) in [(4, 65536), (8, 0), (8, 3 * 1008 + 500)] {
+            for poll_between in [false, true] {
+                let mut sender = timed_test_association();
+                sender.cwnd = 4096;
+                sender.ssthresh = threshold;
+                sender.partial_bytes_acked = 2048;
+                let protocol = PayloadProtocolIdentifier::Binary;
+                let mut stream = sender.open_stream(1, protocol)?;
+                for _ in 0..chunks {
+                    stream.write_sctp(now, &Bytes::from_static(&[1; 1008]), protocol)?;
+                }
+                let sent = transmitted_data(&sender.gather_outbound(now).0);
+                assert_eq!(sent.len(), 4);
+                for (i, chunk) in sent[..2].iter().enumerate() {
+                    let at = now + Duration::from_millis(10 + i as u64);
+                    sender.handle_sack(
+                        &ChunkSelectiveAck {
+                            cumulative_tsn_ack: chunk.tsn,
+                            advertised_receiver_window_credit: advertised,
+                            ..Default::default()
+                        },
+                        at,
+                    )?;
+                    if poll_between && i == 0 {
+                        assert!(sender.poll_transmit(at).is_none());
+                    }
+                }
+                assert_eq!(
+                    sender.cwnd, expected,
+                    "threshold={threshold}, poll={poll_between}, advertised={advertised}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn the_receive_window_can_hold_back_an_otherwise_backlogged_sender() -> Result<()> {
     let now = Instant::now();
     for threshold in [1024, 8192] {

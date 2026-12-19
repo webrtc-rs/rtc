@@ -2168,8 +2168,6 @@ impl Association {
             && sna32lt(d.cumulative_tsn_ack, self.fast_recover_exit_point)
         {
             Some(false)
-        } else if self.window_full_before_sacks {
-            Some(true)
         } else if sna32lt(self.cumulative_tsn_ack_point, d.cumulative_tsn_ack) {
             Some(self.congestion_window_full(now))
         } else {
@@ -2369,7 +2367,24 @@ impl Association {
         if flight >= window {
             return true;
         }
-        if padded_data_size(self.rwnd.min(self.max_payload_size) as usize) <= window - flight {
+        let room = window - flight;
+        // During slow start, a batch of SACKs can arrive before the driver
+        // lets us refill a full flight. Retain that utilization only while
+        // both the peer's window and the pending DATA allow a refill.
+        // Congestion avoidance uses the flight before this SACK (§7.2.2).
+        if self.window_full_before_sacks
+            && self.cwnd <= self.ssthresh
+            && !self.inflight_queue.has_retries()
+            && self.rwnd as usize >= room
+            && self.pending_queue.get_num_bytes() >= room
+            && self.pending_queue.peek().is_some_and(|chunk| {
+                chunk.user_data.len() <= self.rwnd as usize
+                    && !self.pending_message_expired(chunk, now)
+            })
+        {
+            return true;
+        }
+        if padded_data_size(self.rwnd.min(self.max_payload_size) as usize) <= room {
             return false;
         }
         let next = self
@@ -2380,7 +2395,7 @@ impl Association {
                     .peek_eligible(|chunk| !self.pending_message_expired(chunk, now))
             });
         next.is_some_and(|chunk| {
-            chunk.user_data.len() <= self.rwnd as usize && chunk.padded_size() > window - flight
+            chunk.user_data.len() <= self.rwnd as usize && chunk.padded_size() > room
         })
     }
 

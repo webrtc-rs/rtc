@@ -209,9 +209,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   section 3.2.1 says; the chunk itself is still processed. It was rejected whole, which dropped
   the INIT on the wire and refused a remote description whose `a=sctp-init` carried one.
 - SCTP counts new gap acknowledgments toward congestion window growth even if the
-  cumulative acknowledgment stalls. SACKs share the flight's window utilization
-  until the next write or the last in-flight acknowledgment. Unsent retries and
-  a backlog caused by the receive window no longer trigger growth on their own.
+  cumulative acknowledgment stalls. During slow start, batched SACKs can share
+  a full flight's utilization while queued DATA and receive credit allow a refill.
+  Unsent retries and receive-limited backlogs no longer trigger growth on their own.
   A late SACK uses the retry that was waiting before the acknowledgment.
 - SCTP takes the peer's parameters from an INIT and from an INIT ACK the same way. An INIT that
   announces partial reliability with the Forward-TSN-Supported parameter alone (RFC 3758) now
