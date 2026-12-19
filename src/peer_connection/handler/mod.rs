@@ -500,6 +500,39 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
     }
 
     fn poll_write(&mut self) -> Option<Self::Wout> {
+        // Keep Binding responses in the agent until the caller takes them.
+        // Internal flushes, including data channel close, can precede a restart.
+        if let Some(packet) = self.ice_transport_mut().agent.poll_write() {
+            self.pipeline_context
+                .stats
+                .transport
+                .on_packet_sent(packet.message.len());
+            return Some(packet);
+        }
+
+        // A caller may drain writes before events. Start direct DTLS only
+        // after handing the nomination response to the caller. SPED consumes
+        // the client config earlier when it carries the handshake itself.
+        if self
+            .pipeline_context
+            .dtls_handler_context
+            .dtls_transport
+            .dtls_handshake_config
+            .is_some()
+            && self
+                .ice_transport()
+                .agent
+                .get_selected_candidate_pair()
+                .is_some()
+        {
+            // Install pair statistics before the first DTLS write. Application
+            // events stay queued until the driver polls them.
+            self.get_ice_handler().drain_agent_events();
+            let now = self.pipeline_context.now;
+            if let Err(err) = self.get_dtls_handler().start_client(now) {
+                warn!("DTLS client failed to start: {err}");
+            }
+        }
         self.flush_writes();
         self.pipeline_context.write_outs.pop_front()
     }
