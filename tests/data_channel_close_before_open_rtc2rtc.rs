@@ -22,6 +22,7 @@ use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
 use rtc::sansio::Protocol;
 use rtc::shared::error::Error;
 use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
+use rtc::statistics::StatsSelector;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
@@ -299,6 +300,23 @@ fn run(offerer_closes: bool, when: When) -> Result<()> {
         now.duration_since(start) < Duration::from_secs(5),
         "closing should not wait for a timeout"
     );
+    // W3C webrtc-stats counts in `dataChannelsClosed` only the channels that were open, so the
+    // closing side's channels, which never open, are not counted. The peer opens its negotiated
+    // channel, which then closes. "keeps the offer" opens on both sides and stays open.
+    let expected = if offerer_closes {
+        [("offerer", 0, 0), ("answerer", 1, 1)]
+    } else {
+        [("offerer", 2, 1), ("answerer", 1, 0)]
+    };
+    for (peer, (name, opened, closed)) in [&mut offerer, &mut answerer].into_iter().zip(expected) {
+        let stats = peer.pc.get_stats(now, StatsSelector::None);
+        let pc = stats.peer_connection().expect("peer connection stats");
+        assert_eq!(
+            (pc.data_channels_opened, pc.data_channels_closed),
+            (opened, closed),
+            "{name} ({when:?}): data channels opened and closed"
+        );
+    }
     offerer.pc.close()?;
     answerer.pc.close()?;
     Ok(())

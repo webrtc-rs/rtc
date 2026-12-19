@@ -213,6 +213,10 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   until now the peer's side of it stayed open. The SCTP handler now also drops what the data channel
   handler writes to a stream SCTP has removed before the data channel handler has heard of it, which
   could open the stream again and reset it once more.
+- `dataChannelsClosed` in the peer connection stats counts only data channels that were open, as
+  W3C webrtc-stats defines it, so `dataChannelsOpened - dataChannelsClosed` is the number still
+  open. A channel whose DCEP handshake timed out was counted, and so were channels closed before
+  the association came up.
 - An ICE-lite agent follows the controlling peer's latest nomination
   ([#348](https://github.com/webrtc-rs/rtc/issues/348)). It kept the first pair it selected, so when
   a browser, which keeps USE-CANDIDATE on its checks against a lite agent, moved to another pair, the

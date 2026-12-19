@@ -151,8 +151,8 @@ impl<'a> DataChannelHandler<'a> {
         self.emit_closed(now, dc.id, &dc.label, &dc.protocol);
     }
 
-    /// Fires `OnClose` for a channel, drops its `OnOpen` not handed on yet, and counts it as
-    /// closed.
+    /// Fires `OnClose` for a channel, drops its `OnOpen` not handed on yet, and records it as
+    /// closed in stats (counted in `dataChannelsClosed` only if it was open).
     fn emit_closed(
         &mut self,
         now: Instant,
@@ -169,7 +169,6 @@ impl<'a> DataChannelHandler<'a> {
                 })) if *data_channel_id == channel_id
             )
         });
-        self.stats.peer_connection.on_data_channel_closed();
         self.stats
             .on_data_channel_closed(channel_id, label, protocol);
         self.ctx.event_outs.push_back(TaggedRTCEventInternal {
@@ -693,7 +692,7 @@ impl<'a>
                 }
                 dc.held_charge = 0;
 
-                self.stats.peer_connection.on_data_channel_closed();
+                // Never open, so not counted in `dataChannelsClosed` (W3C webrtc-stats).
                 self.stats
                     .on_data_channel_closed(id, &dc.label, &dc.protocol);
 
@@ -1423,8 +1422,9 @@ mod tests {
             .count();
         assert_eq!(closes, 1, "exactly one OnClose for the timed-out channel");
 
+        // webrtc-stats counts only channels that were open in `dataChannelsClosed`.
         assert_eq!(stats.peer_connection.data_channels_opened, 0);
-        assert_eq!(stats.peer_connection.data_channels_closed, 1);
+        assert_eq!(stats.peer_connection.data_channels_closed, 0);
 
         // No further deadlines remain.
         {
