@@ -138,6 +138,8 @@ impl RTCPeerConnection {
             srtp_protection_profiles: setting_engine.srtp_protection_profiles.clone(),
             srtp_profile_selection: setting_engine.srtp_profile_selection,
             dtls_cipher_suites: setting_engine.dtls_cipher_suites.clone(),
+            dtls_flight_interval: setting_engine.dtls_flight_interval,
+            dtls_maximum_retransmit_number: setting_engine.dtls_maximum_retransmit_number,
             allow_insecure_verification_algorithm: setting_engine
                 .allow_insecure_verification_algorithm,
             disable_certificate_fingerprint_verification: setting_engine
