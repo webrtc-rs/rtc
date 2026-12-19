@@ -85,9 +85,12 @@ impl Endpoint {
             );
         }
         for conn in self.connections.values_mut() {
-            if conn.current_retransmit_timer.is_some() {
-                conn.current_retransmit_timer =
-                    Some(now + conn.handshake_config.retransmit_interval);
+            // If the new deadline overflows, keep the previous timer. The
+            // driver can then observe the error through handle_timeout.
+            if conn.current_retransmit_timer.is_some()
+                && let Ok(deadline) = conn.retransmit_deadline(now)
+            {
+                conn.current_retransmit_timer = Some(deadline);
             }
         }
     }

@@ -170,24 +170,31 @@ impl DTLSConn {
 
         Ok(HandshakeState::Sending)
     }
-    fn send(&mut self, now: Instant) -> Result<HandshakeState> {
-        // Send flights
-        if let Some(pkts) = self.flights.clone() {
-            self.write_packets(pkts);
-        }
 
+    pub(crate) fn retransmit_deadline(&self, now: Instant) -> Result<Instant> {
+        now.checked_add(self.handshake_config.retransmit_interval)
+            .ok_or_else(|| {
+                Error::Other("DTLS retransmission deadline exceeds Instant range".into())
+            })
+    }
+
+    fn send(&mut self, now: Instant) -> Result<HandshakeState> {
         // A Sending reached after the association has completed is an RFC 6347 4.2.4
         // retransmission of our own last flight (the peer repeated its final flight), so it returns
         // to Finished and never re-arms the receive timer. Only `Flight6` (the server) overrides
         // `is_last_send_flight`, so on its own that check would send the client — whose last flight
         // is `Flight5` — back into Waiting, where a failed `Flight5::parse` would strand a completed
         // association forever. Gating on completion keeps both roles terminal here.
-        if self.current_flight.is_last_send_flight() || self.is_handshake_completed() {
-            Ok(HandshakeState::Finished)
+        let next = if self.current_flight.is_last_send_flight() || self.is_handshake_completed() {
+            HandshakeState::Finished
         } else {
-            self.current_retransmit_timer = Some(now + self.handshake_config.retransmit_interval);
-            Ok(HandshakeState::Waiting)
+            self.current_retransmit_timer = Some(self.retransmit_deadline(now)?);
+            HandshakeState::Waiting
+        };
+        if let Some(pkts) = self.flights.clone() {
+            self.write_packets(pkts);
         }
+        Ok(next)
     }
     fn trigger_retransmit(&mut self) -> HandshakeState {
         if !self.retransmit {
@@ -318,8 +325,7 @@ impl DTLSConn {
             if self.retransmit {
                 Some(self.trigger_retransmit())
             } else {
-                self.current_retransmit_timer =
-                    Some(now + self.handshake_config.retransmit_interval);
+                self.current_retransmit_timer = Some(self.retransmit_deadline(now)?);
                 Some(HandshakeState::Waiting)
             }
         } else if self.current_handshake_state == HandshakeState::Finished {

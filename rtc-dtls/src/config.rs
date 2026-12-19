@@ -240,7 +240,7 @@ impl ConfigBuilder {
     }
 
     /// flight_interval controls how often we send outbound handshake messages
-    /// defaults to time.Second
+    /// Defaults to one second. Building fails if the interval exceeds `u64::MAX` nanoseconds.
     pub fn with_flight_interval(mut self, flight_interval: Duration) -> Self {
         self.flight_interval = flight_interval;
         self
@@ -447,6 +447,14 @@ impl ConfigBuilder {
 
         if self.psk_identity_hint.is_some() && self.psk.is_none() {
             return Err(Error::ErrIdentityNoPsk);
+        }
+
+        // Keep the interval representable on nanosecond clocks without reading
+        // a system clock. The caller supplies the actual Instant at run time.
+        if self.flight_interval > Duration::from_nanos(u64::MAX) {
+            return Err(Error::Other(
+                "DTLS flight interval exceeds u64::MAX nanoseconds".into(),
+            ));
         }
 
         self.offered_cipher_suites(is_client)?;

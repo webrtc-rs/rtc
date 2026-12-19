@@ -209,3 +209,35 @@ fn alerts_do_not_replace_a_pending_finished_flight() {
         vec![record(21), record(21), record(23)]
     );
 }
+
+#[test]
+fn timer_overflow_is_recoverable_even_on_carrier_handoff() -> Result<()> {
+    // Move the injected clock to within a second of this platform's Instant limit.
+    let mut pair = Pair::connect(HandshakeRetransmission::Carrier, 1200)?;
+    let mut now = pair.start;
+    for bit in (0..64).rev() {
+        if let Some(next) = now.checked_add(Duration::from_secs(1u64 << bit)) {
+            now = next;
+        }
+    }
+    assert!(now.checked_add(INTERVAL).is_none());
+    pair.client
+        .set_handshake_retransmission(now, HandshakeRetransmission::Timer);
+    // Handoff cannot report an error. Keep the old deadline due so the driver
+    // can observe a regular error on its next timeout instead of stalling.
+    assert_eq!(
+        pair.client.poll_timeout(&server_addr()),
+        Some(pair.start + INTERVAL)
+    );
+    assert!(pair.client.handle_timeout(server_addr(), now).is_err());
+    assert_eq!(pair.client.poll_timeout(&server_addr()), None);
+
+    let mut client = Endpoint::new(client_addr(), TransportProtocol::UDP, None);
+    assert!(
+        client
+            .connect(now, server_addr(), config(true, 1200)?, None)
+            .is_err()
+    );
+    assert!(client.poll_transmit().is_none());
+    Ok(())
+}

@@ -618,6 +618,7 @@ impl SettingEngineBuilder {
     /// Sets the interval between DTLS handshake flight retransmissions.
     ///
     /// When unset (or `Duration::ZERO`), `rtc-dtls` uses its default of 1 second.
+    /// Transport preparation rejects intervals larger than `u64::MAX` nanoseconds.
     ///
     /// ```
     /// use std::time::Duration;
