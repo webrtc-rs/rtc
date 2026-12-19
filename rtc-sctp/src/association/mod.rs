@@ -2224,7 +2224,11 @@ impl Association {
 
                         trace!("[{}] tsn={} has been sacked", self.side, c.tsn);
 
-                        if !c.abandoned() && c.nsent == 1 {
+                        // Share the cumulative ACK sampling boundary (RFC 9260 §6.3.1 C4).
+                        if !c.abandoned()
+                            && c.nsent == 1
+                            && sna32gte(c.tsn, self.min_tsn2measure_rtt)
+                        {
                             self.min_tsn2measure_rtt = self.my_next_tsn;
                             if let Some(since) = &c.since {
                                 let rtt = now.duration_since(*since);

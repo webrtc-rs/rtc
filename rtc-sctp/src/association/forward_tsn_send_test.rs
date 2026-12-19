@@ -5,7 +5,7 @@ use crate::association::timer::Timer;
 use crate::association::{Association, AssociationError};
 use crate::chunk::chunk_forward_tsn::ChunkForwardTsn;
 use crate::chunk::chunk_payload_data::PayloadProtocolIdentifier;
-use crate::chunk::chunk_selective_ack::ChunkSelectiveAck;
+use crate::chunk::chunk_selective_ack::{ChunkSelectiveAck, GapAckBlock};
 use crate::packet::Packet;
 use bytes::Bytes;
 use shared::error::Result;
@@ -81,6 +81,40 @@ fn lagging_sacks_request_one_repeat_at_a_fixed_deadline() -> Result<()> {
         assert_eq!(sender.poll_timeout(), t3, "no periodic repeat");
     }
     Ok(())
+}
+
+#[test]
+fn gap_acks_sample_one_rtt_per_flight_for_the_repeat_deadline() -> Result<()> {
+    let start = Instant::now();
+    let mut sender = sender()?;
+    sender.rto_mgr.set_rto(1000, false);
+    sender.rto_mgr.set_new_rtt(40);
+    let first = sender.my_next_tsn;
+    for _ in 0..9 {
+        sender.stream(1)?.write_sctp(
+            start,
+            &Bytes::from_static(b"data"),
+            PayloadProtocolIdentifier::Binary,
+        )?;
+    }
+    assert_eq!(transmitted_data(&sender.gather_outbound(start).0).len(), 9);
+
+    // The first chunk was lost. The eight chunks reported together provide
+    // one 120 ms sample, moving SRTT from 40 to 50 ms.
+    let now = start + Duration::from_millis(120);
+    let mut gap = sack(first.wrapping_sub(1));
+    gap.gap_ack_blocks.push(GapAckBlock { start: 2, end: 9 });
+    sender.handle_sack(&gap, now)?;
+    assert_eq!(sender.rtt(), Duration::from_millis(50));
+
+    assert!(sender.abandon_retransmit_candidate(first, now)?);
+    expect_forward(&mut sender, now, first)?;
+    sender.handle_sack(&gap, now)?;
+    assert!(sender.poll_transmit(now).is_none());
+    let deadline = now + Duration::from_millis(50);
+    assert_eq!(sender.poll_timeout(), Some(deadline));
+    sender.handle_timeout(deadline);
+    expect_forward(&mut sender, deadline, first)
 }
 
 #[test]
