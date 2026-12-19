@@ -303,7 +303,7 @@ async fn test_export_keying_material() -> shared::error::Result<()> {
         },
         cache: HandshakeCache::new(),
         incoming_decrypted_packets: Mutex::new(decrypted_rx),
-        handshake_completed: false,
+        handshake_completed_at: None,
         connection_closed_by_user: false,
         closed: AtomicBool::new(false),
         current_flight: Box::new(Flight0 {}) as Box<dyn Flight>,
@@ -2391,7 +2391,7 @@ fn test_read_does_not_enqueue_after_handshake_completed() {
     let mut conn = DTLSConn::new(config, false, None);
 
     // Mark handshake as completed.
-    conn.set_handshake_completed();
+    conn.set_handshake_completed(Instant::now());
     assert!(conn.is_handshake_completed());
     assert!(conn.incoming_encrypted_packets.is_empty());
 
@@ -2696,7 +2696,7 @@ fn test_old_epoch_alert_honoured_until_handshake_completes() {
 
     let mut conn = setup_dtls_conn_server_handshake_in_progress();
     conn.state.remote_epoch = 1;
-    conn.set_handshake_completed();
+    conn.set_handshake_completed(Instant::now());
     assert!(
         conn.read(&fatal_alert).is_ok(),
         "an old-epoch alert must be discarded once the handshake has completed"
@@ -2804,7 +2804,7 @@ fn test_early_application_data_is_bounded() -> Result<()> {
     assert_eq!(conn.incoming_decrypted_packets.len(), MAX_EARLY_RECORDS);
 
     // The bound doesn't apply any more once the handshake has completed.
-    conn.set_handshake_completed();
+    conn.set_handshake_completed(Instant::now());
     for sequence in 200..400 {
         send(&mut conn, sequence)?;
     }
@@ -2847,7 +2847,7 @@ fn test_change_cipher_spec_advances_the_epoch_once() -> Result<()> {
 
     for completed in [false, true] {
         if completed {
-            conn.set_handshake_completed();
+            conn.set_handshake_completed(Instant::now());
         }
         for epoch in 0..300 {
             for (sequence, body) in [(1000, &[1][..]), (1001, &[1; 40])] {
@@ -2861,7 +2861,7 @@ fn test_change_cipher_spec_advances_the_epoch_once() -> Result<()> {
 
     // Nor does one change the epoch that the handshake has ended with.
     let mut conn = server_conn_with_keys()?;
-    conn.set_handshake_completed();
+    conn.set_handshake_completed(Instant::now());
     conn.read(&plaintext_record(0x14, 0, &[1]))?;
     assert_eq!(conn.state.remote_epoch, 0);
     Ok(())
@@ -2874,7 +2874,7 @@ fn test_last_epoch_does_not_overflow() -> Result<()> {
         let mut conn = server_conn_with_keys()?;
         conn.state.remote_epoch = u16::MAX;
         if completed {
-            conn.set_handshake_completed();
+            conn.set_handshake_completed(Instant::now());
         }
         for content_type in [0x14, 0x15, 0x16, 0x17] {
             let record = record_with_epoch(content_type, u16::MAX, 1, &[1; 40]);

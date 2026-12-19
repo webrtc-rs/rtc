@@ -234,7 +234,7 @@ impl Endpoint {
             // `current_retransmit_timer` on the completed path, so `handle_timeout` cannot fire
             // for it either. `handshake_timeout`'s Finished branch regenerates the flight — with
             // fresh record sequence numbers, since a verbatim replay would be dropped by the
-            // peer's replay window (4.1.2.6) — under the existing retransmission budget.
+            // peer's replay window (4.1.2.6) — during the recovery window.
             // Clear `handshake_rx` first so
             // that retransmission re-sends the buffered flight instead of re-parsing the whole
             // transcript in `finish()`.
@@ -969,7 +969,17 @@ mod tests {
         let provider: Arc<dyn RTCCryptoProvider> = Arc::new(crypto::providers::RingProvider::new());
         let suites = [CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256];
         let client_config = config(provider.clone(), true, &suites)?;
-        let server_config = config(provider, false, &suites)?;
+        // The server must recover even if it never proactively retries a flight.
+        let certificate =
+            Certificate::generate_self_signed(vec!["localhost".into()], provider.crypto())?;
+        let server_config = Arc::new(
+            ConfigBuilder::default()
+                .with_crypto_provider(provider)
+                .with_cipher_suites(suites.to_vec())
+                .with_certificates(vec![certificate])
+                .with_maximum_retransmit_number(0)
+                .build(false, None)?,
+        );
         let mut client = Endpoint::new(client_addr(), TransportProtocol::UDP, None);
         let mut server = Endpoint::new(server_addr(), TransportProtocol::UDP, Some(server_config));
         client.connect(Instant::now(), server_addr(), client_config, None)?;
@@ -1152,42 +1162,50 @@ mod tests {
 
     #[cfg(feature = "crypto-ring")]
     #[test]
-    fn authenticated_finished_repeats_still_obey_the_retry_budget() -> Result<()> {
-        for client_receives in [true, false] {
-            let (mut client, mut server) = completed_client_and_server()?;
-            let (receiver, sender, receiver_addr, sender_addr) = if client_receives {
-                (&mut client, &mut server, client_addr(), server_addr())
-            } else {
-                (&mut server, &mut client, server_addr(), client_addr())
-            };
-            let repeats = DEFAULT_MAXIMUM_RETRANSMIT_NUMBER + 5;
-            sender
-                .connections
-                .get_mut(&receiver_addr)
-                .unwrap()
-                .maximum_retransmit_number = repeats;
-            let mut answered = 0;
-            for index in 0..repeats {
-                for datagram in repeat_cached_flight(sender, receiver_addr)? {
-                    receiver.read(Instant::now(), sender_addr, None, datagram)?;
-                }
-                let mut produced = false;
-                while receiver.poll_transmit().is_some() {
-                    produced = true;
-                }
-                if produced {
-                    answered += 1;
-                }
-                if index >= DEFAULT_MAXIMUM_RETRANSMIT_NUMBER {
-                    assert!(
-                        !produced,
-                        "the receiver stops answering after its retry budget"
-                    );
-                }
+    fn final_flight_recovery_outlives_the_retry_budget_but_expires_after_two_msl() -> Result<()> {
+        use std::time::Duration;
+        let (mut client, mut server) = completed_client_and_server()?;
+        let start = server.connections[&client_addr()]
+            .handshake_completed_at
+            .unwrap();
+        let repeats = DEFAULT_MAXIMUM_RETRANSMIT_NUMBER + 2;
+        client
+            .connections
+            .get_mut(&server_addr())
+            .unwrap()
+            .maximum_retransmit_number = repeats;
+        for seconds in (1..=DEFAULT_MAXIMUM_RETRANSMIT_NUMBER as u64).chain([240, 241]) {
+            let now = start + Duration::from_secs(seconds);
+            for datagram in repeat_cached_flight(&mut client, server_addr())? {
+                server.read(now, client_addr(), None, datagram)?;
             }
-            assert_eq!(answered, DEFAULT_MAXIMUM_RETRANSMIT_NUMBER);
-            assert!(receiver.connections[&sender_addr].is_handshake_completed());
+            assert_eq!(
+                server.poll_transmit().is_some(),
+                seconds <= 240,
+                "at {seconds}s"
+            );
+            while server.poll_transmit().is_some() {}
+            assert_eq!(server.poll_timeout(&client_addr()), None);
+            assert!(server.connections[&client_addr()].is_handshake_completed());
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "crypto-ring")]
+    #[test]
+    fn completed_client_bounds_replies_to_duplicate_server_finished() -> Result<()> {
+        let (mut client, mut server) = completed_client_and_server()?;
+        for index in 0..DEFAULT_MAXIMUM_RETRANSMIT_NUMBER + 5 {
+            for datagram in repeat_cached_flight(&mut server, client_addr())? {
+                client.read(Instant::now(), server_addr(), None, datagram)?;
+            }
+            assert_eq!(
+                client.poll_transmit().is_some(),
+                index < DEFAULT_MAXIMUM_RETRANSMIT_NUMBER
+            );
+            while client.poll_transmit().is_some() {}
+        }
+        assert!(client.connections[&server_addr()].is_handshake_completed());
         Ok(())
     }
 

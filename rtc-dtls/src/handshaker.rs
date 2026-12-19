@@ -4,7 +4,10 @@ use shared::error::*;
 
 use log::*;
 use std::fmt;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Twice the default TCP MSL (RFC 6347 §4.2.4 and RFC 9293 §3.4.2).
+const FINAL_FLIGHT_RECOVERY: Duration = Duration::from_secs(2 * 120);
 
 //use std::io::BufWriter;
 
@@ -84,7 +87,7 @@ impl DTLSConn {
             if self.current_handshake_state == HandshakeState::Finished
                 && !self.is_handshake_completed()
             {
-                self.set_handshake_completed();
+                self.set_handshake_completed(now);
                 debug!(
                     "[handshake:{}] is completed",
                     srv_cli_str(self.state.is_client),
@@ -320,26 +323,20 @@ impl DTLSConn {
                 Some(HandshakeState::Waiting)
             }
         } else if self.current_handshake_state == HandshakeState::Finished {
-            // RFC 6347 4.2.4: retransmit our last flight because the peer repeated its own, which
-            // means ours was lost. Count it against the same budget as any handshake
-            // retransmission, so a peer — or an attacker replaying unauthenticated epoch-0
-            // handshake records — cannot make a completed association regenerate its flight (a full
-            // Flight5 with certificate, for a client) without limit. Once the budget is spent, stop
-            // answering and stay Finished: the association is established, so exhausting
-            // retransmissions here must never take it to Errored the way the Waiting branch does —
-            // that would tear down a live connection.
-            self.current_retransmit_count += 1;
-            if self.current_retransmit_count > self.maximum_retransmit_number {
-                warn!(
-                    "[handshake:{}] {} last-flight retransmit budget spent ({} > {}), staying Finished",
-                    srv_cli_str(self.state.is_client),
-                    self.current_flight,
-                    self.current_retransmit_count,
-                    self.maximum_retransmit_number,
-                );
-                None
-            } else {
+            // Only the sender of the handshake's final flight owes this response.
+            // The endpoint admits one request per fresh, authenticated repeat of
+            // Finished. Never spend the active handshake budget or extend the window.
+            if self.current_flight.is_last_send_flight() {
+                self.handshake_completed_at
+                    .filter(|at| now.saturating_duration_since(*at) <= FINAL_FLIGHT_RECOVERY)
+                    .map(|_| HandshakeState::Sending)
+            } else if self.current_retransmit_count < self.maximum_retransmit_number {
+                // Bound optional replies from the other side to prevent an endless
+                // exchange of Finished messages between two completed peers.
+                self.current_retransmit_count += 1;
                 Some(HandshakeState::Sending)
+            } else {
+                None
             }
         } else {
             None

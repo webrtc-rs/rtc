@@ -84,7 +84,7 @@ pub struct DTLSConn {
 
     pub(crate) state: State, // Internal state
 
-    handshake_completed: bool,
+    pub(crate) handshake_completed_at: Option<Instant>,
     connection_closed_by_user: bool,
     // closeLock              sync.Mutex
     closed: bool, //  *closer.Closer
@@ -169,7 +169,7 @@ impl DTLSConn {
 
             cache: HandshakeCache::new(),
             state,
-            handshake_completed: false,
+            handshake_completed_at: None,
             connection_closed_by_user: false,
             closed: false,
             closed_by_peer: false,
@@ -484,14 +484,14 @@ impl DTLSConn {
         Ok(fragmented_handshakes)
     }
 
-    pub(crate) fn set_handshake_completed(&mut self) {
-        self.handshake_completed = true;
+    pub(crate) fn set_handshake_completed(&mut self, now: Instant) {
+        self.handshake_completed_at = Some(now);
         // Handshake records are no longer reassembled, so release whatever is left.
         self.fragment_buffer = FragmentBuffer::new();
     }
 
     pub(crate) fn is_handshake_completed(&self) -> bool {
-        self.handshake_completed
+        self.handshake_completed_at.is_some()
     }
 
     /// Feeds one received datagram into the connection.
@@ -747,7 +747,7 @@ impl DTLSConn {
                         // During a PSK handshake, a decrypt failure means a key mismatch, so
                         // alert. Afterwards, anyone can forge such a record, so silently
                         // discard it [RFC6347 Section-4.1.2.7].
-                        if cipher_suite.is_psk() && !self.handshake_completed {
+                        if cipher_suite.is_psk() && !self.is_handshake_completed() {
                             return (
                                 false,
                                 Some(Alert {
@@ -765,7 +765,7 @@ impl DTLSConn {
         }
 
         // Once complete, neither plaintext handshake records nor a new transcript
-        // may spend the last-flight retry budget. Authenticate a repeat and match it
+        // may trigger a last-flight retransmission. Authenticate a repeat and match it
         // against the Finished already received before signaling the endpoint.
         if self.is_handshake_completed() && h.content_type == ContentType::Handshake {
             let repeats_finished = h.epoch != 0

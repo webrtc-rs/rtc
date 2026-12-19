@@ -249,7 +249,8 @@ impl ConfigBuilder {
     /// maximum_retransmit_number controls how many times a handshake flight may be
     /// retransmitted before the handshake fails.
     /// Defaults to `DEFAULT_MAXIMUM_RETRANSMIT_NUMBER` (7) when unset.
-    /// Passing `0` disables retries (the first retransmit timeout fails the handshake).
+    /// Passing `0` fails the pending handshake on its first retransmit timeout.
+    /// This does not disable required final-flight replies after completion (RFC 6347 §4.2.4).
     pub fn with_maximum_retransmit_number(mut self, maximum_retransmit_number: usize) -> Self {
         self.maximum_retransmit_number = Some(maximum_retransmit_number);
         self

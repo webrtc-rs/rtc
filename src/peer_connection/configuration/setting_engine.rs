@@ -635,7 +635,8 @@ impl SettingEngineBuilder {
     /// Sets the maximum number of DTLS handshake flight retransmissions before failing.
     ///
     /// When unset, `rtc-dtls` uses its default of 7 retries per flight. Passing `0` disables
-    /// retries so the first retransmission timeout fails the handshake.
+    /// retries while awaiting a peer flight. Required final-flight replies after completion
+    /// are independent of this limit (RFC 6347 §4.2.4).
     ///
     /// ```
     /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
