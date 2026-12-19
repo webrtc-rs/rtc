@@ -4,6 +4,7 @@ use crate::peer_connection::message::internal::{
     RTCMessageInternal, STUNMessage, TaggedRTCMessageInternal,
 };
 use crate::peer_connection::transport::ice::IceTransport;
+use crate::peer_connection::transport::ice::candidate::RTCIceCandidate;
 use crate::peer_connection::transport::ice::sped;
 use crate::statistics::accumulator::RTCStatsAccumulator;
 use crate::statistics::stats::ice_candidate_pair::RTCStatsIceCandidatePairState;
@@ -106,11 +107,22 @@ impl<'a> IceHandler<'a> {
                         .get_or_create_candidate_pair(local.id(), remote.id());
                     pair.nominated = true;
                     pair.state = RTCStatsIceCandidatePairState::Succeeded;
+                    let (remote_ufrag, _) = self.ctx.ice_transport.get_remote_user_credentials();
+                    // Registered already if the application supplied it; otherwise the agent
+                    // learned it from a connectivity check (peer-reflexive).
+                    self.stats.register_learned_remote_candidate(
+                        &RTCIceCandidate::from(&*remote),
+                        remote_ufrag,
+                    );
 
                     // Cache the pair's stats key so the per-packet path can look
                     // the accumulator up by borrow instead of re-formatting (and
                     // allocating) the key on every read/write.
                     let key = format!("RTCIceCandidatePair_{}_{}", local.id(), remote.id());
+                    let (live_local, live_remote) =
+                        RTCStatsAccumulator::live_candidate_ids(&self.ctx.ice_transport.agent);
+                    self.stats
+                        .on_new_generation_pair_selected(&key, &live_local, &live_remote);
                     self.ctx.selected_pair_key = Some(key.clone());
                     // Update transport stats for selected candidate pair change
                     self.stats.transport.on_selected_candidate_pair_changed(key);

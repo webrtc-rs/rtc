@@ -1600,7 +1600,7 @@ impl RTCPeerConnection {
             }
 
             for candidate in candidates {
-                self.ice_transport_mut().add_remote_candidate(candidate)?;
+                self.add_remote_candidate_to_agent(candidate, &remote_ufrag)?;
             }
 
             if !is_renegotiation {

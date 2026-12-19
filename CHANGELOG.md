@@ -165,6 +165,19 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   on T3 expiry or when all transmitted DATA is acknowledged or abandoned, even
   if unsent DATA remains queued. Each congestion avoidance increment excludes
   the SCTP common header and is limited to one maximum DATA chunk.
+- A stats report's candidate pairs now name candidates in the same report. `local_candidate_id`
+  and `remote_candidate_id` were the bare ICE candidate ids, while the candidate stats are keyed
+  `RTCLocalIceCandidate_{id}` and `RTCRemoteIceCandidate_{id}`, so no pair could be joined to its
+  candidates. Remote candidates that arrive in the remote description, and a peer-reflexive remote
+  candidate of the selected pair, are now reported as remote candidates too; before, only those
+  passed to `add_remote_candidate` were. A peer-reflexive remote candidate reports no address
+  until the application supplies a candidate with that address, as W3C webrtc-stats requires.
+- A stats report has a candidate-pair entry for every pair the ICE agent holds, with its state,
+  nomination, connectivity checks and round-trip times; before, only the selected pair had one.
+  An ICE restart now deletes the previous generation as W3C webrtc-stats specifies: every pair
+  but the current one at once, the current pair once a pair of the new generation is selected, and
+  each candidate once no remaining pair uses it. Local candidates kept across the restart report
+  the new username fragment.
 - Congestion control no longer counts packets of a stream without transport-wide CC as lost
   ([#378](https://github.com/webrtc-rs/rtc/issues/378)). With video on TWCC and audio without it,
   as `livekit-server` answers, every audio packet sent between two acknowledged video packets was
