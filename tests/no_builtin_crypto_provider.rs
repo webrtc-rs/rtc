@@ -1,10 +1,11 @@
 #![cfg(not(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
 
 use rtc::peer_connection::RTCPeerConnectionBuilder;
+use std::time::Instant;
 
 #[test]
 fn peer_connection_without_a_provider_returns_actionable_error() {
-    let error = match RTCPeerConnectionBuilder::new().build() {
+    let error = match RTCPeerConnectionBuilder::new().build(Instant::now()) {
         Ok(_) => panic!("a no-built-in build must require an application crypto provider"),
         Err(error) => error,
     };
