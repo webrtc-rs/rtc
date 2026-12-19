@@ -1,9 +1,12 @@
-use crate::chunk::chunk_payload_data::{ChunkPayloadData, MessageId, MessageReliability};
+use crate::chunk::chunk_payload_data::{
+    ChunkPayloadData, MessageId, MessageReliability, padded_data_size,
+};
 use crate::chunk::chunk_selective_ack::GapAckBlock;
 use crate::util::*;
 
 use rustc_hash::FxHashMap;
-use std::collections::{VecDeque, hash_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, VecDeque, hash_map::Entry};
+use std::time::Instant;
 
 /// Repeats kept between SACKs, as Chrome's dcSCTP and usrsctp keep.
 pub(crate) const MAX_DUPLICATE_TSNS: usize = 20;
@@ -77,7 +80,14 @@ pub(crate) struct PayloadQueue {
     /// showed up as ~9% of the end-to-end transfer profile as memmove).
     pub(crate) sorted: VecDeque<u32>,
     dup_tsn: Vec<u32>,
+    // Flow control and stream buffers use payload bytes. Congestion control
+    // uses the padded size of each retained DATA chunk, excluding common headers.
     n_bytes: usize,
+    padded_bytes: usize,
+    // A retry retains its payload but leaves the flight until sent again.
+    retries: BTreeMap<u32, usize>,
+    padded_retry_bytes: usize,
+    expiries: BTreeSet<(Instant, u32)>,
     /// Sent fragments of messages eligible for abandonment. A whole message
     /// uses its candidate TSN directly; only fragmented messages need a group.
     message_tsns: FxHashMap<MessageId, MessageTsns>,
@@ -132,7 +142,13 @@ impl PayloadQueue {
                 .and_modify(|tsns| tsns.insert(p.tsn))
                 .or_insert(MessageTsns::One(p.tsn));
         }
+        if let Some(deadline) = p.reliability.deadline()
+            && Some(deadline) != p.created_at
+        {
+            self.expiries.insert((deadline, p.tsn));
+        }
         self.n_bytes += p.user_data.len();
+        self.padded_bytes += p.padded_size();
         self.insert_sorted(p.tsn);
         self.chunk_map.insert(p.tsn, p);
         //self.length += 1;
@@ -169,8 +185,13 @@ impl PayloadQueue {
             }
         }
         let c = entry.remove();
+        self.remove_retry(tsn);
+        if let Some(deadline) = c.reliability.deadline() {
+            self.expiries.remove(&(deadline, tsn));
+        }
         self.sorted.pop_front();
         self.n_bytes -= c.user_data.len();
+        self.padded_bytes -= c.padded_size();
         Some(c)
     }
 
@@ -253,9 +274,14 @@ impl PayloadQueue {
 
     /// Release each payload byte once, preserving its acknowledgment state.
     pub(crate) fn release_payload(&mut self, tsn: u32) -> usize {
+        self.remove_retry(tsn);
         if let Some(c) = self.chunk_map.get_mut(&tsn) {
+            if let Some(deadline) = c.reliability.deadline() {
+                self.expiries.remove(&(deadline, tsn));
+            }
             let n = c.user_data.len();
             self.n_bytes -= n;
+            self.padded_bytes -= padded_data_size(n);
             c.user_data.clear();
             n
         } else {
@@ -268,12 +294,71 @@ impl PayloadQueue {
     }
 
     pub(crate) fn mark_all_to_retrasmit(&mut self) {
+        self.retries.clear();
+        self.padded_retry_bytes = 0;
         for c in self.chunk_map.values_mut() {
             if !c.is_outstanding() {
                 continue;
             }
             c.retransmit = true;
         }
+    }
+
+    pub(crate) fn mark_retry(&mut self, tsn: u32) {
+        let chunk = self
+            .chunk_map
+            .get(&tsn)
+            .expect("only retained DATA can be marked");
+        if (chunk.retransmit || chunk.is_fast_retransmit_candidate())
+            && self.retries.insert(tsn, chunk.padded_size()).is_none()
+        {
+            self.padded_retry_bytes += chunk.padded_size();
+        }
+    }
+
+    fn remove_retry(&mut self, tsn: u32) {
+        if let Some(bytes) = self.retries.remove(&tsn) {
+            self.padded_retry_bytes -= bytes;
+        }
+    }
+
+    pub(crate) fn retransmit(&mut self, tsn: u32) -> Option<&mut ChunkPayloadData> {
+        self.remove_retry(tsn);
+        self.get_mut(tsn)
+    }
+
+    pub(crate) fn flight_size(&self) -> usize {
+        self.padded_bytes - self.padded_retry_bytes
+    }
+
+    /// A gap-acknowledged or abandoned TSN may still be retained at the
+    /// front of the queue. T3 tracks the first DATA still awaiting delivery.
+    pub(crate) fn first_outstanding(&self) -> Option<u32> {
+        self.sorted
+            .iter()
+            .copied()
+            .find(|tsn| self.get(*tsn).is_some_and(ChunkPayloadData::is_outstanding))
+    }
+
+    pub(crate) fn first_retry(&self) -> Option<u32> {
+        if self.retries.is_empty() {
+            return None;
+        }
+        // The oldest retained TSN defines the start of serial-number order.
+        let first = *self.sorted.front()?;
+        self.retries
+            .range(first..)
+            .next()
+            .or_else(|| self.retries.first_key_value())
+            .map(|(&tsn, _)| tsn)
+    }
+
+    pub(crate) fn is_marked(&self, tsn: u32) -> bool {
+        self.retries.contains_key(&tsn)
+    }
+
+    pub(crate) fn first_expiry(&self) -> Option<(Instant, u32)> {
+        self.expiries.first().copied()
     }
 
     pub(crate) fn get_num_bytes(&self) -> usize {

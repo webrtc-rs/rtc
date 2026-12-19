@@ -16,8 +16,10 @@ use crate::chunk::{
     chunk_heartbeat_ack::ChunkHeartbeatAck,
     chunk_init::ChunkInit,
     chunk_init::ChunkInitAck,
-    chunk_payload_data::ChunkPayloadData,
-    chunk_payload_data::{MessageId, MessageReliability, PayloadProtocolIdentifier},
+    chunk_payload_data::{
+        ChunkPayloadData, MessageId, MessageReliability, PayloadProtocolIdentifier,
+        padded_data_size,
+    },
     chunk_reconfig::ChunkReconfig,
     chunk_selective_ack::{ChunkSelectiveAck, SELECTIVE_ACK_HEADER_SIZE},
     chunk_shutdown::ChunkShutdown,
@@ -133,6 +135,16 @@ pub enum Event {
     DatagramReceived,
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+enum FastRetransmit {
+    /// Only the first packet on entry to fast recovery may exceed cwnd.
+    FirstPacket,
+    #[default]
+    WithinWindow,
+    /// Wait for a SACK or the first blocked message to expire.
+    Blocked { expires_at: Option<Instant> },
+}
+
 /// Selection is stable even after fragments leave either queue.
 #[derive(Debug, Copy, Clone)]
 struct MessageToAbandon {
@@ -178,7 +190,8 @@ pub struct Association {
     // for RTT measurement
     min_tsn2measure_rtt: u32,
     will_send_forward_tsn: bool,
-    will_retransmit_fast: bool,
+    fast_retransmit: FastRetransmit,
+    unchecked_retries: Vec<u32>,
     will_retransmit_reconfig: bool,
     /// True only while the in-flight queue may still hold chunks flagged for
     /// T3-rtx retransmission (set when the timer marks them, cleared once the
@@ -318,7 +331,8 @@ impl Default for Association {
             // for RTT measurement
             min_tsn2measure_rtt: 0,
             will_send_forward_tsn: false,
-            will_retransmit_fast: false,
+            fast_retransmit: FastRetransmit::WithinWindow,
+            unchecked_retries: Vec::new(),
             will_retransmit_reconfig: false,
             t3_retransmit_pending: false,
 
@@ -597,14 +611,19 @@ impl Association {
     ///
     /// The value returned may change after:
     /// - the application performed some I/O on the association
-    /// - a call was made to `handle_transmit`
-    /// - a call to `poll_transmit` returned `Some`
+    /// - a call was made to `handle_event`
+    /// - a call was made to `poll_transmit`, even if a retry had to wait
     /// - a call was made to `handle_timeout`
     #[must_use]
     pub fn poll_timeout(&self) -> Option<Instant> {
+        let retry_expiry = match self.fast_retransmit {
+            FastRetransmit::Blocked { expires_at } if self.sends_sacks() => expires_at,
+            _ => None,
+        };
         self.timers
             .next_timeout()
             .into_iter()
+            .chain(retry_expiry)
             .chain(self.next_reconfig_result_retry())
             .min()
     }
@@ -651,6 +670,7 @@ impl Association {
     /// no-op and therefore are safe.
     pub fn handle_timeout(&mut self, now: Instant) {
         self.resume_reset_query(now);
+        self.resume_expired_retries(now);
         for &timer in &Timer::VALUES {
             let (expired, failure, n_rtos) = self.timers.is_expired(timer, now);
             if !expired {
@@ -1731,7 +1751,9 @@ impl Association {
             return Ok(vec![]);
         }
 
-        // Process selective ack
+        // A SACK that ends recovery still reports holes under the recovery rules.
+        let was_in_recovery = self.in_fast_recovery;
+        let previous_cwnd = self.cwnd;
         let (bytes_acked_per_stream, total_bytes_acked, htna) =
             self.process_selective_ack(d, now)?;
         self.rack_on_sack(d, now);
@@ -1778,9 +1800,17 @@ impl Association {
             self.rwnd = d.advertised_receiver_window_credit - bytes_outstanding;
         }
 
-        self.process_fast_retransmission(d.cumulative_tsn_ack, htna, cum_tsn_ack_point_advanced)?;
+        // A SACK can cancel every pending retry before the next write poll.
+        if self.inflight_queue.first_retry().is_none() {
+            self.fast_retransmit = FastRetransmit::WithinWindow;
+        }
+        self.process_fast_retransmission(d, htna, cum_tsn_ack_point_advanced, was_in_recovery)?;
         self.rack_detect_loss(now);
         self.tlp_on_sack(d.cumulative_tsn_ack);
+        // A duplicate SACK alone cannot make room for a blocked retry.
+        if total_bytes_acked > 0 || self.cwnd > previous_cwnd {
+            self.unblock_retries();
+        }
 
         if self.use_forward_tsn {
             // RFC 3758 Sec 3.5 C1
@@ -2099,11 +2129,7 @@ impl Association {
         let mut newly_acked_data = false;
         // Abandoned DATA can precede the earliest outstanding TSN. RFC 9260
         // 6.3.2 R3 applies to that outstanding DATA, including gap acknowledgments.
-        let earliest_outstanding = self.inflight_queue.sorted.iter().copied().find(|tsn| {
-            self.inflight_queue
-                .get(*tsn)
-                .is_some_and(ChunkPayloadData::is_outstanding)
-        });
+        let earliest_outstanding = self.inflight_queue.first_outstanding();
 
         // New ack point, so pop all ACKed packets from inflight_queue
         // We add 1 because the "currentAckPoint" has already been popped from the inflight queue
@@ -2126,14 +2152,14 @@ impl Association {
                         });
                     }
 
-                    let n_bytes_acked = c.user_data.len() as i64;
-                    total_bytes_acked += n_bytes_acked;
+                    let payload_bytes = c.user_data.len();
+                    total_bytes_acked += c.padded_size() as i64;
                     // A late SACK for a retired stream must not release bytes
                     // belonging to a new channel that reused its SID.
                     if self.is_buffered_stream_data(&c) {
                         *bytes_acked_per_stream
                             .entry(c.stream_identifier)
-                            .or_default() += n_bytes_acked;
+                            .or_default() += payload_bytes as i64;
                     }
 
                     // RFC 4960 sec 6.3.1.  RTO Calculation
@@ -2166,6 +2192,7 @@ impl Association {
                 if self.in_fast_recovery && c.tsn == self.fast_recover_exit_point {
                     debug!("[{}] exit fast-recovery", self.side);
                     self.in_fast_recovery = false;
+                    self.fast_retransmit = FastRetransmit::WithinWindow;
                     if let Some(rack) = self.rack.as_mut() {
                         rack.on_recovery_exit();
                     }
@@ -2185,11 +2212,12 @@ impl Association {
                 let tsn = d.cumulative_tsn_ack.wrapping_add(i as u32);
 
                 let newly_acknowledged = self.inflight_queue.acknowledge(tsn);
-                let n_bytes_acked = if newly_acknowledged {
-                    self.inflight_queue.release_payload(tsn) as i64
+                let payload_bytes = if newly_acknowledged {
+                    self.inflight_queue.release_payload(tsn)
                 } else {
                     0
                 };
+                let n_bytes_acked = padded_data_size(payload_bytes) as i64;
 
                 if let Some(c) = self.inflight_queue.get(tsn) {
                     if newly_acknowledged {
@@ -2209,7 +2237,7 @@ impl Association {
                         if self.is_buffered_stream_data(c) {
                             *bytes_acked_per_stream
                                 .entry(c.stream_identifier)
-                                .or_default() += n_bytes_acked;
+                                .or_default() += payload_bytes as i64;
                         }
 
                         trace!("[{}] tsn={} has been sacked", self.side, c.tsn);
@@ -2337,60 +2365,71 @@ impl Association {
 
     fn process_fast_retransmission(
         &mut self,
-        cum_tsn_ack_point: u32,
+        sack: &ChunkSelectiveAck,
         htna: u32,
-        cum_tsn_ack_point_advanced: bool,
+        cumulative_ack_advanced: bool,
+        was_in_recovery: bool,
     ) -> Result<()> {
-        // HTNA algorithm - RFC 4960 Sec 7.2.4
-        // Increment missIndicator of each chunks that the SACK reported missing
-        // when either of the following is met:
-        // a)  Not in fast-recovery
-        //     miss indications are incremented only for missing TSNs prior to the
-        //     highest TSN newly acknowledged in the SACK.
-        // b)  In fast-recovery AND the Cumulative TSN Ack Point advanced
-        //     the miss indications are incremented for all TSNs reported missing
-        //     in the SACK.
+        // RFC 8985 section 6.2 leaves loss detection to RACK after reordering.
+        if self.rack.as_ref().is_some_and(|rack| rack.reordering_seen) {
+            return Ok(());
+        }
 
-        // RFC 8985 section 6.2: with time-based detection on, the three-report rule starts
-        // recovery only while no reordering has been seen.
-        let three_reports = !self.rack.as_ref().is_some_and(|rack| rack.reordering_seen);
-        if three_reports && (!self.in_fast_recovery || cum_tsn_ack_point_advanced) {
-            let max_tsn = if !self.in_fast_recovery {
-                // a) increment only for missing TSNs prior to the HTNA
-                htna
-            } else {
-                // b) increment for all TSNs reported missing
-                cum_tsn_ack_point.wrapping_add(self.inflight_queue.len() as u32 + 1)
-            };
+        // RFC 9260 section 7.2.4 counts holes below the highest newly
+        // acknowledged TSN even when the cumulative acknowledgment stalls.
+        // During recovery an advancing SACK reports all holes through its
+        // last gap block, including blocks the peer already reported.
+        let upper_bound = if was_in_recovery && cumulative_ack_advanced {
+            let offset = sack
+                .gap_ack_blocks
+                .iter()
+                .map(|block| block.end)
+                .max()
+                .unwrap_or(0);
+            sack.cumulative_tsn_ack.wrapping_add(u32::from(offset))
+        } else {
+            htna
+        };
 
-            let mut tsn = cum_tsn_ack_point.wrapping_add(1);
-            while sna32lt(tsn, max_tsn) {
-                let mut reported_lost = false;
-                if let Some(c) = self.inflight_queue.get_mut(tsn) {
-                    if c.is_outstanding() && c.miss_indicator < 3 {
-                        c.miss_indicator += 1;
-                        reported_lost = c.miss_indicator == 3;
+        let mut tsn = sack.cumulative_tsn_ack.wrapping_add(1);
+        while sna32lt(tsn, upper_bound) {
+            let chunk = self
+                .inflight_queue
+                .get_mut(tsn)
+                .ok_or(Error::ErrTsnRequestNotExist)?;
+            if chunk.is_outstanding()
+                && chunk.nsent == 1
+                && !chunk.retransmit
+                && chunk.miss_indicator < 3
+            {
+                chunk.miss_indicator += 1;
+                if chunk.miss_indicator == 3 {
+                    if !self.in_fast_recovery {
+                        // The exit point covers the whole original flight. A hole
+                        // beyond it belongs to DATA sent after recovery began.
+                        self.enter_fast_recovery(self.my_next_tsn.wrapping_sub(1));
+                        self.fast_retransmit = FastRetransmit::FirstPacket;
                     }
-                } else {
-                    return Err(Error::ErrTsnRequestNotExist);
+                    self.queue_retry(tsn);
                 }
-                if reported_lost && !self.in_fast_recovery {
-                    // 2)  If not in Fast Recovery, adjust the ssthresh and cwnd of the
-                    //     destination address(es) to which the missing DATA chunks were
-                    //     last sent, according to the formula described in Section 7.2.3.
-                    self.enter_fast_recovery(htna);
-                    self.will_retransmit_fast = true;
-                }
-
-                tsn = tsn.wrapping_add(1);
             }
+            tsn = tsn.wrapping_add(1);
         }
-
-        if self.in_fast_recovery && cum_tsn_ack_point_advanced {
-            self.will_retransmit_fast = true;
-        }
-
         Ok(())
+    }
+
+    fn queue_retry(&mut self, tsn: u32) {
+        self.inflight_queue.mark_retry(tsn);
+        if self.use_forward_tsn {
+            self.unchecked_retries.push(tsn);
+        }
+        self.unblock_retries();
+    }
+
+    fn unblock_retries(&mut self) {
+        if matches!(self.fast_retransmit, FastRetransmit::Blocked { .. }) {
+            self.fast_retransmit = FastRetransmit::WithinWindow;
+        }
     }
 
     /// RFC 9260 section 7.2.3: halves the window on a loss a SACK revealed. With time-based
@@ -2486,6 +2525,7 @@ impl Association {
                 if let Some(c) = queue.get(current)
                     && c.is_outstanding()
                     && !c.retransmit
+                    && !c.is_fast_retransmit_candidate()
                     && let Some(xmit_ts) = c.since
                 {
                     return Some((current, xmit_ts, c.nsent));
@@ -2506,8 +2546,10 @@ impl Association {
             if let Some(c) = self.inflight_queue.get_mut(*tsn) {
                 c.retransmit = true;
             }
+            if !self.t3_retransmit_pending {
+                self.queue_retry(*tsn);
+            }
         }
-        self.t3_retransmit_pending = true;
         trace!(
             "[{}] RACK: {} chunk(s) lost, reo_wnd={:?}",
             self.side,
@@ -2516,6 +2558,10 @@ impl Association {
         );
         if !self.in_fast_recovery {
             self.enter_fast_recovery(self.my_next_tsn.wrapping_sub(1));
+            // T3 owns its own retries. They cannot grant a later hole a free packet.
+            if !self.t3_retransmit_pending {
+                self.fast_retransmit = FastRetransmit::FirstPacket;
+            }
         }
     }
 
@@ -2554,6 +2600,7 @@ impl Association {
         let eligible = !self.inflight_queue.is_empty()
             && !self.in_fast_recovery
             && !self.t3_retransmit_pending
+            && self.inflight_queue.first_retry().is_none()
             && self.rack_sacked == 0
             && rack.tlp_end_tsn.is_none()
             && self.timers.get(Timer::Reorder).is_none();
@@ -2888,11 +2935,11 @@ impl Association {
                 if self.state() == AssociationState::Closed {
                     return (vec![], false);
                 }
-                raw_packets = self.gather_outbound_data_and_reconfig_packets(raw_packets, now);
+                raw_packets = self.gather_outbound_fast_retransmission_packets(raw_packets, now);
                 if self.state() == AssociationState::Closed {
                     return (vec![], false);
                 }
-                raw_packets = self.gather_outbound_fast_retransmission_packets(raw_packets, now);
+                raw_packets = self.gather_outbound_data_and_reconfig_packets(raw_packets, now);
                 if self.state() == AssociationState::Closed {
                     return (vec![], false);
                 }
@@ -2986,105 +3033,131 @@ impl Association {
         raw_packets
     }
 
+    fn resume_expired_retries(&mut self, now: Instant) {
+        if let FastRetransmit::Blocked {
+            expires_at: Some(deadline),
+        } = self.fast_retransmit
+            && deadline <= now
+        {
+            self.fast_retransmit = FastRetransmit::WithinWindow;
+        }
+    }
+
     fn gather_outbound_fast_retransmission_packets(
         &mut self,
         mut raw_packets: Vec<Bytes>,
         now: Instant,
     ) -> Vec<Bytes> {
-        if self.will_retransmit_fast {
-            self.will_retransmit_fast = false;
-
-            let mut to_fast_retrans: Vec<ChunkPayloadData> = vec![];
-            let mut fast_retrans_size = COMMON_HEADER_SIZE;
-
-            let mut i = 0;
-            loop {
-                let tsn = self.cumulative_tsn_ack_point.wrapping_add(i + 1);
-                if let Some(c) = self.inflight_queue.get(tsn) {
-                    if !c.is_fast_retransmit_candidate() {
-                        i += 1;
-                        continue;
-                    }
-
-                    // Only the retry being considered needs a policy check.
-                    // Retire an exhausted candidate's whole message first.
-                    match self.abandon_retransmit_candidate(tsn, now) {
-                        Ok(true) => {
-                            to_fast_retrans.retain(|chunk| {
-                                self.inflight_queue
-                                    .get(chunk.tsn)
-                                    .is_some_and(|c| !c.abandoned())
-                            });
-                            fast_retrans_size = COMMON_HEADER_SIZE
-                                + to_fast_retrans
-                                    .iter()
-                                    .map(|c| {
-                                        (DATA_CHUNK_HEADER_SIZE + c.user_data.len() as u32)
-                                            .next_multiple_of(4)
-                                    })
-                                    .sum::<u32>();
-                            i += 1;
-                            continue;
-                        }
-                        Ok(false) => {}
-                        Err(err) => {
-                            self.fail_message_queue(err);
-                            return vec![];
-                        }
-                    }
-                    let Some(c) = self.inflight_queue.get(tsn) else {
-                        break;
-                    };
-
-                    // RFC 4960 Sec 7.2.4 Fast Retransmit on Gap Reports
-                    //  3)  Determine how many of the earliest (i.e., lowest TSN) DATA chunks
-                    //      marked for retransmission will fit into a single packet, subject
-                    //      to constraint of the path MTU of the destination transport
-                    //      address to which the packet is being sent.  Call this value K.
-                    //      Retransmit those K DATA chunks in a single packet.  When a Fast
-                    //      Retransmit is being performed, the sender SHOULD ignore the value
-                    //      of cwnd and SHOULD NOT delay retransmission for this single
-                    //		packet.
-
-                    // Padded wire size, the same accounting
-                    // bundle_data_chunks_into_packets uses for bundle
-                    // decisions.
-                    let data_chunk_size =
-                        (DATA_CHUNK_HEADER_SIZE + c.user_data.len() as u32).next_multiple_of(4);
-                    if self.mtu < fast_retrans_size + data_chunk_size {
-                        break;
-                    }
-
-                    fast_retrans_size += data_chunk_size;
-                } else {
-                    break; // end of pending data
-                }
-
-                if let Some(c) = self.inflight_queue.get(tsn) {
-                    to_fast_retrans.push(c.clone());
-                }
-                i += 1;
-            }
-
-            for chunk in &mut to_fast_retrans {
-                if let Some(c) = self.inflight_queue.get_mut(chunk.tsn) {
-                    c.nsent += 1;
-                    if let Some(rack) = self.rack.as_mut() {
-                        rack.on_resent(c.tsn, c.nsent, now);
-                    }
-                    c.since = Some(now);
-                    chunk.nsent = c.nsent;
-                    self.stats.inc_fast_retrans();
-                    trace!(
-                        "[{}] fast-retransmit: tsn={} sent={} htna={}",
-                        self.side, c.tsn, c.nsent, self.fast_recover_exit_point
-                    );
-                }
-            }
-            self.bundle_data_chunks_into_packets(to_fast_retrans, &mut raw_packets);
+        if self.inflight_queue.first_retry().is_none() {
+            self.unchecked_retries.clear();
+            return raw_packets;
+        }
+        self.resume_expired_retries(now);
+        if matches!(self.fast_retransmit, FastRetransmit::Blocked { .. }) {
+            return raw_packets;
         }
 
+        match self.take_fast_retries(now) {
+            Ok(retries) => {
+                // RFC 9260 §7.2.4 step 4. Retries are in TSN order, so only
+                // the first one sent can restart T3. Marking a hole or
+                // waiting for window space must not postpone the deadline.
+                if let Some(first) = retries.first()
+                    && self.inflight_queue.first_outstanding() == Some(first.tsn)
+                {
+                    self.timers.start(Timer::T3RTX, now, self.rto_mgr.get_rto());
+                }
+                self.bundle_data_chunks_into_packets(retries, &mut raw_packets);
+            }
+            Err(err) => {
+                self.fail_message_queue(err);
+                return vec![];
+            }
+        }
         raw_packets
+    }
+
+    // A newly marked fragment can exhaust the budget for its whole message.
+    // Retire those messages before committing a retry of an earlier sibling.
+    fn check_new_retries(&mut self, now: Instant) -> Result<()> {
+        let mut unchecked = std::mem::take(&mut self.unchecked_retries);
+        for tsn in unchecked.drain(..) {
+            if self.inflight_queue.is_marked(tsn) {
+                self.abandon_retransmit_candidate(tsn, now)?;
+            }
+        }
+        self.unchecked_retries = unchecked;
+        Ok(())
+    }
+
+    // Expire other DATA only while it prevents a retry from fitting. An
+    // unsent tail can still own a prefix whose TSNs were already released.
+    fn wait_for_retry_space(&mut self, now: Instant) -> Result<bool> {
+        let mut expires_at = None;
+        if self.use_forward_tsn {
+            let tail = self.pending_tail_expiry();
+            if tail.is_some_and(|deadline| deadline <= now) {
+                self.abandon_pending_message(now)?;
+                return Ok(false);
+            }
+            let timed = self.inflight_queue.first_expiry();
+            if let Some((deadline, tsn)) = timed
+                && deadline <= now
+            {
+                self.abandon_retransmit_candidate(tsn, now)?;
+                return Ok(false);
+            }
+            expires_at = tail
+                .into_iter()
+                .chain(timed.map(|(deadline, _)| deadline))
+                .min();
+        }
+        self.fast_retransmit = FastRetransmit::Blocked { expires_at };
+        Ok(true)
+    }
+
+    fn take_fast_retries(&mut self, now: Instant) -> Result<Vec<ChunkPayloadData>> {
+        self.check_new_retries(now)?;
+        let mut first_packet =
+            std::mem::take(&mut self.fast_retransmit) == FastRetransmit::FirstPacket;
+        let mut packet_bytes = COMMON_HEADER_SIZE as usize;
+        let mut retries = Vec::new();
+        while let Some(tsn) = self.inflight_queue.first_retry() {
+            if self.abandon_retransmit_candidate(tsn, now)? {
+                continue;
+            }
+            let size = self
+                .inflight_queue
+                .get(tsn)
+                .ok_or(Error::ErrTsnRequestNotExist)?
+                .padded_size();
+            if first_packet {
+                packet_bytes += size;
+                first_packet = packet_bytes <= self.mtu as usize;
+            }
+            if !first_packet && self.inflight_queue.flight_size() + size > self.cwnd as usize {
+                if self.wait_for_retry_space(now)? {
+                    break;
+                }
+                continue;
+            }
+            let chunk = self
+                .inflight_queue
+                .retransmit(tsn)
+                .ok_or(Error::ErrTsnRequestNotExist)?;
+            chunk.nsent += 1;
+            if let Some(rack) = self.rack.as_mut() {
+                rack.on_resent(tsn, chunk.nsent, now);
+            }
+            chunk.since = Some(now);
+            if chunk.retransmit && !self.t3_retransmit_pending {
+                chunk.retransmit = false;
+            } else {
+                self.stats.inc_fast_retrans();
+            }
+            retries.push(chunk.clone());
+        }
+        Ok(retries)
     }
 
     /// Whether the association acknowledges DATA in its state, as `gather_outbound` does.
@@ -3179,7 +3252,7 @@ impl Association {
                         return None;
                     }
                 }
-                let c = self.inflight_queue.get_mut(tsn)?;
+                let c = self.inflight_queue.retransmit(tsn)?;
                 c.nsent += 1;
                 if let Some(rack) = self.rack.as_mut() {
                     rack.on_resent(c.tsn, c.nsent, now);
@@ -3294,13 +3367,13 @@ impl Association {
         now: Instant,
         raw_packets: &mut Vec<Bytes>,
     ) -> Result<()> {
-        let awnd = std::cmp::min(self.cwnd, self.rwnd);
         let mut chunks: Vec<ChunkPayloadData> = vec![];
-        let mut bytes_to_send = 0;
+        let mut payload_bytes = 0;
+        let mut padded_bytes = 0;
         let mut done = false;
         let mut i = 0;
         // Assume we will re-send every flagged chunk; flip back on if we stop
-        // early (a marked chunk that doesn't fit awnd, or a zero-window probe)
+        // early (a marked chunk that doesn't fit either window, or a zero-window probe)
         // so the next gather_outbound still scans.
         let mut chunks_remaining = false;
         while !done {
@@ -3319,7 +3392,8 @@ impl Association {
                             .get(chunk.tsn)
                             .is_some_and(|c| !c.abandoned())
                     });
-                    bytes_to_send = chunks.iter().map(|c| c.user_data.len()).sum();
+                    payload_bytes = chunks.iter().map(|c| c.user_data.len()).sum();
+                    padded_bytes = chunks.iter().map(ChunkPayloadData::padded_size).sum();
                     i += 1;
                     continue;
                 }
@@ -3331,12 +3405,15 @@ impl Association {
                     // Send it as a zero window probe
                     done = true;
                     chunks_remaining = true;
-                } else if bytes_to_send + c.user_data.len() > awnd as usize {
+                } else if payload_bytes + c.user_data.len() > self.rwnd as usize
+                    || padded_bytes + c.padded_size() > self.cwnd as usize
+                {
                     chunks_remaining = true;
                     break;
                 }
 
-                bytes_to_send += c.user_data.len();
+                payload_bytes += c.user_data.len();
+                padded_bytes += c.padded_size();
             } else {
                 break; // end of pending data
             }
@@ -3354,7 +3431,7 @@ impl Association {
         // A later candidate can abandon an earlier fragment already selected
         // into this batch. Commit attempts only after whole-message retirement.
         for chunk in &mut chunks {
-            if let Some(c) = self.inflight_queue.get_mut(chunk.tsn) {
+            if let Some(c) = self.inflight_queue.retransmit(chunk.tsn) {
                 c.retransmit = false;
                 c.nsent += 1;
                 if let Some(rack) = self.rack.as_mut() {
@@ -3662,6 +3739,26 @@ impl Association {
         c.reliability.deadline() != c.created_at && self.timed_data_expired(c, now)
     }
 
+    fn pending_tail_expiry(&self) -> Option<Instant> {
+        let chunk = self.pending_queue.peek()?;
+        if !self.use_forward_tsn || chunk.beginning_fragment {
+            return None;
+        }
+        // Timed(0) still permits the initial transmission of every fragment.
+        chunk
+            .reliability
+            .deadline()
+            .filter(|&deadline| Some(deadline) != chunk.created_at)
+    }
+
+    fn abandon_pending_message(&mut self, now: Instant) -> Result<()> {
+        let message = self.pending_message_to_abandon()?;
+        if self.abandon_message(message)? {
+            self.on_messages_abandoned(now);
+        }
+        Ok(())
+    }
+
     fn pending_message_to_abandon(&self) -> Result<MessageToAbandon> {
         Ok(MessageToAbandon {
             id: self
@@ -3734,22 +3831,18 @@ impl Association {
                 // allocated, means there is no gap for the peer to reconcile and
                 // no ForwardTSN to send.
                 if self.pending_message_expired(c, now) {
-                    match self
-                        .pending_message_to_abandon()
-                        .and_then(|message| self.abandon_message(message))
-                    {
-                        Ok(true) => self.on_messages_abandoned(now),
-                        Ok(false) => {}
-                        Err(err) => {
-                            self.fail_message_queue(err);
-                            return (vec![], vec![]);
-                        }
+                    if let Err(error) = self.abandon_pending_message(now) {
+                        self.fail_message_queue(error);
+                        return (vec![], vec![]);
                     }
                     continue;
                 }
 
-                if self.inflight_queue.get_num_bytes() + data_len > self.cwnd as usize {
-                    break; // would exceeds cwnd
+                // RFC 9260 section 6.1 C gives retransmissions priority over new DATA.
+                if self.inflight_queue.first_retry().is_some()
+                    || self.inflight_queue.flight_size() + c.padded_size() > self.cwnd as usize
+                {
+                    break;
                 }
 
                 if data_len > self.rwnd as usize {
@@ -3841,8 +3934,7 @@ impl Association {
             // deciding on raw payload sizes admitted bundles that marshalled
             // past the MTU (e.g. payloads of 1147 + 16 pass a payload-only
             // check at an MTU of 1191 but serialize to a 1208-byte packet).
-            let wire =
-                (DATA_CHUNK_HEADER_SIZE as usize + chunk.user_data.len()).next_multiple_of(4);
+            let wire = chunk.padded_size();
             // Close the current bundle before a chunk whose padded wire size
             // would push the datagram past the MTU.
             if bundle_len + wire > self.mtu as usize && i > bundle_start {
@@ -4195,6 +4287,9 @@ impl Association {
                     self.side, n_rtos, self.cwnd, self.ssthresh
                 );
 
+                // The timeout now owns all outstanding retransmissions.
+                self.unchecked_retries.clear();
+                self.fast_retransmit = FastRetransmit::WithinWindow;
                 self.inflight_queue.mark_all_to_retrasmit();
                 self.t3_retransmit_pending = true;
                 self.awake_write_loop();

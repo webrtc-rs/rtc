@@ -1093,7 +1093,7 @@ fn test_fast_retry_does_not_abandon_unsent_fragment_tail_of_new_rexmit_zero() ->
                 now,
             )?;
         }
-        assert!(a.will_retransmit_fast);
+        assert_eq!(a.inflight_queue.first_retry(), Some(old.tsn));
         let mut fresh = a.open_stream(2, ppi)?;
         fresh.set_reliability_params(false, policy, 0)?;
         fresh.write_sctp(now, &Bytes::from(vec![0x33; 16000]), ppi)?;
@@ -1233,7 +1233,7 @@ fn test_timed_abandonment_covers_pending_tail_and_retries_forward_tsn() -> Resul
     for unordered in [false, true] {
         for ack_prefix in [false, true] {
             let mut a = timed_test_association();
-            a.cwnd = a.max_payload_size;
+            a.cwnd = a.max_payload_size + DATA_CHUNK_HEADER_SIZE;
             let now = Instant::now();
             let first_tsn = a.my_next_tsn;
             let ppi = PayloadProtocolIdentifier::Binary;
@@ -1513,7 +1513,7 @@ fn test_message_abandonment_is_idempotent_after_partial_and_late_acks() -> Resul
         let mut a = timed_test_association();
         let now = Instant::now();
         let ppi = PayloadProtocolIdentifier::Binary;
-        a.cwnd = 2 * a.max_payload_size + 1;
+        a.cwnd = 2 * (a.max_payload_size + DATA_CHUNK_HEADER_SIZE) + padded_data_size(1) as u32;
         let cumulative_ack = a.my_next_tsn.wrapping_sub(1);
         a.open_stream(2, ppi)?
             .write_sctp(now, &Bytes::from_static(b"x"), ppi)?;
@@ -1621,7 +1621,8 @@ fn test_rexmit_budget_counts_fast_and_timer_retransmissions() -> Result<()> {
             for attempt in 0..=max_retransmits {
                 let at = if fast_first && attempt == 0 {
                     a.inflight_queue.get_mut(first_tsn).unwrap().miss_indicator = 3;
-                    a.will_retransmit_fast = true;
+                    a.queue_retry(first_tsn);
+                    a.fast_retransmit = FastRetransmit::FirstPacket;
                     now + Duration::from_millis(1)
                 } else {
                     let at = a.timers.get(Timer::T3RTX).unwrap();
@@ -1793,6 +1794,9 @@ mod timer_deadline_test;
 
 #[path = "retransmission_review_test.rs"]
 mod retransmission_review_test;
+
+#[path = "fast_recovery_test.rs"]
+mod fast_recovery_test;
 
 #[path = "forward_tsn_receive_test.rs"]
 mod forward_tsn_receive_test;

@@ -183,6 +183,13 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   `[[Direction]]` slot). The rewrites existed to steer answer generation, which wrote the
   preference verbatim; with answers following RFC 9429 section 5.3.1, the preference is preserved
   and un-holding works without recreating the session.
+- During fast recovery, `rtc-sctp` counts new gap reports even when the cumulative
+  acknowledgment stalls. It no longer marks chunks beyond the highest reported TSN as
+  lost. RACK and gap reports share one retry queue. The sender retries missing chunks
+  before new DATA. Recovery covers the original flight. A loss of later DATA can
+  start a new recovery when the old one ends. Expiring DATA can free space for a
+  blocked retry on another stream. Recheck `poll_timeout` after each
+  `poll_transmit`, including a call that returns `None`.
 - An SCTP receiver SACKs every second DATA packet again within a burst read before one flush
   (RFC 9260 section 6.2). Since [#124](https://github.com/webrtc-rs/rtc/pull/124) a burst got one
   SACK, which held a browser upload over a 30 ms round trip to 0.20 MB/s (6.8 MB/s now).
