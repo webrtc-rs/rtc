@@ -2042,11 +2042,16 @@ impl RTCPeerConnection {
         // association only comes up once a description has been applied, which resolves the
         // role — but if it somehow is not resolved, there is no correct parity to pick, and
         // "wait for the connected procedure" is the right answer rather than an error.
+        //
+        // The handler's handle is checked against the association itself: SCTP can close or
+        // remove an association while DTLS stays up, and a channel dialed on it would report
+        // open with nothing to carry it.
         let dtls_role = self.dtls_transport().role();
         if let Some(handle) = self
             .pipeline_context
             .datachannel_handler_context
             .connected_association
+            && self.sctp_transport().is_association_connected(handle)
             && matches!(dtls_role, RTCDtlsRole::Client | RTCDtlsRole::Server)
         {
             let max_channels = self.sctp_transport().max_channels();
@@ -2535,6 +2540,32 @@ mod tests {
     use crate::peer_connection::transport::dtls::state::RTCDtlsTransportState;
     use sctp::AssociationHandle;
 
+    /// An established association, as SCTP-over-SDP (SNAP) sets one up: both INITs are known
+    /// up front, so it is established without a handshake on the wire.
+    fn established_association() -> (AssociationHandle, sctp::Association) {
+        use sctp::{
+            ClientConfig, Endpoint, EndpointConfig, LocalInit, RemoteInit, TransportConfig,
+        };
+        let peer = LocalInit::generate(&TransportConfig::default());
+        let remote = RemoteInit::parse(&peer.chunk_bytes()).unwrap();
+        let mut endpoint = Endpoint::new(
+            "127.0.0.1:5000".parse().unwrap(),
+            shared::TransportProtocol::UDP,
+            std::sync::Arc::new(EndpointConfig::new()),
+            None,
+        );
+        let (handle, association) = endpoint
+            .connect_with_snap(
+                ClientConfig::default(),
+                "127.0.0.1:5001".parse().unwrap(),
+                LocalInit::generate(&TransportConfig::default()),
+                &remote,
+            )
+            .unwrap();
+        assert!(!association.is_handshaking() && !association.is_closed());
+        (handle, association)
+    }
+
     #[test]
     fn with_sctp_receive_buffer_size_sets_and_clamps() {
         let setting_engine = SettingEngineBuilder::new()
@@ -2841,12 +2872,13 @@ mod tests {
         // Without it there is no correct stream-id parity to pick and the channel would rightly
         // defer (RFC 8832 §6).
         pc.dtls_transport_mut().dtls_role = RTCDtlsRole::Client;
+        let (handle, association) = established_association();
         pc.sctp_transport_mut()
             .sctp_associations
-            .insert(AssociationHandle(0), sctp::Association::default());
+            .insert(handle, association);
         pc.pipeline_context
             .datachannel_handler_context
-            .connected_association = Some(0);
+            .connected_association = Some(handle.0);
 
         let _dc = pc.create_data_channel("test", None).unwrap();
 
@@ -2891,6 +2923,45 @@ mod tests {
         assert_eq!(internal.ready_state, RTCDataChannelState::Connecting);
     }
 
+    /// The handler's association can be gone, removed by SCTP while DTLS stays up, or its handle
+    /// taken by a later association still coming up. Either way a negotiated channel, which
+    /// would report open at once, waits for the connected procedure.
+    #[test]
+    fn create_data_channel_waits_when_the_connected_association_is_gone() {
+        for reused_by_one_coming_up in [false, true] {
+            let mut pc = RTCPeerConnectionBuilder::new()
+                .build(Instant::now())
+                .unwrap();
+            pc.dtls_transport_mut().dtls_role = RTCDtlsRole::Client;
+            if reused_by_one_coming_up {
+                pc.sctp_transport_mut()
+                    .sctp_associations
+                    .insert(AssociationHandle(0), sctp::Association::default());
+            }
+            pc.pipeline_context
+                .datachannel_handler_context
+                .connected_association = Some(0);
+
+            let dc = pc
+                .create_data_channel(
+                    "negotiated",
+                    Some(RTCDataChannelInit {
+                        negotiated: Some(4),
+                        ..Default::default()
+                    }),
+                )
+                .unwrap();
+            let id = dc.id();
+
+            let internal = pc.data_channels.get(&id).unwrap();
+            assert!(
+                internal.data_channel.is_none(),
+                "reused_by_one_coming_up={reused_by_one_coming_up}: not dialed"
+            );
+            assert_eq!(internal.ready_state, RTCDataChannelState::Connecting);
+        }
+    }
+
     /// The mirror of the first case: with no resolved DTLS role there is no correct parity, so
     /// the channel is created without a stream id and waits for the connected procedure rather
     /// than being dialed or rejected.
@@ -2899,12 +2970,13 @@ mod tests {
         let mut pc = RTCPeerConnectionBuilder::new()
             .build(Instant::now())
             .unwrap();
+        let (handle, association) = established_association();
         pc.sctp_transport_mut()
             .sctp_associations
-            .insert(AssociationHandle(0), sctp::Association::default());
+            .insert(handle, association);
         pc.pipeline_context
             .datachannel_handler_context
-            .connected_association = Some(0);
+            .connected_association = Some(handle.0);
 
         let dc = pc.create_data_channel("test", None).unwrap();
         let id = dc.id();

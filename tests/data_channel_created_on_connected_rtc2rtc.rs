@@ -11,14 +11,15 @@
 //! that reached it, then polls its events, then its reads, then writes.
 
 use anyhow::Result;
-use rtc::data_channel::{RTCDataChannelId, RTCDataChannelInit};
+use rtc::data_channel::{RTCDataChannelId, RTCDataChannelInit, RTCDataChannelState};
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
 use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
 use rtc::peer_connection::message::RTCMessage;
 use rtc::peer_connection::state::RTCPeerConnectionState;
 use rtc::peer_connection::transport::{
-    CandidateConfig, CandidateHostConfig, RTCDtlsRole, RTCIceCandidate,
+    CandidateConfig, CandidateHostConfig, RTCDtlsRole, RTCDtlsTransportState, RTCIceCandidate,
+    RTCSctpTransportState,
 };
 use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
 use rtc::sansio::Protocol;
@@ -122,10 +123,11 @@ impl Peer {
                 RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(id)) => {
                     let label = self.label(id);
                     self.opened.push(label);
-                    self.pc
-                        .data_channel(id)
-                        .expect("an open channel exists")
-                        .send_text(now, format!("from {}", self.name))?;
+                    // A channel that closed after its OnOpen was queued is gone by now; its
+                    // OnClose follows.
+                    if let Some(mut dc) = self.pc.data_channel(id) {
+                        dc.send_text(now, format!("from {}", self.name))?;
+                    }
                 }
                 _ => {}
             }
@@ -168,10 +170,8 @@ impl Peer {
     }
 }
 
-#[test]
-fn channels_created_as_the_connection_comes_up_open_on_both_sides() -> Result<()> {
-    let start = Instant::now();
-    let mut now = start;
+/// Two peers that have exchanged an offer, made with one in-band channel, and an answer.
+fn negotiated_pair(now: Instant) -> Result<(Peer, Peer)> {
     let mut offerer = Peer::new(
         "offerer",
         "127.0.0.1:50080".parse()?,
@@ -192,6 +192,44 @@ fn channels_created_as_the_connection_comes_up_open_on_both_sides() -> Result<()
     let answer = answerer.pc.create_answer(None)?;
     answerer.pc.set_local_description(now, answer.clone())?;
     offerer.pc.set_remote_description(now, answer)?;
+    Ok((offerer, answerer))
+}
+
+/// Runs both peers, advancing the clock when neither has anything to read, until `done`, the
+/// deadline, or neither has anything left to do.
+fn exchange(
+    offerer: &mut Peer,
+    answerer: &mut Peer,
+    start: Instant,
+    now: &mut Instant,
+    done: impl Fn(&Peer, &Peer) -> bool,
+) -> Result<()> {
+    let mut turns = 0;
+    while !done(offerer, answerer) && now.duration_since(start) < DEADLINE && turns < MAX_TURNS {
+        turns += 1;
+        let written = offerer.turn(*now)?;
+        answerer.deliver(offerer.addr, written, *now);
+        let written = answerer.turn(*now)?;
+        offerer.deliver(answerer.addr, written, *now);
+        if offerer.inbox.is_empty() && answerer.inbox.is_empty() {
+            let next = [offerer.pc.poll_timeout(), answerer.pc.poll_timeout()]
+                .into_iter()
+                .flatten()
+                .min();
+            let Some(next) = next else { break };
+            *now = (*now).max(next);
+            offerer.pc.handle_timeout(*now)?;
+            answerer.pc.handle_timeout(*now)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn channels_created_as_the_connection_comes_up_open_on_both_sides() -> Result<()> {
+    let start = Instant::now();
+    let mut now = start;
+    let (mut offerer, mut answerer) = negotiated_pair(now)?;
 
     let labels = [
         "created before the offer",
@@ -199,27 +237,15 @@ fn channels_created_as_the_connection_comes_up_open_on_both_sides() -> Result<()
         "created by answerer on connected",
         "negotiated on connected",
     ];
-    let mut turns = 0;
-    while !(offerer.got_all(&labels, "answerer") && answerer.got_all(&labels, "offerer"))
-        && now.duration_since(start) < DEADLINE
-        && turns < MAX_TURNS
-    {
-        turns += 1;
-        let written = offerer.turn(now)?;
-        answerer.deliver(offerer.addr, written, now);
-        let written = answerer.turn(now)?;
-        offerer.deliver(answerer.addr, written, now);
-        if offerer.inbox.is_empty() && answerer.inbox.is_empty() {
-            let next = [offerer.pc.poll_timeout(), answerer.pc.poll_timeout()]
-                .into_iter()
-                .flatten()
-                .min();
-            let Some(next) = next else { break };
-            now = now.max(next);
-            offerer.pc.handle_timeout(now)?;
-            answerer.pc.handle_timeout(now)?;
-        }
-    }
+    exchange(
+        &mut offerer,
+        &mut answerer,
+        start,
+        &mut now,
+        |offerer, answerer| {
+            offerer.got_all(&labels, "answerer") && answerer.got_all(&labels, "offerer")
+        },
+    )?;
 
     for (peer, from) in [(&offerer, "answerer"), (&answerer, "offerer")] {
         for label in labels {
@@ -243,5 +269,83 @@ fn channels_created_as_the_connection_comes_up_open_on_both_sides() -> Result<()
     );
     offerer.pc.close()?;
     answerer.pc.close()?;
+    Ok(())
+}
+
+/// A channel created once the association has closed, while DTLS is still up, waits for an
+/// association rather than opening on the closed one: the SCTP transport is no longer
+/// connected, so W3C `createDataChannel` does not open it at once, and a negotiated channel
+/// dialed on it would report open with nothing to carry it.
+///
+/// The answerer's `close()` sends an SCTP ABORT and then a DTLS close_notify; only the ABORT is
+/// delivered, so the offerer's association closes and its DTLS transport stays up.
+#[test]
+fn a_channel_created_after_the_association_closes_does_not_open() -> Result<()> {
+    const DTLS_ALERT: u8 = 21;
+    const LATE_ID: u16 = 9;
+
+    let start = Instant::now();
+    let mut now = start;
+    let (mut offerer, mut answerer) = negotiated_pair(now)?;
+    exchange(
+        &mut offerer,
+        &mut answerer,
+        start,
+        &mut now,
+        |offerer, _| {
+            offerer
+                .opened
+                .iter()
+                .any(|label| label == "negotiated on connected")
+        },
+    )?;
+    assert_eq!(
+        offerer.pc.sctp().map(|sctp| sctp.state()),
+        Some(RTCSctpTransportState::Connected)
+    );
+
+    answerer.pc.close()?;
+    let mut aborts = Vec::new();
+    while let Some(datagram) = answerer.pc.poll_write() {
+        if datagram.message.first() != Some(&DTLS_ALERT) {
+            aborts.push(datagram);
+        }
+    }
+    assert!(!aborts.is_empty(), "the answerer sends its SCTP ABORT");
+    offerer.deliver(answerer.addr, aborts, now);
+    offerer.turn(now)?;
+    assert_eq!(
+        offerer.pc.sctp().map(|sctp| sctp.transport().state()),
+        Some(RTCDtlsTransportState::Connected),
+        "DTLS is still up"
+    );
+    assert_eq!(
+        offerer.pc.sctp().map(|sctp| sctp.state()),
+        Some(RTCSctpTransportState::Closed),
+        "the ABORT closed the association"
+    );
+
+    offerer.create("negotiated after the association closed", Some(LATE_ID))?;
+    offerer.turn(now)?;
+    let (id, _) = offerer.labels.last().cloned().expect("just created");
+    let state = offerer
+        .pc
+        .data_channel(id)
+        .map(|dc| dc.ready_state())
+        .expect("just created");
+    assert_eq!(
+        state,
+        RTCDataChannelState::Connecting,
+        "a negotiated channel opens only on an established association"
+    );
+    assert!(
+        !offerer
+            .opened
+            .iter()
+            .any(|label| label == "negotiated after the association closed"),
+        "no OnOpen without an association: {:?}",
+        offerer.opened
+    );
+    offerer.pc.close()?;
     Ok(())
 }

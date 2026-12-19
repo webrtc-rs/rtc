@@ -635,6 +635,10 @@ impl<'a>
                 for (ch, event) in endpoint_events {
                     sctp_endpoint.handle_event(ch, event); // handle drain event
                     sctp_associations.remove(&ch);
+                    self.ctx.event_outs.push_back(TaggedRTCEventInternal {
+                        now,
+                        event: RTCEventInternal::SCTPAssociationClosed(ch.0),
+                    });
                     // Drop the per-association bookkeeping with it, or a long-lived endpoint
                     // accumulates entries for associations that no longer exist.
                     self.ctx.association_transport.remove(&ch);
@@ -1000,6 +1004,10 @@ impl<'a>
         for (ch, event) in endpoint_events {
             sctp_endpoint.handle_event(ch, event); // handle drain event
             sctp_associations.remove(&ch);
+            self.ctx.event_outs.push_back(TaggedRTCEventInternal {
+                now,
+                event: RTCEventInternal::SCTPAssociationClosed(ch.0),
+            });
             self.ctx.association_transport.remove(&ch);
             self.ctx.pending_readable.retain(|(pch, _)| *pch != ch);
             self.ctx.peer_opened_streams.retain(|(pch, _)| *pch != ch);

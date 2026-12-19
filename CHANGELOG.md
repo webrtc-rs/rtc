@@ -267,8 +267,10 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   connection reports `Connected` in that time, so a channel created on that event could hit it. A
   channel is now opened at once only once the data channel handler has seen the association come up,
   and only on that association; before that, it is opened as the association comes up, as one
-  created before negotiation. A negotiated channel created after the association is up still reports
-  no `OnOpen`.
+  created before negotiation, and only while that association is established: once SCTP has closed
+  or removed it with DTLS still up, as after the peer's ABORT, a channel waits for the next one
+  rather than being opened on it, where a negotiated channel reported open with nothing to carry
+  it. A negotiated channel created after the association is up still reports no `OnOpen`.
 - SCTP coalesces requests to repeat an unchanged FORWARD TSN for one smoothed RTT
   (1–200 ms), or 200 ms before the first sample. `poll_timeout` exposes the repeat
   deadline. A new forward point or a retransmission timeout still triggers an

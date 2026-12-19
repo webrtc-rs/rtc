@@ -36,8 +36,9 @@ pub(crate) struct DataChannelHandlerContext {
     /// The association whose `SCTPHandshakeComplete` this handler has handled. A channel
     /// created before that is opened then; one created after it is opened at once, and only on
     /// this association: one that merely exists may not be established yet, or may never be.
-    /// It is cleared when DTLS closes, not when the association alone closes: a channel created
-    /// after that is opened on the closed association and fails, as it did before this was kept.
+    /// It is cleared when SCTP removes the association (`SCTPAssociationClosed`) or DTLS closes.
+    /// `create_data_channel` also checks it against the association, which can close a while
+    /// before it is removed, and whose handle a later association can reuse.
     pub(crate) connected_association: Option<usize>,
 }
 
@@ -546,6 +547,15 @@ impl<'a>
                 }
             }
 
+            // The association is gone, so a channel created from now on waits for the next
+            // one to come up. Its streams were closed already, each by its own
+            // `SCTPStreamClosed`.
+            RTCEventInternal::SCTPAssociationClosed(association_handle) => {
+                if self.ctx.connected_association == Some(association_handle) {
+                    self.ctx.connected_association = None;
+                }
+            }
+
             // The peer closed the DTLS transport, and with it the SCTP transport every channel
             // runs over: every channel is closed now (rtc#255).
             RTCEventInternal::DTLSClosed => {
@@ -1035,6 +1045,36 @@ mod tests {
             .collect();
         closes.sort_unstable();
         assert_eq!(handles, closes);
+    }
+
+    /// The handler forgets its connected association once SCTP removes it, and only that one:
+    /// a channel created later waits for the next association instead of being dialed on a
+    /// handle that names nothing, or a later association that reused it.
+    #[test]
+    fn the_connected_association_is_forgotten_when_sctp_removes_it() {
+        let now = Instant::now();
+        let mut ctx = DataChannelHandlerContext::new(now);
+        let (mut data_channels, _) = registry(vec![]);
+        let mut stats = RTCStatsAccumulator::new();
+
+        let mut handler = DataChannelHandler::new(
+            &mut ctx,
+            &mut data_channels,
+            &mut stats,
+            None,
+            RTCDtlsRole::Server,
+            None,
+        );
+        for (event, expected) in [
+            (RTCEventInternal::SCTPHandshakeComplete(3), Some(3)),
+            (RTCEventInternal::SCTPAssociationClosed(5), Some(3)),
+            (RTCEventInternal::SCTPAssociationClosed(3), None),
+        ] {
+            handler
+                .handle_event(TaggedRTCEventInternal { now, event })
+                .unwrap();
+            assert_eq!(handler.ctx.connected_association, expected);
+        }
     }
 
     /// `emit_data_channel_opened` returns an error when the channel does not exist.

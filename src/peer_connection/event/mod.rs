@@ -574,6 +574,11 @@ pub(crate) enum RTCEventInternal {
     /// Parameter: Association handle
     SCTPHandshakeComplete(usize /*AssociationHandle*/),
 
+    /// SCTP removed an association, after it closed and drained.
+    ///
+    /// Parameter: Association handle, which a later association may reuse
+    SCTPAssociationClosed(usize /*AssociationHandle*/),
+
     /// SCTP stream has been closed
     ///
     /// Parameters:

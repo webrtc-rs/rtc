@@ -148,6 +148,18 @@ impl SctpTransport {
         self.sctp_associations.values().next()
     }
 
+    /// Whether `handle` names an association that is established and not closed, so a stream
+    /// opened on it now reaches the peer.
+    ///
+    /// The data channel handler's cached handle can name an association SCTP has since closed
+    /// or removed while DTLS stayed up (an ABORT, or retransmissions running out), and the slab
+    /// of associations reuses a removed handle for the next one, which may still be coming up.
+    pub(crate) fn is_association_connected(&self, handle: usize) -> bool {
+        self.sctp_associations
+            .get(&AssociationHandle(handle))
+            .is_some_and(|association| !association.is_handshaking() && !association.is_closed())
+    }
+
     /// W3C `SctpTransport.state`.
     ///
     /// Derived from the association rather than tracked separately: the previous `state` field was
