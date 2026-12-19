@@ -6,6 +6,9 @@ use log::*;
 use std::fmt;
 use std::time::{Duration, Instant};
 
+/// RFC 6347 §4.2.4.1 recommends at least 60 seconds for the backoff ceiling.
+const BACKOFF_CEILING: Duration = Duration::from_secs(60);
+
 /// Twice the default TCP MSL (RFC 6347 §4.2.4 and RFC 9293 §3.4.2).
 const FINAL_FLIGHT_RECOVERY: Duration = Duration::from_secs(2 * 120);
 
@@ -124,7 +127,11 @@ impl DTLSConn {
     fn prepare(&mut self) -> Result<HandshakeState> {
         self.flights = None;
 
-        // Prepare flights
+        // RFC 6347 §4.2.4.1 retains the backed-off timeout across flights
+        // until one exchange succeeds without retransmission.
+        if self.current_retransmit_count == 0 {
+            self.current_retransmit_interval = self.handshake_config.retransmit_interval;
+        }
         self.current_retransmit_count = 0;
         self.repeated_flight_seqs.clear();
         self.retransmit = self.current_flight.has_retransmit();
@@ -172,7 +179,7 @@ impl DTLSConn {
     }
 
     pub(crate) fn retransmit_deadline(&self, now: Instant) -> Result<Instant> {
-        now.checked_add(self.handshake_config.retransmit_interval)
+        now.checked_add(self.current_retransmit_interval)
             .ok_or_else(|| {
                 Error::Other("DTLS retransmission deadline exceeds Instant range".into())
             })
@@ -188,7 +195,16 @@ impl DTLSConn {
         let next = if self.current_flight.is_last_send_flight() || self.is_handshake_completed() {
             HandshakeState::Finished
         } else {
-            self.current_retransmit_timer = Some(self.retransmit_deadline(now)?);
+            // Neither the initial server wait nor HelloVerifyRequest has a
+            // retransmission timer (RFC 6347 §§3.2.1 and 4.2.4).
+            if self.retransmit
+                && self
+                    .flights
+                    .as_ref()
+                    .is_some_and(|flight| !flight.is_empty())
+            {
+                self.current_retransmit_timer = Some(self.retransmit_deadline(now)?);
+            }
             HandshakeState::Waiting
         };
         if let Some(pkts) = self.flights.clone() {
@@ -200,10 +216,9 @@ impl DTLSConn {
         if !self.retransmit {
             return HandshakeState::Sending;
         }
-        self.current_retransmit_count += 1;
-        if self.current_retransmit_count > self.maximum_retransmit_number {
+        if self.current_retransmit_count >= self.maximum_retransmit_number {
             warn!(
-                "[handshake:{}] {} current_retransmit_count {} > maximum_retransmit_number {}, HandshakeState::Errored",
+                "[handshake:{}] {} current_retransmit_count {} >= maximum_retransmit_number {}, HandshakeState::Errored",
                 srv_cli_str(self.state.is_client),
                 self.current_flight,
                 self.current_retransmit_count,
@@ -212,6 +227,13 @@ impl DTLSConn {
             self.current_retransmit_timer = None;
             HandshakeState::Errored
         } else {
+            self.current_retransmit_count += 1;
+            // Both timer expiry and a repeated peer flight indicate loss. Never
+            // shorten an explicitly configured interval longer than the ceiling.
+            if self.current_retransmit_interval < BACKOFF_CEILING {
+                self.current_retransmit_interval =
+                    (self.current_retransmit_interval * 2).min(BACKOFF_CEILING);
+            }
             HandshakeState::Sending
         }
     }
@@ -322,12 +344,7 @@ impl DTLSConn {
                 self.current_retransmit_count,
                 self.maximum_retransmit_number,
             );
-            if self.retransmit {
-                Some(self.trigger_retransmit())
-            } else {
-                self.current_retransmit_timer = Some(self.retransmit_deadline(now)?);
-                Some(HandshakeState::Waiting)
-            }
+            Some(self.trigger_retransmit())
         } else if self.current_handshake_state == HandshakeState::Finished {
             // Only the sender of the handshake's final flight owes this response.
             // The endpoint admits one request per fresh, authenticated repeat of

@@ -104,6 +104,7 @@ pub struct DTLSConn {
     */
     pub(crate) current_handshake_state: HandshakeState,
     pub(crate) current_retransmit_timer: Option<Instant>,
+    pub(crate) current_retransmit_interval: Duration,
     pub(crate) current_retransmit_count: usize,
 
     pub(crate) current_flight: Box<dyn Flight>,
@@ -176,6 +177,7 @@ impl DTLSConn {
 
             current_handshake_state: initial_fsm_state,
             current_retransmit_timer: None,
+            current_retransmit_interval: handshake_config.retransmit_interval,
             current_retransmit_count: 0,
 
             current_flight: flight,

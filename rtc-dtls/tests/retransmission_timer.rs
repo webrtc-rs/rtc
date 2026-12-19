@@ -364,11 +364,10 @@ fn server_retransmits_immediately_on_repeated_client_hello_before_deadline() -> 
         record_seq_numbers(&immediate_retransmit),
         "immediate retransmission must use fresh record sequence numbers"
     );
-    assert!(
-        server
-            .poll_timeout(&client_addr)
-            .is_some_and(|d| d > before_deadline),
-        "immediate retransmission must re-arm the server retransmit timer"
+    assert_eq!(
+        server.poll_timeout(&client_addr),
+        Some(before_deadline + Duration::from_secs(2)),
+        "a peer-triggered retransmission must also back off"
     );
 
     // Deliver the retransmitted Flight 4 and drive completion.
@@ -566,6 +565,12 @@ fn lost_hello_verify_request_is_sent_again_for_the_repeated_client_hello() -> Te
     transfer(&mut client, &mut server, client_addr, start)?;
     assert!(!drain_transmits(&mut server).is_empty());
 
+    assert_eq!(
+        server.poll_timeout(&client_addr),
+        None,
+        "HelloVerifyRequest has no retransmission timer"
+    );
+
     // The client's timer repeats the ClientHello.
     let deadline = client
         .poll_timeout(&server_addr)
@@ -637,9 +642,9 @@ fn configured_maximum_retransmit_number_controls_handshake_retry_budget() -> Tes
     // Drop the initial ClientHello and the first 9 retransmits (more than the default 7).
     let _ = drain_transmits(&mut client);
     let mut now = start;
-    for _ in 0..9 {
+    for millis in [250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 60000] {
         let deadline = client.poll_timeout(&server_addr).expect("client timer");
-        assert_eq!(deadline, now + flight_interval);
+        assert_eq!(deadline, now + Duration::from_millis(millis));
         now = deadline;
         client.handle_timeout(server_addr, deadline)?;
         assert!(
@@ -650,18 +655,26 @@ fn configured_maximum_retransmit_number_controls_handshake_retry_budget() -> Tes
 
     // Deliver the 10th retransmit and finish the handshake.
     let deadline = client.poll_timeout(&server_addr).expect("10th retry timer");
-    assert_eq!(deadline, now + flight_interval);
+    assert_eq!(deadline, now + Duration::from_secs(60));
     now = deadline;
-    client.handle_timeout(server_addr, deadline)?;
-    let mut completed = false;
-    for _ in 0..8 {
-        completed |= transfer(&mut client, &mut server, client_addr, now)?;
-        completed |= transfer(&mut server, &mut client, server_addr, now)?;
-    }
-    assert!(
-        completed,
-        "handshake must complete within the extended retry budget"
+    client.handle_timeout(server_addr, now)?;
+    transfer(&mut client, &mut server, client_addr, now)?;
+    transfer(&mut server, &mut client, server_addr, now)?;
+    assert_eq!(
+        client.poll_timeout(&server_addr),
+        Some(now + Duration::from_secs(60)),
+        "the cookie-bearing ClientHello retains the backed-off interval"
     );
+
+    transfer(&mut client, &mut server, client_addr, now)?;
+    transfer(&mut server, &mut client, server_addr, now)?;
+    assert_eq!(
+        client.poll_timeout(&server_addr),
+        Some(now + flight_interval),
+        "a loss-free exchange restores the configured initial interval"
+    );
+    assert!(transfer(&mut client, &mut server, client_addr, now)?);
+    assert!(transfer(&mut server, &mut client, server_addr, now)?);
 
     // Explicitly passing `0` disables retransmissions so the first timeout fails.
     let mut zero_retry_client = Endpoint::new(client_addr, TransportProtocol::UDP, None);
@@ -684,5 +697,49 @@ fn configured_maximum_retransmit_number_controls_handshake_retry_budget() -> Tes
         .expect_err("zero retries must fail on first timeout");
     assert!(matches!(err, Error::ErrInvalidFsmTransition));
 
+    Ok(())
+}
+
+#[test]
+fn default_retransmissions_back_off_and_stop_after_seven_retries() -> TestResult {
+    let Association {
+        mut client,
+        server_addr,
+        start,
+        ..
+    } = Association::connect()?;
+    let mut now = start;
+    assert!(!drain_transmits(&mut client).is_empty());
+    for seconds in [1, 2, 4, 8, 16, 32, 60] {
+        now += Duration::from_secs(seconds);
+        assert_eq!(client.poll_timeout(&server_addr), Some(now));
+        client.handle_timeout(server_addr, now - Duration::from_millis(1))?;
+        assert!(client.poll_transmit().is_none());
+        client.handle_timeout(server_addr, now)?;
+        assert!(!drain_transmits(&mut client).is_empty());
+    }
+    now += Duration::from_secs(60);
+    assert_eq!(client.poll_timeout(&server_addr), Some(now));
+    assert!(client.handle_timeout(server_addr, now).is_err());
+    assert!(client.poll_transmit().is_none());
+    assert_eq!(client.poll_timeout(&server_addr), None);
+    Ok(())
+}
+
+#[test]
+fn a_late_timeout_does_not_shorten_a_long_configured_interval() -> TestResult {
+    let interval = Duration::from_secs(90);
+    let config = ConfigBuilder::default()
+        .with_crypto_provider(default_provider()?)
+        .with_flight_interval(interval)
+        .build(true, None)?;
+    let server_addr = "127.0.0.1:44022".parse()?;
+    let mut client = Endpoint::new("127.0.0.1:44021".parse()?, TransportProtocol::UDP, None);
+    let start = Instant::now();
+    client.connect(start, server_addr, Arc::new(config), None)?;
+    assert_eq!(client.poll_timeout(&server_addr), Some(start + interval));
+    let late = start + interval + Duration::from_secs(5);
+    client.handle_timeout(server_addr, late)?;
+    assert_eq!(client.poll_timeout(&server_addr), Some(late + interval));
     Ok(())
 }

@@ -239,7 +239,9 @@ impl ConfigBuilder {
         self
     }
 
-    /// flight_interval controls how often we send outbound handshake messages
+    /// Sets the initial handshake retransmission timeout. Each retry doubles the
+    /// timeout up to 60 seconds, or the initial value if higher. A loss-free
+    /// exchange restores the initial timeout (RFC 6347 §4.2.4.1).
     /// Defaults to one second. Building fails if the interval exceeds `u64::MAX` nanoseconds.
     pub fn with_flight_interval(mut self, flight_interval: Duration) -> Self {
         self.flight_interval = flight_interval;
@@ -784,7 +786,7 @@ impl HandshakeConfig {
         &self.crypto_provider
     }
 
-    /// Returns the interval between handshake flight retransmissions.
+    /// Returns the initial handshake timeout before exponential backoff.
     pub fn retransmit_interval(&self) -> Duration {
         self.retransmit_interval
     }

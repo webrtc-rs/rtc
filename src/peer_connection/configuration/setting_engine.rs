@@ -413,7 +413,7 @@ pub struct SettingEngine {
     pub(crate) srtp_protection_profiles: Vec<SrtpProtectionProfile>,
     pub(crate) srtp_profile_selection: SrtpProfileSelection,
     pub(crate) dtls_cipher_suites: Vec<CipherSuiteId>,
-    /// Interval between DTLS handshake flight retransmissions.
+    /// Initial DTLS handshake retransmission timeout.
     /// `None` (or `Duration::ZERO`) uses the `rtc-dtls` default (1 s).
     pub(crate) dtls_flight_interval: Option<Duration>,
     /// Maximum number of DTLS handshake flight retransmissions before failing.
@@ -615,7 +615,9 @@ impl SettingEngineBuilder {
         self
     }
 
-    /// Sets the interval between DTLS handshake flight retransmissions.
+    /// Sets the initial DTLS handshake retransmission timeout.
+    /// Each retry doubles the timeout up to 60 seconds, or the initial value if
+    /// higher. A loss-free exchange restores the initial value (RFC 6347 §4.2.4.1).
     ///
     /// When unset (or `Duration::ZERO`), `rtc-dtls` uses its default of 1 second.
     /// Transport preparation rejects intervals larger than `u64::MAX` nanoseconds.

@@ -156,6 +156,17 @@ fn test_handing_back_to_timer_arms_it_from_then_and_retransmits() -> Result<()> 
         .expect("the timer resends the ClientHello");
     assert_eq!(resent.message.len(), hello[0].len());
     assert!(pair.client.poll_handshake_flight().is_none());
+
+    let handoff = selected + INTERVAL * 2;
+    pair.client
+        .set_handshake_retransmission(handoff, HandshakeRetransmission::Carrier);
+    pair.client
+        .set_handshake_retransmission(handoff, HandshakeRetransmission::Timer);
+    assert_eq!(
+        pair.client.poll_timeout(&server_addr()),
+        Some(handoff + INTERVAL * 2),
+        "handing back the timer must preserve backoff"
+    );
     Ok(())
 }
 

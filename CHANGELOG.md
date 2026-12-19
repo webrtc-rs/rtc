@@ -70,6 +70,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- DTLS handshake retransmissions now use exponential backoff per
+  [RFC 6347 §4.2.4.1](https://www.rfc-editor.org/rfc/rfc6347#section-4.2.4.1).
+  With the default one-second initial timeout and seven retries, an unanswered
+  first flight now times out after 183 seconds instead of eight. Use
+  `SettingEngineBuilder::with_dtls_flight_interval` and
+  `with_dtls_maximum_retransmit_number` to tune the initial timeout and retry limit.
 - An SCTP receiver counts each held chunk at least 256 bytes against its receive buffer, so a burst
   of more than about buffer/256 unread small messages is dropped and retransmitted rather than held.
 - **No library code resolves a default crypto provider.** `crypto::default_provider()` is now
