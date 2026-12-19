@@ -160,7 +160,8 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 - `rtc-sctp` caps unused congestion avoidance credit at one window. This prevents
   `partial_bytes_acked` from overflowing on long-lived connections. Credit resets
   on T3 expiry or when all transmitted DATA is acknowledged or abandoned, even
-  if unsent DATA remains queued.
+  if unsent DATA remains queued. Each congestion avoidance increment excludes
+  the SCTP common header and is limited to one maximum DATA chunk.
 - Congestion control no longer counts packets of a stream without transport-wide CC as lost
   ([#378](https://github.com/webrtc-rs/rtc/issues/378)). With video on TWCC and audio without it,
   as `livekit-server` answers, every audio packet sent between two acknowledged video packets was

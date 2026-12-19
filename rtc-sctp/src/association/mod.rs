@@ -2434,7 +2434,10 @@ impl Association {
             let mut credit = u64::from(self.partial_bytes_acked) + total_bytes_acked as u64;
             if total_bytes_acked > 0 && credit >= u64::from(self.cwnd) && window_full {
                 credit -= u64::from(self.cwnd);
-                self.cwnd = self.cwnd.saturating_add(self.mtu);
+                // RFC 9260 §7.2.2 allows one maximum DATA chunk. Exclude
+                // the common header and leave room for four-byte alignment.
+                let pmdcs = self.mtu.saturating_sub(COMMON_HEADER_SIZE) & !3;
+                self.cwnd = self.cwnd.saturating_add(pmdcs);
                 self.window_full_before_sacks = false;
                 trace!(
                     "[{}] updated cwnd={} ssthresh={} acked={} (CA)",

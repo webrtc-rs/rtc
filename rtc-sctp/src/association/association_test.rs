@@ -1285,6 +1285,36 @@ fn a_gap_ack_counts_new_data_once_even_when_the_cumulative_ack_stalls() -> Resul
 }
 
 #[test]
+fn congestion_avoidance_gap_ack_adds_one_pmdcs() -> Result<()> {
+    use crate::chunk::chunk_selective_ack::GapAckBlock;
+
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 4096;
+    sender.ssthresh = 1024;
+    sender.partial_bytes_acked = 3072;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    for _ in 0..4 {
+        stream.write_sctp(now, &Bytes::from_static(&[0; 1008]), protocol)?;
+    }
+    assert_eq!(data_chunks(&sender.gather_outbound(now).0), 4);
+    let sack = ChunkSelectiveAck {
+        cumulative_tsn_ack: sender.cumulative_tsn_ack_point,
+        advertised_receiver_window_credit: 65536,
+        gap_ack_blocks: vec![GapAckBlock { start: 2, end: 2 }],
+        ..Default::default()
+    };
+    let pmdcs = sender.max_payload_size + DATA_CHUNK_HEADER_SIZE;
+    for _ in 0..2 {
+        sender.handle_sack(&sack, now)?;
+        assert_eq!(sender.cwnd, 4096 + pmdcs);
+        assert_eq!(sender.partial_bytes_acked, 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn congestion_avoidance_bounds_credit_by_the_window() -> Result<()> {
     let now = Instant::now();
     let payload = Bytes::from(vec![0; 1008]);
@@ -1307,7 +1337,7 @@ fn congestion_avoidance_bounds_credit_by_the_window() -> Result<()> {
         };
         sender.handle_sack(&sack, now)?;
         if grows {
-            assert_eq!(sender.cwnd, window + sender.mtu);
+            assert_eq!(sender.cwnd, window + sender.mtu - COMMON_HEADER_SIZE);
             assert_eq!(sender.partial_bytes_acked, 1023);
         } else {
             assert_eq!(sender.cwnd, window);

@@ -2309,7 +2309,8 @@ fn exercise_congestion_avoidance(batched: bool) -> Result<()> {
         } else {
             assert!(a.cwnd > first, "window stayed at {first} after slow start");
         }
-        assert!(a.cwnd <= max_receive_buffer_size + a.mtu);
+        let pmdcs = a.mtu - crate::config::COMMON_HEADER_SIZE;
+        assert!(a.cwnd <= max_receive_buffer_size + pmdcs);
 
         debug!("nSACKs      : {}", a.stats.get_num_sacks());
         debug!("nT3Timeouts: {}", a.stats.get_num_t3timeouts());
