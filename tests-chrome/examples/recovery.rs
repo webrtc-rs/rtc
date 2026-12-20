@@ -49,7 +49,8 @@ fn events(ex: &Example, what: &str) -> Vec<String> {
 
 async fn check_file(ex: &Example) -> Result<()> {
     let path = ex.path("output.ivf");
-    ensure!(media::check_ivf(&path, b"VP80")?.0 >= 10);
+    let frames = media::check_ivf(&path, b"VP80")?.0;
+    ensure!(frames >= 10, "only {frames} VP8 frames recorded");
     let status = tokio::process::Command::new("ffmpeg")
         .args(["-v", "error", "-xerror", "-i"])
         .arg(path)
@@ -68,13 +69,27 @@ async fn pair(interval: Option<u32>, protected: bool, burst: bool) -> Result<()>
     let answer = rx.wait_sdp("answer", 15).await?;
     for desc in [&offer, &answer] {
         let sdp = desc["sdp"].as_str().unwrap();
-        ensure!(sdp.to_lowercase().contains("a=rtpmap:49 flexfec-03/90000") == protected);
-        ensure!(!sdp.to_lowercase().contains(" rtx/"));
+        ensure!(
+            sdp.to_lowercase().contains("a=rtpmap:49 flexfec-03/90000") == protected,
+            "FlexFEC in {} does not match protected={protected}",
+            desc["type"]
+        );
+        ensure!(
+            !sdp.to_lowercase().contains(" rtx/"),
+            "{} negotiates RTX, which would mask FEC recovery",
+            desc["type"]
+        );
     }
     tx.write_line(&encode_sdp(&answer)).await?;
     tx.wait_line("Stats: Media: 100,", 18).await?;
-    ensure!(tx.interrupt(5).await?.success());
-    ensure!(rx.interrupt(5).await?.success());
+    ensure!(
+        tx.interrupt(5).await?.success(),
+        "{PLAY} did not exit cleanly"
+    );
+    ensure!(
+        rx.interrupt(5).await?.success(),
+        "{SAVE} did not exit cleanly"
+    );
     let lost = events(&tx, "lost");
     let rebuilt = events(&rx, "rebuilt");
     let repair = events(&tx, "repair");
@@ -87,17 +102,26 @@ async fn pair(interval: Option<u32>, protected: bool, burst: bool) -> Result<()>
         arrived.len()
     );
     let n = interval.unwrap_or(5);
-    ensure!(lost.len() >= 100 / n.max(1) as usize || n == 0);
-    ensure!(arrived.len() >= 40);
-    ensure!(lost.iter().all(|packet| {
-        !arrived.contains(
+    ensure!(
+        lost.len() >= 100 / n.max(1) as usize || n == 0,
+        "only {} packets dropped at 1 in {n}",
+        lost.len()
+    );
+    ensure!(
+        arrived.len() >= 40,
+        "only {} media packets arrived",
+        arrived.len()
+    );
+    let late = lost.iter().find(|packet| {
+        arrived.contains(
             &packet
                 .split_whitespace()
                 .take(2)
                 .collect::<Vec<_>>()
                 .join(" "),
         )
-    }));
+    });
+    ensure!(late.is_none(), "a dropped packet still arrived: {late:?}");
     if protected {
         let group = offer["sdp"]
             .as_str()
@@ -109,21 +133,41 @@ async fn pair(interval: Option<u32>, protected: bool, burst: bool) -> Result<()>
         ensure!(
             rx.count(&format!(
                 "media SSRC {primary} protected by repair SSRC {fec}"
-            )) > 0
+            )) > 0,
+            "receiver did not map media SSRC {primary} to repair SSRC {fec}"
         );
-        ensure!(repair.len() >= 9 && repair.iter().all(|r| r == &format!("{fec} pt=49")));
+        ensure!(
+            repair.len() >= 9 && repair.iter().all(|r| r == &format!("{fec} pt=49")),
+            "repair packets not all on SSRC {fec} with PT 49: {} sent, {:?}",
+            repair.len(),
+            repair.iter().find(|r| *r != &format!("{fec} pt=49"))
+        );
         if n == 10 && !burst {
             ensure!(
                 rebuilt.len() >= 9 && rebuilt.iter().all(|packet| lost.contains(packet)),
                 "recovered payload mismatch"
             );
         } else if n == 0 {
-            ensure!(lost.is_empty() && rebuilt.is_empty());
+            ensure!(
+                lost.is_empty() && rebuilt.is_empty(),
+                "{} lost and {} rebuilt without induced loss",
+                lost.len(),
+                rebuilt.len()
+            );
         } else {
-            ensure!(rebuilt.len() < lost.len());
+            ensure!(
+                rebuilt.len() < lost.len(),
+                "all {} losses rebuilt beyond the protection level",
+                lost.len()
+            );
         }
     } else {
-        ensure!(rx.count("no FEC for media SSRC") > 0 && rebuilt.is_empty() && repair.is_empty());
+        ensure!(
+            rx.count("no FEC for media SSRC") > 0 && rebuilt.is_empty() && repair.is_empty(),
+            "unprotected run: {} repairs sent, {} rebuilt",
+            repair.len(),
+            rebuilt.len()
+        );
     }
     if protected && !burst && (n == 10 || n == 0) {
         check_file(&rx).await?;
@@ -165,17 +209,38 @@ async fn browser_receive(n: u32, file_answer: bool, protected: bool) -> Result<(
     eprintln!("Chrome negotiated FlexFEC: {fec}, received {count}");
     let lost = events(&tx, "lost");
     if n == 0 {
-        ensure!(lost.is_empty());
+        ensure!(
+            lost.is_empty(),
+            "{} packets dropped without induced loss",
+            lost.len()
+        );
     } else {
-        ensure!(lost.len() >= 100 / n as usize);
+        ensure!(
+            lost.len() >= 100 / n as usize,
+            "only {} packets dropped at 1 in {n}",
+            lost.len()
+        );
     }
     if !protected {
-        ensure!(!fec && events(&tx, "repair").is_empty());
-        ensure!(count.as_u64().unwrap_or_default() == 0);
+        ensure!(
+            !fec && events(&tx, "repair").is_empty(),
+            "unprotected stream negotiated or sent FlexFEC"
+        );
+        ensure!(
+            count.as_u64().unwrap_or_default() == 0,
+            "Chrome counted {count} FEC packets on an unprotected stream"
+        );
     } else if fec {
-        ensure!(!events(&tx, "repair").is_empty() && count.as_u64().is_none_or(|v| v > 0));
+        ensure!(
+            !events(&tx, "repair").is_empty() && count.as_u64().is_none_or(|v| v > 0),
+            "FlexFEC negotiated with Chrome but {} repairs sent, Chrome counted {count}",
+            events(&tx, "repair").len()
+        );
     }
-    ensure!(tx.interrupt(5).await?.success());
+    ensure!(
+        tx.interrupt(5).await?.success(),
+        "{PLAY} did not exit cleanly"
+    );
     page.check_clean(&[])
 }
 
@@ -195,8 +260,14 @@ async fn browser_send(file: bool) -> Result<()> {
     "#,&[]).await?;
     s.connected(&args).await?;
     s.ex.wait_line("Stats: Media: 100", 15).await?;
-    ensure!(s.ex.count("FEC negotiated:") + s.ex.count("no FEC for media") > 0);
-    ensure!(s.ex.interrupt(5).await?.success());
+    ensure!(
+        s.ex.count("FEC negotiated:") + s.ex.count("no FEC for media") > 0,
+        "{SAVE} reported no FEC decision"
+    );
+    ensure!(
+        s.ex.interrupt(5).await?.success(),
+        "{SAVE} did not exit cleanly"
+    );
     check_file(&s.ex).await
 }
 
