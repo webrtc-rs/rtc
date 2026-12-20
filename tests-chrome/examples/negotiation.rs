@@ -68,6 +68,9 @@ async fn pages(first: &str) -> Result<()> {
         )
         .await?;
     }
+    // Joining peer threads must not block the HTTP service.
+    let (status, _, body) = crate::http::get(&format!("{url}/polite")).await?;
+    ensure!(status == 200 && body.contains("connectBtn"));
     message(&a, &b, "first-a").await?;
     message(&b, &a, "first-b").await?;
     let initiator = if first == "impolite" { &b } else { &a };

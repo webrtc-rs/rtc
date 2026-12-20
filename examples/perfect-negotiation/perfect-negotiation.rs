@@ -349,7 +349,7 @@ async fn run_signaling_server(listener: TcpListener) -> Result<()> {
     let polite_ws = tokio_tungstenite::accept_async(polite_stream).await?;
     info!("Polite peer connected");
 
-    let polite_handle = std::thread::spawn(move || {
+    let polite_handle = tokio::task::spawn_blocking(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -374,7 +374,7 @@ async fn run_signaling_server(listener: TcpListener) -> Result<()> {
     let impolite_ws = tokio_tungstenite::accept_async(impolite_stream).await?;
     info!("Impolite peer connected");
 
-    let impolite_handle = std::thread::spawn(move || {
+    let impolite_handle = tokio::task::spawn_blocking(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -394,11 +394,8 @@ async fn run_signaling_server(listener: TcpListener) -> Result<()> {
         })
     });
 
-    // Wait for both peers to complete
-    polite_handle.join().expect("Polite peer thread panicked");
-    impolite_handle
-        .join()
-        .expect("Impolite peer thread panicked");
+    // Keep polling the HTTP server while both peer runtimes are active.
+    tokio::try_join!(polite_handle, impolite_handle)?;
 
     Ok(())
 }
