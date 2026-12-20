@@ -37,3 +37,5 @@ In the folder you ran `save-to-disk-h26x` you should now have a file `output.264
 another with `--video`), and with `--audio <file>` an Ogg Opus recording; play them with your player of choice!
 
 Congrats, you have used WebRTC.rs!
+
+Use `--audio-only --audio output.ogg` to record just Opus. Without `--audio-only`, the example also opens a video file (default `output.264`).

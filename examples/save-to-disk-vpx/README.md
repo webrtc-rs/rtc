@@ -34,3 +34,5 @@ In the folder you ran `save-to-disk-vpx` you should now have a file `output.ivf`
 with `--audio <file>` an Ogg Opus recording; play them with your player of choice!
 
 Congrats, you have used WebRTC.rs!
+
+Use `--audio-only --audio output.ogg` to record just Opus. Without `--audio-only`, the example also opens a video file (default `output.ivf`).

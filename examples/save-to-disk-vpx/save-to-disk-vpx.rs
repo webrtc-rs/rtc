@@ -64,6 +64,9 @@ struct Cli {
     video: Option<String>,
     #[arg(short, long)]
     audio: Option<String>,
+    /// Record only Opus and omit the default video output.
+    #[arg(long, requires = "audio", conflicts_with_all = ["video", "vp9"])]
+    audio_only: bool,
     #[arg(long)]
     vp9: bool,
 }
@@ -78,7 +81,7 @@ async fn main() -> Result<()> {
     let output_log_file = cli.output_log_file;
     let log_level = log::LevelFilter::from_str(&cli.log_level)?;
     let is_vp9 = cli.vp9;
-    let video_file = cli.video;
+    let video_file = if cli.audio_only { None } else { cli.video };
     let audio_file = cli.audio;
     if cli.debug {
         env_logger::Builder::new()

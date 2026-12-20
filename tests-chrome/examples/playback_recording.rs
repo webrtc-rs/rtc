@@ -142,7 +142,18 @@ async fn play_vpx(case: &str, play: Play, extra: &[&str]) -> Result<()> {
         args.push("--vp9".into());
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let s = fiddle_offer(case, "play-from-disk-vpx", &args, Input::Stdin, "").await?;
+    let s = fiddle_offer(
+        case,
+        "play-from-disk-vpx",
+        &args,
+        if args.contains(&"--client") {
+            Input::File
+        } else {
+            Input::Stdin
+        },
+        "",
+    )
+    .await?;
     s.connected(&args).await?;
     check_playback(&s.page, play).await?;
     finish_at_eof(s).await
@@ -284,7 +295,11 @@ async fn play_h26x(case: &str, play: Play, extra: &[&str]) -> Result<()> {
         case,
         "play-from-disk-h26x",
         &args,
-        Input::Stdin,
+        if args.contains(&"--client") {
+            Input::File
+        } else {
+            Input::Stdin
+        },
         RECV_AV,
         &[],
     )
@@ -418,6 +433,55 @@ async fn play_vpx_damaged(case: &str, truncated: bool) -> Result<()> {
 example_test!(c01_play_truncated_ivf, 60, play_vpx_damaged("c01t", true));
 example_test!(c01_play_invalid_ivf, 60, play_vpx_damaged("c01i", false));
 
+// Decode independently of the writer and the structural checks below.
+async fn decode_recording(path: &str) -> Result<()> {
+    let status = tokio::process::Command::new("ffmpeg")
+        .args([
+            "-nostdin", "-v", "error", "-xerror", "-i", path, "-t", "0.5", "-f", "null", "-",
+        ])
+        .kill_on_drop(true)
+        .status()
+        .await?;
+    ensure!(status.success(), "unable to decode {path}");
+    Ok(())
+}
+
+async fn save_audio_only(case: &str, example: &str, default_video: &str) -> Result<()> {
+    let scratch = Scratch::new()?;
+    let audio = scratch.path("opus.ogg").display().to_string();
+    let args = ["--audio-only", "--audio", audio.as_str()];
+    let mut s = local_offer(
+        case,
+        example,
+        &args,
+        Input::Stdin,
+        r#"
+        const pc = new RTCPeerConnection();
+        const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+        pc.addTrack(stream.getAudioTracks()[0], stream);
+    "#,
+        &[],
+    )
+    .await?;
+    let sent = record(&s, &args, false, true).await?;
+    ensure!(sent["frames"] == 0);
+    stop_recording(&mut s).await?;
+    ensure!(!s.ex.path(default_video).exists());
+    ensure!(media::check_ogg_opus(std::path::Path::new(&audio))? > 1.0);
+    decode_recording(&audio).await
+}
+
+example_test!(
+    c03_save_audio_only,
+    60,
+    save_audio_only("c03a", "save-to-disk-vpx", "output.ivf")
+);
+example_test!(
+    c04_save_audio_only,
+    60,
+    save_audio_only("c04a", "save-to-disk-h26x", "output.264")
+);
+
 /// Chrome's outbound counters after recording for a while.
 async fn record(s: &Session, args: &[&str], video: bool, audio: bool) -> Result<Value> {
     s.connected(args).await?;
@@ -491,7 +555,18 @@ async fn save_vpx(case: &str, vp9: bool, audio: bool, extra: &[&str]) -> Result<
     if vp9 {
         args.push("--vp9");
     }
-    let mut s = fiddle_offer(case, "save-to-disk-vpx", &args, Input::Stdin, "").await?;
+    let mut s = fiddle_offer(
+        case,
+        "save-to-disk-vpx",
+        &args,
+        if args.contains(&"--client") {
+            Input::File
+        } else {
+            Input::Stdin
+        },
+        "",
+    )
+    .await?;
     let sent = record(&s, &args, true, audio).await?;
     let codec = if vp9 { "VP9" } else { "VP8" };
     s.ex.wait_line(&format!("Got {codec} track, saving to disk as {video}"), 5)
@@ -513,7 +588,7 @@ async fn save_vpx(case: &str, vp9: bool, audio: bool, extra: &[&str]) -> Result<
             "audio written unasked"
         );
     }
-    Ok(())
+    decode_recording(&video).await
 }
 
 example_test!(c03_save_vp8_opus, 60, save_vpx("c03", false, true, &[]));
@@ -627,7 +702,11 @@ async fn save_h26x(case: &str, hevc: bool, audio: bool, extra: &[&str]) -> Resul
         case,
         "save-to-disk-h26x",
         &args,
-        Input::Stdin,
+        if args.contains(&"--client") {
+            Input::File
+        } else {
+            Input::Stdin
+        },
         &send_page(mime, audio),
         &[],
     )
@@ -667,7 +746,7 @@ async fn save_h26x(case: &str, hevc: bool, audio: bool, extra: &[&str]) -> Resul
         media::check_ogg_opus(std::path::Path::new(&ogg))?;
     }
     eprintln!("{case}: {} NAL units, largest {largest} bytes", types.len());
-    Ok(())
+    decode_recording(&video).await
 }
 
 example_test!(c04_save_h264_opus, 60, save_h26x("c04", false, true, &[]));
@@ -723,7 +802,11 @@ async fn save_av1(case: &str, extra: &[&str]) -> Result<()> {
         case,
         "save-to-disk-av1",
         &args,
-        Input::Stdin,
+        if args.contains(&"--client") {
+            Input::File
+        } else {
+            Input::Stdin
+        },
         &send_page("video/AV1", false),
         &[],
     )
@@ -745,7 +828,7 @@ async fn save_av1(case: &str, extra: &[&str]) -> Result<()> {
         frames >= 30 && frames <= encoded + 5,
         "{frames} of {encoded}"
     );
-    Ok(())
+    decode_recording(&video).await
 }
 
 example_test!(c05_save_av1, 60, save_av1("c05", &[]));
@@ -828,16 +911,20 @@ fn mids(v: &Value) -> Vec<String> {
 }
 
 /// C06 play-from-disk-renegotiation through its own page.
-async fn renegotiation() -> Result<()> {
+async fn renegotiation(client: bool) -> Result<()> {
     let scratch = Scratch::new()?;
     let video = scratch.path("long.ivf");
     media::ivf_repeat(&fixture("output_vp8.ivf"), 6, &video)?;
     let video = video.display().to_string();
     let port = crate::http::free_port();
     let http = format!("127.0.0.1:{port}");
+    let mut args = vec!["--http-addr", &http, "--video", &video];
+    if client {
+        args.push("--client");
+    }
     let mut ex = crate::process::Example::spawn_with(
         "play-from-disk-renegotiation",
-        &["--http-addr", &http, "--video", &video],
+        &args,
         &["examples/play-from-disk-renegotiation/index.html"],
     )
     .await?;
@@ -852,6 +939,13 @@ async fn renegotiation() -> Result<()> {
         20,
     )
     .await?;
+    let role = page
+        .eval_str("window.__stats('transport').then(t => t[0].dtlsRole)")
+        .await?;
+    ensure!(
+        role == if client { "server" } else { "client" },
+        "Chrome DTLS role {role}"
+    );
     let result = renegotiation_steps(&mut ex, &page).await;
     result.with_context(|| ex.transcript())
 }
@@ -963,7 +1057,8 @@ async fn renegotiation_steps(ex: &mut crate::process::Example, page: &Page) -> R
     Ok(())
 }
 
-example_test!(c06_renegotiation, 120, renegotiation());
+example_test!(c06_renegotiation, 120, renegotiation(false));
+example_test!(c06_renegotiation_client, 120, renegotiation(true));
 
 /// Records playlist channel messages and measures the received tone.
 const PLAYLIST_INIT: &str = r#"
@@ -1489,7 +1584,11 @@ async fn insertable(case: &str, decrypt: bool, extra: &[&str]) -> Result<()> {
         case,
         "insertable-streams",
         &args,
-        Input::Stdin,
+        if args.contains(&"--client") {
+            Input::File
+        } else {
+            Input::Stdin
+        },
         ENCODED_INIT,
     )
     .await?;
