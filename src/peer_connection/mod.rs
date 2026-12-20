@@ -1211,7 +1211,7 @@ impl RTCPeerConnection {
                     _ => return Err(Error::ErrPeerConnLocalDescriptionWithoutMidValue),
                 };
 
-                if media.is_webrtc_datachannel() {
+                if media.is_webrtc_datachannel() || media.is_rejected() {
                     continue;
                 }
 
@@ -1383,7 +1383,8 @@ impl RTCPeerConnection {
             .ssrc_owners
             .clear();
 
-        let is_renegotiation = self.current_remote_description.is_some();
+        // A previous all-rejected exchange may have had no transport to start.
+        let is_renegotiation = self.ice_transport().state() != transport::RTCIceTransportState::New;
 
         // Parse SDP (skip for rollback as content is ignored per spec)
         if remote_description.sdp_type != RTCSdpType::Rollback {
@@ -1444,6 +1445,17 @@ impl RTCPeerConnection {
                 .map(|parsed| parsed.media_descriptions.clone());
 
             if let Some(media_descriptions) = media_descriptions {
+                // Handle rejection before direction parsing in both offers and answers.
+                // Rejected sections need not carry any direction attribute.
+                for media in &media_descriptions {
+                    if media.is_rejected()
+                        && !media.is_webrtc_datachannel()
+                        && let Some(mid) = get_mid_value(media)
+                        && let Some(i) = Self::find_by_mid(mid, &self.rtp_transceivers)
+                    {
+                        self.rtp_transceivers[i].stop(&self.media_engine, &mut self.interceptor)?;
+                    }
+                }
                 if !we_offer {
                     for media in &media_descriptions {
                         let mid_value = match get_mid_value(media) {
@@ -1451,21 +1463,7 @@ impl RTCPeerConnection {
                             _ => return Err(Error::ErrPeerConnRemoteDescriptionWithoutMidValue),
                         };
 
-                        if media.is_webrtc_datachannel() {
-                            continue;
-                        }
-
-                        // A rejected m= section (port 0) is how the peer stops its transceiver,
-                        // so stop ours (W3C: setRemoteDescription stops a transceiver for a
-                        // rejected m-line in a remote offer; RFC 9429 section 4.2.2). Checked
-                        // before the direction, which a rejected section may leave out
-                        // (RFC 3264 section 6). `a=inactive` alone is only a hold.
-                        if media.media_name.port.value == 0
-                            && let Some(i) =
-                                RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers)
-                        {
-                            self.rtp_transceivers[i]
-                                .stop(&self.media_engine, &mut self.interceptor)?;
+                        if media.is_webrtc_datachannel() || media.is_rejected() {
                             continue;
                         }
 
@@ -1544,7 +1542,7 @@ impl RTCPeerConnection {
                             _ => return Err(Error::ErrPeerConnRemoteDescriptionWithoutMidValue),
                         };
 
-                        if media.is_webrtc_datachannel() {
+                        if media.is_webrtc_datachannel() || media.is_rejected() {
                             continue;
                         }
 
@@ -1579,6 +1577,18 @@ impl RTCPeerConnection {
                         )?;
                     }
                 }
+            }
+
+            // No active transport parameters are required when every section is rejected.
+            if parsed_remote_description
+                .media_descriptions
+                .iter()
+                .all(MediaDescriptionExt::is_rejected)
+            {
+                if we_offer {
+                    self.resume_early_checks(now);
+                }
+                return Ok(());
             }
 
             let (remote_ufrag, remote_pwd, candidates) =

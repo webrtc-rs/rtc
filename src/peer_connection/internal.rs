@@ -327,8 +327,10 @@ impl RTCPeerConnection {
                     }
 
                     let index = RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers);
-                    if role == DescriptionRole::Offer
-                        && index.is_some_and(|i| self.rtp_transceivers[i].stopped())
+                    // RFC 3264 §6 requires a corresponding answer section even if the
+                    // rejected offer has neither a direction nor a local transceiver.
+                    if media.is_rejected()
+                        || index.is_some_and(|i| self.rtp_transceivers[i].stopped())
                     {
                         media_sections.push(MediaSection {
                             mid: mid_value.to_owned(),

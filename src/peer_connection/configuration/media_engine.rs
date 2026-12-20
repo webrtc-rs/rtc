@@ -896,12 +896,7 @@ impl MediaEngine {
         &mut self,
         media: &MediaDescription,
     ) -> Result<()> {
-        if media.media_name.port.value == 0
-            && !media
-                .attributes
-                .iter()
-                .any(|attribute| attribute.key == "bundle-only")
-        {
+        if media.is_rejected() {
             return Ok(());
         }
         let typ = if media.media_name.media.to_lowercase() == "audio" {
@@ -974,7 +969,7 @@ impl MediaEngine {
         desc: &SessionDescription,
     ) -> Result<()> {
         for media in &desc.media_descriptions {
-            if media.is_webrtc_datachannel() {
+            if media.is_webrtc_datachannel() || media.is_rejected() {
                 continue;
             }
 
