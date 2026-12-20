@@ -1,4 +1,4 @@
-//! Wave A: data channels and application signaling.
+//! Data channel examples and application signaling.
 use crate::{
     cdp::{Chrome, Page},
     flows::{Input, answer_setup, fiddle_offer, js, start_with_offer},

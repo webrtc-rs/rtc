@@ -243,6 +243,8 @@ async fn run(
 
     // Track last timestamp per receiver for delta calculation
     let mut receiver_last_timestamp = HashMap::new();
+    // When each receiver last delivered a packet, to skip sources that stopped.
+    let mut receiver_last_packet: HashMap<_, Instant> = HashMap::new();
 
     // Track switching state - store receiver_ids in order of arrival
     let mut receiver_ids_in_order = Vec::new();
@@ -326,6 +328,7 @@ async fn run(
                                 }
                             }
                             receiver_last_timestamp.remove(&receiver_id);
+                            receiver_last_packet.remove(&receiver_id);
                         }
                         track_id2_receiver_id.remove(&track_id);
                     }
@@ -378,6 +381,7 @@ async fn run(
 
                     // Update last timestamp for this receiver
                     receiver_last_timestamp.insert(receiver_id, current_timestamp);
+                    receiver_last_packet.insert(receiver_id, Instant::now());
 
                     // Forward packets from current track to output
                     let curr_receiver_id = receiver_ids_in_order.get(curr_track_index).copied();
@@ -499,13 +503,17 @@ async fn run(
 
                 // Swap tracks periodically if connected
                 if connected && now > last_track_swap + TRACK_SWAP_INTERVAL {
-                    if !receiver_ids_in_order.is_empty() {
-                        let current_idx = curr_track_index;
-                        let next_idx = if current_idx >= receiver_ids_in_order.len() - 1 {
-                            0
-                        } else {
-                            current_idx + 1
-                        };
+                    // The next track that is still sending, if any.
+                    let count = receiver_ids_in_order.len();
+                    let current_idx = curr_track_index;
+                    let next = (1..=count)
+                        .map(|step| (current_idx + step) % count)
+                        .find(|&idx| {
+                            receiver_last_packet
+                                .get(&receiver_ids_in_order[idx])
+                                .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(1))
+                        });
+                    if let Some(next_idx) = next.filter(|&idx| idx != current_idx) {
                         curr_track_index = next_idx;
 
                         let next_receiver_id = receiver_ids_in_order[next_idx];

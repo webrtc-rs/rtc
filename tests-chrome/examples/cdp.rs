@@ -90,6 +90,11 @@ impl Chrome {
             "--disable-gpu",
             "--disable-extensions",
             "--autoplay-policy=no-user-gesture-required",
+            // Pages of one case share a window; those behind it must keep
+            // their timers, canvases and media at full rate.
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows",
             "--allow-file-access-from-files",
             "--remote-debugging-port=0",
         ])

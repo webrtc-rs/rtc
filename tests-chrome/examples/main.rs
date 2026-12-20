@@ -25,7 +25,9 @@ macro_rules! example_test {
     };
 }
 
+// Cases, grouped by what the examples exercise.
+mod data_channels;
+mod ice;
+mod media_routing;
+mod playback_recording;
 mod signaling;
-mod wave_a;
-mod wave_b;
-mod wave_c;

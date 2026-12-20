@@ -77,4 +77,37 @@
         ctx.drawImage(video, 0, 0);
         return [...ctx.getImageData(x, y, 1, 1).data];
     };
+    // The loudest frequency of a track and its level in dB.
+    window.peakHz = async function (track, ms = 600) {
+        const ctx = new AudioContext();
+        await ctx.resume();
+        const an = ctx.createAnalyser();
+        an.fftSize = 8192;
+        ctx.createMediaStreamSource(new MediaStream([track])).connect(an);
+        await new Promise(r => setTimeout(r, ms));
+        const d = new Float32Array(an.frequencyBinCount);
+        an.getFloatFrequencyData(d);
+        let m = 1;
+        for (let i = 2; i < d.length; i++) if (d[i] > d[m]) m = i;
+        const hz = Math.round(m * ctx.sampleRate / an.fftSize);
+        ctx.close();
+        return {hz, db: Math.round(d[m])};
+    };
+
+    // The background colour and the left edge of the black bar that `pattern`
+    // draws, as a video element shows them.
+    window.frameInfo = function (video) {
+        const c = document.createElement("canvas");
+        c.width = video.videoWidth;
+        c.height = video.videoHeight;
+        const g = c.getContext("2d");
+        g.drawImage(video, 0, 0);
+        const bg = [...g.getImageData(2, 2, 1, 1).data].slice(0, 3);
+        const row = g.getImageData(0, Math.floor(c.height * 3 / 8), c.width, 1).data;
+        let bar = -1;
+        for (let x = 0; x < c.width; x++) {
+            if (row[x * 4] < 70 && row[x * 4 + 1] < 70 && row[x * 4 + 2] < 70) { bar = x; break; }
+        }
+        return {bg, bar, width: c.width, height: c.height};
+    };
 })();

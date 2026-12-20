@@ -1,4 +1,4 @@
-//! Wave C: playback from disk, recording to disk, renegotiation, playlist
+//! Media from and to files: playback from disk, recording to disk, renegotiation, playlist
 //! control and insertable streams.
 use crate::{
     cdp::Page,

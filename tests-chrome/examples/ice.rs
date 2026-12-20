@@ -1,4 +1,4 @@
-//! Wave B: ICE restart and trickle ICE through each example's own page and
+//! ICE examples: restart, trickle ICE, mDNS and ICE-TCP, through each example's own page and
 //! signaling, against local STUN and TURN services only.
 use crate::{
     cdp::{Chrome, Page},

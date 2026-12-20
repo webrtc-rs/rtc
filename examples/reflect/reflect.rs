@@ -378,7 +378,10 @@ async fn run(
                             .ok_or(Error::ErrRTPReceiverForSSRCTrackStreamNotFound)?;
                         (media_ssrc, track.kind(), incoming_codec)
                     };
-                    rtp_receiver_id2ssrcs.insert(receiver_id, media_ssrc);
+                    // Keyframe requests only make sense for video.
+                    if track_kind == RtpCodecKind::Video {
+                        rtp_receiver_id2ssrcs.insert(receiver_id, media_ssrc);
+                    }
 
                     let rtp_sender_id = rtp_sender_ids
                         .get(&track_kind)

@@ -227,6 +227,23 @@ impl Example {
             .1)
     }
 
+    /// Wait for a base64 session description of the given type on stdout
+    /// after line `from`; returns its line index too.
+    pub async fn wait_sdp_after(
+        &self,
+        from: usize,
+        kind: &str,
+        seconds: u64,
+    ) -> Result<(usize, Value)> {
+        self.wait_from(from, &format!("a base64 {kind}"), seconds, |l| {
+            (!l.err)
+                .then(|| decode_sdp(&l.text))
+                .flatten()
+                .filter(|v| v["type"] == kind)
+        })
+        .await
+    }
+
     pub async fn write_line(&mut self, text: &str) -> Result<()> {
         let stdin = self.stdin.as_mut().context("stdin closed")?;
         stdin.write_all(text.as_bytes()).await?;
