@@ -167,6 +167,11 @@ pub struct RTCPeerConnectionIceErrorEvent {
 impl RTCPeerConnectionIceErrorEvent {
     /// Builds the event for `url`, filling `address` and `port` from `local` and
     /// `error_code` and `error_text` from `cause`.
+    ///
+    /// `local` is the local address used to reach the server. Pass it only if a local candidate
+    /// already exposes that address, and `None` otherwise: W3C sets `address` and `port` to null
+    /// when the address is not already exposed. W3C fires this event once per server URL while
+    /// gathering, so an I/O layer reports each failing server once.
     pub fn new(url: String, local: Option<SocketAddr>, cause: RTCIceCandidateErrorCause) -> Self {
         let (address, port) = match local {
             Some(local) => (local.ip().to_string(), local.port()),
