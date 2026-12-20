@@ -198,3 +198,54 @@ pub fn annexb_nal_types(data: &[u8], hevc: bool) -> Vec<u8> {
     }
     types
 }
+
+/// Writes `src` played `times` over as one IVF file, for streams that must
+/// outlast a test.
+pub fn ivf_repeat(src: &Path, times: usize, dst: &Path) -> Result<()> {
+    let data = std::fs::read(src)?;
+    let ivf = read_ivf(src)?;
+    let header = u16::from_le_bytes([data[6], data[7]]) as usize;
+    let mut out = data[..header].to_vec();
+    let count = (ivf.frames.len() * times) as u32;
+    out[24..28].copy_from_slice(&count.to_le_bytes());
+    let span = ivf.frames.last().map_or(0, |f| f.0 + 1);
+    for round in 0..times as u64 {
+        for (ts, payload) in &ivf.frames {
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(ts + round * span).to_le_bytes());
+            out.extend_from_slice(payload);
+        }
+    }
+    std::fs::write(dst, out)?;
+    Ok(())
+}
+
+/// The raw pages of the `index`th logical stream of an Ogg file, up to about
+/// `seconds` of audio, for building single or chained playlists.
+pub fn ogg_stream(src: &Path, index: usize, seconds: f64) -> Result<Vec<u8>> {
+    let data = std::fs::read(src).with_context(|| format!("reading {}", src.display()))?;
+    let mut serials = vec![];
+    let mut out = vec![];
+    let mut at = 0;
+    while at + 27 <= data.len() && &data[at..at + 4] == b"OggS" {
+        let segments = data[at + 26] as usize;
+        let size: usize = data[at + 27..at + 27 + segments]
+            .iter()
+            .map(|&b| b as usize)
+            .sum();
+        let end = at + 27 + segments + size;
+        let serial = u32::from_le_bytes(data[at + 14..at + 18].try_into().unwrap());
+        let granule = i64::from_le_bytes(data[at + 6..at + 14].try_into().unwrap());
+        if !serials.contains(&serial) {
+            serials.push(serial);
+        }
+        if serials.iter().position(|&s| s == serial) == Some(index)
+            && (granule as f64) < seconds * 48_000.0
+        {
+            out.extend_from_slice(&data[at..end]);
+        }
+        at = end;
+    }
+    ensure!(!out.is_empty(), "{}: no stream {index}", src.display());
+    Ok(out)
+}

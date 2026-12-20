@@ -7,7 +7,9 @@ the browser hop between tracks while showing artist/title metadata parsed from O
 
 - Reads multi-stream Ogg containers with `OggReader` and keeps per-serial playback state.
 - Publishes playlist + now-playing metadata (artist/title/vendor/comments) over a DataChannel.
-- Browser can send `next`, `prev`, or a 1-based track number to jump around.
+- Browser can send `next` (`n`, `forward`), `prev` (`previous`, `p`, `back`), `list`, or a 1-based track number to
+  jump around. Numbers past either end select the first or last track; other text is ignored.
+- Each browser session is independent; a track that ends moves on to the next one, wrapping to the first.
 - Audio is sent as Opus over RTP, metadata/control ride over SCTP.
 
 ## Prepare a demo playlist
@@ -41,9 +43,10 @@ ffmpeg -f lavfi -t 10 -i "sine=frequency=480" \
 
 1. Generate a test playlist (see above), or use your own multi-track Ogg file.
 
-2. Run the example from the examples directory:
+2. Run the example; `playlist.ogg` is read from the working directory unless `--playlist-file` names another file
+   (the repository ships one in `examples/test-data`):
    ```sh
-   cargo run --example play-from-disk-playlist-control
+   cargo run --example play-from-disk-playlist-control -- --playlist-file examples/test-data/playlist.ogg
    # or with custom address and playlist file
    cargo run --example play-from-disk-playlist-control -- --addr 127.0.0.1:8080 --playlist-file my_music.ogg
    ```

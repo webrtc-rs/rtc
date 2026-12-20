@@ -132,6 +132,19 @@ impl Example {
         self.lines.lock().unwrap().clone()
     }
 
+    /// The output without SDP bodies, to attach to a failure.
+    pub fn transcript(&self) -> String {
+        self.lines()
+            .into_iter()
+            .filter(|l| {
+                let t = l.text.trim_start();
+                !(t.len() > 2 && t.as_bytes()[1] == b'=' && t.as_bytes()[0].is_ascii_lowercase())
+            })
+            .map(|l| format!("{}{}", if l.err { "! " } else { "  " }, l.text))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     pub fn stdout(&self) -> Vec<String> {
         self.lines()
             .into_iter()

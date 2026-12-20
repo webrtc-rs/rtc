@@ -414,7 +414,7 @@ async fn handle_request(
                 }
             }
         }
-        (&Method::GET, path) => {
+        (&Method::GET, path) if !path.split('/').any(|segment| segment == "..") => {
             // Serve static files from web directory
             const WEB_DIR: &str = concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -465,6 +465,10 @@ async fn run_webrtc_handler(
     mut whep_rx: Receiver<WhepRequest>,
     tracks: Arc<Vec<OggTrack>>,
 ) -> Result<()> {
+    // Each session runs on its own, so a new one never waits for an older
+    // one to end, and all of them close on Ctrl-C.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut sessions = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             biased;
@@ -476,17 +480,26 @@ async fn run_webrtc_handler(
 
             Some(whep_request) = whep_rx.recv() => {
                 let tracks = tracks.clone();
-                // Handle connection - sends answer via response_tx, then runs peer connection loop
-                if let Err(err) = handle_whep_connection(
-                    whep_request.offer_sdp,
-                    whep_request.response_tx,
-                    tracks,
-                ).await {
-                    eprintln!("WHEP connection error: {}", err);
-                }
+                let shutdown_rx = shutdown_rx.clone();
+                // Sends the answer via response_tx, then runs the peer connection loop.
+                sessions.spawn(async move {
+                    if let Err(err) = handle_whep_connection(
+                        whep_request.offer_sdp,
+                        whep_request.response_tx,
+                        tracks,
+                        shutdown_rx,
+                    ).await {
+                        eprintln!("WHEP connection error: {}", err);
+                    }
+                });
             }
+
+            Some(_) = sessions.join_next(), if !sessions.is_empty() => {}
         }
     }
+
+    let _ = shutdown_tx.send(true);
+    while sessions.join_next().await.is_some() {}
 
     Ok(())
 }
@@ -496,6 +509,7 @@ async fn handle_whep_connection(
     offer_sdp: String,
     response_tx: oneshot::Sender<String>,
     tracks: Arc<Vec<OggTrack>>,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     println!("Received offer ({} bytes)", offer_sdp.len());
 
@@ -610,6 +624,7 @@ async fn handle_whep_connection(
         playlist_channel_id,
         ssrc,
         opus_codec,
+        shutdown_rx,
     )
     .await
 }
@@ -624,11 +639,13 @@ async fn run_peer_connection(
     playlist_channel_id: RTCDataChannelId,
     ssrc: SSRC,
     codec: RTCRtpCodecParameters,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     let current_track = Arc::new(AtomicI32::new(0));
     let current_page = Arc::new(AtomicUsize::new(0));
     let switch_track = Arc::new(AtomicI32::new(-1)); // -1 means no switch requested
     let mut connected = false;
+    let mut channel_closed = false;
 
     // Create packetizer
     let mut packetizer = rtp::packetizer::new_packetizer(
@@ -670,15 +687,6 @@ async fn run_peer_connection(
                     println!("Peer Connection State: {}", state);
                     if state == RTCPeerConnectionState::Connected {
                         connected = true;
-
-                        // Send initial playlist
-                        if let Some(mut dc) = peer_connection.data_channel(playlist_channel_id) {
-                            let playlist_msg = build_playlist_message(
-                                &tracks,
-                                current_track.load(Ordering::SeqCst),
-                            );
-                            let _ = dc.send_text(Instant::now(), playlist_msg);
-                        }
                     } else if state == RTCPeerConnectionState::Failed
                         || state == RTCPeerConnectionState::Closed
                     {
@@ -688,7 +696,22 @@ async fn run_peer_connection(
                     }
                 }
                 RTCPeerConnectionEvent::OnDataChannel(dc_event) => match dc_event {
+                    // The playlist goes out once the channel can carry it.
+                    RTCDataChannelEvent::OnOpen(id) if id == playlist_channel_id => {
+                        if let Some(mut dc) = peer_connection.data_channel(playlist_channel_id) {
+                            let playlist_msg = build_playlist_message(
+                                &tracks,
+                                current_track.load(Ordering::SeqCst),
+                            );
+                            let _ = dc.send_text(Instant::now(), playlist_msg);
+                        }
+                    }
                     RTCDataChannelEvent::OnOpen(_) => {}
+                    // Without its control channel the session is over.
+                    RTCDataChannelEvent::OnClose(id) if id == playlist_channel_id => {
+                        println!("Playlist channel closed, exiting...");
+                        channel_closed = true;
+                    }
                     RTCDataChannelEvent::OnClose(_) => {}
                     _ => {}
                 },
@@ -697,6 +720,10 @@ async fn run_peer_connection(
         }
 
         // Process data channel messages
+        if channel_closed {
+            break;
+        }
+
         while let Some(TaggedRTCMessage { message, .. }) = peer_connection.poll_read() {
             if let RTCMessage::DataChannelMessage(dc_id, dc_message) = message {
                 if dc_id == playlist_channel_id {
@@ -811,6 +838,9 @@ async fn run_peer_connection(
         tokio::select! {
             biased;
 
+            _ = shutdown_rx.changed() => {
+                break;
+            }
             _ = timer.as_mut() => {
                 peer_connection.handle_timeout(Instant::now())?;
             }
@@ -838,7 +868,11 @@ async fn run_peer_connection(
         }
     }
 
+    // Tell the browser the session is over.
     peer_connection.close()?;
+    while let Some(msg) = peer_connection.poll_write() {
+        let _ = socket.send_to(&msg.message, msg.transport.peer_addr).await;
+    }
     Ok(())
 }
 

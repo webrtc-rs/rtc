@@ -30,7 +30,7 @@ Copy the text that `save-to-disk-vpx` just emitted and copy into second text are
 
 ### Hit 'Start Session' in jsfiddle, wait, close jsfiddle, enjoy your video!
 
-In the folder you ran `save-to-disk-vpx` you should now have a file `output_vpx.ivf` play with your video player of
-choice!
+In the folder you ran `save-to-disk-vpx` you should now have a file `output.ivf` (choose another with `--video`), and
+with `--audio <file>` an Ogg Opus recording; play them with your player of choice!
 
 Congrats, you have used WebRTC.rs!
