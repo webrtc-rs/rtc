@@ -6,6 +6,12 @@ use std::sync::Arc;
 #[non_exhaustive]
 pub enum TurnTlsTrust {
     /// Verifies the server's chain against these trust anchors with the WebPKI verifier.
+    ///
+    /// This checks no revocation. RFC 8489 §6.2.3 has a client that finds the server's
+    /// certificate revoked not proceed; to check certificate revocation lists, pass instead a
+    /// [`Verifier`](Self::Verifier) built with
+    /// [`WebPkiServerVerifier::builder_with_provider`](rustls::client::WebPkiServerVerifier::builder_with_provider)
+    /// and its `with_crls`.
     Roots(Arc<rustls::RootCertStore>),
     /// Delegates verification of the server's certificate to this verifier.
     ///

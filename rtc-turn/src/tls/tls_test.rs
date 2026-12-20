@@ -172,6 +172,38 @@ mod with_test_server {
         assert!(failed.take_alert().is_empty(), "no alert answers an alert");
     }
 
+    /// RFC 8489 §6.2.3: a client that finds the certificate "invalid or revoked" "MUST NOT
+    /// proceed". `Roots` checks no revocation; a WebPKI verifier with the CA's CRL, passed as
+    /// `Verifier`, rejects a revoked certificate and still accepts the others.
+    #[test]
+    fn a_verifier_with_a_crl_rejects_a_revoked_certificate() {
+        let ca = TestCa::generate();
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            ca.roots(),
+            built_in_provider(),
+        )
+        .with_crls(vec![ca.crl_revoking(&[7])])
+        .build()
+        .unwrap();
+        let config = TurnTlsConfig::new(TurnTlsTrust::Verifier(verifier)).unwrap();
+
+        let mut revoked = ca.server_with_serial(&["turn.example.com"], 7);
+        assert!(matches!(
+            handshake(&config, "turn.example.com", &mut revoked),
+            Err(TurnTlsClosed::CertificateRejected(
+                rustls::Error::InvalidCertificate(rustls::CertificateError::Revoked)
+            ))
+        ));
+        let mut good = ca.server_with_serial(&["turn.example.com"], 8);
+        assert!(handshake(&config, "turn.example.com", &mut good).is_ok());
+
+        let mut revoked = ca.server_with_serial(&["turn.example.com"], 7);
+        assert!(
+            handshake(&ca.config(), "turn.example.com", &mut revoked).is_ok(),
+            "Roots checks no revocation"
+        );
+    }
+
     #[test]
     fn a_server_that_presents_no_certificate_is_rejected() {
         let key = rcgen::KeyPair::generate().unwrap();

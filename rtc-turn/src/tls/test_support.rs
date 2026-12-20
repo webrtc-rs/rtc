@@ -2,8 +2,13 @@
 
 use super::config::built_in_provider;
 use super::{TurnTlsConfig, TurnTlsTrust};
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rcgen::{
+    BasicConstraints, CertificateParams, CertificateRevocationListParams, IsCa, Issuer,
+    KeyIdMethod, KeyPair, RevocationReason, RevokedCertParams, SerialNumber, date_time_ymd,
+};
+use rustls::pki_types::{
+    CertificateDer, CertificateRevocationListDer, PrivateKeyDer, PrivatePkcs8KeyDer,
+};
 use std::io::{Read, Write};
 use std::sync::Arc;
 
@@ -60,13 +65,44 @@ impl TestCa {
         }
     }
 
-    /// Returns a trust setting whose only anchor is this authority.
-    pub fn trust(&self) -> TurnTlsTrust {
+    /// Returns a root store whose only anchor is this authority.
+    pub fn roots(&self) -> Arc<rustls::RootCertStore> {
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(self.certificate.clone())
             .expect("add CA certificate");
-        TurnTlsTrust::Roots(Arc::new(roots))
+        Arc::new(roots)
+    }
+
+    /// Returns a trust setting whose only anchor is this authority.
+    pub fn trust(&self) -> TurnTlsTrust {
+        TurnTlsTrust::Roots(self.roots())
+    }
+
+    /// Returns a certificate revocation list, signed by this authority, that revokes the
+    /// certificates of servers built with [`server_with_serial`](Self::server_with_serial) and
+    /// these serial numbers.
+    pub fn crl_revoking(&self, serials: &[u64]) -> CertificateRevocationListDer<'static> {
+        CertificateRevocationListParams {
+            this_update: date_time_ymd(2024, 1, 1),
+            next_update: date_time_ymd(2099, 1, 1),
+            crl_number: SerialNumber::from(1),
+            issuing_distribution_point: None,
+            revoked_certs: serials
+                .iter()
+                .map(|&serial| RevokedCertParams {
+                    serial_number: SerialNumber::from(serial),
+                    revocation_time: date_time_ymd(2024, 1, 1),
+                    reason_code: Some(RevocationReason::KeyCompromise),
+                    invalidity_date: None,
+                })
+                .collect(),
+            key_identifier_method: KeyIdMethod::Sha256,
+        }
+        .signed_by(&self.issuer)
+        .expect("sign CRL")
+        .der()
+        .clone()
     }
 
     /// Returns a client configuration that trusts only this authority.
@@ -103,6 +139,16 @@ impl TestCa {
         TestTlsServer::new(config)
     }
 
+    /// Returns a server offering TLS 1.3 and 1.2 whose certificate from this authority has this
+    /// serial number, for testing revocation with [`crl_revoking`](Self::crl_revoking).
+    pub fn server_with_serial(&self, subject_alt_names: &[&str], serial: u64) -> TestTlsServer {
+        TestTlsServer::new(self.server_config_with(
+            subject_alt_names,
+            &[&rustls::version::TLS13, &rustls::version::TLS12],
+            Some(serial),
+        ))
+    }
+
     fn server_with_versions(
         &self,
         subject_alt_names: &[&str],
@@ -116,10 +162,20 @@ impl TestCa {
         subject_alt_names: &[&str],
         versions: &[&'static rustls::SupportedProtocolVersion],
     ) -> rustls::ServerConfig {
+        self.server_config_with(subject_alt_names, versions, None)
+    }
+
+    fn server_config_with(
+        &self,
+        subject_alt_names: &[&str],
+        versions: &[&'static rustls::SupportedProtocolVersion],
+        serial: Option<u64>,
+    ) -> rustls::ServerConfig {
         let names: Vec<String> = subject_alt_names.iter().map(|&n| n.to_owned()).collect();
         let key = KeyPair::generate().expect("generate server key");
-        let certificate = CertificateParams::new(names)
-            .expect("server certificate parameters")
+        let mut params = CertificateParams::new(names).expect("server certificate parameters");
+        params.serial_number = serial.map(SerialNumber::from);
+        let certificate = params
             .signed_by(&key, &self.issuer)
             .expect("issue server certificate");
         let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
