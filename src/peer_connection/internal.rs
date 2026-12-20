@@ -16,7 +16,6 @@ use crate::peer_connection::transport::dtls::state::RTCDtlsTransportState;
 use crate::peer_connection::transport::ice::candidate::{
     RTCIceCandidate, rtc_ice_candidates_from_ice_candidates,
 };
-use crate::peer_connection::transport::ice::candidate_type::RTCIceCandidateType;
 use crate::peer_connection::transport::ice::sped;
 use crate::peer_connection::transport::{RTCTransportId, TransportKind};
 use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
@@ -26,7 +25,6 @@ use crate::rtp_transceiver::rtp_sender::rtp_coding_parameters::{
 };
 use crate::rtp_transceiver::rtp_sender::rtp_encoding_parameters::RTCRtpEncodingParameters;
 use crate::rtp_transceiver::{PayloadType, RTCRtpTransceiverDirection, RTCRtpTransceiverId};
-use crate::statistics::accumulator::IceCandidateAccumulator;
 use ::sdp::description::session::*;
 use ::sdp::util::ConnectionRole;
 use rand::RngExt;
@@ -202,6 +200,7 @@ impl RTCPeerConnection {
             can_trickle_ice_candidates: None,
             pipeline_context,
             data_channels: DataChannelRegistry::new(),
+            data_channel_created: false,
             rtp_transceivers: Vec::new(),
             greater_mid: -1,
             sdp_origin: Origin::default(),
@@ -237,7 +236,7 @@ impl RTCPeerConnection {
             }
         }
 
-        if !self.data_channels.is_empty() {
+        if self.data_channel_created || !self.data_channels.is_empty() {
             media_sections.push(MediaSection {
                 mid: format!("{}", media_sections.len()),
                 transceiver_index: usize::MAX,
@@ -380,7 +379,9 @@ impl RTCPeerConnection {
                 }
             }
 
-            if !self.data_channels.is_empty() && !already_have_application_media_section {
+            if (self.data_channel_created || !self.data_channels.is_empty())
+                && !already_have_application_media_section
+            {
                 media_sections.push(MediaSection {
                     mid: format!("{}", media_sections.len()),
                     transceiver_index: usize::MAX,
@@ -1322,6 +1323,17 @@ impl RTCPeerConnection {
         let ice = &mut self.pipeline_context.ice_handler_context;
         ice.ice_transport
             .apply_restart(now, keep_local_candidates)?;
+        // W3C webrtc-stats: a restart deletes the old generation's pairs, except the current
+        // one until a new pair carries the transport, and the candidates no longer in use.
+        let (live_local, live_remote) =
+            RTCStatsAccumulator::live_candidate_ids(&ice.ice_transport.agent);
+        let (local_ufrag, _) = ice.ice_transport.get_local_user_credentials();
+        self.pipeline_context.stats.on_ice_restart(
+            ice.selected_pair_key.as_deref(),
+            &live_local,
+            &live_remote,
+            local_ufrag,
+        );
         // Only an applied restart invalidates writes parked for the old pair.
         // Staging a new offer must leave the current generation untouched.
         ice.held_writes.clear();
@@ -1362,65 +1374,29 @@ impl RTCPeerConnection {
         Ok(())
     }
 
-    /// Converts an RTCIceCandidate to an IceCandidateAccumulator for stats collection.
-    ///
-    /// # Parameters
-    ///
-    /// * `candidate` - The ICE candidate to convert.
-    /// * `username_fragment` - The ICE username fragment.
-    /// * `url` - Optional STUN/TURN server URL. Per W3C spec, this should only be
-    ///   provided for local candidates of type "srflx" or "relay".
-    pub(super) fn candidate_to_accumulator(
-        &self,
-        candidate: &RTCIceCandidate,
-        username_fragment: &str,
-        url: Option<&str>,
-    ) -> IceCandidateAccumulator {
-        // Per W3C spec, URL is only valid for local srflx/relay candidates
-        let url_for_stats = match candidate.typ {
-            RTCIceCandidateType::Srflx | RTCIceCandidateType::Relay => {
-                url.map(|s| s.to_string()).unwrap_or_default()
-            }
-            _ => String::new(),
-        };
-
-        IceCandidateAccumulator {
-            transport_id: self.pipeline_context.stats.transport.transport_id.clone(),
-            address: if candidate.address.is_empty() {
-                None
-            } else {
-                Some(candidate.address.clone())
-            },
-            port: candidate.port,
-            protocol: candidate.protocol.to_string(),
-            candidate_type: candidate.typ,
-            priority: (candidate.priority >> 16) as u16, // Take high 16 bits for stats priority
-            url: url_for_stats,
-            relay_protocol: candidate.relay_protocol,
-            foundation: candidate.foundation.clone(),
-            related_address: candidate.related_address.clone(),
-            related_port: candidate.related_port,
-            username_fragment: username_fragment.to_string(),
-            tcp_type: candidate.tcp_type,
-        }
-    }
-
     pub(super) fn add_ice_remote_candidate(&mut self, candidate_value: &str) -> Result<()> {
         let candidate: Candidate = unmarshal_candidate(candidate_value)?;
-
-        let rtc_candidate: RTCIceCandidate = (&candidate).into();
-        if !self.ice_transport_mut().add_remote_candidate(candidate)? {
-            return Ok(());
-        }
-
-        // Register remote candidate with stats accumulator
-        // Per W3C spec, URL must NOT be present for remote candidates
-        let candidate_id = format!("RTCRemoteIceCandidate_{}", rtc_candidate.id);
         let (ufrag, _) = self.ice_transport().get_remote_user_credentials();
-        let accumulator = self.candidate_to_accumulator(&rtc_candidate, ufrag, None);
-        self.stats_mut()
-            .register_remote_candidate(candidate_id, accumulator);
+        let ufrag = ufrag.to_owned();
+        self.add_remote_candidate_to_agent(candidate, &ufrag)?;
         Ok(())
+    }
+
+    /// Adds a remote candidate to the ICE agent and, if the agent took it, registers its stats
+    /// with `username_fragment`. Returns whether the agent took it.
+    pub(super) fn add_remote_candidate_to_agent(
+        &mut self,
+        candidate: Candidate,
+        username_fragment: &str,
+    ) -> Result<bool> {
+        let rtc_candidate = RTCIceCandidate::from(&candidate);
+        let added = self.ice_transport_mut().add_remote_candidate(candidate)?;
+        if added {
+            self.pipeline_context
+                .stats
+                .register_remote_candidate(&rtc_candidate, username_fragment);
+        }
+        Ok(added)
     }
 
     pub(super) fn add_ice_local_candidate(
@@ -1441,12 +1417,14 @@ impl RTCPeerConnection {
             .map(RTCIceCandidate::from)
             .ok_or_else(|| Error::Other("local candidate missing after registration".to_owned()))?;
 
-        // Register local candidate with stats accumulator
-        let candidate_id = format!("RTCLocalIceCandidate_{}", rtc_candidate.id);
-        let (ufrag, _) = self.ice_transport().get_local_user_credentials();
-        let accumulator = self.candidate_to_accumulator(&rtc_candidate, ufrag, url);
-        self.stats_mut()
-            .register_local_candidate(candidate_id, accumulator);
+        let (ufrag, _) = self
+            .pipeline_context
+            .ice_handler_context
+            .ice_transport
+            .get_local_user_credentials();
+        self.pipeline_context
+            .stats
+            .register_local_candidate(&rtc_candidate, ufrag, url);
 
         // Emit OnIceCandidateEvent
         self.pipeline_context
@@ -1461,42 +1439,33 @@ impl RTCPeerConnection {
         Ok(())
     }
 
-    /// Update STUN transaction stats from the ICE agent to the stats accumulator.
+    /// Updates the candidate pair stats from the ICE agent, for every pair it holds.
     ///
-    /// This is called automatically by `get_stats()` to ensure ICE candidate pair
-    /// statistics (RTT, requests/responses sent/received) are up to date.
+    /// Called by `get_stats()`. W3C webrtc-stats reports each candidate pair of the transport,
+    /// not only the selected one; state, nomination, connectivity checks and round-trip times
+    /// come from the agent. A pair's remote candidate the agent learned from a connectivity
+    /// check (peer-reflexive) is registered here, so the pair's `remote_candidate_id` resolves.
     pub(super) fn update_ice_agent_stats(&mut self, now: Instant) {
-        if let Some((local, remote)) = self
-            .pipeline_context
-            .ice_handler_context
-            .ice_transport
-            .agent
-            .get_selected_candidate_pair()
-        {
-            let pair_id = format!("RTCIceCandidatePair_{}_{}", local.id(), remote.id());
-
-            // Get candidate pair stats from the ice agent
-            for cp_stats in self
-                .pipeline_context
-                .ice_handler_context
-                .ice_transport
-                .agent
-                .get_candidate_pairs_stats(now)
+        let ice_transport = &self.pipeline_context.ice_handler_context.ice_transport;
+        let agent = &ice_transport.agent;
+        let (remote_ufrag, _) = ice_transport.get_remote_user_credentials();
+        let stats = &mut self.pipeline_context.stats;
+        for cp_stats in agent.get_candidate_pairs_stats(now) {
+            if let Some(remote) = agent
+                .get_remote_candidates()
+                .iter()
+                .find(|c| c.id() == cp_stats.remote_candidate_id)
             {
-                let ice_pair_id = format!(
-                    "RTCIceCandidatePair_{}_{}",
-                    cp_stats.local_candidate_id, cp_stats.remote_candidate_id
+                stats.register_learned_remote_candidate(
+                    &RTCIceCandidate::from(remote),
+                    remote_ufrag,
                 );
-                if ice_pair_id == pair_id {
-                    // Sync STUN stats from ice agent to RTC accumulator
-                    self.pipeline_context.stats.update_ice_agent_stats(
-                        local.id(),
-                        remote.id(),
-                        &cp_stats,
-                    );
-                    break;
-                }
             }
+            stats.update_ice_agent_stats(
+                &cp_stats.local_candidate_id,
+                &cp_stats.remote_candidate_id,
+                &cp_stats,
+            );
         }
     }
 

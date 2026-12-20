@@ -748,6 +748,9 @@ pub struct RTCPeerConnection {
     //////////////////////////////////////////////////
     pub(crate) pipeline_context: PipelineContext,
     pub(crate) data_channels: DataChannelRegistry,
+    /// Whether the application has created a data channel. An offer carries a data section
+    /// from then on, even once the channels are closed and gone (RFC 9429, Section 5.2.1).
+    pub(crate) data_channel_created: bool,
     pub(super) rtp_transceivers: Vec<RTCRtpTransceiverInternal>,
 
     greater_mid: isize,
@@ -1600,7 +1603,7 @@ impl RTCPeerConnection {
             }
 
             for candidate in candidates {
-                self.ice_transport_mut().add_remote_candidate(candidate)?;
+                self.add_remote_candidate_to_agent(candidate, &remote_ufrag)?;
             }
 
             if !is_renegotiation {
@@ -2028,6 +2031,7 @@ impl RTCPeerConnection {
         let id = self
             .data_channels
             .insert(RTCDataChannelInternal::new(params));
+        self.data_channel_created = true;
 
         // https://www.w3.org/TR/webrtc/#peer-to-peer-data-api (Step #23)
         // Open the channel's data transport immediately when the SCTP transport is connected:
