@@ -83,4 +83,3 @@ async function level(track, ms = 300) {
     ctx.close();
     return peak;
 }
-

@@ -1,5 +1,7 @@
 # Integration Tests with Headless Chrome
 
+See [Testing the example binaries](examples/README.md) for the separate `chrome_examples` suite.
+
 Each case pairs an rtc peer with a real Google Chrome RTCPeerConnection. Cargo builds one target from [main.rs](main.rs). The 35 browser cases are ignored in ordinary Cargo runs. GitHub Actions runs them serially in **Integration Tests with Headless Chrome** and compares discovery against [cases.txt](cases.txt).
 
 ## Run locally

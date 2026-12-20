@@ -2,6 +2,8 @@
   Examples
 </h1>
 
+See [Testing the example binaries](../tests-chrome/examples/README.md) for the separate `chrome_examples` suite.
+
 All examples are ported from [Pion](https://github.com/pion/webrtc/tree/master/examples#readme). Please
 check [Pion Examples](https://github.com/pion/webrtc/tree/master/examples#readme) for more details:
 

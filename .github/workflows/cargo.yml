@@ -66,6 +66,39 @@ jobs:
           path: ${{ runner.temp }}/chrome.log
           if-no-files-found: ignore
 
+  headless_chrome_examples:
+    name: Chrome examples (${{ matrix.waves }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        waves: ["A", "B", "C", "D", "E F"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check local media tools
+        run: |
+          google-chrome --version
+          if ! command -v ffmpeg; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version
+      - name: Check browser-independent example regressions
+        if: matrix.waves == 'E F'
+        run: cargo test -p rtc --test chrome_examples --example bandwidth-estimation-from-disk
+      - name: Verify inventory and exercise example binaries
+        shell: bash
+        run: |
+          python3 tests-chrome/examples/inventory.py --run ${{ matrix.waves }} 2>&1 | tee "$RUNNER_TEMP/examples.log"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: chrome-examples-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/examples.log
+
   crypto_backend_baseline:
     name: Crypto baseline (${{ matrix.backend }})
     runs-on: ubuntu-latest
