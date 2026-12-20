@@ -1,0 +1,44 @@
+# Integration Tests with Headless Chrome
+
+Each case pairs an rtc peer with a real Google Chrome RTCPeerConnection. Cargo builds one target from [main.rs](main.rs). The 35 browser cases are ignored in ordinary Cargo runs. GitHub Actions runs them serially in **Integration Tests with Headless Chrome** and compares discovery against [cases.txt](cases.txt).
+
+## Run locally
+
+Install Google Chrome and use a normal user account with loopback TCP and UDP access. Leave `CHROME_BIN` unset for automatic discovery. On macOS the harness uses the standard application path below. On Linux it looks for `google-chrome` on PATH. A nonempty override takes priority and must point to the executable. Paths with spaces work.
+
+```bash
+# macOS
+export CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+# Alternatively, on Linux
+export CHROME_BIN="$(command -v google-chrome)"
+# Return to automatic discovery
+unset CHROME_BIN
+```
+
+From the repository root, list the cases, run the suite, or select a single module or test.
+
+```bash
+cargo test -p rtc --test chrome_integration -- --ignored --list
+cargo test -p rtc --test chrome_integration -- --ignored --nocapture --test-threads=1
+cargo test -p rtc --test chrome_integration chrome_transceiver_stop:: -- --ignored --nocapture --test-threads=1
+cargo test -p rtc --test chrome_integration chrome_ice_restart_by_rtc::restart_rtc -- --ignored --exact --nocapture
+```
+
+An explicitly requested run fails on a missing executable or invalid override with
+“Google Chrome must be installed. Set CHROME_BIN to the Google Chrome executable.”
+Check the attempted path and run that binary with `--version`. On other platforms set `CHROME_BIN` explicitly. The browser job targets Linux. Local development also exercises macOS.
+
+## What the tests measure
+
+* Channels and ICE check creation, ordered payloads, close events, trickle, restart and both offer directions. The four mDNS cases need Chrome host hiding enabled. A test-local responder maps Chrome's actual random .local name to loopback. rtc must query it and select a host candidate. This exercises the resolver independently of LAN multicast. The trickle cases send Chrome's candidate with its loopback address and also require a host pair, proving rtc applied it. Other cases may select peer-reflexive candidates.
+* Video and audio use a moving canvas, Web Audio, a VP8 keyframe and the checked-in [media fixtures](../examples/test-data). No camera, microphone or external server is needed. Playback checks decoded frames and audio samples. Recording reopens the IVF and Ogg files.
+* RTCP feedback requires a recent Chrome with RTCRtpScriptTransform and sendKeyFrameRequest. The browser requests keyframes on its receiving stream. Simulcast activates each browser RID in turn to avoid bandwidth-dependent starvation. Chrome may decline simultaneous reception. Native tests in the same target check simultaneous RID delivery, exact RTP reflection and selective delivery of injected PLI feedback.
+* Seven transceiver cases exercise stopping before or after negotiation, hold/resume, recycling and BUNDLE tag changes.
+
+See the [migration ledger](migration.md) for the individual assertions and differences between peers. Run `cargo test -p rtc --test chrome_integration` for the browser-free checks.
+
+## Diagnose failures
+
+Use `--nocapture` to see the executable, version, state changes and selected remote candidate type. Check the failing action and packet counters first. Missing browser capabilities, blocked loopback traffic and missing .local candidates fail the relevant cases. Use a current Chrome build with default WebRTC policies. Run serially to limit contention.
+
+Each case uses ephemeral loopback ports, a private profile and a fresh page. The Rust driver owns the browser process and removes the temporary directory on exit. The launch handshake has a 15-second timeout and each session has a 90-second deadline. CI retains the test log on failure. When adding a browser case, register its chrome_ module in main.rs and update the sorted case list.

@@ -583,6 +583,8 @@ This implementation follows these specifications:
 
 ## Building and Testing
 
+See the [native tests](tests/README.md) and [headless Chrome interoperability tests](tests-chrome/README.md) for setup and individual test commands.
+
 ```bash
 # Build the library
 cargo build

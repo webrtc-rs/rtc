@@ -192,9 +192,6 @@ tokio-tungstenite.workspace = true
 futures-util.workspace = true
 serde_json.workspace = true
 
-# integration test with old webrtc crate
-webrtc = "0.14.0"
-
 [[example]]
 name = "broadcast"
 path = "examples/broadcast/broadcast.rs"
@@ -379,3 +376,7 @@ bench = false
 name = "perfect-negotiation"
 path = "examples/perfect-negotiation/perfect-negotiation.rs"
 bench = false
+
+[[test]]
+name = "chrome_integration"
+path = "tests-chrome/main.rs"

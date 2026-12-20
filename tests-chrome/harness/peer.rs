@@ -1,0 +1,641 @@
+use super::{
+    Command,
+    files::{Playback, Recording},
+    reports::{Observer, Reports, keyframe},
+};
+use anyhow::{Context, Result, ensure};
+use rtc::{
+    data_channel::RTCDataChannelId,
+    ice::mdns::MulticastDnsMode,
+    interceptor::{ReceiverReportBuilder, Registry, SenderReportBuilder, Slot},
+    mdns::{MDNS_DEST_ADDR, Mdns, MdnsConfig},
+    media_stream::MediaStreamTrack,
+    peer_connection::{
+        RTCPeerConnection, RTCPeerConnectionBuilder,
+        configuration::{
+            interceptor_registry::register_default_interceptors, media_engine::MediaEngine,
+            setting_engine::SettingEngineBuilder,
+        },
+        event::{RTCDataChannelEvent, RTCPeerConnectionEvent, RTCTrackEvent},
+        message::RTCMessage,
+        sdp::RTCSessionDescription,
+        state::RTCPeerConnectionState,
+        transport::{
+            CandidateConfig, CandidateHostConfig, RTCIceCandidate, RTCIceCandidateInit,
+            RTCIceCandidateType,
+        },
+    },
+    rtp_transceiver::{
+        RTCRtpReceiverId, RTCRtpTransceiverDirection as Dir, RTCRtpTransceiverInit,
+        rtp_sender::{
+            RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
+            RTCRtpHeaderExtensionCapability, RtpCodecKind,
+        },
+    },
+    sansio::Protocol,
+    statistics::{StatsSelector, report::RTCStatsReportEntry},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::net::UdpSocket;
+
+fn add_track(pc: &mut RTCPeerConnection, video: bool, ssrc: u32) -> Result<()> {
+    let (kind, mime, clock_rate, channels) = if video {
+        (RtpCodecKind::Video, "video/VP8", 90000, 0)
+    } else {
+        (RtpCodecKind::Audio, "audio/opus", 48000, 2)
+    };
+    pc.add_track(MediaStreamTrack::new(
+        "stream".into(),
+        format!("track{ssrc}"),
+        format!("track{ssrc}"),
+        kind,
+        vec![RTCRtpEncodingParameters {
+            rtp_coding_parameters: RTCRtpCodingParameters {
+                ssrc: Some(ssrc),
+                ..Default::default()
+            },
+            codec: RTCRtpCodec {
+                mime_type: mime.into(),
+                clock_rate,
+                channels,
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+    ))?;
+    Ok(())
+}
+
+// A single red 64x48 VP8 keyframe with the RTP payload descriptor.
+// ffmpeg -f lavfi -i color=red:size=64x48 -frames:v 1 -c:v libvpx -f ivf sample.ivf
+// Skip the 32-byte file and 12-byte frame headers.
+const VP8: &[u8] = &[
+    0x10, 0x90, 0x3, 0x0, 0x9d, 0x1, 0x2a, 0x40, 0x0, 0x30, 0x0, 0x0, 0x47, 0x8, 0x85, 0x85, 0x88,
+    0x85, 0x84, 0x88, 0x2, 0x2, 0x2, 0x75, 0xaa, 0x3, 0xf8, 0x3, 0xfa, 0x2, 0x7, 0x3b, 0x79, 0xe2,
+    0xcf, 0x33, 0x1e, 0x5e, 0x0, 0xfe, 0xfd, 0x6e, 0xf3, 0xff, 0xe3, 0x99, 0x37, 0x30, 0xc4, 0xff,
+    0x8e, 0x6d, 0xff, 0xf1, 0x61, 0x3c, 0xe, 0x28, 0xc8, 0xff, 0xf1, 0x51, 0x0,
+];
+
+pub(super) struct Peer {
+    pub pc: RTCPeerConnection,
+    pub socket: UdpSocket,
+    case: String,
+    video: usize,
+    seq: u32,
+    connected: bool,
+    channel: Option<RTCDataChannelId>,
+    opened: usize,
+    closed: usize,
+    messages: Vec<String>,
+    responder: Option<Mdns>,
+    resolved: bool,
+    reports: Arc<Mutex<Reports>>,
+    playback: Option<Playback>,
+    recording: Option<Recording>,
+    receivers: HashMap<String, RTCRtpReceiverId>,
+    sources: HashMap<u32, usize>,
+    rids: HashMap<String, u32>,
+    video_packets: usize,
+    audio_packets: usize,
+    rtcp: usize,
+    sent: usize,
+    simulcast: bool,
+}
+
+impl Peer {
+    pub async fn new(case: &str, dir: &Path) -> Result<Self> {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = socket.local_addr()?;
+        let mut me = MediaEngine::default();
+        if matches!(case, "video_only" | "reject_audio") {
+            me.register_codec(
+                RTCRtpCodecParameters {
+                    rtp_codec: RTCRtpCodec {
+                        mime_type: "video/VP8".into(),
+                        clock_rate: 90000,
+                        ..Default::default()
+                    },
+                    payload_type: 96,
+                },
+                RtpCodecKind::Video,
+            )?;
+        } else {
+            me.register_default_codecs()?;
+        }
+        if case.ends_with("layers") || case == "three_tracks" {
+            for ext in ["mid", "rtp-stream-id", "repaired-rtp-stream-id"] {
+                me.register_header_extension(
+                    RTCRtpHeaderExtensionCapability {
+                        uri: format!("urn:ietf:params:rtp-hdrext:sdes:{ext}"),
+                    },
+                    RtpCodecKind::Video,
+                    None,
+                )?;
+            }
+        }
+        let reports = Arc::new(Mutex::new(Reports::default()));
+        let mut registry = if matches!(case, "reports_custom" | "sender_report") {
+            Registry::new()
+                .with(
+                    Slot::ReceiverReport,
+                    ReceiverReportBuilder::new()
+                        .with_interval(Duration::from_millis(100))
+                        .build(),
+                )
+                .with(
+                    Slot::SenderReport,
+                    SenderReportBuilder::new()
+                        .with_interval(Duration::from_millis(100))
+                        .build(),
+                )
+        } else {
+            register_default_interceptors(Registry::new(), &mut me)?
+        };
+        // The wire-side observer sees generated reports. The application-side
+        // observer runs after the standard feedback consumers.
+        registry = registry
+            .with(
+                Slot::from(1),
+                Observer {
+                    counts: reports.clone(),
+                    ..Default::default()
+                },
+            )
+            .with(
+                Slot::from(14_000),
+                Observer {
+                    counts: Arc::default(),
+                    deliver: true,
+                    requests_only: case == "feedback",
+                    ..Default::default()
+                },
+            );
+        let mut settings = SettingEngineBuilder::new();
+        if case.starts_with("gather_") {
+            settings = settings
+                .with_multicast_dns_mode(MulticastDnsMode::QueryAndGather)
+                .with_multicast_dns_local_name("rtc-test.local".into())
+                .with_multicast_dns_local_ip(Some(addr.ip()));
+        }
+        let mut pc = RTCPeerConnectionBuilder::new()
+            .with_media_engine(me)
+            .with_interceptor_registry(registry)
+            .with_setting_engine(settings.build())
+            .build(Instant::now())?;
+        let cand = CandidateHostConfig {
+            base_config: CandidateConfig {
+                network: "udp".into(),
+                address: addr.ip().to_string(),
+                port: addr.port(),
+                component: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .new_candidate_host()?;
+        pc.add_local_candidate(RTCIceCandidate::from(&cand).to_json()?)?;
+        let mut video = 0;
+        match case {
+            "disk_before" => {
+                add_track(&mut pc, true, 1001)?;
+                add_track(&mut pc, false, 1002)?;
+            }
+            "reports_custom" | "reports_default" | "sender_report" | "feedback" | "reflect_rtc"
+            | "reflect_browser" | "exact_echo" => add_track(&mut pc, true, 1001)?,
+            "rtcp_rtc" => {
+                pc.add_transceiver_from_kind(
+                    RtpCodecKind::Video,
+                    Some(RTCRtpTransceiverInit {
+                        direction: Dir::Recvonly,
+                        streams: vec![],
+                        send_encodings: vec![],
+                    }),
+                )?;
+            }
+            "send_layers" => {
+                let encodings = ["low", "mid", "high"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, rid)| RTCRtpEncodingParameters {
+                        rtp_coding_parameters: RTCRtpCodingParameters {
+                            rid: rid.into(),
+                            ssrc: Some(2001 + i as u32),
+                            ..Default::default()
+                        },
+                        codec: RTCRtpCodec {
+                            mime_type: "video/VP8".into(),
+                            clock_rate: 90000,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .collect();
+                pc.add_track(MediaStreamTrack::new(
+                    "stream".into(),
+                    "layers".into(),
+                    "layers".into(),
+                    RtpCodecKind::Video,
+                    encodings,
+                ))?;
+            }
+            "before" | "single" | "hold" | "recycle" | "reverse" | "tag" | "tag_reverse" => {
+                if !case.starts_with("tag") && case != "single" {
+                    add_track(&mut pc, false, 1002)?;
+                    video = 1;
+                }
+                add_track(&mut pc, true, 1001)?;
+                if case.starts_with("tag") {
+                    add_track(&mut pc, false, 1002)?;
+                }
+                if case == "before" {
+                    pc.rtp_transceiver(video).unwrap().stop()?;
+                }
+            }
+            "channel_rtc" | "close_rtc" | "close_browser" | "trickle_rtc" | "restart_rtc"
+            | "query_rtc" | "gather_rtc" => {
+                pc.create_data_channel("data", None)?;
+            }
+            _ => {}
+        }
+        Ok(Self {
+            pc,
+            socket,
+            case: case.into(),
+            video,
+            seq: 0,
+            connected: false,
+            channel: None,
+            opened: 0,
+            closed: 0,
+            messages: vec![],
+            responder: None,
+            resolved: false,
+            reports,
+            playback: if case.starts_with("disk_") {
+                Some(Playback::new()?)
+            } else {
+                None
+            },
+            recording: if case == "record" {
+                Some(Recording::new(dir)?)
+            } else {
+                None
+            },
+            receivers: HashMap::new(),
+            sources: HashMap::new(),
+            rids: HashMap::new(),
+            video_packets: 0,
+            audio_packets: 0,
+            rtcp: 0,
+            sent: 0,
+            simulcast: false,
+        })
+    }
+
+    pub fn command(&mut self, op: Command, arg: String) -> Result<Value> {
+        let now = Instant::now();
+        let pc = &mut self.pc;
+        match op {
+            Command::Offer => {
+                if arg == "restart" {
+                    pc.restart_ice();
+                }
+                let o = pc.create_offer(None)?;
+                pc.set_local_description(now, o.clone())?;
+                return Ok(json!(o.sdp));
+            }
+            Command::Answer => {
+                if self.case == "send_layers" {
+                    self.simulcast = arg.contains("a=simulcast:recv low;mid;high");
+                    eprintln!("Peer accepted simultaneous encodings: {}", self.simulcast);
+                }
+                pc.set_remote_description(now, RTCSessionDescription::answer(arg)?)?
+            }
+            Command::Remote => {
+                pc.set_remote_description(now, RTCSessionDescription::offer(arg)?)?;
+                if self.case == "disk_after" {
+                    add_track(pc, true, 1001)?;
+                    add_track(pc, false, 1002)?;
+                }
+                let a = pc.create_answer(None)?;
+                pc.set_local_description(now, a.clone())?;
+                return Ok(json!(a.sdp));
+            }
+            Command::Candidate => {
+                if self.case.starts_with("gather_") || self.case.starts_with("query_") {
+                    let name = arg.split_whitespace().nth(4).context("missing mDNS name")?;
+                    ensure!(name.ends_with(".local"));
+                    self.responder = Some(Mdns::new(
+                        now,
+                        MdnsConfig::default()
+                            .with_local_names(vec![name.to_owned()])
+                            .with_local_ip(self.socket.local_addr()?.ip()),
+                    ));
+                }
+                pc.add_remote_candidate(RTCIceCandidateInit {
+                    candidate: arg,
+                    ..Default::default()
+                })?;
+            }
+            Command::End => pc.add_remote_candidate(RTCIceCandidateInit::default())?,
+            Command::Send | Command::Close => {
+                let mut dc = pc
+                    .data_channel(self.channel.context("channel not open")?)
+                    .context("no channel")?;
+                if matches!(op, Command::Close) {
+                    dc.close()?;
+                } else {
+                    dc.send_text(now, arg)?;
+                }
+            }
+            Command::Snapshot => return Ok(self.snapshot()),
+            Command::Stop => pc.rtp_transceiver(self.video).unwrap().stop()?,
+            Command::Hold | Command::Resume => pc
+                .rtp_transceiver(self.video)
+                .unwrap()
+                .set_direction(if matches!(op, Command::Hold) {
+                    Dir::Inactive
+                } else {
+                    Dir::Sendrecv
+                }),
+            Command::New => add_track(pc, true, 1003)?,
+            _ => unreachable!(),
+        }
+        Ok(Value::Null)
+    }
+
+    pub fn snapshot(&self) -> Value {
+        let counts = self.reports.lock().unwrap();
+        json!({"video":self.video_packets,"audio":self.audio_packets,"rtcp":self.rtcp,
+            "tracks":self.receivers.len(),"sources":self.sources,"rids":self.rids,"sent":self.sent,
+            "sr":counts.sr,"rr":counts.rr,"inboundSR":counts.inbound_sr,"requests":counts.requests,
+            "connected":self.connected,"opened":self.opened,"closed":self.closed,"messages":self.messages,"resolved":self.resolved})
+    }
+
+    pub fn finish(&mut self) -> Result<()> {
+        if self.connected || self.responder.is_some() {
+            let stats = self.pc.get_stats(Instant::now(), StatsSelector::None);
+            let selected = &stats
+                .transport()
+                .context("no transport")?
+                .selected_candidate_pair_id;
+            let pair = stats
+                .candidate_pairs()
+                .find(|p| p.stats.id == *selected)
+                .context("no selected pair")?;
+            let Some(RTCStatsReportEntry::RemoteCandidate(remote)) =
+                stats.get(&pair.remote_candidate_id)
+            else {
+                anyhow::bail!("no remote candidate")
+            };
+            eprintln!("Selected remote type {:?}", remote.candidate_type);
+            // mDNS and trickle cases must use the signaled candidate, not one
+            // learned from Chrome's connectivity checks.
+            let signaled = self.responder.is_some() || self.case.starts_with("trickle_");
+            ensure!(
+                !signaled || remote.candidate_type == RTCIceCandidateType::Host,
+                "signaled candidate bypassed via {:?}",
+                remote.candidate_type
+            );
+        }
+        if let Some(recording) = self.recording.take() {
+            recording.check()?;
+        }
+        self.pc.close()?;
+        Ok(())
+    }
+
+    pub async fn drain(&mut self) -> Result<()> {
+        loop {
+            let mut progress = false;
+            while let Some(event) = self.pc.poll_event() {
+                progress = true;
+                match event {
+                    RTCPeerConnectionEvent::OnTrack(RTCTrackEvent::OnOpen(init)) => {
+                        self.receivers.insert(init.track_id, init.receiver_id);
+                    }
+                    RTCPeerConnectionEvent::OnConnectionStateChangeEvent(state) => {
+                        eprintln!("rtc {state:?}");
+                        self.connected = state == RTCPeerConnectionState::Connected;
+                    }
+                    RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(id)) => {
+                        let dc = self.pc.data_channel(id).context("missing channel")?;
+                        ensure!(dc.label() == "data");
+                        self.opened += 1;
+                        self.channel = Some(id);
+                    }
+                    RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnClose(_)) => {
+                        self.closed += 1
+                    }
+                    _ => {}
+                }
+            }
+            while let Some(msg) = self.pc.poll_read() {
+                progress = true;
+                match msg.message {
+                    RTCMessage::RtpPacket(track, mut packet) => {
+                        let id = *self
+                            .receivers
+                            .get(&track)
+                            .context("RTP before track opened")?;
+                        let receiver = self.pc.rtp_receiver(id).context("missing receiver")?;
+                        let video = receiver.track().kind() == RtpCodecKind::Video;
+                        let ssrc = packet.header.ssrc;
+                        *self.sources.entry(ssrc).or_default() += 1;
+                        if let Some(rid) = receiver.track().rid(ssrc) {
+                            let previous = self.rids.insert(rid.to_string(), ssrc);
+                            ensure!(
+                                previous.is_none_or(|old| old == ssrc),
+                                "RID changed primary SSRC"
+                            );
+                        }
+                        if self.case == "exact_echo" {
+                            ensure!(packet.payload.as_ref() == VP8, "altered RTP payload");
+                        }
+                        if video {
+                            self.video_packets += 1;
+                        } else {
+                            self.audio_packets += 1;
+                        }
+                        if let Some(rec) = &mut self.recording {
+                            rec.push(video, &packet)?;
+                        }
+                        if self.case == "reflect_browser" {
+                            let id = self.pc.get_senders().next().context("reflect sender")?;
+                            let mut sender = self.pc.rtp_sender(id).context("reflect sender")?;
+                            packet.header.ssrc = 1001;
+                            packet.header.extension = false;
+                            packet.header.extensions.clear();
+                            packet.header.payload_type = sender
+                                .get_parameters()
+                                .rtp_parameters
+                                .codecs
+                                .iter()
+                                .find(|c| c.rtp_codec.mime_type.eq_ignore_ascii_case("video/vp8"))
+                                .context("VP8")?
+                                .payload_type;
+                            sender.write_rtp(Instant::now(), packet)?;
+                        }
+                    }
+                    RTCMessage::RtcpPacket(track, packets) => {
+                        if self.case == "feedback" {
+                            ensure!(
+                                track == "track1001"
+                                    && !packets.is_empty()
+                                    && packets.iter().all(|p| keyframe(p.as_ref())),
+                                "wrong feedback or track {track}"
+                            );
+                        }
+                        self.rtcp += 1;
+                    }
+                    RTCMessage::DataChannelMessage(id, data) => {
+                        let text = String::from_utf8(data.data.to_vec())?;
+                        ensure!(self.messages.len() < 32 && self.closed == 0);
+                        if !self.case.starts_with("close_") && !self.case.ends_with("_rtc") {
+                            self.pc
+                                .data_channel(id)
+                                .context("missing echo channel")?
+                                .send_text(Instant::now(), text.clone())?;
+                        }
+                        self.messages.push(text);
+                    }
+                    _ => {}
+                }
+            }
+            while let Some(mut packet) = self.pc.poll_write() {
+                progress = true;
+                let addr = packet.transport.peer_addr;
+                if addr == MDNS_DEST_ADDR {
+                    if let Some(responder) = self.responder.as_mut() {
+                        let local = "127.0.0.1:5353".parse()?;
+                        packet.transport.local_addr = local;
+                        packet.transport.peer_addr = local;
+                        responder.handle_read(packet)?;
+                        if let Some(mut answer) = responder.poll_write() {
+                            answer.transport.local_addr = local;
+                            answer.transport.peer_addr = local;
+                            self.pc.handle_read(answer)?;
+                            self.resolved = true;
+                        }
+                    }
+                } else if addr.ip().is_loopback() {
+                    self.socket.send_to(&packet.message, addr).await?;
+                }
+            }
+            if !progress {
+                return Ok(());
+            }
+        }
+    }
+    pub fn media(&mut self, now: Instant) -> Result<()> {
+        let pc = &mut self.pc;
+        if !self.connected || self.case == "reflect_browser" {
+            return Ok(());
+        }
+        self.seq += 1;
+        let seq = self.seq;
+        let ids = pc.get_senders().collect::<Vec<_>>();
+        for id in ids {
+            let Some(mut sender) = pc.rtp_sender(id) else {
+                continue;
+            };
+            let Some(ssrc) = sender.track().ssrcs().next() else {
+                continue;
+            };
+            let video = ssrc != 1002;
+            if video && self.playback.is_none() && !seq.is_multiple_of(5) {
+                continue;
+            }
+            let Some(pt) = sender
+                .get_parameters()
+                .rtp_parameters
+                .codecs
+                .iter()
+                .find(|c| {
+                    c.rtp_codec.mime_type.eq_ignore_ascii_case(if video {
+                        "video/vp8"
+                    } else {
+                        "audio/opus"
+                    })
+                })
+                .map(|c| c.payload_type)
+            else {
+                continue;
+            };
+            if let Some(disk) = &mut self.playback {
+                for mut p in disk.packets(now, seq, video)? {
+                    p.header.payload_type = pt;
+                    sender.write_rtp(now, p)?;
+                }
+                continue;
+            }
+            let mut p = rtc::rtp::Packet::default();
+            p.header.version = 2;
+            p.header.ssrc = ssrc;
+            p.header.payload_type = pt;
+            p.header.sequence_number = if video { seq / 5 } else { seq } as u16;
+            p.header.timestamp = seq * if video { 1800 } else { 960 };
+            p.header.marker = video;
+
+            // One VP8 frame every 100 ms and 20 ms Opus silence packets.
+            p.payload = bytes::Bytes::from_static(if video { VP8 } else { &[0xf8, 0xff, 0xfe] });
+            if self.case == "send_layers" {
+                let params = sender.get_parameters();
+                let extension = |suffix: &str| {
+                    params
+                        .rtp_parameters
+                        .header_extensions
+                        .iter()
+                        .find(|ext| ext.uri.ends_with(suffix))
+                        .map(|ext| ext.id as u8)
+                        .context("missing negotiated video extension")
+                };
+                // A single bundled video section uses MID 0. A peer declining
+                // simulcast receives only the first encoding.
+                p.header
+                    .set_extension(extension(":mid")?, bytes::Bytes::from_static(b"0"))?;
+                let rid_id = extension(":rtp-stream-id")?;
+                let layers = if self.simulcast { 3 } else { 1 };
+                for (i, rid) in ["low", "mid", "high"].into_iter().take(layers).enumerate() {
+                    let mut packet = p.clone();
+                    packet.header.ssrc = 2001 + i as u32;
+                    if self.simulcast {
+                        packet
+                            .header
+                            .set_extension(rid_id, bytes::Bytes::from_static(rid.as_bytes()))?;
+                    }
+                    sender.write_rtp(now, packet)?;
+                    self.sent += 1;
+                }
+            } else {
+                sender.write_rtp(now, p)?;
+                self.sent += 1;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn receive(&mut self, data: &[u8], peer_addr: std::net::SocketAddr) -> Result<()> {
+        use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
+        ensure!(peer_addr.ip().is_loopback());
+        self.pc.handle_read(TaggedBytesMut {
+            now: Instant::now(),
+            transport: TransportContext {
+                local_addr: self.socket.local_addr()?,
+                peer_addr,
+                ecn: None,
+                transport_protocol: TransportProtocol::UDP,
+            },
+            message: data.into(),
+        })?;
+        Ok(())
+    }
+}
+
+mod native;

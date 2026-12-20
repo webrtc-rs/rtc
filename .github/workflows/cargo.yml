@@ -39,15 +39,32 @@ jobs:
   headless_chrome_integration:
     name: Integration Tests with Headless Chrome
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Show Chrome version
         run: google-chrome --version
-      - name: Test transceiver stops and renegotiation
-        run: cargo test -p rtc --test chrome_transceiver_stop -- --ignored --nocapture
+      - name: Verify Chrome test inventory
+        shell: bash
+        run: |
+          test -s tests-chrome/cases.txt
+          cargo test -p rtc --test chrome_integration -- --ignored --list |
+            sed -n 's/: test$//p' | LC_ALL=C sort > "$RUNNER_TEMP/discovered.txt"
+          diff -u tests-chrome/cases.txt "$RUNNER_TEMP/discovered.txt"
+      - name: Run all Chrome cases
+        shell: bash
+        run: |
+          cargo test -p rtc --test chrome_integration -- --ignored --nocapture --test-threads=1 \
+            2>&1 | tee "$RUNNER_TEMP/chrome.log"
+          grep -F "test result: ok. $(wc -l < tests-chrome/cases.txt) passed;" "$RUNNER_TEMP/chrome.log"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: chrome-test-log
+          path: ${{ runner.temp }}/chrome.log
+          if-no-files-found: ignore
 
   crypto_backend_baseline:
     name: Crypto baseline (${{ matrix.backend }})

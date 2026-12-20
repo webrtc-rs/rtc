@@ -53,8 +53,6 @@ use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-mod common;
-
 const VP8_PT: u8 = 96;
 const FLEX_FEC_PT: u8 = 49;
 
@@ -287,7 +285,6 @@ fn media_engine() -> Result<MediaEngine> {
 
 #[tokio::test]
 async fn flexfec03_recovers_every_dropped_packet() -> Result<()> {
-    common::install_crypto_provider();
     env_logger::builder()
         .filter_level(log::LevelFilter::Info)
         .is_test(true)
