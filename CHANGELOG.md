@@ -192,6 +192,12 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `rtc-stun` decodes ERROR-CODE as [RFC 8489 §14.8](https://www.rfc-editor.org/rfc/rfc8489#section-14.8)
+  specifies. The Reserved bits above the three Class bits are ignored, where a set bit used to
+  change the code (a 401 could read as 1201). A Class outside 3 to 6 or a Number above 99 is no
+  STUN error code, and `ErrorCodeAttribute::get_from` now returns the new
+  `Error::ErrStunErrorCodeOutOfRange { class, number }` for it instead of a code outside 300 to
+  699.
 - RTCP source descriptions with a MID, RtpStreamId or RepairedRtpStreamId item are parsed, and items
   of unknown type are skipped ([#381](https://github.com/webrtc-rs/rtc/issues/381)). They failed with
   `PacketTooShort`, which dropped the whole compound packet, including its sender report.

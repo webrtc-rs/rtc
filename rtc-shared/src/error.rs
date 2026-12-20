@@ -530,6 +530,15 @@ pub enum Error {
     /// Attribute size is invalid.
     #[error("attribute size is invalid")]
     ErrAttributeSizeInvalid,
+    /// An ERROR-CODE attribute whose Class is not 3 to 6 or whose Number is not 0 to 99, so it
+    /// holds no STUN error code (RFC 8489 §14.8).
+    #[error("ERROR-CODE class {class} number {number} is not a STUN error code")]
+    ErrStunErrorCodeOutOfRange {
+        /// The Class, the low three bits of the third byte.
+        class: u8,
+        /// The Number, the fourth byte.
+        number: u8,
+    },
     /// Attribute size overflow.
     #[error("attribute size overflow")]
     ErrAttributeSizeOverflow,

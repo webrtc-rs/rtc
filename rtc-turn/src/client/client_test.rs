@@ -1970,8 +1970,8 @@ fn an_allocate_error_outside_the_stun_range_is_not_a_typed_rejection() -> Result
     let start = Instant::now();
     let local_addr: SocketAddr = "127.0.0.1:50000".parse().unwrap();
     let server_addr: SocketAddr = "127.0.0.1:3478".parse().unwrap();
-    // Class and Number bytes of the ERROR-CODE value: 701 and 200.
-    for (class, number) in [(7u8, 1u8), (2, 0)] {
+    // Class and Number bytes of the ERROR-CODE value: 701, 200 and a Number of 150.
+    for (class, number) in [(7u8, 1u8), (2, 0), (4, 150)] {
         let mut client = Client::new(
             ClientConfig {
                 turn_serv_addr: server_addr.to_string(),
