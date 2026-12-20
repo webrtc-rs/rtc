@@ -197,22 +197,25 @@ async fn run(
 
     // Chrome generally offers send simulcast only. In that case return
     // one continuous quarter-size stream, without inventing receive RIDs.
+    // Only the first video section is considered: that is the one the
+    // track added below is matched with.
     let layers = [("q", "low"), ("h", "mid"), ("f", "high")];
-    let simulcast = offer
+    let video_section: Vec<&str> = offer
         .sdp
         .lines()
+        .skip_while(|l| !l.starts_with("m=video"))
+        .enumerate()
+        .take_while(|(i, l)| *i == 0 || !l.starts_with("m="))
+        .map(|(_, l)| l)
+        .collect();
+    let simulcast = video_section
+        .iter()
         .any(|l| l.starts_with("a=simulcast:") && l.contains("recv "));
-    let mid = offer
-        .sdp
-        .lines()
-        .find_map(|l| l.strip_prefix("a=mid:"))
-        .unwrap_or("0")
-        .to_owned();
     let mut routes = HashMap::new();
     let mut codings = vec![];
     for (input, output) in layers {
         if simulcast
-            && !offer.sdp.lines().any(|l| {
+            && !video_section.iter().any(|l| {
                 l.split_whitespace()
                     .take(2)
                     .eq([format!("a=rid:{output}").as_str(), "recv"])
@@ -272,6 +275,13 @@ async fn run(
 
     // Sets the LocalDescription
     peer_connection.set_local_description(Instant::now(), answer)?;
+
+    // The MID header extension carries the identification tag of the media
+    // section this sender was matched with (RFC 8843 section 15).
+    let mid = peer_connection
+        .rtp_transceiver(sender_id.into())
+        .and_then(|t| t.mid().clone())
+        .ok_or_else(|| anyhow::anyhow!("the video sender has no negotiated mid"))?;
 
     // Output the answer in base64 so we can paste it in browser
     if let Some(local_desc) = peer_connection.local_description() {
