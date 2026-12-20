@@ -46,7 +46,13 @@ impl Default for TimerConfig {
 /// `Default` is RFC 9260's recommendation: 1 s, 1 s and 60 s. An interactive data channel that
 /// sends small, sparse messages rarely has enough in flight for fast retransmit, so a lost
 /// message waits for the RTO, and repeated losses double it up to the maximum. Lower bounds
-/// recover sooner; libwebrtc uses 500 ms, 400 ms and 3 s for data channels.
+/// can reduce recovery time. Here, one maximum caps both the RTT-based estimate and backoff.
+///
+/// For comparison, libwebrtc's [dcSCTP options] use 500 ms initial, 400 ms minimum and
+/// 60 s maximum. Its [WebRTC transport] separately caps timer backoff at 3 s.
+///
+/// [dcSCTP options]: https://webrtc.googlesource.com/src/+/refs/heads/main/net/dcsctp/public/dcsctp_options.h
+/// [WebRTC transport]: https://webrtc.googlesource.com/src/+/refs/heads/main/media/sctp/dcsctp_transport.cc
 ///
 /// RFC 9260 says RTO.Min SHOULD be 1 s, because a low minimum causes needless retransmissions
 /// (Section 6.3.1, rule C6). A minimum below the peer's delayed acknowledgement, 200 ms by

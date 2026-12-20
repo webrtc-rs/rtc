@@ -1633,7 +1633,9 @@ impl SettingEngineBuilder {
     /// The default is RFC 9260's recommendation: 1 s initial, 1 s minimum and 60 s maximum. A
     /// data channel that sends small, sparse messages rarely has enough in flight for fast
     /// retransmit, so a lost message waits for the RTO, and repeated losses double it up to the
-    /// maximum. Lower bounds recover sooner: libwebrtc uses 500 ms, 400 ms and 3 s.
+    /// maximum. The example below caps both the measured RTO and timer backoff at 3 s.
+    /// For comparison, libwebrtc uses a 500 ms initial RTO, a 400 ms minimum and a 60 s
+    /// maximum, with a separate 3 s cap on timer backoff.
     ///
     /// RFC 9260 says the minimum SHOULD be 1 s, because a low one causes needless
     /// retransmissions. Keep it above the peer's delayed acknowledgement, 200 ms by default.
