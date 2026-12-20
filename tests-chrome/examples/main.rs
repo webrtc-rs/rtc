@@ -26,6 +26,7 @@ macro_rules! example_test {
 }
 
 // Cases, grouped by what the examples exercise.
+mod adaptation;
 mod data_channels;
 mod ice;
 mod media_routing;

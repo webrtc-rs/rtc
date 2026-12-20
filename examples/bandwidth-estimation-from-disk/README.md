@@ -98,7 +98,7 @@ conditions. Dropping either one produces a switch that still looks like it worke
 
 - **It must be a keyframe** (VP8 frame type bit, RFC 6386 §9.1). An interframe references reference frames from a file
   the receiver was never sent, and decodes to a smear until the next keyframe happens along.
-- **Its timestamp must be at or after the last one sent.** Otherwise the stream jumps backwards in time and the
+- **Its timestamp must be strictly after the last one sent.** Otherwise the stream jumps backwards in time and the
   receiver discards everything until it catches up to where it already was.
 
 One packetizer spans every rendition, so sequence numbers and timestamps stay continuous across a switch. To the

@@ -145,6 +145,12 @@ impl<E: BandwidthEstimator> ReportingEstimator<E> {
 impl<E: BandwidthEstimator> BandwidthEstimator for ReportingEstimator<E> {
     fn on_reports(&mut self, now: Instant, reports: &[PacketReport]) {
         self.inner.on_reports(now, reports);
+        log::info!(
+            "feedback packets={} target={} stats={:?}",
+            reports.len(),
+            self.inner.target_bitrate(),
+            self.inner.stats()
+        );
         self.publish();
     }
 
@@ -211,6 +217,16 @@ async fn main() -> Result<()> {
         if !path.exists() {
             return Err(anyhow::anyhow!("video file '{}' not found", path.display()));
         }
+        let (mut reader, header) = IVFReader::new(BufReader::new(File::open(&path)?))?;
+        anyhow::ensure!(
+            header.four_cc == *b"VP80"
+                && header.timebase_denominator > 0
+                && u64::from(header.timebase_numerator) * 1000
+                    >= u64::from(header.timebase_denominator)
+                && is_keyframe(&reader.parse_next_frame()?.0),
+            "invalid VP8 rendition {}",
+            path.display()
+        );
     }
 
     let (stop_tx, stop_rx) = channel::<()>(1);
@@ -577,7 +593,7 @@ async fn stream_video(
     // Pace at playback speed. Sending the file as fast as it parses would saturate the path and
     // make the estimator measure this example's own impatience rather than the network.
     let frame_duration = Duration::from_millis(
-        ((1000 * header.timebase_numerator) / header.timebase_denominator) as u64,
+        1000 * u64::from(header.timebase_numerator) / u64::from(header.timebase_denominator),
     );
     let samples = (frame_duration.as_secs_f64() * codec.rtp_codec.clock_rate as f64) as u32;
     let mut ticker = tokio::time::interval(frame_duration);
@@ -593,18 +609,10 @@ async fn stream_video(
         // rendition being sent — if the path will not carry what is already going out, that is a
         // problem now. Climbing is judged against the *next* rendition, because there is no point
         // moving up until the estimate covers what the move would cost.
-        let new_quality =
-            if current_quality != 0 && target_bitrate < QUALITY_LEVELS[current_quality].1 {
-                println!("target_bitrate is changed to {}", target_bitrate);
-                Some(current_quality - 1)
-            } else if current_quality + 1 < QUALITY_LEVELS.len()
-                && target_bitrate > QUALITY_LEVELS[current_quality + 1].1
-            {
-                println!("target_bitrate is changed to {}", target_bitrate);
-                Some(current_quality + 1)
-            } else {
-                None
-            };
+        let new_quality = next_quality(current_quality, target_bitrate);
+        if new_quality.is_some() {
+            println!("target_bitrate is changed to {}", target_bitrate);
+        }
 
         let frame = match new_quality {
             Some(new_quality) => {
@@ -659,7 +667,7 @@ fn reset_to(video_dir: &str, file_name: &str) -> rtc::media::io::ResetFn<BufRead
 ///
 /// Two conditions have to hold for that frame, and dropping either one produces a switch that
 /// looks like it worked. It must be a **keyframe**, or the receiver decodes it against reference
-/// frames from a file it was never sent. And its timestamp must be at or after the last one sent,
+/// frames from a file it was never sent. And its timestamp must be strictly after the last one sent,
 /// or the stream jumps backwards in time and the receiver discards everything until it catches up.
 fn switch_quality_level(
     video_dir: &str,
@@ -677,8 +685,68 @@ fn switch_quality_level(
 
     loop {
         let (frame, frame_header) = ivf.parse_next_frame().ok()?;
-        if frame_header.timestamp >= current_timestamp && is_keyframe(&frame) {
+        if frame_header.timestamp > current_timestamp && is_keyframe(&frame) {
+            log::info!(
+                "switch keyframe {} -> {}",
+                current_timestamp,
+                frame_header.timestamp
+            );
             return Some((frame, frame_header));
         }
+    }
+}
+
+fn next_quality(current: usize, target: f64) -> Option<usize> {
+    if current > 0 && target < QUALITY_LEVELS[current].1 {
+        Some(current - 1)
+    } else if current + 1 < QUALITY_LEVELS.len() && target > QUALITY_LEVELS[current + 1].1 {
+        Some(current + 1)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thresholds_and_idle_feedback() {
+        for (i, &(_, threshold)) in QUALITY_LEVELS.iter().enumerate().skip(1) {
+            assert_eq!(next_quality(i, threshold), None);
+            assert_eq!(next_quality(i - 1, threshold), None);
+            assert_eq!(next_quality(i - 1, threshold + 1.0), Some(i));
+            assert_eq!(next_quality(i, threshold - 1.0), Some(i - 1));
+        }
+        let (mut estimator, rx) =
+            ReportingEstimator::new(Gcc::new(INITIAL_BITRATE, MIN_BITRATE, MAX_BITRATE));
+        estimator.handle_timeout(Instant::now() + Duration::from_secs(60));
+        assert_eq!(*rx.borrow(), INITIAL_BITRATE);
+        assert_eq!(next_quality(0, *rx.borrow()), None);
+    }
+
+    #[test]
+    fn switch_skips_current_keyframe_and_handles_eof() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("rtc-switch-{:032x}", rand::random::<u128>()));
+        std::fs::create_dir(&dir)?;
+        let mut data = include_bytes!("../test-data/output_vp8.ivf")[..32].to_vec();
+        for (ts, kind) in [(5u64, 0), (6, 1), (7, 0)] {
+            data.extend(1u32.to_le_bytes());
+            data.extend(ts.to_le_bytes());
+            data.push(kind);
+        }
+        std::fs::write(dir.join("med.ivf"), data)?;
+        let (mut reader, _) = IVFReader::new(BufReader::new(File::open(dir.join("med.ivf"))?))?;
+        let path = dir.to_str().unwrap();
+        assert_eq!(
+            switch_quality_level(path, &mut reader, 0, 1, 5)
+                .unwrap()
+                .1
+                .timestamp,
+            7
+        );
+        assert!(switch_quality_level(path, &mut reader, 0, 1, 7).is_none());
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 }
