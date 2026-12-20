@@ -4334,3 +4334,206 @@ fn test_full_controlled_agent_keeps_the_first_nomination() -> Result<()> {
     agent.close()?;
     Ok(())
 }
+
+/// rtc#410: a full controlling agent against a lite controlled one, over an in-memory link
+/// whose NAT can rebind the controlling agent to a new address.
+mod nomination_toward_a_lite_agent {
+    use super::*;
+    use stun::attributes::ATTR_USE_CANDIDATE;
+
+    const CONTROLLING: &str = "10.0.0.1:1000";
+    const LITE: &str = "10.0.0.2:2000";
+    /// Where the controlling agent appears to the lite one before the rebinding (A) and after it
+    /// (B).
+    const A: &str = "198.51.100.1:40000";
+    const B: &str = "198.51.100.1:40001";
+
+    struct Link {
+        now: Instant,
+        controlling: Agent,
+        lite: Agent,
+        /// The controlling agent's address as the lite agent sees it.
+        mapped: SocketAddr,
+        /// For each request the controlling agent sent: whether it carried USE-CANDIDATE, and
+        /// whether the agent had selected a pair when it sent it.
+        controlling_requests: Vec<(bool, bool)>,
+    }
+
+    impl Link {
+        fn new(remote_lite: bool) -> Result<Self> {
+            let now = Instant::now();
+            let config = |lite| {
+                Arc::new(AgentConfig {
+                    lite,
+                    candidate_types: vec![CandidateType::Host],
+                    multicast_dns_mode: crate::mdns::MulticastDnsMode::Disabled,
+                    ..Default::default()
+                })
+            };
+            let mut controlling = Agent::new(now, config(false), test_crypto_provider())?;
+            let mut lite = Agent::new(now, config(true), test_crypto_provider())?;
+            let host = |addr: &str| -> Result<Candidate> {
+                let addr: SocketAddr = addr.parse()?;
+                host_candidate(&addr.ip().to_string(), addr.port())
+            };
+            controlling.add_local_candidate(host(CONTROLLING)?)?;
+            controlling.add_remote_candidate(host(LITE)?)?;
+            lite.add_local_candidate(host(LITE)?)?;
+
+            let (c, l) = (
+                controlling.get_local_credentials().clone(),
+                lite.get_local_credentials().clone(),
+            );
+            controlling.set_remote_lite(remote_lite);
+            controlling.start_connectivity_checks(now, true, l.ufrag, l.pwd)?;
+            lite.start_connectivity_checks(now, false, c.ufrag, c.pwd)?;
+
+            Ok(Self {
+                now,
+                controlling,
+                lite,
+                mapped: A.parse()?,
+                controlling_requests: vec![],
+            })
+        }
+
+        fn step(&mut self) -> Result<()> {
+            let now = self.now;
+            let selected = self.controlling.get_selected_candidate_pair().is_some();
+            while let Some(out) = self.controlling.poll_write() {
+                let mut m = Message::new();
+                m.unmarshal_binary(&out.message)?;
+                if m.typ.class == CLASS_REQUEST {
+                    self.controlling_requests
+                        .push((m.contains(ATTR_USE_CANDIDATE), selected));
+                }
+                let _ = self.lite.handle_read(TaggedBytesMut {
+                    now,
+                    transport: TransportContext {
+                        local_addr: LITE.parse()?,
+                        peer_addr: self.mapped,
+                        ecn: None,
+                        transport_protocol: TransportProtocol::UDP,
+                    },
+                    message: out.message,
+                });
+            }
+            while let Some(out) = self.lite.poll_write() {
+                // The NAT forwards only to the current mapping.
+                if out.transport.peer_addr != self.mapped {
+                    continue;
+                }
+                let _ = self.controlling.handle_read(TaggedBytesMut {
+                    now,
+                    transport: TransportContext {
+                        local_addr: CONTROLLING.parse()?,
+                        peer_addr: LITE.parse()?,
+                        ecn: None,
+                        transport_protocol: TransportProtocol::UDP,
+                    },
+                    message: out.message,
+                });
+            }
+
+            let next = [self.controlling.poll_timeout(), self.lite.poll_timeout()]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(now + Duration::from_millis(50));
+            self.now = next.max(now + Duration::from_millis(1));
+            self.controlling.handle_timeout(self.now)?;
+            self.lite.handle_timeout(self.now)?;
+            Ok(())
+        }
+
+        /// Runs for up to `limit` of virtual time, until `done` holds.
+        fn run_until(&mut self, limit: Duration, done: impl Fn(&Self) -> bool) -> Result<bool> {
+            let deadline = self.now + limit;
+            while self.now < deadline {
+                if done(self) {
+                    return Ok(true);
+                }
+                self.step()?;
+            }
+            Ok(done(self))
+        }
+
+        fn connect(&mut self) -> Result<()> {
+            let connected = self.run_until(Duration::from_secs(5), |link| {
+                link.controlling.get_selected_candidate_pair().is_some()
+                    && link.lite.get_selected_candidate_pair().is_some()
+            })?;
+            assert!(connected, "both agents select a pair");
+            assert_eq!(Some(A.parse()?), selected_remote(&self.lite));
+            selection_changes(&mut self.lite);
+            Ok(())
+        }
+
+        /// Rebinds the controlling agent to B and runs for long enough to send keepalives.
+        fn rebind(&mut self) -> Result<bool> {
+            self.mapped = B.parse()?;
+            let b: SocketAddr = B.parse()?;
+            self.run_until(Duration::from_secs(6), |link| {
+                selected_remote(&link.lite) == Some(b)
+            })
+        }
+
+        fn requests_after_selection(&self) -> Vec<bool> {
+            self.controlling_requests
+                .iter()
+                .filter(|(_, selected)| *selected)
+                .map(|(use_candidate, _)| *use_candidate)
+                .collect()
+        }
+    }
+
+    /// A controlling agent told its remote is lite nominates its selected pair on every check of
+    /// it, so the lite agent follows it to its new address at the next keepalive, and the
+    /// selection change is reported.
+    #[test]
+    fn the_lite_agent_follows_a_rebinding() -> Result<()> {
+        let mut link = Link::new(true)?;
+        link.connect()?;
+
+        assert!(link.rebind()?, "the lite agent moved to the new address");
+        assert_eq!(
+            vec![B.parse::<SocketAddr>()?],
+            selection_changes(&mut link.lite)
+        );
+
+        let after = link.requests_after_selection();
+        assert!(!after.is_empty(), "keepalives were sent");
+        assert!(
+            after.iter().all(|&use_candidate| use_candidate),
+            "every check of the selected pair nominates it: {after:?}"
+        );
+        // The controlling agent itself stays on its pair.
+        assert_eq!(Some(LITE.parse()?), selected_remote(&link.controlling));
+
+        link.controlling.close()?;
+        link.lite.close()?;
+        Ok(())
+    }
+
+    /// Unless told its remote is lite, the controlling agent behaves as before: keepalives carry
+    /// no USE-CANDIDATE (a full controlled agent keeps its first nomination anyway, RFC 8445
+    /// Section 8.1.1), so a lite agent does not follow the rebinding.
+    #[test]
+    fn keepalives_do_not_nominate_unless_the_remote_is_lite() -> Result<()> {
+        let mut link = Link::new(false)?;
+        link.connect()?;
+
+        assert!(!link.rebind()?, "without a nomination the lite agent stays");
+        assert_eq!(Some(A.parse()?), selected_remote(&link.lite));
+        let after = link.requests_after_selection();
+        assert!(!after.is_empty(), "keepalives were sent");
+        assert!(
+            after.iter().all(|&use_candidate| !use_candidate),
+            "{after:?}"
+        );
+
+        link.controlling.close()?;
+        link.lite.close()?;
+        Ok(())
+    }
+}

@@ -192,6 +192,16 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- A controlling agent facing an ICE-lite peer keeps nominating its selected pair, so the lite
+  peer follows it to a new address ([#410](https://github.com/webrtc-rs/rtc/issues/410)). A lite
+  agent learns its peer's address only from nominations, and the controlling agent sent
+  USE-CANDIDATE only until a pair was selected. After a NAT rebinding or a change of network, the
+  lite peer kept sending to the old address until it failed the connection. Toward a lite remote,
+  every check of the selected pair, keepalives included, now carries USE-CANDIDATE, as libwebrtc
+  does. This repeats the nomination of the same pair, so RFC 8445 Section 8.1.1 is kept. Nothing
+  changes toward a full remote or on a controlled agent. `Agent::set_remote_lite` tells the agent
+  its remote is lite, and `RTCPeerConnection` sets it from `a=ice-lite`.
+  `IceTransport::get_remote_parameters` now reports `ice_lite` instead of always `false`.
 - The `rtc-turn` client handles Allocate error and success responses as
   [RFC 8489 §9.2.5](https://www.rfc-editor.org/rfc/rfc8489#section-9.2.5) and
   [RFC 8656 §7.2](https://www.rfc-editor.org/rfc/rfc8656#section-7.2) specify:

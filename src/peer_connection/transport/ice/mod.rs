@@ -103,7 +103,7 @@ impl IceTransport {
         Some(RTCIceParameters {
             username_fragment: username_fragment.to_string(),
             password: password.to_string(),
-            ice_lite: false,
+            ice_lite: self.agent.remote_lite(),
         })
     }
 
@@ -253,6 +253,9 @@ impl IceTransport {
             return Err(Error::ErrICETransportNotInNew);
         }
 
+        // A controlling agent nominates its selected pair again on each check toward a lite
+        // remote, so the lite agent follows it when its address changes.
+        self.agent.set_remote_lite(remote_ice_parameters.ice_lite);
         self.agent.start_connectivity_checks(
             now,
             local_ice_role == RTCIceRole::Controlling,
@@ -347,5 +350,30 @@ mod tests {
         let ice_transport = transport();
         assert!(ice_transport.get_selected_candidate_pair().is_none());
         assert!(ice_transport.get_remote_candidates().is_empty());
+    }
+
+    /// rtc#410: the agent learns whether its remote is lite, which a controlling agent needs to
+    /// keep nominating its selected pair toward it.
+    #[test]
+    fn start_tells_the_agent_whether_the_remote_is_lite() {
+        for ice_lite in [true, false] {
+            let mut ice_transport = transport();
+            ice_transport
+                .start(
+                    Instant::now(),
+                    RTCIceRole::Controlling,
+                    RTCIceParameters {
+                        username_fragment: "remoteUfrag".to_owned(),
+                        password: "remotePasswordThatIsLongEnough".to_owned(),
+                        ice_lite,
+                    },
+                )
+                .expect("start");
+            assert_eq!(ice_lite, ice_transport.agent.remote_lite());
+            assert_eq!(
+                Some(ice_lite),
+                ice_transport.get_remote_parameters().map(|p| p.ice_lite)
+            );
+        }
     }
 }

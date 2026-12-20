@@ -274,11 +274,23 @@ impl ControllingSelector for Agent {
             let username = remote_credentials.ufrag.clone()
                 + ":"
                 + self.ufrag_pwd.local_credentials.ufrag.as_str();
-            let mut msg = Message::new();
-            let result = msg.build(&[
+            let mut setters: Vec<Box<dyn Setter>> = vec![
                 Box::new(BINDING_REQUEST),
                 Box::new(TransactionId::new()),
                 Box::new(Username::new(ATTR_USERNAME, username)),
+            ];
+            // A lite remote follows only nominations, so the selected pair is nominated again on
+            // every check of it: a new address of ours then reaches the lite agent with its next
+            // check. See `Agent::set_remote_lite`.
+            if self.remote_lite
+                && self.selected_pair.is_some_and(|pair_index| {
+                    let pair = &self.candidate_pairs[pair_index];
+                    pair.local_index == local_index && pair.remote_index == remote_index
+                })
+            {
+                setters.push(Box::<UseCandidateAttr>::default());
+            }
+            setters.extend::<[Box<dyn Setter>; 5]>([
                 Box::new(AttrControlling(self.tie_breaker)),
                 Box::new(PriorityAttr(self.local_candidates[local_index].priority())),
                 Box::new(
@@ -291,6 +303,8 @@ impl ControllingSelector for Agent {
                 )),
                 Box::new(FINGERPRINT),
             ]);
+            let mut msg = Message::new();
+            let result = msg.build(&setters);
             (msg, result)
         };
 
