@@ -52,14 +52,25 @@ async fn pages(first: &str) -> Result<()> {
     ex.wait_line("Polite peer connected", 10).await?;
     let b = chrome.open(&format!("{url}/impolite"), "").await?;
     ex.wait_line("Impolite peer connected", 10).await?;
-    if first != "impolite" {
-        a.click("#connectBtn").await?;
-    }
-    if first != "polite" {
-        b.click("#connectBtn").await?;
+    match first {
+        "polite" => a.click("#connectBtn").await?,
+        "impolite" => b.click("#connectBtn").await?,
+        // Click both at once so the two offers cross.
+        _ => {
+            tokio::try_join!(a.click("#connectBtn"), b.click("#connectBtn"))?;
+        }
     }
     ex.wait_line("[POLITE] Data channel '", 15).await?;
     ex.wait_line("[IMPOLITE] Data channel '", 15).await?;
+    if first == "both" {
+        // The crossed offers must have gone through collision handling: the
+        // polite peer rolls back, or the impolite peer ignores the other offer.
+        ensure!(
+            ex.count("rolling back local offer") + ex.count("Ignoring remote offer") > 0,
+            "simultaneous connect produced no offer collision: {}",
+            ex.transcript()
+        );
+    }
     for page in [&a, &b] {
         page.wait(
             "!document.querySelector('#sendBtn').disabled",
