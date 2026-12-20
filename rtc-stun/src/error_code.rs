@@ -42,6 +42,8 @@ impl fmt::Display for ErrorCodeAttribute {
 
 // constants for ERROR-CODE encoding.
 const ERROR_CODE_CLASS_BYTE: usize = 2;
+/// The Class is the low three bits of its byte; the rest are Reserved.
+const ERROR_CODE_CLASS_MASK: u8 = 0b111;
 const ERROR_CODE_NUMBER_BYTE: usize = 3;
 const ERROR_CODE_REASON_START: usize = 4;
 const ERROR_CODE_REASON_MAX_B: usize = 763;
@@ -72,7 +74,12 @@ impl Setter for ErrorCodeAttribute {
 }
 
 impl Getter for ErrorCodeAttribute {
-    // GetFrom decodes ERROR-CODE from m. Reason is valid until m.Raw is valid.
+    /// Decodes ERROR-CODE from `m`.
+    ///
+    /// RFC 8489 §14.8: the Reserved bits, which include all but the low three bits of the Class
+    /// byte, are ignored ("Receivers MUST ignore these bits"). The Class MUST be 3 to 6 and the
+    /// Number 0 to 99, so the code is 300 to 699; any other value is
+    /// [`Error::ErrStunErrorCodeOutOfRange`] and leaves `self` unchanged.
     fn get_from(&mut self, m: &Message) -> Result<()> {
         let v = m.get(ATTR_ERROR_CODE)?;
 
@@ -80,10 +87,12 @@ impl Getter for ErrorCodeAttribute {
             return Err(Error::ErrUnexpectedEof);
         }
 
-        let class = v[ERROR_CODE_CLASS_BYTE] as u16;
-        let number = v[ERROR_CODE_NUMBER_BYTE] as u16;
-        let code = class * ERROR_CODE_MODULO + number;
-        self.code = ErrorCode(code);
+        let class = v[ERROR_CODE_CLASS_BYTE] & ERROR_CODE_CLASS_MASK;
+        let number = v[ERROR_CODE_NUMBER_BYTE];
+        if !(3..=6).contains(&class) || u16::from(number) >= ERROR_CODE_MODULO {
+            return Err(Error::ErrStunErrorCodeOutOfRange { class, number });
+        }
+        self.code = ErrorCode(u16::from(class) * ERROR_CODE_MODULO + u16::from(number));
         self.reason = v[ERROR_CODE_REASON_START..].to_vec();
 
         Ok(())
@@ -91,7 +100,7 @@ impl Getter for ErrorCodeAttribute {
 }
 
 // ErrorCode is code for ERROR-CODE attribute.
-#[derive(PartialEq, Eq, Hash, Copy, Clone, Default)]
+#[derive(PartialEq, Eq, Hash, Copy, Clone, Default, Debug)]
 /// A STUN error code, as carried in `ERROR-CODE`.
 pub struct ErrorCode(pub u16);
 

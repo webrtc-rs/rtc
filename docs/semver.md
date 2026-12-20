@@ -33,19 +33,22 @@ The subcrates are in scope for this policy, not an afterthought.
 
 ## Inventory
 
-139 public enums, all with an explicit decision:
+140 public enums, all with an explicit decision:
 
 | Area | `#[non_exhaustive]` | Kept exhaustive |
 |---|---:|---:|
-| `rtc/src` | 40 | 0 |
+| `rtc/src` | 41 | 0 |
 | protocol subcrates | 76 | 23 |
-| **total** | **116** | **23** |
+| **total** | **117** | **23** |
 
-### `rtc/src` — all 40 marked
+### `rtc/src` — all 41 marked
 
 Every directly declared enum in the core is `#[non_exhaustive]`: the W3C-facing state,
 configuration, transport, statistics, event, and message enums. All of these track external
 specifications (W3C WebRTC, IANA registries, RFC state machines) that add values over time.
+
+`RTCIceCandidateErrorCause` is an error taxonomy: gathering gains failure modes as transports
+and server types are added, so it is marked like the rest.
 
 ### Protocol subcrates — kept exhaustive (23)
 

@@ -26,6 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   I/O layer uses for `turns:` servers; `rtc` itself opens no connection. `tls-test-support` adds an
   in-memory certificate authority and TLS server (`rtc_turn::tls::test_support`). With the
   features off, `rtc-turn` does not depend on rustls.
+- **A rejected TURN Allocate carries the server's STUN error code**
+  ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
+  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). `rtc_turn::client::Client`
+  reports an Allocate answered with an error response as `Event::AllocateError` with the new
+  `shared::error::Error::ErrTurnAllocateRejected { code, reason }`: the STUN error code and the
+  server's reason phrase, for authenticated and anonymous Allocates alike. Its `Display` is
+  `Allocate rejected with STUN error {code}: {reason}`; an authenticated rejection used to be
+  `Error::Other` with the text `"{message type} (error {code}: {reason})"`, so code that matched
+  that string must match the variant instead.
 - **SPED: the DTLS handshake can ride ICE connectivity checks**
   ([draft-hancke-webrtc-sped](https://datatracker.ietf.org/doc/draft-hancke-webrtc-sped/),
   [rtc#325](https://github.com/webrtc-rs/rtc/issues/325)). With
@@ -96,6 +105,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first flight now times out after 183 seconds instead of eight. Use
   `SettingEngineBuilder::with_dtls_flight_interval` and
   `with_dtls_maximum_retransmit_number` to tune the initial timeout and retry limit.
+- **The ICE candidate error event has a typed cause**
+  ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
+  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). The new
+  `RTCIceCandidateErrorCause` (`#[non_exhaustive]`) says why gathering from a STUN or TURN server
+  failed. `RTCPeerConnectionIceErrorEvent::new(url, local, cause)` fills the W3C fields from it:
+  `error_code` is the server's STUN error code for a rejected allocation and 701 otherwise, and
+  `error_text` a fixed description. `RTCPeerConnectionIceErrorEvent::cause()` reads the cause back
+  from `error_code` and `error_text`, and returns `None` for an event whose values match no cause.
+  The event's fields, `Default` and struct-literal construction are unchanged.
 - An SCTP receiver counts each held chunk at least 256 bytes against its receive buffer, so a burst
   of more than about buffer/256 unread small messages is dropped and retransmitted rather than held.
 - **No library code resolves a default crypto provider.** `crypto::default_provider()` is now
@@ -174,6 +192,23 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- The `rtc-turn` client handles Allocate error and success responses as
+  [RFC 8489 §9.2.5](https://www.rfc-editor.org/rfc/rfc8489#section-9.2.5) and
+  [RFC 8656 §7.2](https://www.rfc-editor.org/rfc/rfc8656#section-7.2) specify:
+  - An authenticated Allocate rejected with 438 (Stale Nonce) is sent again with the new nonce, up
+    to three times as a Refresh or CreatePermission is, instead of failing the allocation.
+  - An anonymous Allocate that the server grants without authentication is reported with
+    `Event::AllocateResponse`, where it was `AllocateError(ErrAttributeNotFound)`. That
+    allocation's CreatePermission, ChannelBind and Refresh carry no credentials, and
+    `Client::update_credentials` leaves it that way.
+  - Only a 401 makes the client retry an anonymous Allocate with credentials. Any other error,
+    even one carrying a NONCE and REALM, is reported as `AllocateError`.
+- `rtc-stun` decodes ERROR-CODE as [RFC 8489 §14.8](https://www.rfc-editor.org/rfc/rfc8489#section-14.8)
+  specifies. The Reserved bits above the three Class bits are ignored, where a set bit used to
+  change the code (a 401 could read as 1201). A Class outside 3 to 6 or a Number above 99 is no
+  STUN error code, and `ErrorCodeAttribute::get_from` now returns the new
+  `Error::ErrStunErrorCodeOutOfRange { class, number }` for it instead of a code outside 300 to
+  699.
 - RTCP source descriptions with a MID, RtpStreamId or RepairedRtpStreamId item are parsed, and items
   of unknown type are skipped ([#381](https://github.com/webrtc-rs/rtc/issues/381)). They failed with
   `PacketTooShort`, which dropped the whole compound packet, including its sender report.
@@ -195,6 +230,17 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   but the current one at once, the current pair once a pair of the new generation is selected, and
   each candidate once no remaining pair uses it. Local candidates kept across the restart report
   the new username fragment.
+- **Local relay candidates report their relay protocol, and local srflx and relay candidates
+  their server URL**
+  ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
+  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). A relay candidate's
+  `relay_protocol` follows its server URL (`Udp`, `Tcp` or `Tls`; `Unspecified` for `turns:` over
+  UDP) in its candidate stats, on the `OnIceCandidateEvent` candidate and in
+  `ice_transport().get_local_candidates()` and the selected pair, instead of always being
+  `Unspecified`. A local srflx or relay candidate added with `RTCIceCandidateInit::url` now
+  carries that URL in `RTCIceCandidate::url` on the same paths, where it was always `None`; its
+  stats already did. Other candidate types report no URL, and a host candidate added with a URL
+  now reports none on `OnIceCandidateEvent` either, as W3C specifies.
 - Congestion control no longer counts packets of a stream without transport-wide CC as lost
   ([#378](https://github.com/webrtc-rs/rtc/issues/378)). With video on TWCC and audio without it,
   as `livekit-server` answers, every audio packet sent between two acknowledged video packets was
