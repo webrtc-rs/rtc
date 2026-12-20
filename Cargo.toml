@@ -380,3 +380,7 @@ bench = false
 [[test]]
 name = "chrome_integration"
 path = "tests-chrome/main.rs"
+
+[[test]]
+name = "chrome_examples"
+path = "tests-chrome/examples/main.rs"

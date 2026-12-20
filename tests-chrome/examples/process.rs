@@ -1,0 +1,283 @@
+//! Build an example with Cargo and drive the resulting executable.
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, Command},
+    sync::Notify,
+    time::{Instant, sleep, timeout},
+};
+
+static BUILT: OnceLock<tokio::sync::Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+
+/// Build the named example target once per test process and return the path
+/// Cargo reports in its `compiler-artifact` record.
+pub async fn build(name: &str) -> Result<PathBuf> {
+    let mut built = BUILT.get_or_init(Default::default).lock().await;
+    if let Some(p) = built.get(name) {
+        return Ok(p.clone());
+    }
+    let out = Command::new(env!("CARGO"))
+        .args(["build", "-p", "rtc", "--example", name])
+        .arg("--message-format=json-render-diagnostics")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stderr(Stdio::inherit())
+        .output()
+        .await
+        .context("running cargo build")?;
+    ensure!(out.status.success(), "cargo build --example {name} failed");
+    let path = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["reason"] == "compiler-artifact" && v["target"]["name"] == name)
+        .find_map(|v| v["executable"].as_str().map(PathBuf::from))
+        .with_context(|| format!("no executable artifact for example {name}"))?;
+    built.insert(name.to_owned(), path.clone());
+    Ok(path)
+}
+
+/// One captured output line. `err` marks standard error.
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub err: bool,
+    pub text: String,
+}
+
+pub struct Example {
+    pub name: String,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Arc<Mutex<Vec<Line>>>,
+    notify: Arc<Notify>,
+    pub dir: PathBuf,
+}
+
+impl Example {
+    /// Start the example from a fresh working directory.
+    pub async fn spawn(name: &str, args: &[&str]) -> Result<Self> {
+        let dir = std::env::temp_dir().join(format!("rtc-run-{:032x}", rand::random::<u128>()));
+        std::fs::create_dir(&dir)?;
+        Self::spawn_in(name, args, dir).await
+    }
+
+    pub async fn spawn_in(name: &str, args: &[&str], dir: PathBuf) -> Result<Self> {
+        let exe = build(name).await?;
+        eprintln!("running {name} {}", args.join(" "));
+        let mut child = Command::new(&exe)
+            .args(args)
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("starting {}", exe.display()))?;
+        let lines: Arc<Mutex<Vec<Line>>> = Arc::default();
+        let notify = Arc::new(Notify::new());
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        for (err, reader) in [
+            (
+                false,
+                Box::new(stdout) as Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+            ),
+            (true, Box::new(stderr)),
+        ] {
+            let (lines, notify) = (lines.clone(), notify.clone());
+            tokio::spawn(async move {
+                let mut r = BufReader::new(reader).lines();
+                while let Ok(Some(text)) = r.next_line().await {
+                    lines.lock().unwrap().push(Line { err, text });
+                    notify.notify_waiters();
+                }
+                notify.notify_waiters();
+            });
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            stdin: child.stdin.take(),
+            child,
+            lines,
+            notify,
+            dir,
+        })
+    }
+
+    pub fn lines(&self) -> Vec<Line> {
+        self.lines.lock().unwrap().clone()
+    }
+
+    pub fn stdout(&self) -> Vec<String> {
+        self.lines()
+            .into_iter()
+            .filter(|l| !l.err)
+            .map(|l| l.text)
+            .collect()
+    }
+
+    pub fn count(&self, needle: &str) -> usize {
+        self.lines()
+            .iter()
+            .filter(|l| l.text.contains(needle))
+            .count()
+    }
+
+    fn tail(&self) -> String {
+        let lines = self.lines();
+        let start = lines.len().saturating_sub(25);
+        lines[start..]
+            .iter()
+            .map(|l| format!("{}{}", if l.err { "! " } else { "  " }, l.text))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Wait for the first line, starting at index `from`, that satisfies `f`.
+    pub async fn wait_from<T>(
+        &self,
+        from: usize,
+        what: &str,
+        seconds: u64,
+        f: impl Fn(&Line) -> Option<T>,
+    ) -> Result<(usize, T)> {
+        let until = Instant::now() + Duration::from_secs(seconds);
+        loop {
+            let notified = self.notify.notified();
+            // Predicates may read the output again, so test a snapshot.
+            let lines = self.lines();
+            for (i, l) in lines.iter().enumerate().skip(from) {
+                if let Some(v) = f(l) {
+                    return Ok((i, v));
+                }
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                bail!(
+                    "{} did not print {what} within {seconds}s. Output:\n{}",
+                    self.name,
+                    self.tail()
+                );
+            }
+            let _ = timeout(left.min(Duration::from_millis(200)), notified).await;
+        }
+    }
+
+    /// Wait for a line containing `needle`; returns its index.
+    pub async fn wait_line(&self, needle: &str, seconds: u64) -> Result<usize> {
+        self.wait_after(0, needle, seconds).await
+    }
+
+    pub async fn wait_after(&self, from: usize, needle: &str, seconds: u64) -> Result<usize> {
+        Ok(self
+            .wait_from(from, &format!("{needle:?}"), seconds, |l| {
+                l.text.contains(needle).then_some(())
+            })
+            .await?
+            .0)
+    }
+
+    /// Wait for a base64 session description of the given type on stdout.
+    pub async fn wait_sdp(&self, kind: &str, seconds: u64) -> Result<Value> {
+        Ok(self
+            .wait_from(0, &format!("a base64 {kind}"), seconds, |l| {
+                (!l.err)
+                    .then(|| decode_sdp(&l.text))
+                    .flatten()
+                    .filter(|v| v["type"] == kind)
+            })
+            .await?
+            .1)
+    }
+
+    pub async fn write_line(&mut self, text: &str) -> Result<()> {
+        let stdin = self.stdin.as_mut().context("stdin closed")?;
+        stdin.write_all(text.as_bytes()).await?;
+        stdin.write_all(b"\n").await?;
+        stdin.flush().await?;
+        Ok(())
+    }
+
+    pub fn close_stdin(&mut self) {
+        self.stdin = None;
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
+    /// Wait for the process to exit within the bound.
+    pub async fn wait_exit(&mut self, seconds: u64) -> Result<std::process::ExitStatus> {
+        timeout(Duration::from_secs(seconds), self.child.wait())
+            .await
+            .with_context(|| {
+                format!(
+                    "{} did not exit within {seconds}s. Output:\n{}",
+                    self.name,
+                    self.tail()
+                )
+            })?
+            .map_err(Into::into)
+    }
+
+    /// Deliver SIGINT, as Ctrl-C would, and wait for a clean exit.
+    pub async fn interrupt(&mut self, seconds: u64) -> Result<std::process::ExitStatus> {
+        let pid = self.pid().context("example already exited")?;
+        let ok = std::process::Command::new("kill")
+            .args(["-INT", &pid.to_string()])
+            .status()?
+            .success();
+        ensure!(ok, "kill -INT {pid} failed");
+        self.wait_exit(seconds).await
+    }
+
+    pub fn has_exited(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+
+    pub fn path(&self, file: &str) -> PathBuf {
+        self.dir.join(file)
+    }
+}
+
+impl Drop for Example {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Decode an example's base64 session description line.
+pub fn decode_sdp(line: &str) -> Option<Value> {
+    let json = signal::decode(line.trim()).ok()?;
+    let v: Value = serde_json::from_str(&json).ok()?;
+    v["sdp"].is_string().then_some(v)
+}
+
+pub fn encode_sdp(desc: &Value) -> String {
+    signal::encode(&desc.to_string())
+}
+
+/// The DTLS role an SDP advertises in its first `a=setup` line.
+pub fn setup(sdp: &str) -> &str {
+    sdp.lines()
+        .find_map(|l| l.trim().strip_prefix("a=setup:"))
+        .unwrap_or("")
+}
+
+/// Pause between polls in example-driving loops.
+pub async fn tick() {
+    sleep(Duration::from_millis(100)).await;
+}
+
+pub fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/test-data")
+        .join(name)
+}

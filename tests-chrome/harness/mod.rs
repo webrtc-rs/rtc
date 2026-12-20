@@ -1,4 +1,6 @@
 mod browser;
+#[path = "../chrome_bin.rs"]
+mod chrome_bin;
 mod files;
 mod peer;
 mod reports;
