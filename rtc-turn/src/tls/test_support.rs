@@ -149,6 +149,17 @@ impl TestCa {
         ))
     }
 
+    /// Returns a server offering TLS 1.3 and 1.2 that selects one of `protocols` with ALPN, and
+    /// refuses a client whose ALPN offer holds none of them.
+    pub fn alpn_server(&self, subject_alt_names: &[&str], protocols: &[&[u8]]) -> TestTlsServer {
+        let mut config = self.server_config(
+            subject_alt_names,
+            &[&rustls::version::TLS13, &rustls::version::TLS12],
+        );
+        config.alpn_protocols = protocols.iter().map(|p| p.to_vec()).collect();
+        TestTlsServer::new(config)
+    }
+
     fn server_with_versions(
         &self,
         subject_alt_names: &[&str],
@@ -228,6 +239,24 @@ impl TestTlsServer {
             panic!("the client sent a fatal alert: {description:?}");
         }
         observed.plaintext
+    }
+
+    /// Processes TLS bytes from the client and returns the plaintext they carried, or the error
+    /// the server found in them, after which [`take_outgoing`](Self::take_outgoing) returns the
+    /// alert the server sends.
+    pub fn try_receive(&mut self, mut tls_bytes: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+        let mut plaintext = Vec::new();
+        while !tls_bytes.is_empty() {
+            self.connection
+                .read_tls(&mut tls_bytes)
+                .expect("server read_tls");
+            self.connection.process_new_packets()?;
+            let mut chunk = [0u8; 4096];
+            while let Ok(read @ 1..) = self.connection.reader().read(&mut chunk) {
+                plaintext.extend_from_slice(&chunk[..read]);
+            }
+        }
+        Ok(plaintext)
     }
 
     /// Processes TLS bytes from the client until they are consumed or the client has closed the

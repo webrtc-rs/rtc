@@ -33,6 +33,9 @@ impl fmt::Debug for TurnTlsTrust {
     }
 }
 
+/// The ALPN protocol ID of TURN, registered by RFC 7443.
+pub const STUN_TURN_ALPN: &[u8] = b"stun.turn";
+
 /// The TLS client configuration a TURN client uses to connect to a `turns:` server.
 #[derive(Clone)]
 pub struct TurnTlsConfig {
@@ -80,6 +83,17 @@ impl TurnTlsConfig {
         Ok(Self {
             client_config: Arc::new(builder.with_no_client_auth()),
         })
+    }
+
+    /// Returns this configuration offering [`STUN_TURN_ALPN`] with ALPN (RFC 7443), which lets a
+    /// server or front end on a shared port, such as 443, tell TURN from other protocols.
+    ///
+    /// Not offered by default: a server that supports ALPN but not `stun.turn` refuses the
+    /// handshake (RFC 7301 §3.2). A server that does not support ALPN ignores the offer;
+    /// [`TurnTlsStream::alpn_protocol`](super::TurnTlsStream::alpn_protocol) tells the two apart.
+    pub fn with_stun_turn_alpn(mut self) -> Self {
+        Arc::make_mut(&mut self.client_config).alpn_protocols = vec![STUN_TURN_ALPN.to_vec()];
+        self
     }
 }
 

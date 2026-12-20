@@ -11,7 +11,7 @@ mod session;
 ))]
 pub mod test_support;
 
-pub use config::{TurnTlsConfig, TurnTlsConfigError, TurnTlsTrust};
+pub use config::{STUN_TURN_ALPN, TurnTlsConfig, TurnTlsConfigError, TurnTlsTrust};
 pub use server_name::{InvalidTurnTlsServerName, TurnTlsServerName};
 pub use session::{
     HandshakeProgress, TurnTlsClosed, TurnTlsHandshake, TurnTlsHandshakeFailed, TurnTlsStartError,

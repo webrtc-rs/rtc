@@ -236,6 +236,47 @@ mod with_test_server {
         ));
     }
 
+    /// RFC 7443 registers "stun.turn" for TURN over TLS. It is offered only on request, and a
+    /// server that selects it is reported; one without ALPN ignores the offer, and one that
+    /// supports only other protocols refuses the handshake (RFC 7301 §3.2).
+    #[test]
+    fn the_stun_turn_alpn_is_offered_on_request() {
+        let ca = TestCa::generate();
+        let alpn = ca.config().with_stun_turn_alpn();
+
+        let mut turn = ca.alpn_server(&["turn.example.com"], &[b"h2", STUN_TURN_ALPN]);
+        let stream = handshake(&alpn, "turn.example.com", &mut turn).unwrap();
+        assert_eq!(stream.alpn_protocol(), Some(STUN_TURN_ALPN));
+
+        let mut turn = ca.alpn_server(&["turn.example.com"], &[STUN_TURN_ALPN]);
+        let stream = handshake(&ca.config(), "turn.example.com", &mut turn).unwrap();
+        assert_eq!(stream.alpn_protocol(), None, "not offered by default");
+
+        let mut no_alpn = ca.server(&["turn.example.com"]);
+        let stream = handshake(&alpn, "turn.example.com", &mut no_alpn).unwrap();
+        assert_eq!(stream.alpn_protocol(), None);
+
+        let mut https = ca.alpn_server(&["turn.example.com"], &[b"h2"]);
+        let mut handshake = start(&alpn, "turn.example.com");
+        assert!(matches!(
+            https.try_receive(&handshake.take_outgoing()),
+            Err(rustls::Error::NoApplicationProtocol)
+        ));
+        let refused = handshake
+            .advance(&https.take_outgoing())
+            .map(|_| ())
+            .map_err(TurnTlsHandshakeFailed::into_reason);
+        assert!(
+            matches!(
+                refused,
+                Err(TurnTlsClosed::Protocol(rustls::Error::AlertReceived(
+                    rustls::AlertDescription::NoApplicationProtocol
+                )))
+            ),
+            "{refused:?}"
+        );
+    }
+
     #[test]
     fn a_server_that_presents_no_certificate_is_rejected() {
         let key = rcgen::KeyPair::generate().unwrap();

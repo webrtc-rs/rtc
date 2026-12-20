@@ -196,6 +196,11 @@ impl TurnTlsStream {
         self.connection.protocol_version()
     }
 
+    /// Returns the protocol the server selected with ALPN, or `None` if it selected none.
+    pub fn alpn_protocol(&self) -> Option<&[u8]> {
+        self.connection.alpn_protocol()
+    }
+
     /// Returns the negotiated cipher suite.
     pub fn cipher_suite(&self) -> Option<rustls::CipherSuite> {
         self.connection
