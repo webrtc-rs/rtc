@@ -81,6 +81,10 @@ impl TurnTlsHandshake {
     pub fn advance(mut self, received: &[u8]) -> Result<HandshakeProgress, TurnTlsClosed> {
         let mut plaintext = Vec::new();
         let ending = ending(receive(&mut self.connection, received, &mut plaintext));
+        if matches!(ending, Some(TurnTlsClosed::PeerClosed)) {
+            // Closed in the same bytes as the end of the handshake: answered as `decrypt` would.
+            self.connection.send_close_notify();
+        }
         if self.connection.is_handshaking() {
             return match ending {
                 Some(closed) => Err(closed),
@@ -103,9 +107,17 @@ impl TurnTlsStream {
     /// received before that point is returned first, and every later call, even with an empty
     /// slice, returns the same [`TurnTlsClosed`] and processes no more bytes. After a failure,
     /// [`take_outgoing`](Self::take_outgoing) returns the alert rustls queued for the server.
+    ///
+    /// The server's `close_notify` is answered with one of this side's own, which
+    /// [`take_outgoing`](Self::take_outgoing) then returns: TLS 1.2 requires the answer (RFC 5246
+    /// §7.2.1), and TLS 1.3 requires a `close_notify` before this side stops writing (RFC 8446
+    /// §6.1), which it does, as [`encrypt`](Self::encrypt) sends nothing more.
     pub fn decrypt(&mut self, received: &[u8]) -> Result<Vec<u8>, TurnTlsClosed> {
         if self.ending.is_none() {
             self.ending = ending(receive(&mut self.connection, received, &mut self.received));
+            if matches!(self.ending, Some(TurnTlsClosed::PeerClosed)) {
+                self.connection.send_close_notify();
+            }
         }
         match &self.ending {
             Some(closed) if self.received.is_empty() => Err(closed.clone()),

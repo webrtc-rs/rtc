@@ -342,6 +342,40 @@ mod with_test_server {
         ));
     }
 
+    /// RFC 5246 §7.2.1: the receiver of a `close_notify` "MUST respond with a close_notify alert
+    /// of its own"; RFC 8446 §6.1: each side "MUST send a close_notify alert before closing its
+    /// write side". The stream answers on its own, once, under both versions.
+    #[test]
+    fn a_close_from_the_server_is_answered_with_a_close() {
+        let ca = TestCa::generate();
+        for tls12 in [true, false] {
+            let mut server = if tls12 {
+                ca.tls12_server(&["turn.example.com"])
+            } else {
+                ca.server(&["turn.example.com"])
+            };
+            let mut stream = handshake(&ca.config(), "turn.example.com", &mut server).unwrap();
+            server.close();
+            assert!(matches!(
+                stream.decrypt(&server.take_outgoing()),
+                Err(TurnTlsClosed::PeerClosed)
+            ));
+            assert_eq!(
+                server.observe(&stream.take_outgoing()).client,
+                TestTlsClientState::ClosedCleanly,
+                "tls12={tls12}"
+            );
+            assert!(matches!(
+                stream.decrypt(&[]),
+                Err(TurnTlsClosed::PeerClosed)
+            ));
+            assert!(
+                stream.take_outgoing().is_empty(),
+                "tls12={tls12}: answered once"
+            );
+        }
+    }
+
     #[test]
     fn bytes_after_a_close_are_ignored() {
         let ca = TestCa::generate();
