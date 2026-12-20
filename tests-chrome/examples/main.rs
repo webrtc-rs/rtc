@@ -29,6 +29,7 @@ macro_rules! example_test {
 mod data_channels;
 mod ice;
 mod media_routing;
+mod negotiation;
 mod playback_recording;
 mod recovery;
 mod signaling;
