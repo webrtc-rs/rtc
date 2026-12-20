@@ -175,8 +175,19 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for RecoveryCounter {
             } else {
                 if msg.message.has(&Attribute::RecoveredByFec) {
                     self.recovered += 1;
+                    log::debug!(
+                        "rebuilt {} {} {:?}",
+                        rtp_packet.header.ssrc,
+                        rtp_packet.header.sequence_number,
+                        rtp_packet.payload
+                    );
                 } else {
                     self.arrived += 1;
+                    log::debug!(
+                        "arrived {} {}",
+                        rtp_packet.header.ssrc,
+                        rtp_packet.header.sequence_number
+                    );
                 }
 
                 if (self.arrived + self.recovered).is_multiple_of(100) {

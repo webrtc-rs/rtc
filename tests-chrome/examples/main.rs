@@ -30,4 +30,5 @@ mod data_channels;
 mod ice;
 mod media_routing;
 mod playback_recording;
+mod recovery;
 mod signaling;
