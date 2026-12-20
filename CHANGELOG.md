@@ -201,6 +201,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- Reliable SCTP DATA now keeps retrying after five consecutive timeouts by default
+  ([#402](https://github.com/webrtc-rs/rtc/issues/402)). An explicit T3 retry limit closes the
+  association with a timeout when exhausted. Per-stream partial reliability still applies.
 - A controlling agent facing an ICE-lite peer keeps nominating its selected pair, so the lite
   peer follows it to a new address ([#410](https://github.com/webrtc-rs/rtc/issues/410)). A lite
   agent learns its peer's address only from nominations, and the controlling agent sent

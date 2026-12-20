@@ -3097,6 +3097,41 @@ fn test_handshake_retransmission_failure_closes_and_drains() {
     }
 }
 
+#[test]
+fn t3_retry_limit_reports_timeout_and_drains() -> Result<()> {
+    let mut a = create_association(TransportConfig::default().with_timer_config(
+        crate::TimerConfig {
+            max_t3_rtx_retrans: 1,
+            ..Default::default()
+        },
+    ));
+    a.control_queue.clear();
+    a.timers.stop(Timer::T1Init);
+    a.set_state(AssociationState::Established);
+    a.rwnd = 65536;
+    let now = Instant::now();
+    let ppi = PayloadProtocolIdentifier::Binary;
+    a.open_stream(1, ppi)?
+        .write_sctp(now, &Bytes::from_static(b"data"), ppi)?;
+    assert_eq!(transmitted_data(&a.gather_outbound(now).0).len(), 1);
+
+    let first = a.poll_timeout().unwrap();
+    a.handle_timeout(first);
+    assert_eq!(transmitted_data(&a.gather_outbound(first).0).len(), 1);
+    a.handle_timeout(a.poll_timeout().unwrap());
+    assert!(a.is_closed());
+    assert_eq!(drained_count(&a), 1);
+    assert!(a.poll_timeout().is_none());
+    assert!(std::iter::from_fn(|| a.poll()).any(|event| matches!(
+        event,
+        Event::AssociationLost {
+            id: 1,
+            reason: AssociationError::TimedOut
+        }
+    )));
+    Ok(())
+}
+
 /// RFC 9260 §9.2: once SHUTDOWN or SHUTDOWN ACK has been retransmitted
 /// 'Association.Max.Retrans' times, the endpoint SHOULD destroy the TCB. T2-shutdown has no
 /// limit by default, so this sets one.

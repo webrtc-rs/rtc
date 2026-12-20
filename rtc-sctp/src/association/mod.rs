@@ -4446,11 +4446,14 @@ impl Association {
             }
 
             Timer::T3RTX => {
-                // T3-rtx timer will not fail by design
-                // Justifications:
-                //  * ICE would fail if the connectivity is lost
-                //  * WebRTC spec is not clear how this incident should be reported to ULP
-                error!("[{}] retransmission failure: T3-rtx (DATA)", self.side);
+                // Only an explicit T3 limit can expire. Leaving the association open
+                // without a running timer would strand outstanding reliable DATA.
+                if let Err(err) = self.close(AssociationError::TimedOut) {
+                    error!(
+                        "[{}] failed to close association after DATA timeout: {err}",
+                        self.side
+                    );
+                }
             }
 
             Timer::Reconfig => {

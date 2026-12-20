@@ -9,8 +9,7 @@ const TIMER_COUNT: usize = 8;
 #[derive(Debug, Copy, Clone)]
 /// Retransmission limits for the association's timers.
 ///
-/// Each field caps how many times the corresponding timer may fire before the association is
-/// abandoned. `Default` follows the RFC 9260 recommendations.
+/// A limit of `usize::MAX` allows unlimited retries.
 pub struct TimerConfig {
     /// How many times INIT may be retransmitted (T1-init) before the association fails.
     pub max_t1_init_retrans: usize,
@@ -18,7 +17,7 @@ pub struct TimerConfig {
     pub max_t1_cookie_retrans: usize,
     /// How many times SHUTDOWN may be retransmitted (T2-shutdown).
     pub max_t2_shutdown_retrans: usize,
-    /// How many times a DATA chunk may be retransmitted on T3-rtx expiry.
+    /// How many consecutive T3-rtx retries are allowed before the association times out.
     ///
     /// Defaults to unlimited, leaving reliability to the per-stream partial-reliability settings.
     pub max_t3_rtx_retrans: usize,
@@ -34,7 +33,7 @@ impl Default for TimerConfig {
             max_t1_init_retrans: MAX_INIT_RETRANS,
             max_t1_cookie_retrans: MAX_INIT_RETRANS,
             max_t2_shutdown_retrans: NO_MAX_RETRANS,
-            max_t3_rtx_retrans: PATH_MAX_RETRANS,
+            max_t3_rtx_retrans: NO_MAX_RETRANS,
             max_reconfig_retrans: PATH_MAX_RETRANS,
             max_ack_retrans: PATH_MAX_RETRANS,
         }
@@ -264,10 +263,9 @@ impl TimerTable {
             *interval = interval.map(|previous| calculate_next_timeout(previous, 1, rto_max));
         }
         if expired && !(timer == Timer::Reconfig && self.reconfig_in_progress) {
-            self.retrans[timer as usize] += 1;
-            if self.retrans[timer as usize] > self.max_retrans[timer as usize] {
-                failure = true;
-            }
+            let retries = &mut self.retrans[timer as usize];
+            *retries = retries.saturating_add(1);
+            failure = *retries > self.max_retrans[timer as usize];
         }
 
         (expired, failure, self.retrans[timer as usize])
