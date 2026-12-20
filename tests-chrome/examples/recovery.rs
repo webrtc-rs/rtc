@@ -131,8 +131,8 @@ async fn pair(interval: Option<u32>, protected: bool, burst: bool) -> Result<()>
     Ok(())
 }
 
-async fn browser_receive(n: u32, file_answer: bool) -> Result<()> {
-    let mut tx = play(Some(n), true, false, file_answer).await?;
+async fn browser_receive(n: u32, file_answer: bool, protected: bool) -> Result<()> {
+    let mut tx = play(Some(n), protected, false, file_answer).await?;
     let offer = tx.wait_sdp("offer", 15).await?;
     let chrome = Chrome::launch("e01", &[]).await?;
     let page = chrome.open_local("fec", "").await?;
@@ -163,7 +163,16 @@ async fn browser_receive(n: u32, file_answer: bool) -> Result<()> {
         .eval("__stats('inbound-rtp').then(s=>s[0].fecPacketsReceived)")
         .await?;
     eprintln!("Chrome negotiated FlexFEC: {fec}, received {count}");
-    if fec {
+    let lost = events(&tx, "lost");
+    if n == 0 {
+        ensure!(lost.is_empty());
+    } else {
+        ensure!(lost.len() >= 100 / n as usize);
+    }
+    if !protected {
+        ensure!(!fec && events(&tx, "repair").is_empty());
+        ensure!(count.as_u64().unwrap_or_default() == 0);
+    } else if fec {
         ensure!(!events(&tx, "repair").is_empty() && count.as_u64().is_none_or(|v| v > 0));
     }
     ensure!(tx.interrupt(5).await?.success());
@@ -191,8 +200,13 @@ async fn browser_send(file: bool) -> Result<()> {
     check_file(&s.ex).await
 }
 
-example_test!(e01_browser_no_loss, 60, browser_receive(0, false));
-example_test!(e01_browser_loss, 60, browser_receive(10, false));
+example_test!(e01_browser_no_loss, 60, browser_receive(0, false, true));
+example_test!(e01_browser_loss, 60, browser_receive(10, false, true));
+example_test!(
+    e01_browser_unprotected,
+    60,
+    browser_receive(10, false, false)
+);
 example_test!(e02_browser_sender, 60, browser_send(false));
 example_test!(e02_no_loss, 60, pair(Some(0), true, false));
 example_test!(e02_repair, 60, pair(Some(10), true, false));
@@ -202,5 +216,5 @@ example_test!(e02_unprotected, 60, pair(Some(10), false, false));
 
 example_test!(e02_burst_loss, 60, pair(Some(10), true, true));
 
-example_test!(e01_client_file, 60, browser_receive(0, true));
+example_test!(e01_client_file, 60, browser_receive(0, true, true));
 example_test!(e02_client_file, 60, browser_send(true));
