@@ -64,7 +64,19 @@ pub async fn fiddle_offer(
     input: Input,
     init: &str,
 ) -> Result<Session> {
-    let chrome = Chrome::launch(case, &[]).await?;
+    fiddle_offer_in(case, example, args, input, init, &[]).await
+}
+
+/// [`fiddle_offer`] with extra Chrome launch flags.
+pub async fn fiddle_offer_in(
+    case: &str,
+    example: &str,
+    args: &[&str],
+    input: Input,
+    init: &str,
+    chrome_args: &[&str],
+) -> Result<Session> {
+    let chrome = Chrome::launch(case, chrome_args).await?;
     let page = chrome.open_fiddle(example, init).await?;
     page.wait(
         "document.getElementById('localSessionDescription').value",

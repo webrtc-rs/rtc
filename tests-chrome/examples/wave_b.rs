@@ -4,7 +4,7 @@ use crate::{
     cdp::{Chrome, Page},
     flows::js,
     http::{free_port, wait_listening},
-    net::MappedStun,
+    net::{MappedStun, MdnsSniffer},
     process::Example,
 };
 use anyhow::{Context, Result, ensure};
@@ -709,4 +709,428 @@ example_test!(
     b05_trickle_ice_hs_mapped_only,
     60,
     trickle_flags("b05hs2", "HS", vec!["host"])
+);
+
+/// The name the example advertises in QueryAndGather mode.
+const MDNS_NAME: &str = "webrtc-rs-hides-local-ip-by-mdns.local";
+
+/// Chrome's hidden host names in an SDP.
+fn local_names(sdp: &str) -> BTreeSet<String> {
+    sdp.lines()
+        .filter(|l| l.starts_with("a=candidate:"))
+        .filter_map(|l| l.split_whitespace().nth(4))
+        .filter(|a| a.ends_with(".local"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// B06 mdns-query-and-gather against the mDNS demo page, which echoes like
+/// the data-channels demo. Chrome hides its hosts behind .local names; the
+/// queries and answers are captured on the multicast group.
+async fn mdns(case: &str, args: &[&str]) -> Result<()> {
+    let query_only = args.contains(&"--query-only");
+    let sniffer = MdnsSniffer::start()?;
+    let s = crate::flows::fiddle_offer_in(
+        case,
+        "mdns-query-and-gather",
+        args,
+        crate::flows::Input::Stdin,
+        "",
+        &[crate::cdp::NO_FAKE_MEDIA],
+    )
+    .await?;
+    let chrome_names = local_names(s.offer["sdp"].as_str().unwrap_or(""));
+    ensure!(!chrome_names.is_empty(), "Chrome did not hide its hosts");
+    let answer_sdp = s.answer["sdp"].as_str().unwrap_or("").to_owned();
+    let candidates: Vec<&str> = answer_sdp
+        .lines()
+        .filter(|l| l.starts_with("a=candidate:"))
+        .collect();
+    let hidden = candidates
+        .iter()
+        .all(|c| c.split_whitespace().nth(4) == Some(MDNS_NAME));
+    ensure!(
+        !candidates.is_empty() && hidden != query_only,
+        "answer candidates {candidates:?}"
+    );
+    s.connected(args).await?;
+    let msg = format!("{case}-echo");
+    s.page.set_value("#message", &msg).await?;
+    s.page.click("[onclick*='sendMessage']").await?;
+    s.ex.wait_line(
+        &format!("Message from DataChannel 'foo': '{msg}', Echoing back"),
+        15,
+    )
+    .await?;
+    s.page
+        .wait(
+            &format!(
+                "document.getElementById('logs').innerText.includes({})",
+                js(format!("payload '{msg}'"))
+            ),
+            "the echo",
+            15,
+        )
+        .await?;
+    let pair = s.page.eval("__pair()").await?;
+    if query_only {
+        // The example must have asked for one of Chrome's names, and the
+        // name must have been answered on the group.
+        let asked: Vec<_> = chrome_names
+            .iter()
+            .filter(|n| !sniffer.queried(n).is_empty())
+            .collect();
+        ensure!(
+            !asked.is_empty(),
+            "no query for Chrome's names {chrome_names:?}"
+        );
+        ensure!(
+            asked.iter().any(|n| !sniffer.answered(n).is_empty()),
+            "no answer for {asked:?}"
+        );
+    } else {
+        // Chrome only knows the example by its advertised name: a host pair
+        // and an answer on the group show the name was resolved.
+        ensure!(pair["remote"] == "host", "{case}: {pair}");
+        ensure!(
+            !sniffer.queried(MDNS_NAME).is_empty(),
+            "nobody asked for {MDNS_NAME}"
+        );
+        let ips = sniffer.answered(MDNS_NAME);
+        ensure!(
+            ips.iter()
+                .any(|ip| pair["remoteAddress"] == ip.to_string() || pair["remoteAddress"] == ""),
+            "{MDNS_NAME} answered {ips:?}, pair {pair}"
+        );
+        ensure!(
+            !ips.is_empty(),
+            "the example never answered for {MDNS_NAME}"
+        );
+    }
+    eprintln!("{case}: selected {pair}");
+    s.finish(&[]).await
+}
+
+example_test!(b06_mdns_query_and_gather, 60, mdns("b06", &[]));
+example_test!(
+    b06_mdns_query_and_gather_client,
+    60,
+    mdns("b06c", &["--client"])
+);
+example_test!(b06_mdns_query_only, 60, mdns("b06q", &["--query-only"]));
+
+/// B06 with Chrome's names replaced by one nobody holds: the example queries
+/// it, gives up within its ten second mDNS timeout and keeps running.
+async fn mdns_unknown_name() -> Result<()> {
+    let sniffer = MdnsSniffer::start()?;
+    let chrome = Chrome::launch("b06u", &[crate::cdp::NO_FAKE_MEDIA]).await?;
+    let page = chrome.open_fiddle("mdns-query-and-gather", "").await?;
+    page.wait(
+        "document.getElementById('localSessionDescription').value",
+        "the demo's browser SDP",
+        20,
+    )
+    .await?;
+    let offer_b64 = page
+        .eval_str("document.getElementById('localSessionDescription').value")
+        .await?;
+    let mut offer = crate::process::decode_sdp(&offer_b64).context("undecodable offer")?;
+    let unknown = format!("{:032x}.local", rand::random::<u128>());
+    let sdp = offer["sdp"].as_str().unwrap_or("").to_owned();
+    let names = local_names(&sdp);
+    ensure!(!names.is_empty(), "Chrome did not hide its hosts");
+    let mut munged = sdp;
+    for n in &names {
+        munged = munged.replace(n.as_str(), &unknown);
+    }
+    offer["sdp"] = Value::String(munged);
+    let mut ex = crate::flows::start_with_offer(
+        "mdns-query-and-gather",
+        &["--query-only"],
+        crate::flows::Input::Stdin,
+        &crate::process::encode_sdp(&offer),
+    )
+    .await?;
+    ex.wait_sdp("answer", 30).await?;
+    tokio::time::sleep(std::time::Duration::from_secs(14)).await;
+    let asked = sniffer.queried(&unknown);
+    ensure!(!asked.is_empty(), "the example never asked for {unknown}");
+    let span = asked.last().unwrap().at - asked[0].at;
+    ensure!(
+        span <= std::time::Duration::from_secs(11),
+        "queries for {unknown} continued for {span:?}"
+    );
+    ensure!(
+        sniffer.answered(&unknown).is_empty(),
+        "{unknown} was answered"
+    );
+    ensure!(!ex.has_exited(), "the example exited");
+    ensure!(ex.interrupt(15).await?.success(), "unclean exit");
+    Ok(())
+}
+
+example_test!(b06_mdns_unknown_name, 60, mdns_unknown_name());
+
+/// Patches the TCP passive candidate in an answer fetched by the page, so
+/// Chrome reaches the example through the re-chunking proxy.
+const TCP_REWRITE: &str = r#"
+(() => {
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+        const v = await json.call(this);
+        const r = window.__tcpRewrite;
+        if (r && v && typeof v.sdp === "string")
+            v.sdp = v.sdp.replaceAll(` ${r.from} typ host tcptype passive`, ` ${r.to} typ host tcptype passive`);
+        return v;
+    };
+})();
+"#;
+
+/// B07 ice-tcp: the page offers, the example answers with only a passive TCP
+/// candidate, and every byte crosses a proxy that splits and merges frames.
+async fn ice_tcp() -> Result<()> {
+    let http = free_port();
+    let mut ex = Example::spawn_with(
+        "ice-tcp",
+        &[
+            "--tcp-addr",
+            "127.0.0.1:0",
+            "--http-addr",
+            &format!("127.0.0.1:{http}"),
+            "--debug",
+        ],
+        &["examples/ice-tcp/index.html"],
+    )
+    .await?;
+    let (_, tcp) = ex
+        .wait_from(0, "the TCP listener", 30, |l| {
+            l.text
+                .strip_prefix("Listening for ICE TCP at ")?
+                .parse::<SocketAddr>()
+                .ok()
+        })
+        .await?;
+    wait_listening(http, 10).await?;
+    let proxy = crate::net::Rechunk::start(tcp).await?;
+    let chrome = Chrome::launch("b07", &[]).await?;
+    let init = format!(
+        "window.__tcpRewrite = {{from: {}, to: {}}};\n{TCP_REWRITE}",
+        tcp.port(),
+        proxy.addr.port()
+    );
+    let page = chrome
+        .open(&format!("http://127.0.0.1:{http}/"), &init)
+        .await?;
+    page.wait(CONNECTED, "the TCP connection", 30).await?;
+    let pair = page.eval("__pair()").await?;
+    ensure!(
+        pair["protocol"] == "tcp"
+            && pair["tcpType"] == "active"
+            && pair["remotePort"] == proxy.addr.port(),
+        "pair {pair}"
+    );
+    let msgs = "document.querySelectorAll('#inboundDataChannelMessages p').length";
+    page.wait(&format!("{msgs} >= 2"), "server messages", 10)
+        .await?;
+    for i in 0..3 {
+        let text = format!("b07-{i}-{}", "x".repeat(700 * i));
+        page.eval(&format!("dc.send({})", js(&text))).await?;
+        ex.wait_line(&format!("Message from DataChannel: '{text}'"), 10)
+            .await?;
+    }
+    let (writes, bytes) = (
+        proxy.writes.load(std::sync::atomic::Ordering::Relaxed),
+        proxy.bytes.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    ensure!(
+        writes > 100 && bytes > 3000,
+        "the proxy carried {bytes} bytes in {writes} writes"
+    );
+    page.eval("window.__pcs[0].close()").await?;
+    ex.wait_line("TCP connection closed", 10)
+        .await
+        .context("the example did not see the end of the stream")?;
+    ensure!(proxy.eofs.load(std::sync::atomic::Ordering::Relaxed) >= 1);
+    page.check_clean(&[])?;
+    ensure!(ex.interrupt(15).await?.success(), "unclean exit");
+    Ok(())
+}
+
+example_test!(b07_ice_tcp, 60, ice_tcp());
+
+/// B08 and B09 together on dynamic addresses: the active offer dials the
+/// passive answer's listener, never the port 9 placeholder.
+async fn ice_tcp_native_pair() -> Result<()> {
+    let (offer_http, answer_http) = (free_port(), free_port());
+    let mut answer = Example::spawn(
+        "ice-tcp-passive-answer",
+        &[
+            "--tcp-address",
+            "127.0.0.1:0",
+            "--http-address",
+            &format!("127.0.0.1:{answer_http}"),
+            "--offer-address",
+            &format!("127.0.0.1:{offer_http}"),
+        ],
+    )
+    .await?;
+    let (_, listener) = answer
+        .wait_from(0, "the passive listener", 30, |l| {
+            l.text
+                .strip_prefix("TCP passive listener at ")?
+                .parse::<SocketAddr>()
+                .ok()
+        })
+        .await?;
+    wait_listening(answer_http, 10).await?;
+    let mut offer = Example::spawn(
+        "ice-tcp-active-offer",
+        &[
+            "--http-address",
+            &format!("127.0.0.1:{offer_http}"),
+            "--answer-address",
+            &format!("127.0.0.1:{answer_http}"),
+        ],
+    )
+    .await?;
+    offer
+        .wait_line(
+            &format!("[Offer] TCP connection established to {listener}"),
+            30,
+        )
+        .await?;
+    ensure!(
+        offer.count("established to 127.0.0.1:9") == 0 && offer.count(":9 ") == 0,
+        "the active side dialed the placeholder port"
+    );
+    answer.wait_line("[Answer] Connected!", 20).await?;
+    offer.wait_line("[Offer] Connected!", 20).await?;
+    offer
+        .wait_line("[Offer] Message from DataChannel: '[Answer] ", 15)
+        .await?;
+    answer
+        .wait_line("[Answer] Message from DataChannel: '[Offer] ", 15)
+        .await?;
+    let offer_sdp = offer
+        .lines()
+        .iter()
+        .map(|l| l.text.clone())
+        .find(|l| l.contains("tcptype active"))
+        .unwrap_or_default();
+    ensure!(
+        offer_sdp.contains(" 9 typ host tcptype active"),
+        "the active candidate did not use port 9: {offer_sdp}"
+    );
+    ensure!(offer.interrupt(15).await?.success(), "offer exit");
+    ensure!(answer.interrupt(15).await?.success(), "answer exit");
+    Ok(())
+}
+
+example_test!(b08_b09_ice_tcp_native_pair, 60, ice_tcp_native_pair());
+
+/// B09 ice-tcp-passive-answer with Chrome as the active offerer; the harness
+/// carries the offer, answer and trickled candidate.
+async fn ice_tcp_passive_chrome() -> Result<()> {
+    let mut cap = crate::http::Capture::bind().await?;
+    let http = free_port();
+    let mut ex = Example::spawn(
+        "ice-tcp-passive-answer",
+        &[
+            "--tcp-address",
+            "127.0.0.1:0",
+            "--http-address",
+            &format!("127.0.0.1:{http}"),
+            "--offer-address",
+            &cap.addr().to_string(),
+        ],
+    )
+    .await?;
+    let (_, listener) = ex
+        .wait_from(0, "the passive listener", 30, |l| {
+            l.text
+                .strip_prefix("TCP passive listener at ")?
+                .parse::<SocketAddr>()
+                .ok()
+        })
+        .await?;
+    wait_listening(http, 10).await?;
+    let chrome = Chrome::launch("b09", &[]).await?;
+    let page = chrome.open_local("b09", "").await?;
+    let offer = page
+        .run(
+            r#"
+            const pc = new RTCPeerConnection();
+            window.t = {messages: []};
+            const dc = pc.createDataChannel("data");
+            window.dc = dc;
+            dc.onmessage = e => t.messages.push(e.data);
+            await pc.setLocalDescription(await pc.createOffer());
+            await gathered(pc);
+            return pc.localDescription.toJSON();
+            "#,
+        )
+        .await?;
+    let (status, body) =
+        crate::http::post(&format!("http://127.0.0.1:{http}/sdp"), &offer.to_string()).await?;
+    ensure!(status == 200, "/sdp answered {status}: {body}");
+    page.run(&format!(
+        "await window.__pcs[0].setRemoteDescription({body});"
+    ))
+    .await?;
+    let candidate = cap.next("/candidate", 10).await?;
+    ensure!(
+        candidate.contains(&format!(" {} typ host tcptype passive", listener.port())),
+        "candidate {candidate}"
+    );
+    page.run(&format!(
+        "await window.__pcs[0].addIceCandidate({{candidate: {}, sdpMid: '0', sdpMLineIndex: 0}});",
+        js(&candidate)
+    ))
+    .await?;
+    page.wait(CONNECTED, "the TCP connection", 30).await?;
+    let pair = page.eval("__pair()").await?;
+    ensure!(
+        pair["protocol"] == "tcp" && pair["remotePort"] == listener.port(),
+        "pair {pair}"
+    );
+    ex.wait_line("[Answer] New TCP connection from", 1).await?;
+    page.wait("t.messages.length >= 1", "a message from the example", 10)
+        .await?;
+    page.eval("dc.send('b09-hello')").await?;
+    ex.wait_line("[Answer] Message from DataChannel: 'b09-hello'", 10)
+        .await?;
+    page.check_clean(&[])?;
+    ensure!(ex.interrupt(15).await?.success(), "unclean exit");
+    Ok(())
+}
+
+example_test!(
+    b09_ice_tcp_passive_answer_chrome,
+    60,
+    ice_tcp_passive_chrome()
+);
+
+/// B08 with nobody listening for its offer: a reported, bounded failure.
+async fn ice_tcp_active_no_listener() -> Result<()> {
+    let dead = free_port();
+    let mut offer = Example::spawn(
+        "ice-tcp-active-offer",
+        &[
+            "--http-address",
+            "127.0.0.1:0",
+            "--answer-address",
+            &format!("127.0.0.1:{dead}"),
+        ],
+    )
+    .await?;
+    let status = offer.wait_exit(15).await?;
+    ensure!(!status.success(), "exited with {status}");
+    offer.wait_line("Connection refused", 1).await?;
+    Ok(())
+}
+
+example_test!(
+    b08_ice_tcp_active_offer_no_listener,
+    30,
+    ice_tcp_active_no_listener()
 );

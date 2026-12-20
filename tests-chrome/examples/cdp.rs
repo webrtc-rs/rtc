@@ -63,8 +63,19 @@ pub struct Chrome {
     pub version: String,
 }
 
+/// Launch flag, not passed to Chrome, that leaves out the fake capture
+/// devices and auto-granted media permission. Granted media permission makes
+/// Chrome expose interface addresses instead of mDNS host names.
+pub const NO_FAKE_MEDIA: &str = "--rtc-test-no-fake-media";
+
 impl Chrome {
     pub async fn launch(case: &str, extra: &[&str]) -> Result<Self> {
+        let fake_media = !extra.contains(&NO_FAKE_MEDIA);
+        let extra: Vec<&str> = extra
+            .iter()
+            .copied()
+            .filter(|a| *a != NO_FAKE_MEDIA)
+            .collect();
         let (bin, version) = crate::chrome_bin::resolve()?;
         eprintln!("{case} using {} ({version})", bin.display());
         let dir = std::env::temp_dir().join(format!("rtc-example-{:032x}", rand::random::<u128>()));
@@ -79,12 +90,18 @@ impl Chrome {
             "--disable-gpu",
             "--disable-extensions",
             "--autoplay-policy=no-user-gesture-required",
-            "--use-fake-device-for-media-stream",
-            "--use-fake-ui-for-media-stream",
             "--allow-file-access-from-files",
             "--remote-debugging-port=0",
         ])
-        .args(extra)
+        .args(if fake_media {
+            &[
+                "--use-fake-device-for-media-stream",
+                "--use-fake-ui-for-media-stream",
+            ][..]
+        } else {
+            &[]
+        })
+        .args(&extra)
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg("about:blank")
         .stdout(Stdio::null())
