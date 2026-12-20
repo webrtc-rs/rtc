@@ -326,6 +326,18 @@ impl RTCPeerConnection {
                         continue;
                     }
 
+                    let index = RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers);
+                    if role == DescriptionRole::Offer
+                        && index.is_some_and(|i| self.rtp_transceivers[i].stopped())
+                    {
+                        media_sections.push(MediaSection {
+                            mid: mid_value.to_owned(),
+                            rejected: Some(media.media_name.clone()),
+                            ..Default::default()
+                        });
+                        continue;
+                    }
+
                     let kind = RtpCodecKind::from(media.media_name.media.as_str());
                     let direction = get_peer_direction(media);
                     if kind == RtpCodecKind::Unspecified
@@ -334,9 +346,7 @@ impl RTCPeerConnection {
                         continue;
                     }
 
-                    if let Some(i) =
-                        RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers)
-                    {
+                    if let Some(i) = index {
                         if let Some(sender) = self.rtp_transceivers[i].sender_mut() {
                             sender.set_negotiated();
                         }
@@ -452,8 +462,12 @@ impl RTCPeerConnection {
                 Err(_) => return Some(sd.clone()),
             };
 
-            if !parsed.media_descriptions.is_empty() {
-                let mut m = parsed.media_descriptions.remove(0);
+            if let Some(index) = parsed
+                .media_descriptions
+                .iter()
+                .position(|m| m.media_name.port.value != 0)
+            {
+                let mut m = parsed.media_descriptions.remove(index);
                 m = match add_candidates_to_media_descriptions(
                     &candidates,
                     m,
@@ -462,7 +476,7 @@ impl RTCPeerConnection {
                     Ok(m) => m,
                     Err(_) => return Some(sd.clone()),
                 };
-                parsed.media_descriptions.insert(0, m);
+                parsed.media_descriptions.insert(index, m);
             }
 
             Some(RTCSessionDescription {

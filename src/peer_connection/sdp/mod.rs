@@ -1029,6 +1029,8 @@ fn bundle_match(bundle: Option<&String>, id: &str) -> bool {
 
 #[derive(Default)]
 pub(crate) struct MediaSection {
+    /// Preserve the original media type, transport and formats in a rejected slot.
+    pub(crate) rejected: Option<MediaName>,
     pub(crate) mid: String,
     pub(crate) transceiver_index: usize,
     pub(crate) data: bool,
@@ -1133,14 +1135,28 @@ impl RTCPeerConnection {
             *count += 1;
         };
 
-        for (i, m) in media_sections.iter().enumerate() {
+        for m in media_sections {
+            if let Some(name) = &m.rejected {
+                // RFC 9429 §5.2.2 and RFC 9143 §7.5.3. Keep the MID for correlation,
+                // without advertising a track, transport or BUNDLE membership.
+                let mut media =
+                    MediaDescription::new_jsep_media_description(name.media.clone(), vec![]);
+                media.media_name = name.clone();
+                media.media_name.port = RangedPort {
+                    value: 0,
+                    range: None,
+                };
+                d = d
+                    .with_media(media.with_value_attribute(ATTR_KEY_MID.to_owned(), m.mid.clone()));
+                continue;
+            }
             if m.data && m.transceiver_index != usize::MAX {
                 return Err(Error::ErrSDPMediaSectionMediaDataChanInvalid);
             } else if !m.data && m.transceiver_index >= transceivers.len() {
                 return Err(Error::ErrSDPMediaSectionTrackInvalid);
             }
 
-            let should_add_candidates = i == 0;
+            let should_add_candidates = bundle_count == 0;
 
             let should_add_id = if m.data {
                 let params = AddDataMediaSectionParams {

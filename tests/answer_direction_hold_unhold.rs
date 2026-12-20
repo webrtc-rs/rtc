@@ -414,11 +414,12 @@ fn test_rejected_offer_section_stops_the_transceiver() -> Result<(), Box<dyn std
         let answer = local.create_answer(None)?;
         local.set_local_description(Instant::now(), answer)?;
         let reoffer = local.create_offer(None)?;
-        assert_eq!(
-            video_direction(&reoffer.sdp),
-            RTCRtpTransceiverDirection::Inactive,
-            "{case}: a stopped transceiver is not offered as sending or receiving again:\n{}",
-            reoffer.sdp
+        assert!(
+            reoffer
+                .sdp
+                .lines()
+                .any(|line| line.starts_with("m=video 0 ")),
+            "{case}: a stopped transceiver stays rejected in later offers"
         );
     }
     Ok(())
