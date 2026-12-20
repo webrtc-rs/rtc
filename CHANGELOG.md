@@ -284,6 +284,37 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   the connection, no longer gets its `OnOpen` after its `OnClose`. On a stream reset the data
   channel handler also drops the writes it queued for the stream, which opened the stream again with
   no channel behind it.
+- A data channel created after DTLS has come up, but before the SCTP association has, opens. It was
+  opened at once on the association, which the SCTP client creates as DTLS comes up and the server
+  on the peer's INIT. The association dropped an in-band channel's DATA_CHANNEL_OPEN as it was not
+  established yet, and as the channel counted as opened, the association coming up did not open it
+  again: it never opened on either side. A negotiated channel never reported `OnOpen`. The peer
+  connection reports `Connected` in that time, so a channel created on that event could hit it. A
+  channel is now opened at once only once the data channel handler has seen the association come up,
+  and only on that association; before that, it is opened as the association comes up, as one
+  created before negotiation, and only while that association is established: once SCTP has closed
+  or removed it with DTLS still up, as after the peer's ABORT, a channel waits for the next one
+  rather than being opened on it, where a negotiated channel reported open with nothing to carry
+  it. A negotiated channel created after the association is up still reports no `OnOpen`.
+- Data channels get every stream id the association negotiated. With N streams the ids are 0 to
+  N - 1, but the last id of each side's half was never handed out: with 4 streams, the DTLS server
+  got only id 1, not 3. Running out of ids also returned an error from the whole connected
+  procedure, so no channel waiting for it opened. As W3C has it, a channel that gets no id below the
+  negotiated stream count, an out-of-band one too, now closes with `OnError` and `OnClose` and the
+  others open; `create_data_channel` on a connected transport returns `ErrMaxDataChannelID` and
+  keeps nothing, where the channel stayed behind.
+- An SCTP association that closes is removed. `rtc_sctp::Association::close` now drains the
+  association, so its endpoint and the peer connection forget it, as RFC 9260 has an endpoint do:
+  on the peer's ABORT it "MUST remove the association from its record" (§9.1), and likewise on
+  SHUTDOWN COMPLETE, an inbound error, a stream reset that never completes, or this side's own
+  ABORT. Only a local `shutdown()` and an out-of-resource abort drained it before, so an
+  association the peer aborted stayed for good, with what the peer connection kept for it, and
+  a data channel created after that was opened on it. INIT or COOKIE ECHO retransmitted
+  `max_t1_init_retrans` or `max_t1_cookie_retrans` times now closes the association too, as
+  RFC 9260 §5.1 says the endpoint "MUST abort the initialization process", where it only
+  reported `HandshakeFailed` and stayed in COOKIE-WAIT or COOKIE-ECHOED; so does SHUTDOWN or
+  SHUTDOWN ACK retransmitted `max_t2_shutdown_retrans` times, which is unlimited by default
+  (§9.2). The peer connection's SCTP transport reports `Closed` once its association is gone.
 - SCTP coalesces requests to repeat an unchanged FORWARD TSN for one smoothed RTT
   (1–200 ms), or 200 ms before the first sample. `poll_timeout` exposes the repeat
   deadline. A new forward point or a retransmission timeout still triggers an

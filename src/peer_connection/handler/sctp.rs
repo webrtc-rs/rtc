@@ -635,6 +635,11 @@ impl<'a>
                 for (ch, event) in endpoint_events {
                     sctp_endpoint.handle_event(ch, event); // handle drain event
                     sctp_associations.remove(&ch);
+                    self.ctx.sctp_transport.association_removed = true;
+                    self.ctx.event_outs.push_back(TaggedRTCEventInternal {
+                        now,
+                        event: RTCEventInternal::SCTPAssociationClosed(ch.0),
+                    });
                     // Drop the per-association bookkeeping with it, or a long-lived endpoint
                     // accumulates entries for associations that no longer exist.
                     self.ctx.association_transport.remove(&ch);
@@ -1015,6 +1020,11 @@ impl<'a>
         for (ch, event) in endpoint_events {
             sctp_endpoint.handle_event(ch, event); // handle drain event
             sctp_associations.remove(&ch);
+            self.ctx.sctp_transport.association_removed = true;
+            self.ctx.event_outs.push_back(TaggedRTCEventInternal {
+                now,
+                event: RTCEventInternal::SCTPAssociationClosed(ch.0),
+            });
             self.ctx.association_transport.remove(&ch);
             self.ctx.pending_readable.retain(|(pch, _)| *pch != ch);
             self.ctx.peer_opened_streams.retain(|(pch, _)| *pch != ch);
@@ -1956,11 +1966,73 @@ mod tests {
             ctx.sctp_transport.sctp_associations.is_empty(),
             "draining association must be removed"
         );
+        assert_eq!(
+            association_closed_events(&ctx),
+            vec![e.client_ch.0],
+            "the removal is reported"
+        );
+        assert_eq!(
+            ctx.sctp_transport.state(),
+            crate::peer_connection::transport::RTCSctpTransportState::Closed
+        );
         let flushed = flushed_chunk_types(&ctx);
         assert!(
             flushed.contains(&CT_SHUTDOWN),
             "the final SHUTDOWN must be flushed before removal, not dropped \
              (flushed chunk types: {flushed:?})"
+        );
+    }
+
+    fn association_closed_events(ctx: &SctpHandlerContext) -> Vec<usize> {
+        ctx.event_outs
+            .iter()
+            .filter_map(|e| match e.event {
+                RTCEventInternal::SCTPAssociationClosed(handle) => Some(handle),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// RFC 9260 §9.1: on the peer's ABORT the association MUST be removed "from its record". It
+    /// is removed in the same read, the data channel handler hears of it, and the transport
+    /// reports "closed" (W3C `RTCSctpTransportState`) with no association left.
+    #[test]
+    fn the_peers_abort_removes_the_association() {
+        let now = Instant::now();
+        let e = establish();
+        let mut server_conn = e.server_conn;
+        server_conn.abort().expect("abort");
+        let abort = drain_transmits(&mut server_conn, now);
+        assert!(!abort.is_empty(), "the server sends its ABORT");
+
+        let mut ctx = client_ctx(now, e.client_ep, e.client_ch, e.client_conn);
+        assert_eq!(
+            ctx.sctp_transport.state(),
+            crate::peer_connection::transport::RTCSctpTransportState::Connected
+        );
+        {
+            let mut handler = SctpHandler::new(&mut ctx, 0);
+            for d in abort {
+                handler
+                    .handle_read(TaggedRTCMessageInternal {
+                        now,
+                        transport: TransportContext {
+                            local_addr: client_addr(),
+                            peer_addr: server_addr(),
+                            transport_protocol: TransportProtocol::UDP,
+                            ecn: None,
+                        },
+                        message: RTCMessageInternal::Dtls(DTLSMessage::Raw(BytesMut::from(&d[..]))),
+                    })
+                    .expect("handle_read");
+            }
+        }
+
+        assert!(ctx.sctp_transport.sctp_associations.is_empty());
+        assert_eq!(association_closed_events(&ctx), vec![e.client_ch.0]);
+        assert_eq!(
+            ctx.sctp_transport.state(),
+            crate::peer_connection::transport::RTCSctpTransportState::Closed
         );
     }
 

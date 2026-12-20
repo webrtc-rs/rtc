@@ -903,9 +903,16 @@ impl Association {
     }
 
     /// Close ends the SCTP Association and cleans up any state
+    ///
+    /// A closed association is also drained: its owner is told to remove it, as RFC 9260 has an
+    /// endpoint do whichever way the association ended. Removed "from its record" on a peer's
+    /// ABORT (§9.1, MUST), with "all knowledge of the association" on SHUTDOWN COMPLETE (§9.2),
+    /// and on the failures that close it. A packet still arriving for it is then "out of the
+    /// blue" (§8.4).
     pub fn close(&mut self, reason: AssociationError) -> Result<()> {
         if self.state() != AssociationState::Closed {
             self.set_state(AssociationState::Closed);
+            self.drain();
 
             debug!("[{}] closing association..", self.side);
 
@@ -4413,22 +4420,29 @@ impl Association {
 
     fn on_retransmission_failure(&mut self, id: Timer) {
         match id {
-            Timer::T1Init => {
-                error!("[{}] retransmission failure: T1-init", self.side);
-                self.error = Some(AssociationError::HandshakeFailed(
-                    Error::ErrHandshakeInitAck.to_string(),
-                ));
+            // RFC 9260 §5.1 steps 2 and 3: after 'Max.Init.Retransmits' the endpoint "MUST abort
+            // the initialization process and report the error to the SCTP user".
+            Timer::T1Init | Timer::T1Cookie => {
+                error!("[{}] retransmission failure: {id:?}", self.side);
+                let failed = if id == Timer::T1Init {
+                    Error::ErrHandshakeInitAck
+                } else {
+                    Error::ErrHandshakeCookieEcho
+                };
+                let reason = AssociationError::HandshakeFailed(failed.to_string());
+                self.error = Some(reason.clone());
+                if let Err(err) = self.close(reason) {
+                    error!("[{}] failed to close association: {err}", self.side);
+                }
             }
 
-            Timer::T1Cookie => {
-                error!("[{}] retransmission failure: T1-cookie", self.side);
-                self.error = Some(AssociationError::HandshakeFailed(
-                    Error::ErrHandshakeCookieEcho.to_string(),
-                ));
-            }
-
+            // RFC 9260 §9.2: once SHUTDOWN or SHUTDOWN ACK has been sent 'Association.Max.Retrans'
+            // times, the endpoint "SHOULD destroy the TCB".
             Timer::T2Shutdown => {
                 error!("[{}] retransmission failure: T2-shutdown", self.side);
+                if let Err(err) = self.close(AssociationError::TimedOut) {
+                    error!("[{}] failed to close association: {err}", self.side);
+                }
             }
 
             Timer::T3RTX => {
