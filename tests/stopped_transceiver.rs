@@ -116,3 +116,48 @@ fn bundle_only_zero_port_still_offers_media() -> Result<()> {
     assert!(answer.sdp.contains("a=group:BUNDLE 0 1\r\n"));
     Ok(())
 }
+
+#[test]
+fn unassociated_stops_do_not_create_sections() -> Result<()> {
+    for renegotiate in [false, true] {
+        let (mut a, mut b) = (peer()?, peer()?);
+        if renegotiate {
+            a.add_transceiver_from_kind(RtpCodecKind::Audio, None)?;
+            exchange(&mut a, &mut b)?;
+        }
+        let video = a.add_transceiver_from_kind(RtpCodecKind::Video, None)?;
+        a.rtp_transceiver(video).unwrap().stop()?;
+        let offer = a.create_offer(None)?;
+        assert!(!offer.sdp.contains("m=video"));
+        assert!(a.rtp_transceiver(video).unwrap().mid().is_none());
+        assert_eq!(offer.sdp.contains("m=audio"), renegotiate);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_new_transceiver_recycles_only_a_previously_rejected_slot() -> Result<()> {
+    let (mut a, mut b) = (peer()?, peer()?);
+    let old = a.add_transceiver_from_kind(RtpCodecKind::Video, None)?;
+    a.add_transceiver_from_kind(RtpCodecKind::Audio, None)?;
+    exchange(&mut a, &mut b)?;
+    a.rtp_transceiver(old).unwrap().stop()?;
+    exchange(&mut a, &mut b)?;
+    let new = a.add_transceiver_from_kind(RtpCodecKind::Video, None)?;
+    a.create_data_channel("chat", None)?;
+    let answer = exchange(&mut a, &mut b)?;
+    assert_eq!(a.rtp_transceiver(new).unwrap().mid().as_deref(), Some("2"));
+    for sdp in [
+        answer.sdp,
+        a.create_offer(None)?.sdp,
+        b.create_offer(None)?.sdp,
+    ] {
+        let sections: Vec<_> = sdp.split("\r\nm=").collect();
+        assert_eq!(sections.len(), 4, "{sdp}");
+        assert!(sections[3].starts_with("application ") && sections[3].contains("a=mid:3"));
+        assert!(sections[1].starts_with("video 9 ") && sections[1].contains("a=mid:2"));
+        assert!(sections[2].starts_with("audio 9 ") && sections[2].contains("a=mid:1"));
+        assert!(!sdp.contains("a=mid:0"));
+    }
+    Ok(())
+}

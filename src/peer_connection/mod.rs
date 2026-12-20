@@ -835,6 +835,10 @@ impl RTCPeerConnection {
             }
         }
         for transceiver in &mut self.rtp_transceivers {
+            // RFC 9429 §§5.2.1–5.2.2: a stop before association needs no MID.
+            if transceiver.stopped() {
+                continue;
+            }
             if let Some(mid) = transceiver.mid()
                 && !mid.is_empty()
             {

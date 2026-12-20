@@ -31,6 +31,17 @@ use rand::RngExt;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 
+// Recycling a rejected slot gives it a fresh MID, which may equal the
+// section count normally used for the application section.
+fn application_mid(sections: &[MediaSection]) -> String {
+    let mut mid = sections.len();
+    let used: HashSet<_> = sections.iter().map(|s| s.mid.as_str()).collect();
+    while used.contains(mid.to_string().as_str()) {
+        mid += 1;
+    }
+    mid.to_string()
+}
+
 impl RTCPeerConnection {
     pub(super) fn new(
         now: Instant,
@@ -224,6 +235,21 @@ impl RTCPeerConnection {
         let mut media_sections = vec![];
 
         for (i, t) in self.rtp_transceivers.iter_mut().enumerate() {
+            if t.stopped() {
+                // A previous create_offer can have allocated a MID without the
+                // offer ever being applied. Only an applied slot needs rejecting.
+                if let Some(mid) = t.mid()
+                    && let Some(desc) = &self.pending_local_description
+                    && let Some(media) = get_by_mid(mid, desc)
+                {
+                    media_sections.push(MediaSection {
+                        mid: mid.clone(),
+                        rejected: Some(media.media_name.clone()),
+                        ..Default::default()
+                    });
+                }
+                continue;
+            }
             if let Some(sender) = t.sender_mut() {
                 sender.set_negotiated();
             }
@@ -239,7 +265,7 @@ impl RTCPeerConnection {
 
         if self.data_channel_created || !self.data_channels.is_empty() {
             media_sections.push(MediaSection {
-                mid: format!("{}", media_sections.len()),
+                mid: application_mid(&media_sections),
                 transceiver_index: usize::MAX,
                 data: true,
                 ..Default::default()
@@ -308,6 +334,7 @@ impl RTCPeerConnection {
             .and_then(|r| r.parsed.as_ref())
             .map(|parsed| parsed.media_descriptions.clone());
 
+        let mut reusable = VecDeque::new();
         if let Some(media_descriptions) = media_descriptions {
             for media in &media_descriptions {
                 if let Some(mid_value) = get_mid_value(media) {
@@ -332,6 +359,18 @@ impl RTCPeerConnection {
                     if media.is_rejected()
                         || index.is_some_and(|i| self.rtp_transceivers[i].stopped())
                     {
+                        // Only a previously rejected slot can be recycled. A new
+                        // local stop must be signaled to the peer first (RFC 9429 §5.2.2).
+                        if role == DescriptionRole::Offer
+                            && (media.is_rejected()
+                                || self
+                                    .current_local_description
+                                    .as_ref()
+                                    .and_then(|d| get_by_mid(mid_value, d))
+                                    .is_some_and(MediaDescriptionExt::is_rejected))
+                        {
+                            reusable.push_back(media_sections.len());
+                        }
                         media_sections.push(MediaSection {
                             mid: mid_value.to_owned(),
                             rejected: Some(media.media_name.clone()),
@@ -376,7 +415,7 @@ impl RTCPeerConnection {
 
             for (i, t) in self.rtp_transceivers.iter_mut().enumerate() {
                 if let Some(mid) = t.mid().clone() {
-                    if already_matched.contains(&mid) {
+                    if t.stopped() || already_matched.contains(&mid) {
                         continue;
                     }
 
@@ -384,11 +423,16 @@ impl RTCPeerConnection {
                         sender.set_negotiated();
                     }
 
-                    media_sections.push(MediaSection {
+                    let section = MediaSection {
                         mid,
                         transceiver_index: i,
                         ..Default::default()
-                    });
+                    };
+                    if let Some(slot) = reusable.pop_front() {
+                        media_sections[slot] = section;
+                    } else {
+                        media_sections.push(section);
+                    }
                 }
             }
 
@@ -396,7 +440,7 @@ impl RTCPeerConnection {
                 && !already_have_application_media_section
             {
                 media_sections.push(MediaSection {
-                    mid: format!("{}", media_sections.len()),
+                    mid: application_mid(&media_sections),
                     transceiver_index: usize::MAX,
                     data: true,
                     ..Default::default()

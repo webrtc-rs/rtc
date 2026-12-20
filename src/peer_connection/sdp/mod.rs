@@ -1102,7 +1102,10 @@ impl RTCPeerConnection {
         for possible_direction in get_preferred_directions() {
             // Find the index first to avoid multiple mutable borrows
             if let Some(index) = local_transceivers.iter().position(|t| {
-                t.mid().is_none() && t.kind() == remote_kind && possible_direction == t.direction()
+                !t.stopped()
+                    && t.mid().is_none()
+                    && t.kind() == remote_kind
+                    && possible_direction == t.direction()
             }) {
                 return Some(&mut local_transceivers[index]);
             }
