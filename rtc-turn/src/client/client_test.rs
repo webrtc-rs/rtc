@@ -1962,6 +1962,65 @@ fn a_rejected_anonymous_allocate_reports_its_stun_error_code() -> Result<()> {
     }
 }
 
+/// RFC 8489 §14.8: the error code is 300 to 699 (Class 3 to 6, Number 0 to 99). An ERROR-CODE
+/// outside that range is no STUN error code, so it is not reported as a typed rejection; a 701 in
+/// particular would read as the W3C "server unreachable" code.
+#[test]
+fn an_allocate_error_outside_the_stun_range_is_not_a_typed_rejection() -> Result<()> {
+    let start = Instant::now();
+    let local_addr: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    let server_addr: SocketAddr = "127.0.0.1:3478".parse().unwrap();
+    // Class and Number bytes of the ERROR-CODE value: 701 and 200.
+    for (class, number) in [(7u8, 1u8), (2, 0)] {
+        let mut client = Client::new(
+            ClientConfig {
+                turn_serv_addr: server_addr.to_string(),
+                local_addr,
+                transport_protocol: TransportProtocol::UDP,
+                username: "user".to_owned(),
+                password: "pass".to_owned(),
+                ..Default::default()
+            },
+            test_crypto_provider(),
+        )?;
+        client.allocate(start)?;
+        let mut anonymous = Message::new();
+        anonymous.raw = client
+            .poll_write()
+            .expect("the anonymous Allocate goes out")
+            .message
+            .to_vec();
+        anonymous.decode()?;
+
+        let mut refusal = Message::new();
+        refusal.build(&[
+            Box::new(anonymous.transaction_id),
+            Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_ERROR_RESPONSE)),
+        ])?;
+        refusal.add(ATTR_ERROR_CODE, &[0, 0, class, number, b'x']);
+        FINGERPRINT.add_to(&mut refusal)?;
+        client.handle_read(TransportMessage {
+            now: start,
+            transport: TransportContext {
+                local_addr,
+                peer_addr: server_addr,
+                transport_protocol: TransportProtocol::UDP,
+                ecn: None,
+            },
+            message: BytesMut::from(&refusal.raw[..]),
+        })?;
+
+        match client.poll_event() {
+            Some(Event::AllocateError(_, err)) => assert!(
+                !matches!(err, Error::ErrTurnAllocateRejected { .. }),
+                "class {class} number {number}: {err:?}"
+            ),
+            other => panic!("expected AllocateError, got {other:?}"),
+        }
+    }
+    Ok(())
+}
+
 const TURN_SERVER: &str = "192.0.2.1:3478";
 const STUN_SERVER: &str = "192.0.2.2:3478";
 const STRANGER: &str = "192.0.2.3:3478";

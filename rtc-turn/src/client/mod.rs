@@ -193,10 +193,13 @@ pub struct Client {
 }
 
 /// Returns the typed rejection an Allocate error response carries, if it has a readable
-/// ERROR-CODE attribute.
+/// ERROR-CODE attribute with a STUN error code, 300 to 699 (RFC 8489 §14.8).
 fn allocate_rejection(response: &Message) -> Option<Error> {
     let mut code = ErrorCodeAttribute::default();
     code.get_from(response).ok()?;
+    if !(300..=699).contains(&code.code.0) {
+        return None;
+    }
     Some(Error::ErrTurnAllocateRejected {
         code: code.code.0,
         reason: String::from_utf8_lossy(&code.reason).into_owned(),

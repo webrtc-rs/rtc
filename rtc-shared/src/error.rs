@@ -1776,7 +1776,7 @@ pub enum Error {
     /// request with an error response carrying an ERROR-CODE attribute.
     #[error("Allocate rejected with STUN error {code}: {reason}")]
     ErrTurnAllocateRejected {
-        /// The STUN error code of the ERROR-CODE attribute, such as 486.
+        /// The STUN error code of the ERROR-CODE attribute, 300 to 699, such as 486.
         code: u16,
         /// The reason phrase of the ERROR-CODE attribute, decoded lossily as UTF-8.
         reason: String,

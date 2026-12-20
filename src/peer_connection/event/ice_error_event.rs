@@ -33,7 +33,7 @@ pub enum RTCIceCandidateErrorCause {
     TlsHandshakeFailed,
     /// The TLS handshake with the server did not complete before the deadline.
     TlsHandshakeTimedOut,
-    /// The TURN server answered the Allocate request with this STUN error code.
+    /// The TURN server answered the Allocate request with this STUN error code, 300 to 699.
     AllocationRejected(ErrorCode),
     /// The TURN server did not answer the Allocate request before the deadline.
     AllocationTimedOut,
