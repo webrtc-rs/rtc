@@ -302,8 +302,8 @@ async fn main() -> Result<()> {
         http.port()
     );
     tokio::select! {
-        r=run_http_server(http,port)=>r,
-        r=run_signaling_server(listener)=>r,
+        r = run_http_server(http, port) => r,
+        r = run_signaling_server(listener) => r,
     }
 }
 
@@ -338,6 +338,31 @@ async fn run_http_server(addr: SocketAddr, port: u16) -> Result<()> {
     Ok(())
 }
 
+/// Runs one Rust peer on its own thread and current-thread runtime. The
+/// returned receiver resolves when the peer finishes, or fails if it panics.
+fn spawn_peer(
+    polite: bool,
+    ws: WebSocketStream<TcpStream>,
+    peer_rx: tokio::sync::mpsc::Receiver<String>,
+    peer_tx: tokio::sync::mpsc::Sender<String>,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("peer runtime");
+        rt.block_on(async move {
+            if let Err(e) = run_peer(polite, ws, peer_rx, Some(peer_tx)).await {
+                let role = if polite { "Polite" } else { "Impolite" };
+                error!("{role} peer error: {e}");
+            }
+        });
+        let _ = done_tx.send(());
+    });
+    done_rx
+}
+
 /// Run WebSocket signaling server that coordinates two peers
 async fn run_signaling_server(listener: TcpListener) -> Result<()> {
     // Create channels for inter-peer communication
@@ -349,53 +374,31 @@ async fn run_signaling_server(listener: TcpListener) -> Result<()> {
     let polite_ws = tokio_tungstenite::accept_async(polite_stream).await?;
     info!("Polite peer connected");
 
-    let polite_handle = tokio::task::spawn_blocking(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-
-        rt.block_on(async move {
-            if let Err(e) = run_peer(
-                true,
-                polite_ws,
-                impolite_to_polite_rx,
-                Some(polite_to_impolite_tx),
-            )
-            .await
-            {
-                error!("Polite peer error: {}", e);
-            }
-        })
-    });
+    let polite_done = spawn_peer(
+        true,
+        polite_ws,
+        impolite_to_polite_rx,
+        polite_to_impolite_tx,
+    );
 
     // Accept impolite peer and start processing immediately
     let (impolite_stream, _) = listener.accept().await?;
     let impolite_ws = tokio_tungstenite::accept_async(impolite_stream).await?;
     info!("Impolite peer connected");
 
-    let impolite_handle = tokio::task::spawn_blocking(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+    let impolite_done = spawn_peer(
+        false,
+        impolite_ws,
+        polite_to_impolite_rx,
+        impolite_to_polite_tx,
+    );
 
-        rt.block_on(async move {
-            if let Err(e) = run_peer(
-                false,
-                impolite_ws,
-                polite_to_impolite_rx,
-                Some(impolite_to_polite_tx),
-            )
-            .await
-            {
-                error!("Impolite peer error: {}", e);
-            }
-        })
-    });
-
-    // Keep polling the HTTP server while both peer runtimes are active.
-    tokio::try_join!(polite_handle, impolite_handle)?;
+    // Await the peers without blocking, so the HTTP server keeps serving. Plain
+    // threads rather than `spawn_blocking`: if `main` returns early, the
+    // runtime would otherwise wait for the peers before the process can exit.
+    let (polite, impolite) = tokio::join!(polite_done, impolite_done);
+    polite.map_err(|_| anyhow::anyhow!("polite peer thread panicked"))?;
+    impolite.map_err(|_| anyhow::anyhow!("impolite peer thread panicked"))?;
 
     Ok(())
 }
@@ -485,7 +488,9 @@ async fn run_peer(
                             let json = serde_json::to_string(&msg)?;
 
                             // Send to OTHER peer via relay channel
-                            if let Some(tx)=&peer_tx {tx.send(json.clone()).await.ok();}
+                            if let Some(tx) = &peer_tx {
+                                tx.send(json.clone()).await.ok();
+                            }
 
                             // Also send to browser for display
                             ws.send(Message::Text(json.into())).await?;
@@ -561,7 +566,9 @@ async fn run_peer(
 
                     // Send to OTHER Rust peer via relay channel
                     info!("[{}] >>> Relaying offer via channel to other peer", role);
-                    if let Some(tx)=&peer_tx && let Err(e) = tx.send(json.clone()).await {
+                    if let Some(tx) = &peer_tx
+                        && let Err(e) = tx.send(json.clone()).await
+                    {
                         error!("[{}] Failed to relay to other peer: {}", role, e);
                     }
 
@@ -603,9 +610,13 @@ async fn run_peer(
 
             // Handle WebSocket messages
             msg = ws.next() => {
-                let Some(msg)=msg else { break; };
+                let Some(msg) = msg else {
+                    break;
+                };
                 let msg = msg?;
-                if msg.is_close(){break;}
+                if msg.is_close() {
+                    break;
+                }
                 if let Message::Text(text) = msg {
                     let text_str = text.to_string();
 
@@ -644,7 +655,9 @@ async fn run_peer(
                                         let json = serde_json::to_string(&msg)?;
 
                                         // Send to OTHER peer via relay channel
-                                        if let Some(tx)=&peer_tx {tx.send(json.clone()).await.ok();}
+                                        if let Some(tx) = &peer_tx {
+                                            tx.send(json.clone()).await.ok();
+                                        }
 
                                         // Also send to browser for display
                                         ws.send(Message::Text(json.into())).await?;
@@ -689,7 +702,9 @@ async fn run_peer(
                                 let json = serde_json::to_string(&msg)?;
 
                                 // Send to OTHER peer via relay channel
-                                if let Some(tx)=&peer_tx {tx.send(json.clone()).await.ok();}
+                                if let Some(tx) = &peer_tx {
+                                    tx.send(json.clone()).await.ok();
+                                }
 
                                 // Also send to browser for display
                                 ws.send(Message::Text(json.into())).await?;
