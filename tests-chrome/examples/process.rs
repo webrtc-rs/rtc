@@ -18,14 +18,16 @@ use tokio::{
 static BUILT: OnceLock<tokio::sync::Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 
 /// Build the named example target once per test process and return the path
-/// Cargo reports in its `compiler-artifact` record.
-pub async fn build(name: &str) -> Result<PathBuf> {
+/// Cargo reports in its `compiler-artifact` record. `package/name` names an
+/// example of another workspace package; a bare name is an `rtc` example.
+pub async fn build(target: &str) -> Result<PathBuf> {
     let mut built = BUILT.get_or_init(Default::default).lock().await;
-    if let Some(p) = built.get(name) {
+    if let Some(p) = built.get(target) {
         return Ok(p.clone());
     }
+    let (package, name) = target.split_once('/').unwrap_or(("rtc", target));
     let out = Command::new(env!("CARGO"))
-        .args(["build", "-p", "rtc", "--example", name])
+        .args(["build", "-p", package, "--example", name])
         .arg("--message-format=json-render-diagnostics")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .stderr(Stdio::inherit())
@@ -39,7 +41,7 @@ pub async fn build(name: &str) -> Result<PathBuf> {
         .filter(|v| v["reason"] == "compiler-artifact" && v["target"]["name"] == name)
         .find_map(|v| v["executable"].as_str().map(PathBuf::from))
         .with_context(|| format!("no executable artifact for example {name}"))?;
-    built.insert(name.to_owned(), path.clone());
+    built.insert(target.to_owned(), path.clone());
     Ok(path)
 }
 
@@ -67,6 +69,22 @@ impl Example {
         Self::spawn_in(name, args, dir).await
     }
 
+    /// Start the example from a fresh directory holding copies of the given
+    /// repository files at the same relative paths, for examples that serve
+    /// pages relative to the working directory.
+    pub async fn spawn_with(name: &str, args: &[&str], assets: &[&str]) -> Result<Self> {
+        let dir = std::env::temp_dir().join(format!("rtc-run-{:032x}", rand::random::<u128>()));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for asset in assets {
+            let to = dir.join(asset);
+            std::fs::create_dir_all(to.parent().unwrap())?;
+            std::fs::copy(root.join(asset), &to).with_context(|| format!("copying {asset}"))?;
+        }
+        std::fs::create_dir_all(&dir)?;
+        Self::spawn_in(name, args, dir).await
+    }
+
+    /// Start the example in `dir`, which is removed when the example is dropped.
     pub async fn spawn_in(name: &str, args: &[&str], dir: PathBuf) -> Result<Self> {
         let exe = build(name).await?;
         eprintln!("running {name} {}", args.join(" "));

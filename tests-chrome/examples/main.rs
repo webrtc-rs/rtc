@@ -6,6 +6,7 @@ mod cdp;
 mod chrome_bin;
 mod flows;
 mod http;
+mod net;
 mod process;
 
 /// Declare a browser-driven example case with its own deadline.
@@ -25,3 +26,4 @@ macro_rules! example_test {
 
 mod signaling;
 mod wave_a;
+mod wave_b;
