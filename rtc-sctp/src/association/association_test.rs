@@ -3042,3 +3042,95 @@ fn test_handle_data_across_the_tsn_wrap() -> Result<()> {
 
 #[path = "rack_tlp_test.rs"]
 mod rack_tlp_test;
+
+fn drained_count(a: &Association) -> usize {
+    a.endpoint_events
+        .iter()
+        .filter(|e| **e == EndpointEventInner::Drained)
+        .count()
+}
+
+/// Runs `a`'s timers until it closes, with no peer answering.
+fn run_timers_until_closed(a: &mut Association) {
+    for _ in 0..64 {
+        if a.is_closed() {
+            return;
+        }
+        let Some(next) = a.poll_timeout() else {
+            break;
+        };
+        a.handle_timeout(next);
+        while a.poll_transmit(next).is_some() {}
+    }
+    panic!("the association never closed, in state {}", a.state());
+}
+
+/// RFC 9260 §5.1 steps 2 and 3: once INIT (or COOKIE ECHO) has been retransmitted
+/// 'Max.Init.Retransmits' times, the endpoint MUST abort the initialization and report it. The
+/// association closes, reports `HandshakeFailed`, and is drained so that its owner removes it.
+#[test]
+fn test_handshake_retransmission_failure_closes_and_drains() {
+    for cookie_echoed in [false, true] {
+        let mut a = create_association(TransportConfig::default());
+        assert_eq!(AssociationState::CookieWait, a.state());
+        if cookie_echoed {
+            a.timers.stop(Timer::T1Init);
+            a.set_state(AssociationState::CookieEchoed);
+            a.timers
+                .start(Timer::T1Cookie, Instant::now(), a.rto_mgr.get_rto());
+        }
+
+        run_timers_until_closed(&mut a);
+
+        assert_eq!(1, drained_count(&a), "cookie_echoed={cookie_echoed}");
+        let mut failed = false;
+        while let Some(event) = a.poll() {
+            failed |= matches!(event, Event::HandshakeFailed { .. });
+        }
+        assert!(
+            failed,
+            "cookie_echoed={cookie_echoed}: the failure is reported"
+        );
+    }
+}
+
+/// RFC 9260 §9.2: once SHUTDOWN or SHUTDOWN ACK has been retransmitted
+/// 'Association.Max.Retrans' times, the endpoint SHOULD destroy the TCB. T2-shutdown has no
+/// limit by default, so this sets one.
+#[test]
+fn test_shutdown_retransmission_failure_closes_and_drains() {
+    for state in [
+        AssociationState::ShutdownSent,
+        AssociationState::ShutdownAckSent,
+    ] {
+        let mut a = create_association(TransportConfig::default().with_timer_config(
+            crate::TimerConfig {
+                max_t2_shutdown_retrans: 2,
+                ..crate::TimerConfig::default()
+            },
+        ));
+        a.timers.stop(Timer::T1Init);
+        a.set_state(state);
+        a.timers
+            .start(Timer::T2Shutdown, Instant::now(), a.rto_mgr.get_rto());
+
+        run_timers_until_closed(&mut a);
+
+        assert_eq!(1, drained_count(&a), "{state}");
+    }
+}
+
+/// Every close drains the association once (RFC 9260 §9.1: the receiver of an ABORT "MUST
+/// remove the association from its record"), and closing again drains nothing more.
+#[test]
+fn test_close_drains_once() -> Result<()> {
+    let mut a = create_association(TransportConfig::default());
+    a.set_state(AssociationState::Established);
+    assert_eq!(0, drained_count(&a));
+    a.close(AssociationError::Reset)?;
+    assert_eq!(1, drained_count(&a));
+    a.close(AssociationError::Reset)?;
+    a.abort()?;
+    assert_eq!(1, drained_count(&a));
+    Ok(())
+}

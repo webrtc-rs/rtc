@@ -187,6 +187,13 @@ impl TestEndpoint {
     }
 }
 
+impl TestEndpoint {
+    /// Whether the endpoint still holds the association: it removes one on `Drained`.
+    fn associations_contains(&self, ch: AssociationHandle) -> bool {
+        self.endpoint.associations.contains(ch.0)
+    }
+}
+
 impl ::std::ops::Deref for TestEndpoint {
     type Target = Endpoint;
     fn deref(&self) -> &Endpoint {
@@ -3955,6 +3962,17 @@ fn test_abort_closes_both_sides() -> Result<()> {
         }
     }
     assert_eq!(vec![(AssociationError::Reset, si)], lost);
+
+    // RFC 9260 §9.1: the receiver "MUST remove the association from its record", and the side
+    // that aborted is done with it too: each endpoint has forgotten its association.
+    assert!(
+        !pair.client.associations_contains(client_ch),
+        "the client forgets it"
+    );
+    assert!(
+        !pair.server.associations_contains(server_ch),
+        "the server forgets it"
+    );
 
     // Idempotent: the association is already closed.
     pair.client_conn_mut(client_ch).abort()?;

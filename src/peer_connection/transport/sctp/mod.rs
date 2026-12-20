@@ -32,6 +32,10 @@ pub(crate) struct SctpTransport {
     pub(crate) sctp_transport_config: Option<::sctp::TransportConfig>,
     pub(crate) sctp_associations: HashMap<AssociationHandle, Association>,
 
+    // Whether SCTP has removed an association that closed. A closed association is removed as
+    // soon as it drains, so with none left this tells W3C "closed" apart from "connecting".
+    pub(crate) association_removed: bool,
+
     // SCTPTransportState doesn't have an enum to distinguish between New/Connecting
     // so we need a dedicated field
     pub(crate) is_started: bool,
@@ -82,6 +86,7 @@ impl SctpTransport {
             sctp_endpoint: None,
             sctp_transport_config: None,
             sctp_associations: HashMap::new(),
+            association_removed: false,
 
             is_started: false,
             max_message_size,
@@ -164,9 +169,11 @@ impl SctpTransport {
     ///
     /// Derived from the association rather than tracked separately: the previous `state` field was
     /// assigned once at construction and never updated or read, so any getter over it would have
-    /// reported `Connecting` for the lifetime of the connection.
+    /// reported `Connecting` for the lifetime of the connection. An association that closed is
+    /// removed once it drains, and the transport stays "closed" after it.
     pub(crate) fn state(&self) -> RTCSctpTransportState {
         match self.association() {
+            None if self.association_removed => RTCSctpTransportState::Closed,
             None => RTCSctpTransportState::Connecting,
             Some(association) if association.is_closed() => RTCSctpTransportState::Closed,
             Some(association) if association.is_handshaking() => RTCSctpTransportState::Connecting,
