@@ -89,6 +89,8 @@ impl Example {
         let exe = build(name).await?;
         eprintln!("running {name} {}", args.join(" "));
         let mut child = Command::new(&exe)
+            // Readiness and application assertions depend on the example's default log level.
+            .env_remove("RUST_LOG")
             .args(args)
             .current_dir(&dir)
             .stdin(Stdio::piped())
