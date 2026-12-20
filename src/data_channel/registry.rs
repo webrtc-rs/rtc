@@ -101,6 +101,17 @@ impl DataChannelRegistry {
         self.channels.get_mut(&handle)
     }
 
+    /// Removes the channel with `handle`, freeing its stream id if it has one.
+    pub(crate) fn remove(&mut self, handle: &RTCDataChannelId) -> Option<RTCDataChannelInternal> {
+        let data_channel = self.channels.remove(handle)?;
+        if let Some(stream_id) = data_channel.stream_id
+            && self.by_stream.get(&stream_id) == Some(handle)
+        {
+            self.by_stream.remove(&stream_id);
+        }
+        Some(data_channel)
+    }
+
     /// Removes the channel occupying `stream_id`, freeing that id for reuse.
     pub(crate) fn remove_by_stream(
         &mut self,

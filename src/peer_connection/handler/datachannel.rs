@@ -25,6 +25,12 @@ pub(crate) struct DataChannelHandlerContext {
     pub(crate) write_outs: VecDeque<TaggedRTCMessageInternal>,
     pub(crate) event_outs: VecDeque<TaggedRTCEventInternal>,
 
+    /// Channels closed without a stream, already announced closed. The handle they were closed
+    /// through expects them to stay registered while it lives, so they are removed on this
+    /// handler's next inbound call, which cannot run while it does: closing and sending only
+    /// write.
+    closed_without_stream: Vec<RTCDataChannelId>,
+
     /// The newest instant a caller has supplied, seeded at construction.
     ///
     /// `poll_write` drains each channel's outbound queue, and a message can still be sitting
@@ -40,6 +46,7 @@ impl DataChannelHandlerContext {
             read_outs: VecDeque::new(),
             write_outs: VecDeque::new(),
             event_outs: VecDeque::new(),
+            closed_without_stream: Vec::new(),
             now,
         }
     }
@@ -141,7 +148,18 @@ impl<'a> DataChannelHandler<'a> {
         if dc.close_emitted {
             return;
         }
-        let channel_id = dc.id;
+        self.emit_closed(now, dc.id, &dc.label, &dc.protocol);
+    }
+
+    /// Fires `OnClose` for a channel, drops its `OnOpen` not handed on yet, and records it as
+    /// closed in stats (counted in `dataChannelsClosed` only if it was open).
+    fn emit_closed(
+        &mut self,
+        now: Instant,
+        channel_id: RTCDataChannelId,
+        label: &str,
+        protocol: &str,
+    ) {
         self.ctx.read_outs.retain(|out| {
             !matches!(
                 &out.message,
@@ -151,15 +169,49 @@ impl<'a> DataChannelHandler<'a> {
                 })) if *data_channel_id == channel_id
             )
         });
-        self.stats.peer_connection.on_data_channel_closed();
         self.stats
-            .on_data_channel_closed(channel_id, &dc.label, &dc.protocol);
+            .on_data_channel_closed(channel_id, label, protocol);
         self.ctx.event_outs.push_back(TaggedRTCEventInternal {
             now,
             event: RTCEventInternal::RTCPeerConnectionEvent(RTCPeerConnectionEvent::OnDataChannel(
                 RTCDataChannelEvent::OnClose(channel_id),
             )),
         });
+    }
+
+    /// Removes the channels [`Self::close_without_stream`] closed; see
+    /// `DataChannelHandlerContext::closed_without_stream`.
+    fn remove_closed_without_stream(&mut self) {
+        for id in std::mem::take(&mut self.ctx.closed_without_stream) {
+            self.data_channels.remove(&id);
+        }
+    }
+
+    /// Closes a channel that has no stream yet, as it was not opened on an association.
+    ///
+    /// The peer has not heard of an in-band channel, so there is nothing to reset: it is closed
+    /// at once, and removed on this handler's next inbound call. The peer opens its side of a
+    /// negotiated channel by itself, though, so that one stays closing until the association is
+    /// up, when its stream is reset; its close completes when the peer answers, as any other.
+    pub(crate) fn close_without_stream(&mut self, id: RTCDataChannelId) -> Result<()> {
+        let dc = self
+            .data_channels
+            .get_mut(&id)
+            .ok_or(Error::ErrDataChannelNotExisted)?;
+        if dc.negotiated {
+            dc.ready_state = RTCDataChannelState::Closing;
+            return Ok(());
+        }
+        if dc.close_emitted {
+            return Ok(());
+        }
+        dc.ready_state = RTCDataChannelState::Closed;
+        dc.close_emitted = true;
+        let (label, protocol) = (dc.label.clone(), dc.protocol.clone());
+        self.ctx.closed_without_stream.push(id);
+        let now = self.ctx.now;
+        self.emit_closed(now, id, &label, &protocol);
+        Ok(())
     }
 
     /// Emit the `DataChannelEvent::Open` application message and record the
@@ -214,6 +266,7 @@ impl<'a>
     type Time = Instant;
 
     fn handle_read(&mut self, msg: TaggedRTCMessageInternal) -> Result<()> {
+        self.remove_closed_without_stream();
         let now = msg.now;
         self.ctx.observe(now);
 
@@ -458,6 +511,7 @@ impl<'a>
     }
 
     fn handle_event(&mut self, evt: TaggedRTCEventInternal) -> Result<()> {
+        self.remove_closed_without_stream();
         let now = evt.now;
         match evt.event {
             RTCEventInternal::SCTPHandshakeComplete(association_handle) => {
@@ -489,22 +543,32 @@ impl<'a>
                             data_channel_internal.handshake_deadline =
                                 self.dcep_handshake_timeout.map(|timeout| now + timeout);
                         }
+                    } else if data_channel_internal.ready_state == RTCDataChannelState::Closing
+                        && data_channel_internal.data_channel.is_none()
+                    {
+                        // A negotiated channel closed before the association came up: the peer
+                        // opens its side of the stream by itself, so the stream is reset now,
+                        // and the close completes when the peer answers. It never opened here.
+                        data_channel_internal.dial(association_handle)?;
+                        data_channel_internal.close()?;
+                    } else {
+                        continue;
+                    }
 
-                        let data_channel = data_channel_internal
-                            .data_channel
-                            .as_mut()
-                            .ok_or(Error::ErrDataChannelNotExisted)?;
+                    let data_channel = data_channel_internal
+                        .data_channel
+                        .as_mut()
+                        .ok_or(Error::ErrDataChannelNotExisted)?;
 
-                        while let Some(data_channel_message) = data_channel.poll_write() {
-                            debug!("send data channel message from handle_event");
-                            self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
-                                now,
-                                transport: TransportContext::default(),
-                                message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(
-                                    data_channel_message,
-                                )),
-                            });
-                        }
+                    while let Some(data_channel_message) = data_channel.poll_write() {
+                        debug!("send data channel message from handle_event");
+                        self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
+                            now,
+                            transport: TransportContext::default(),
+                            message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(
+                                data_channel_message,
+                            )),
+                        });
                     }
                 }
 
@@ -598,10 +662,12 @@ impl<'a>
     }
 
     fn poll_event(&mut self) -> Option<Self::Eout> {
+        self.remove_closed_without_stream();
         self.ctx.event_outs.pop_front()
     }
 
     fn handle_timeout(&mut self, now: Instant) -> Result<()> {
+        self.remove_closed_without_stream();
         self.ctx.observe(now);
 
         // Close in-band channels whose DCEP handshake did not complete in time.
@@ -626,7 +692,7 @@ impl<'a>
                 }
                 dc.held_charge = 0;
 
-                self.stats.peer_connection.on_data_channel_closed();
+                // Never open, so not counted in `dataChannelsClosed` (W3C webrtc-stats).
                 self.stats
                     .on_data_channel_closed(id, &dc.label, &dc.protocol);
 
@@ -1027,6 +1093,123 @@ mod tests {
         assert_eq!(handles, closes);
     }
 
+    /// A channel closed before it has a stream. The peer has not heard of an in-band one, which
+    /// closes at once. A negotiated one stays closing: once the association is up its stream is
+    /// reset, without it opening here, and it closes when the peer answers.
+    #[test]
+    fn a_channel_closed_before_it_has_a_stream_closes() {
+        let now = Instant::now();
+        let mut ctx = DataChannelHandlerContext::new(now);
+        let mut in_band = in_band_channel(2);
+        in_band.stream_id = None;
+        let (mut data_channels, handles) = registry(vec![in_band, negotiated_channel(1)]);
+        let mut stats = RTCStatsAccumulator::new();
+        let closes = |ctx: &DataChannelHandlerContext| -> Vec<RTCDataChannelId> {
+            ctx.event_outs
+                .iter()
+                .filter_map(|e| match &e.event {
+                    RTCEventInternal::RTCPeerConnectionEvent(
+                        RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnClose(id)),
+                    ) => Some(*id),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        {
+            let mut handler = DataChannelHandler::new(
+                &mut ctx,
+                &mut data_channels,
+                &mut stats,
+                None,
+                RTCDtlsRole::Server,
+                None,
+            );
+            handler.close_without_stream(handles[0]).unwrap();
+            handler.close_without_stream(handles[1]).unwrap();
+        }
+        assert_eq!(
+            vec![handles[0]],
+            closes(&ctx),
+            "the in-band channel closes at once"
+        );
+        assert_eq!(
+            Some(RTCDataChannelState::Closed),
+            data_channels.get(&handles[0]).map(|dc| dc.ready_state),
+            "it stays registered for the handle it was closed through"
+        );
+        assert_eq!(
+            Some(RTCDataChannelState::Closing),
+            data_channels.get(&handles[1]).map(|dc| dc.ready_state)
+        );
+        ctx.event_outs.clear();
+
+        {
+            let mut handler = DataChannelHandler::new(
+                &mut ctx,
+                &mut data_channels,
+                &mut stats,
+                None,
+                RTCDtlsRole::Server,
+                None,
+            );
+            handler
+                .handle_event(TaggedRTCEventInternal {
+                    now,
+                    event: RTCEventInternal::SCTPHandshakeComplete(0),
+                })
+                .unwrap();
+        }
+        assert!(
+            data_channels.get(&handles[0]).is_none(),
+            "the in-band channel is removed on the next inbound call"
+        );
+        // DCEP message types: OPEN 0x03, and the internal threshold 0x00 and close 0x01.
+        let written: Vec<u8> = ctx
+            .write_outs
+            .iter()
+            .filter_map(|m| match &m.message {
+                RTCMessageInternal::Dtls(DTLSMessage::Sctp(message)) if message.stream_id == 1 => {
+                    message.payload.first().copied()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            (Some(&0x03), Some(&0x01)),
+            (written.first(), written.last()),
+            "the negotiated channel's stream is opened, then reset: {written:?}"
+        );
+        assert!(
+            !ctx.read_outs.iter().any(|m| matches!(
+                &m.message,
+                RTCMessageInternal::Dtls(DTLSMessage::DataChannel(app))
+                    if matches!(app.data_channel_event, DataChannelEvent::Open)
+            )),
+            "it does not open"
+        );
+        assert!(closes(&ctx).is_empty(), "it closes when the peer answers");
+
+        {
+            let mut handler = DataChannelHandler::new(
+                &mut ctx,
+                &mut data_channels,
+                &mut stats,
+                None,
+                RTCDtlsRole::Server,
+                None,
+            );
+            handler
+                .handle_event(TaggedRTCEventInternal {
+                    now,
+                    event: RTCEventInternal::SCTPStreamClosed(0, 1),
+                })
+                .unwrap();
+        }
+        assert_eq!(vec![handles[1]], closes(&ctx));
+        assert!(data_channels.get(&handles[1]).is_none());
+    }
+
     /// `emit_data_channel_opened` returns an error when the channel does not exist.
     #[test]
     fn emit_data_channel_opened_missing_channel_returns_error() {
@@ -1239,8 +1422,9 @@ mod tests {
             .count();
         assert_eq!(closes, 1, "exactly one OnClose for the timed-out channel");
 
+        // webrtc-stats counts only channels that were open in `dataChannelsClosed`.
         assert_eq!(stats.peer_connection.data_channels_opened, 0);
-        assert_eq!(stats.peer_connection.data_channels_closed, 1);
+        assert_eq!(stats.peer_connection.data_channels_closed, 0);
 
         // No further deadlines remain.
         {

@@ -544,7 +544,12 @@ impl RTCStatsAccumulator {
             })
     }
 
-    /// Records that a data channel closed, keeping its final statistics for
+    /// Records that a data channel closed, and counts it in the peer connection's
+    /// `dataChannelsClosed` if it was open: W3C webrtc-stats counts only the channels that left
+    /// the "open" state, so `dataChannelsOpened - dataChannelsClosed` is the number still open.
+    /// A channel closed before it opened, or whose DCEP handshake timed out, is not counted.
+    ///
+    /// Keeps the channel's final statistics for
     /// [`MAX_CLOSED_DATA_CHANNEL_STATS`] channels at most: a peer can open and close channels
     /// without end, each with a label and protocol of up to 64 KiB. Label and protocol are cut to
     /// [`MAX_CLOSED_DATA_CHANNEL_LABEL`] bytes.
@@ -558,9 +563,13 @@ impl RTCStatsAccumulator {
         if dc.state == RTCDataChannelState::Closed {
             return;
         }
+        let was_open = dc.state == RTCDataChannelState::Open;
         dc.on_state_changed(RTCDataChannelState::Closed);
         dc.label = truncated(label, MAX_CLOSED_DATA_CHANNEL_LABEL);
         dc.protocol = truncated(protocol, MAX_CLOSED_DATA_CHANNEL_LABEL);
+        if was_open {
+            self.peer_connection.on_data_channel_closed();
+        }
         self.closed_data_channels.push_back(id);
         while self.closed_data_channels.len() > MAX_CLOSED_DATA_CHANNEL_STATS {
             if let Some(oldest) = self.closed_data_channels.pop_front() {

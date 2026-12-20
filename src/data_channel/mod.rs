@@ -419,6 +419,10 @@ impl RTCDataChannel<'_> {
     /// are queued in SCTP first, ahead of the stream reset. Closing a channel that is already
     /// `Closed` is a no-op and succeeds.
     ///
+    /// A channel not opened on the SCTP association yet has no stream to reset. An in-band one,
+    /// which the peer has not heard of, closes at once and is gone. A negotiated one stays
+    /// `Closing` until the association is up, when its stream is reset.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::ErrDataChannelClosed`] if no channel with this id is registered on the
@@ -437,6 +441,13 @@ impl RTCDataChannel<'_> {
             .data_channels
             .get_mut(&self.id)
             .ok_or(Error::ErrDataChannelClosed)?;
+        if dc.data_channel.is_none() {
+            // Not opened on an association yet: there is no stream to reset here.
+            return self
+                .peer_connection
+                .get_datachannel_handler()
+                .close_without_stream(self.id);
+        }
         let previous = dc.ready_state;
         dc.ready_state = RTCDataChannelState::Closing;
         if let Err(err) = dc.close() {

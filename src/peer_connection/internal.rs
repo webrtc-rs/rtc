@@ -200,6 +200,7 @@ impl RTCPeerConnection {
             can_trickle_ice_candidates: None,
             pipeline_context,
             data_channels: DataChannelRegistry::new(),
+            data_channel_created: false,
             rtp_transceivers: Vec::new(),
             greater_mid: -1,
             sdp_origin: Origin::default(),
@@ -235,7 +236,7 @@ impl RTCPeerConnection {
             }
         }
 
-        if !self.data_channels.is_empty() {
+        if self.data_channel_created || !self.data_channels.is_empty() {
             media_sections.push(MediaSection {
                 mid: format!("{}", media_sections.len()),
                 transceiver_index: usize::MAX,
@@ -378,7 +379,9 @@ impl RTCPeerConnection {
                 }
             }
 
-            if !self.data_channels.is_empty() && !already_have_application_media_section {
+            if (self.data_channel_created || !self.data_channels.is_empty())
+                && !already_have_application_media_section
+            {
                 media_sections.push(MediaSection {
                     mid: format!("{}", media_sections.len()),
                     transceiver_index: usize::MAX,
