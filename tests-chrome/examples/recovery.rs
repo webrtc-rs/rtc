@@ -218,3 +218,28 @@ example_test!(e02_burst_loss, 60, pair(Some(10), true, true));
 
 example_test!(e01_client_file, 60, browser_receive(0, true, true));
 example_test!(e02_client_file, 60, browser_send(true));
+
+/// A burst as long as the loss interval is refused before any signaling.
+async fn burst_too_long() -> Result<()> {
+    let file = fixture("output_vp8.ivf");
+    let args = [
+        "--video",
+        file.to_str().unwrap(),
+        "--drop-one-in",
+        "3",
+        "--burst",
+        "3",
+    ];
+    let mut ex = Example::spawn(PLAY, &args).await?;
+    ensure!(
+        !ex.wait_exit(20).await?.success(),
+        "an all-loss burst was accepted"
+    );
+    ensure!(
+        ex.count("must be shorter than --drop-one-in") == 1 && ex.count("offer") == 0,
+        "{}",
+        ex.transcript()
+    );
+    Ok(())
+}
+example_test!(e01_burst_too_long, 45, burst_too_long());

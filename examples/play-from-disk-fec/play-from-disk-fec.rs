@@ -26,7 +26,10 @@ use rtc::media::io::ivf_reader::IVFReader;
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::RTCPeerConnectionBuilder;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
-use rtc::peer_connection::configuration::interceptor_registry::register_default_interceptors;
+use rtc::peer_connection::configuration::interceptor_registry::{
+    configure_nack, configure_rtcp_reports, configure_simulcast_extension_headers,
+    configure_twcc_receiver_only,
+};
 use rtc::peer_connection::configuration::media_engine::{
     MIME_TYPE_FLEX_FEC03, MIME_TYPE_VP8, MediaEngine,
 };
@@ -293,6 +296,14 @@ async fn main() -> Result<()> {
     let output_log_file = cli.output_log_file;
     let log_level = log::LevelFilter::from_str(&cli.log_level)?;
     let video_file = cli.video;
+    // A burst as long as the interval would drop every packet after the first few.
+    if cli.loss.drop_one_in != 0 && cli.loss.burst >= cli.loss.drop_one_in {
+        return Err(anyhow::anyhow!(
+            "--burst {} must be shorter than --drop-one-in {}",
+            cli.loss.burst,
+            cli.loss.drop_one_in
+        ));
+    }
 
     if cli.debug {
         env_logger::Builder::new()
@@ -435,17 +446,17 @@ async fn run(
             DropFilter::new(drop_one_in, burst),
         );
 
-    // Use the default set of Interceptors
+    // The default set of interceptors, composed step by step (the same steps
+    // `register_default_interceptors` takes) so that `--no-nack` can leave out
+    // retransmission and nothing else.
     let registry = if no_nack {
-        use rtc::peer_connection::configuration::interceptor_registry::{
-            configure_rtcp_reports, configure_simulcast_extension_headers,
-            configure_twcc_receiver_only,
-        };
-        configure_simulcast_extension_headers(&mut media_engine)?;
-        configure_rtcp_reports(configure_twcc_receiver_only(registry, &mut media_engine)?)
+        registry
     } else {
-        register_default_interceptors(registry, &mut media_engine)?
+        configure_nack(registry, &mut media_engine)
     };
+    configure_simulcast_extension_headers(&mut media_engine)?;
+    let registry =
+        configure_rtcp_reports(configure_twcc_receiver_only(registry, &mut media_engine)?);
 
     // Create RTC peer connection configuration
     let config = RTCConfigurationBuilder::new()
@@ -545,13 +556,15 @@ async fn run(
     peer_connection.set_remote_description(Instant::now(), answer)?;
 
     println!("listening {}...", socket.local_addr()?);
-    if drop_one_in == 0 {
-        println!("dropping disabled: this is play-from-disk with FEC and no induced loss");
+    let repair = if no_fec {
+        "no FlexFEC repair".to_owned()
     } else {
-        println!(
-            "dropping {burst} media packet(s) in {drop_one_in} at the wire; \
-             repair is {NUM_FEC_PACKETS} per {NUM_MEDIA_PACKETS}"
-        );
+        format!("repair is {NUM_FEC_PACKETS} per {NUM_MEDIA_PACKETS}")
+    };
+    if drop_one_in == 0 {
+        println!("dropping disabled: no induced loss; {repair}");
+    } else {
+        println!("dropping {burst} media packet(s) in {drop_one_in} at the wire; {repair}");
     }
 
     let (message_tx, mut message_rx) = channel::<(RTCRtpSenderId, rtp::Packet)>(8);
