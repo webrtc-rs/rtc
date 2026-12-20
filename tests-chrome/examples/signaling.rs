@@ -6,13 +6,36 @@ use anyhow::{Result, ensure};
 
 /// Feed one bad description and require a bounded, reported failure.
 async fn rejects(example: &str, args: &[&str], stdin: Option<&str>, what: &str) -> Result<()> {
-    let mut ex = Example::spawn(example, args).await?;
+    // Keep setup errors from masquerading as rejected SDP.
+    let scratch = crate::playback_recording::Scratch::new()?;
+    let file = crate::process::fixture("output_vp8.ivf");
+    let mut args = args.to_vec();
+    match example {
+        "play-from-disk-fec" | "insertable-streams" => {
+            args.extend(["--video", file.to_str().unwrap()])
+        }
+        "bandwidth-estimation-from-disk" => {
+            for name in ["low", "med", "high"] {
+                std::fs::copy(&file, scratch.path(&format!("{name}.ivf")))?;
+            }
+            args.extend(["--video-dir", scratch.0.to_str().unwrap()]);
+        }
+        _ => {}
+    }
+    let mut ex = Example::spawn(example, &args).await?;
     if let Some(line) = stdin {
         // An offering example prints its offer before reading the answer.
         ex.write_line(line).await?;
+    } else if example == "play-from-disk-fec" {
+        ex.write_line("ready").await?;
     }
     ex.close_stdin();
     let status = ex.wait_exit(20).await?;
+    ensure!(
+        ex.count("Usage:") == 0 && ex.count("panicked") == 0,
+        "{example} failed before rejecting {what}: {}",
+        ex.transcript()
+    );
     let reported = ex
         .lines()
         .iter()

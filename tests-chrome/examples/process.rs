@@ -30,6 +30,7 @@ pub async fn build(target: &str) -> Result<PathBuf> {
         .args(["build", "-p", package, "--example", name])
         .arg("--message-format=json-render-diagnostics")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .kill_on_drop(true)
         .stderr(Stdio::inherit())
         .output()
         .await
@@ -55,6 +56,7 @@ pub struct Line {
 pub struct Example {
     pub name: String,
     child: Child,
+    readers: Vec<tokio::task::JoinHandle<()>>,
     stdin: Option<ChildStdin>,
     lines: Arc<Mutex<Vec<Line>>>,
     notify: Arc<Notify>,
@@ -103,6 +105,7 @@ impl Example {
         let notify = Arc::new(Notify::new());
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
+        let mut readers = Vec::new();
         for (err, reader) in [
             (
                 false,
@@ -111,19 +114,20 @@ impl Example {
             (true, Box::new(stderr)),
         ] {
             let (lines, notify) = (lines.clone(), notify.clone());
-            tokio::spawn(async move {
+            readers.push(tokio::spawn(async move {
                 let mut r = BufReader::new(reader).lines();
                 while let Ok(Some(text)) = r.next_line().await {
                     lines.lock().unwrap().push(Line { err, text });
                     notify.notify_waiters();
                 }
                 notify.notify_waiters();
-            });
+            }));
         }
         Ok(Self {
             name: name.to_owned(),
             stdin: child.stdin.take(),
             child,
+            readers,
             lines,
             notify,
             dir,
@@ -264,16 +268,22 @@ impl Example {
 
     /// Wait for the process to exit within the bound.
     pub async fn wait_exit(&mut self, seconds: u64) -> Result<std::process::ExitStatus> {
-        timeout(Duration::from_secs(seconds), self.child.wait())
-            .await
-            .with_context(|| {
-                format!(
-                    "{} did not exit within {seconds}s. Output:\n{}",
-                    self.name,
-                    self.tail()
-                )
-            })?
-            .map_err(Into::into)
+        timeout(Duration::from_secs(seconds), async {
+            let status = self.child.wait().await?;
+            // The process can exit before the reader tasks see its last lines.
+            for reader in self.readers.drain(..) {
+                reader.await?;
+            }
+            Ok(status)
+        })
+        .await
+        .with_context(|| {
+            format!(
+                "{} did not exit within {seconds}s. Output:\n{}",
+                self.name,
+                self.tail()
+            )
+        })?
     }
 
     /// Deliver SIGINT, as Ctrl-C would, and wait for a clean exit.

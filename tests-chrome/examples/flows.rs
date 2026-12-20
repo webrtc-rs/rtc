@@ -83,6 +83,7 @@ pub async fn fiddle_offer_in(
     init: &str,
     chrome_args: &[&str],
 ) -> Result<Session> {
+    crate::process::build(example).await?;
     let chrome = Chrome::launch(case, chrome_args).await?;
     let page = chrome.open_fiddle(example, init).await?;
     page.wait(
@@ -180,6 +181,7 @@ pub async fn local_offer(
     page_setup: &str,
     chrome_args: &[&str],
 ) -> Result<Session> {
+    crate::process::build(example).await?;
     let chrome = Chrome::launch(case, chrome_args).await?;
     let page = chrome.open_local(case, "").await?;
     let offer = page

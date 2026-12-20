@@ -5,6 +5,23 @@
     window.__pcs = [];
     window.__alerts = [];
     window.__errors = [];
+    // A system microphone can be unavailable even when Chrome supplies a
+    // fake camera. Use a continuous Web Audio source for microphone requests.
+    if (navigator.mediaDevices) {
+        const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        navigator.mediaDevices.getUserMedia = async constraints => {
+            if (!constraints.audio) return capture(constraints);
+            const stream = constraints.video
+                ? await capture({...constraints, audio: false}) : new MediaStream();
+            const ctx = new AudioContext();
+            const dest = ctx.createMediaStreamDestination();
+            const source = ctx.createOscillator();
+            source.connect(dest);
+            source.start();
+            stream.addTrack(dest.stream.getAudioTracks()[0]);
+            return stream;
+        };
+    }
     const Native = window.RTCPeerConnection;
     if (Native) {
         // Record every peer and replace public ICE servers with the case's
