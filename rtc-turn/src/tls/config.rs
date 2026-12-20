@@ -50,12 +50,25 @@ impl TurnTlsConfig {
     /// rustls backend.
     #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
     pub fn new(trust: TurnTlsTrust) -> Result<Self, TurnTlsConfigError> {
+        Self::with_crypto_provider(trust, built_in_provider())
+    }
+
+    /// Builds a configuration that trusts servers according to `trust`, using `provider` for its
+    /// cryptography; this works without `crypto-ring` or `crypto-aws-lc-rs`.
+    ///
+    /// The provider's cipher suites and key exchange groups are the ones offered, with TLS 1.3 and
+    /// 1.2 where it supports them. A provider that supports neither is refused with
+    /// [`TurnTlsConfigError::Rustls`].
+    pub fn with_crypto_provider(
+        trust: TurnTlsTrust,
+        provider: Arc<rustls::crypto::CryptoProvider>,
+    ) -> Result<Self, TurnTlsConfigError> {
         if let TurnTlsTrust::Roots(roots) = &trust
             && roots.is_empty()
         {
             return Err(TurnTlsConfigError::NoTrustAnchors);
         }
-        let builder = rustls::ClientConfig::builder_with_provider(built_in_provider())
+        let builder = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(TurnTlsConfigError::Rustls)?;
         let builder = match trust {

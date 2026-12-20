@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   certificate (`TurnTlsServerName`), and a Sans-I/O client session, `TurnTlsHandshake` and then
   `TurnTlsStream`, that takes and returns bytes and reports how the connection ended as
   `TurnTlsClosed`. It re-exports the rustls it takes as `rtc_turn::tls::rustls`.
-  `TurnTlsConfig::new` needs `crypto-ring` or `crypto-aws-lc-rs`. With `turn-tls`,
+  `TurnTlsConfig::new` uses the `crypto-ring` or `crypto-aws-lc-rs` backend;
+  `TurnTlsConfig::with_crypto_provider` takes any rustls `CryptoProvider`. With `turn-tls`,
   `SettingEngineBuilder::with_turn_tls` and `SettingEngine::turn_tls` hold the configuration an
   I/O layer uses for `turns:` servers; `rtc` itself opens no connection. `tls-test-support` adds an
   in-memory certificate authority and TLS server (`rtc_turn::tls::test_support`). With the

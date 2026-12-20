@@ -204,6 +204,38 @@ mod with_test_server {
         );
     }
 
+    /// A configuration built on a caller's provider uses that provider's suites: one with only
+    /// TLS 1.3 suites negotiates TLS 1.3, and one with no suites is refused.
+    #[test]
+    fn a_config_can_be_built_on_the_callers_provider() {
+        let ca = TestCa::generate();
+        let mut tls13_only = (*built_in_provider()).clone();
+        tls13_only
+            .cipher_suites
+            .retain(|suite| matches!(suite, rustls::SupportedCipherSuite::Tls13(_)));
+        let config = TurnTlsConfig::with_crypto_provider(ca.trust(), Arc::new(tls13_only)).unwrap();
+        let mut server = ca.server(&["turn.example.com"]);
+        let stream = handshake(&config, "turn.example.com", &mut server).unwrap();
+        assert_eq!(
+            stream.protocol_version(),
+            Some(rustls::ProtocolVersion::TLSv1_3)
+        );
+
+        let mut no_suites = (*built_in_provider()).clone();
+        no_suites.cipher_suites.clear();
+        assert!(matches!(
+            TurnTlsConfig::with_crypto_provider(ca.trust(), Arc::new(no_suites)),
+            Err(TurnTlsConfigError::Rustls(_))
+        ));
+        assert!(matches!(
+            TurnTlsConfig::with_crypto_provider(
+                TurnTlsTrust::Roots(Arc::new(rustls::RootCertStore::empty())),
+                built_in_provider(),
+            ),
+            Err(TurnTlsConfigError::NoTrustAnchors)
+        ));
+    }
+
     #[test]
     fn a_server_that_presents_no_certificate_is_rejected() {
         let key = rcgen::KeyPair::generate().unwrap();
