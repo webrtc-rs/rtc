@@ -324,6 +324,7 @@ fn test_allocation_refresh_interval_cap_is_applied() -> Result<()> {
         TransactionType::AllocateRequest {
             nonce: Nonce::new(ATTR_NONCE, "nonce".to_owned()),
             allocation: TransactionId::new(),
+            rejections: 0,
         },
     )?;
 
@@ -709,6 +710,7 @@ fn test_zero_lifetime_allocate_response_is_an_error() -> Result<()> {
         TransactionType::AllocateRequest {
             nonce: Nonce::new(ATTR_NONCE, "nonce".to_owned()),
             allocation: TransactionId::new(),
+            rejections: 0,
         },
     )?;
 
@@ -2812,5 +2814,292 @@ fn test_old_refresh_error_does_not_revoke_a_new_grant() -> Result<()> {
         vec![],
     )?;
     client.relay(relay)?.send_to(now, b"x", first)?;
+    Ok(())
+}
+
+/// A client with credentials for `ALLOCATE_SERVER`, and how its server talks to it.
+struct AllocateHarness {
+    client: Client,
+    start: Instant,
+}
+
+const ALLOCATE_LOCAL: &str = "127.0.0.1:50000";
+const ALLOCATE_SERVER: &str = "127.0.0.1:3478";
+
+impl AllocateHarness {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            client: Client::new(
+                ClientConfig {
+                    turn_serv_addr: ALLOCATE_SERVER.to_owned(),
+                    local_addr: addr(ALLOCATE_LOCAL),
+                    transport_protocol: TransportProtocol::UDP,
+                    username: "user".to_owned(),
+                    password: "pass".to_owned(),
+                    ..Default::default()
+                },
+                test_crypto_provider(),
+            )?,
+            start: Instant::now(),
+        })
+    }
+
+    /// Every request the client has queued, decoded.
+    fn sent(&mut self) -> Result<Vec<Message>> {
+        let mut sent = Vec::new();
+        while let Some(transmit) = self.client.poll_write() {
+            let mut m = Message::new();
+            m.raw = transmit.message.to_vec();
+            m.decode()?;
+            sent.push(m);
+        }
+        Ok(sent)
+    }
+
+    /// The one request the client has queued.
+    fn request(&mut self) -> Result<Message> {
+        let mut sent = self.sent()?;
+        assert_eq!(sent.len(), 1, "one request is queued");
+        Ok(sent.remove(0))
+    }
+
+    fn answer(
+        &mut self,
+        request: &Message,
+        class: MessageClass,
+        setters: Vec<Box<dyn Setter>>,
+    ) -> Result<()> {
+        self.respond(request, class, setters, false)
+    }
+
+    /// Answers with MESSAGE-INTEGRITY under the client's credentials, as a response to a signed
+    /// request has to be.
+    fn answer_signed(
+        &mut self,
+        request: &Message,
+        class: MessageClass,
+        setters: Vec<Box<dyn Setter>>,
+    ) -> Result<()> {
+        self.respond(request, class, setters, true)
+    }
+
+    fn respond(
+        &mut self,
+        request: &Message,
+        class: MessageClass,
+        setters: Vec<Box<dyn Setter>>,
+        signed: bool,
+    ) -> Result<()> {
+        let crypto = test_crypto_provider();
+        let mut all: Vec<Box<dyn Setter + '_>> = vec![
+            Box::new(request.transaction_id),
+            Box::new(MessageType::new(request.typ.method, class)),
+        ];
+        all.extend(setters);
+        if signed {
+            let key = MessageIntegrity::long_term_integrity_key(
+                "user".to_owned(),
+                "realm".to_owned(),
+                "pass".to_owned(),
+                crypto.crypto(),
+            )?;
+            all.push(Box::new(MessageIntegrity::new_raw_integrity_with_provider(
+                key,
+                crypto.crypto(),
+            )));
+        }
+        all.push(Box::new(FINGERPRINT));
+        let mut response = Message::new();
+        response.build(&all)?;
+        self.client.handle_read(TransportMessage {
+            now: self.start,
+            transport: TransportContext {
+                local_addr: addr(ALLOCATE_LOCAL),
+                peer_addr: addr(ALLOCATE_SERVER),
+                transport_protocol: TransportProtocol::UDP,
+                ecn: None,
+            },
+            message: BytesMut::from(&response.raw[..]),
+        })
+    }
+
+    fn error(code: ErrorCode, nonce: Option<&str>) -> Vec<Box<dyn Setter>> {
+        let mut setters: Vec<Box<dyn Setter>> = vec![Box::new(ErrorCodeAttribute {
+            code,
+            reason: b"reason".to_vec(),
+        })];
+        if let Some(nonce) = nonce {
+            setters.push(Box::new(Nonce::new(ATTR_NONCE, nonce.to_owned())));
+            setters.push(Box::new(Realm::new(ATTR_REALM, "realm".to_owned())));
+        }
+        setters
+    }
+
+    fn granted(relayed: SocketAddr) -> Vec<Box<dyn Setter>> {
+        vec![
+            Box::new(RelayedAddress {
+                ip: relayed.ip(),
+                port: relayed.port(),
+            }),
+            Box::new(Lifetime(Duration::from_secs(600))),
+        ]
+    }
+}
+
+fn carries_credentials(m: &Message) -> bool {
+    [
+        ATTR_USERNAME,
+        ATTR_REALM,
+        ATTR_NONCE,
+        ATTR_MESSAGE_INTEGRITY,
+    ]
+    .into_iter()
+    .any(|attr| m.contains(attr))
+}
+
+/// RFC 8489 §9.2.5: after a 438 (Stale Nonce) "the client MUST retry the request, using the new
+/// NONCE". The Allocate goes out again under a new transaction with the new nonce and the same
+/// credentials, and the allocation is reported under the id allocate() returned.
+#[test]
+fn an_allocate_rejected_with_a_stale_nonce_is_sent_again_with_the_new_nonce() -> Result<()> {
+    let mut h = AllocateHarness::new()?;
+    let id = h.client.allocate(h.start)?;
+    let anonymous = h.request()?;
+    h.answer(
+        &anonymous,
+        CLASS_ERROR_RESPONSE,
+        AllocateHarness::error(CODE_UNAUTHORIZED, Some("n1")),
+    )?;
+    let first = h.request()?;
+    h.answer(
+        &first,
+        CLASS_ERROR_RESPONSE,
+        AllocateHarness::error(CODE_STALE_NONCE, Some("n2")),
+    )?;
+
+    let again = h.request()?;
+    assert_eq!(again.typ, MessageType::new(METHOD_ALLOCATE, CLASS_REQUEST));
+    assert_ne!(again.transaction_id, first.transaction_id);
+    assert_eq!(Nonce::get_from_as(&again, ATTR_NONCE)?.text, "n2");
+    assert_eq!(Username::get_from_as(&again, ATTR_USERNAME)?.text, "user");
+    assert_eq!(Realm::get_from_as(&again, ATTR_REALM)?.text, "realm");
+    assert!(again.contains(ATTR_MESSAGE_INTEGRITY));
+    assert!(h.client.poll_event().is_none());
+
+    let relayed = addr(RELAYED);
+    h.answer_signed(
+        &again,
+        CLASS_SUCCESS_RESPONSE,
+        AllocateHarness::granted(relayed),
+    )?;
+    match h.client.poll_event() {
+        Some(Event::AllocateResponse(reported, granted)) => {
+            assert_eq!((reported, granted), (id, relayed));
+        }
+        other => panic!("expected AllocateResponse, got {other:?}"),
+    }
+    Ok(())
+}
+
+/// A server that keeps answering 438 gets the Allocate `MAX_RETRY_ATTEMPTS` more times, then the
+/// rejection is reported under the id allocate() returned.
+#[test]
+fn an_allocate_that_keeps_getting_stale_nonces_is_given_up() -> Result<()> {
+    let mut h = AllocateHarness::new()?;
+    let id = h.client.allocate(h.start)?;
+    let anonymous = h.request()?;
+    h.answer(
+        &anonymous,
+        CLASS_ERROR_RESPONSE,
+        AllocateHarness::error(CODE_UNAUTHORIZED, Some("n0")),
+    )?;
+    for attempt in 0..=MAX_RETRY_ATTEMPTS {
+        let request = h.request()?;
+        let nonce = format!("n{}", attempt + 1);
+        h.answer(
+            &request,
+            CLASS_ERROR_RESPONSE,
+            AllocateHarness::error(CODE_STALE_NONCE, Some(&nonce)),
+        )?;
+    }
+    assert!(h.sent()?.is_empty(), "no further retry");
+    match h.client.poll_event() {
+        Some(Event::AllocateError(reported, Error::ErrTurnAllocateRejected { code: 438, .. })) => {
+            assert_eq!(reported, id);
+        }
+        other => panic!("expected AllocateError with 438, got {other:?}"),
+    }
+    Ok(())
+}
+
+/// RFC 8656 §7.2: a server MAY grant an allocation without authentication. The anonymous
+/// Allocate's success is reported, and the allocation's CreatePermission, ChannelBind and
+/// Refresh go out without credentials.
+#[test]
+fn an_allocation_granted_without_authentication_is_used_without_credentials() -> Result<()> {
+    let mut h = AllocateHarness::new()?;
+    let id = h.client.allocate(h.start)?;
+    let anonymous = h.request()?;
+    let relayed = addr(RELAYED);
+    h.answer(
+        &anonymous,
+        CLASS_SUCCESS_RESPONSE,
+        AllocateHarness::granted(relayed),
+    )?;
+    match h.client.poll_event() {
+        Some(Event::AllocateResponse(reported, granted)) => {
+            assert_eq!((reported, granted), (id, relayed));
+        }
+        other => panic!("expected AllocateResponse, got {other:?}"),
+    }
+
+    let now = h.start;
+    let peer = addr(PEER);
+    h.client.relay(relayed)?.create_permission(now, peer)?;
+    let permission = h.request()?;
+    assert_eq!(permission.typ.method, METHOD_CREATE_PERMISSION);
+    assert!(!carries_credentials(&permission), "CreatePermission");
+    h.answer(&permission, CLASS_SUCCESS_RESPONSE, vec![])?;
+
+    h.client.relay(relayed)?.send_to(now, b"data", peer)?;
+    let bind = h
+        .sent()?
+        .into_iter()
+        .find(|m| m.typ.method == METHOD_CHANNEL_BIND)
+        .expect("a ChannelBind goes out");
+    assert!(!carries_credentials(&bind), "ChannelBind");
+
+    // Rotating credentials leaves an allocation without them unsigned.
+    h.client
+        .update_credentials("other".to_owned(), "secret".to_owned())?;
+    h.client.relay(relayed)?.close(now)?;
+    let refresh = h
+        .sent()?
+        .into_iter()
+        .find(|m| m.typ.method == METHOD_REFRESH)
+        .expect("a Refresh goes out");
+    assert!(!carries_credentials(&refresh), "Refresh");
+    Ok(())
+}
+
+/// RFC 8489 §9.2.5 retries with credentials after a 401. An anonymous Allocate refused with
+/// another error is reported, even when the response carries a NONCE and REALM.
+#[test]
+fn an_anonymous_allocate_refused_other_than_401_is_not_retried() -> Result<()> {
+    let mut h = AllocateHarness::new()?;
+    let id = h.client.allocate(h.start)?;
+    let anonymous = h.request()?;
+    h.answer(
+        &anonymous,
+        CLASS_ERROR_RESPONSE,
+        AllocateHarness::error(stun::error_code::CODE_ALLOC_QUOTA_REACHED, Some("n1")),
+    )?;
+    assert!(h.sent()?.is_empty(), "no retry with credentials");
+    match h.client.poll_event() {
+        Some(Event::AllocateError(reported, Error::ErrTurnAllocateRejected { code: 486, .. })) => {
+            assert_eq!(reported, id);
+        }
+        other => panic!("expected AllocateError with 486, got {other:?}"),
+    }
     Ok(())
 }

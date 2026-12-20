@@ -192,6 +192,17 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- The `rtc-turn` client handles Allocate error and success responses as
+  [RFC 8489 §9.2.5](https://www.rfc-editor.org/rfc/rfc8489#section-9.2.5) and
+  [RFC 8656 §7.2](https://www.rfc-editor.org/rfc/rfc8656#section-7.2) specify:
+  - An authenticated Allocate rejected with 438 (Stale Nonce) is sent again with the new nonce, up
+    to three times as a Refresh or CreatePermission is, instead of failing the allocation.
+  - An anonymous Allocate that the server grants without authentication is reported with
+    `Event::AllocateResponse`, where it was `AllocateError(ErrAttributeNotFound)`. That
+    allocation's CreatePermission, ChannelBind and Refresh carry no credentials, and
+    `Client::update_credentials` leaves it that way.
+  - Only a 401 makes the client retry an anonymous Allocate with credentials. Any other error,
+    even one carrying a NONCE and REALM, is reported as `AllocateError`.
 - `rtc-stun` decodes ERROR-CODE as [RFC 8489 §14.8](https://www.rfc-editor.org/rfc/rfc8489#section-14.8)
   specifies. The Reserved bits above the three Class bits are ignored, where a set bit used to
   change the code (a 401 could read as 1201). A Class outside 3 to 6 or a Number above 99 is no
