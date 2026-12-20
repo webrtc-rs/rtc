@@ -192,9 +192,6 @@ tokio-tungstenite.workspace = true
 futures-util.workspace = true
 serde_json.workspace = true
 
-# integration test with old webrtc crate
-webrtc = "0.14.0"
-
 [[example]]
 name = "broadcast"
 path = "examples/broadcast/broadcast.rs"

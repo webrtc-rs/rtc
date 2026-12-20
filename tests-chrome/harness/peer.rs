@@ -122,7 +122,6 @@ impl Peer {
                         ..Default::default()
                     },
                     payload_type: 96,
-                    ..Default::default()
                 },
                 RtpCodecKind::Video,
             )?;

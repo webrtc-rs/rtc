@@ -124,7 +124,10 @@ async function channelTest(mode) {
             if (rtcCreates && mode !== "close_browser") await call("send", payload);
             else dc.send(payload);
         }
-        const exact = list => JSON.stringify(list) === JSON.stringify(expected);
+        function exact(list) {
+            check(list.every((message, i) => message === expected[i]), "wrong channel payload or order");
+            return list.length === expected.length;
+        }
         if (mode !== "close_browser") await waitFor(() => exact(messages), "Chrome receive order");
         if (mode !== "close_rtc") await waitFor(async () => exact((await snapshot()).messages), "rtc receive order");
     }
