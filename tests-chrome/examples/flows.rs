@@ -161,3 +161,43 @@ impl Session {
 pub fn js(v: impl serde::Serialize) -> String {
     json!(v).to_string()
 }
+
+/// Like [`fiddle_offer`] for examples without a demo page: `page_setup` is the
+/// body of an async function that builds `pc` on a local page; its gathered
+/// offer goes to the example and the answer comes back.
+pub async fn local_offer(
+    case: &str,
+    example: &str,
+    args: &[&str],
+    input: Input,
+    page_setup: &str,
+    chrome_args: &[&str],
+) -> Result<Session> {
+    let chrome = Chrome::launch(case, chrome_args).await?;
+    let page = chrome.open_local(case, "").await?;
+    let offer = page
+        .run(&format!(
+            "{page_setup}\nawait pc.setLocalDescription(await pc.createOffer());\n\
+             await gathered(pc);\nwindow.pc = pc;\nreturn pc.localDescription.toJSON();"
+        ))
+        .await?;
+    ensure!(offer["type"] == "offer", "the page did not offer: {offer}");
+    let ex = start_with_offer(example, args, input, &encode_sdp(&offer)).await?;
+    let answer = ex.wait_sdp("answer", 30).await?;
+    let sdp = answer["sdp"].as_str().unwrap_or_default();
+    // An answer that rejects every section carries no DTLS role at all.
+    ensure!(
+        setup(sdp) == answer_setup(args) || !sdp.contains("a=setup:"),
+        "{example} {args:?} answered a=setup:{}",
+        setup(sdp)
+    );
+    page.run(&format!("await pc.setRemoteDescription({answer});"))
+        .await?;
+    Ok(Session {
+        chrome,
+        page,
+        ex,
+        offer,
+        answer,
+    })
+}

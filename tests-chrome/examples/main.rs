@@ -6,6 +6,7 @@ mod cdp;
 mod chrome_bin;
 mod flows;
 mod http;
+mod media;
 mod net;
 mod process;
 
@@ -27,3 +28,4 @@ macro_rules! example_test {
 mod signaling;
 mod wave_a;
 mod wave_b;
+mod wave_c;
