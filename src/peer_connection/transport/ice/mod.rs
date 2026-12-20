@@ -162,23 +162,6 @@ impl IceTransport {
         ufrag != new_ufrag || upwd != new_pwd
     }
 
-    pub(crate) fn set_remote_credentials(
-        &mut self,
-        remote_ufrag: String,
-        remote_pwd: String,
-    ) -> Result<()> {
-        if remote_ufrag.is_empty() {
-            return Err(Error::ErrRemoteUfragEmpty);
-        } else if remote_pwd.is_empty() {
-            return Err(Error::ErrRemotePwdEmpty);
-        }
-
-        self.agent
-            .set_remote_credentials(remote_ufrag, remote_pwd)?;
-
-        Ok(())
-    }
-
     /// Adds a new remote candidate. Returns whether the agent took it, be it to use or to resolve
     /// over mDNS first: it ignores duplicates, what it cannot use, and what it has no room for.
     pub(crate) fn add_remote_candidate(&mut self, c: Candidate) -> Result<bool> {
@@ -253,6 +236,16 @@ impl IceTransport {
             return Err(Error::ErrICETransportNotInNew);
         }
 
+        self.start_checks(now, local_ice_role, remote_ice_parameters)
+    }
+
+    /// Install the remote parameters and initialize the selector for this ICE generation.
+    pub(crate) fn start_checks(
+        &mut self,
+        now: Instant,
+        local_ice_role: RTCIceRole,
+        remote_ice_parameters: RTCIceParameters,
+    ) -> Result<()> {
         // A controlling agent nominates its selected pair again on each check toward a lite
         // remote, so the lite agent follows it when its address changes.
         self.agent.set_remote_lite(remote_ice_parameters.ice_lite);
@@ -325,9 +318,14 @@ mod tests {
         );
 
         ice_transport
-            .set_remote_credentials(
-                "remoteUfrag".to_owned(),
-                "remotePasswordThatIsLongEnough".to_owned(),
+            .start(
+                Instant::now(),
+                RTCIceRole::Controlling,
+                RTCIceParameters {
+                    username_fragment: "remoteUfrag".to_owned(),
+                    password: "remotePasswordThatIsLongEnough".to_owned(),
+                    ice_lite: false,
+                },
             )
             .expect("set remote credentials");
 

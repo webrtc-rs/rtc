@@ -1584,6 +1584,7 @@ impl RTCPeerConnection {
             let (remote_ufrag, remote_pwd, candidates) =
                 extract_ice_details(parsed_remote_description)?;
 
+            let remote_is_lite = is_lite_set(parsed_remote_description);
             if is_renegotiation
                 && self
                     .ice_transport()
@@ -1598,8 +1599,23 @@ impl RTCPeerConnection {
                     self.apply_ice_restart(now)?;
                 }
 
-                self.ice_transport_mut()
-                    .set_remote_credentials(remote_ufrag.clone(), remote_pwd.clone())?;
+                // RFC 8445 §6.1.1 keeps the roles across restarts, even if the offerer
+                // changes. A controlling peer that becomes lite must yield to a full agent.
+                let role = if remote_is_lite && !self.setting_engine.candidates.ice_lite {
+                    RTCIceRole::Controlling
+                } else {
+                    self.ice_transport().role()
+                };
+                self.ice_transport_mut().start_checks(
+                    now,
+                    role,
+                    RTCIceParameters {
+                        username_fragment: remote_ufrag.clone(),
+                        password: remote_pwd.clone(),
+                        ice_lite: remote_is_lite,
+                    },
+                )?;
+                self.pipeline_context.stats.transport.ice_role = role;
             }
 
             for candidate in candidates {
@@ -1607,12 +1623,10 @@ impl RTCPeerConnection {
             }
 
             if !is_renegotiation {
-                let remote_is_lite = is_lite_set(parsed_remote_description);
-
                 let (remote_fingerprint, remote_fingerprint_hash) =
                     extract_fingerprint(parsed_remote_description)?;
 
-                // If one of the agents is lite and the other one is not, the lite agent must be the controlling agent.
+                // If one of the agents is lite and the other one is not, the full agent must be the controlling agent.
                 // If both or neither agents are lite the offering agent is controlling.
                 // RFC 8445 S6.1.1
                 let local_ice_role = if (we_offer
@@ -2619,6 +2633,77 @@ mod tests {
                 "input {input} should clamp up to the 1500-byte floor"
             );
         }
+    }
+
+    fn check_restart_mode(initial_lite: bool, restarted_lite: bool, remote_offers: bool) {
+        fn exchange(offerer: &mut RTCPeerConnection, answerer: &mut RTCPeerConnection) {
+            let offer = offerer.create_offer(None).unwrap();
+            offerer
+                .set_local_description(Instant::now(), offer.clone())
+                .unwrap();
+            answerer
+                .set_remote_description(Instant::now(), offer)
+                .unwrap();
+            let answer = answerer.create_answer(None).unwrap();
+            answerer
+                .set_local_description(Instant::now(), answer.clone())
+                .unwrap();
+            offerer
+                .set_remote_description(Instant::now(), answer)
+                .unwrap();
+        }
+
+        let mut local = RTCPeerConnectionBuilder::new()
+            .build(Instant::now())
+            .unwrap();
+        let mut remote = RTCPeerConnectionBuilder::new()
+            .with_setting_engine(SettingEngineBuilder::new().with_lite(initial_lite).build())
+            .build(Instant::now())
+            .unwrap();
+        remote.create_data_channel("test", None).unwrap();
+        exchange(&mut remote, &mut local);
+        let old = local.ice_transport().get_remote_parameters().unwrap();
+        assert_eq!(old.ice_lite, initial_lite);
+
+        // Model a peer advertising its new mode in a restart offer or answer (RFC 8839 §4.4).
+        remote.setting_engine.candidates.ice_lite = restarted_lite;
+        if remote_offers {
+            remote.restart_ice();
+            exchange(&mut remote, &mut local);
+        } else {
+            local.restart_ice();
+            exchange(&mut local, &mut remote);
+        }
+        let new = local.ice_transport().get_remote_parameters().unwrap();
+        assert_ne!(old.username_fragment, new.username_fragment);
+        assert_eq!(new.ice_lite, restarted_lite);
+        // Only a controlling full peer becoming lite forces a role change (RFC 8445 §6.1.1).
+        let expected = if initial_lite || restarted_lite {
+            RTCIceRole::Controlling
+        } else {
+            RTCIceRole::Controlled
+        };
+        assert_eq!(local.ice_transport().role(), expected);
+        assert_eq!(local.pipeline_context.stats.transport.ice_role, expected);
+    }
+
+    #[test]
+    fn ice_restart_full_to_lite_takes_control() {
+        for remote_offers in [true, false] {
+            check_restart_mode(false, true, remote_offers);
+        }
+    }
+
+    #[test]
+    fn ice_restart_lite_to_full_stops_repeated_nomination() {
+        for remote_offers in [true, false] {
+            check_restart_mode(true, false, remote_offers);
+        }
+    }
+
+    #[test]
+    fn ice_restart_changing_offerer_preserves_full_agents_roles() {
+        check_restart_mode(false, false, false);
     }
 
     // The graph the spec exposes: `pc.sctp` is the only way in, and the rest is walked.
