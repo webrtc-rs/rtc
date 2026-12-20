@@ -56,6 +56,6 @@ These are library behaviours, not example bugs. The cases tolerate them or avoid
 
 ## CI and maintenance
 
-The cargo workflow runs A, B, C, D and E/F on separate Ubuntu runners. Check the failing case and child output in the job log or download the failure artifact. Reproduce a case with its fully qualified name and `--exact`. For timing failures check the browser version, machine load and local port use.
+The cargo workflow runs each wave, A to F, on its own Ubuntu runner. Check the failing case and child output in the job log or download the failure artifact. Reproduce a case with its fully qualified name and `--exact`. For timing failures check the browser version, machine load and local port use.
 
 When adding an example, add its Cargo target, a positive case prefixed with the lowercase group ID and an entry in the manifest. Include negative and companion cases there too. The inventory rejects missing or unlisted targets and tests. Only the ICE-TCP active/passive pair shares a test between entries.
