@@ -222,15 +222,25 @@ async fn adaptation() -> Result<()> {
         ] {
             mark = ex.wait_after(mark, step, 2).await? + 1;
         }
-        ensure!(ex.count("switch keyframe") >= 6);
+        // Every switch lands on a keyframe: a later one in the new rendition, or, when the
+        // switch comes after that rendition's last keyframe, its first frame on restart.
+        let switches = ex.count("Switching from");
+        ensure!(
+            switches >= 6 && ex.count("switch keyframe") == switches,
+            "{switches} switches, {} keyframe decisions",
+            ex.count("switch keyframe")
+        );
         for line in ex.stdout() {
             if let Some((a, b)) = line
                 .split_once("switch keyframe ")
                 .and_then(|(_, v)| v.split_once(" -> "))
             {
+                if b.starts_with("none, restarting ") {
+                    continue;
+                }
                 ensure!(
                     a.parse::<u64>()? < b.parse::<u64>()?,
-                    "non-advancing source position"
+                    "non-advancing source position: {line}"
                 );
             }
         }

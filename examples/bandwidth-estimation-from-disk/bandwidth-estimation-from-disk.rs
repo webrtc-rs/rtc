@@ -684,7 +684,16 @@ fn switch_quality_level(
     ivf.reset_reader(reset_to(video_dir, QUALITY_LEVELS[new_quality].0));
 
     loop {
-        let (frame, frame_header) = ivf.parse_next_frame().ok()?;
+        let Ok((frame, frame_header)) = ivf.parse_next_frame() else {
+            // No keyframe is left after the current position. The caller restarts the new
+            // rendition from its first frame, which is a keyframe, so the switch still lands on
+            // one; the packetizer keeps the RTP clock moving forward across the restart.
+            log::info!(
+                "switch keyframe {current_timestamp} -> none, restarting {}",
+                QUALITY_LEVELS[new_quality].0
+            );
+            return None;
+        };
         if frame_header.timestamp > current_timestamp && is_keyframe(&frame) {
             log::info!(
                 "switch keyframe {} -> {}",
