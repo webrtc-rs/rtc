@@ -143,6 +143,8 @@ fn a_new_transceiver_recycles_only_a_previously_rejected_slot() -> Result<()> {
     exchange(&mut a, &mut b)?;
     a.rtp_transceiver(old).unwrap().stop()?;
     exchange(&mut a, &mut b)?;
+    assert_eq!(a.get_transceivers().collect::<Vec<_>>(), [1]);
+    assert!(a.rtp_transceiver(1).is_some());
     let new = a.add_transceiver_from_kind(RtpCodecKind::Video, None)?;
     a.create_data_channel("chat", None)?;
     let answer = exchange(&mut a, &mut b)?;
@@ -159,5 +161,129 @@ fn a_new_transceiver_recycles_only_a_previously_rejected_slot() -> Result<()> {
         assert!(sections[2].starts_with("audio 9 ") && sections[2].contains("a=mid:1"));
         assert!(!sdp.contains("a=mid:0"));
     }
+    Ok(())
+}
+
+fn negotiation_events(pc: &mut RTCPeerConnection) -> usize {
+    use rtc::peer_connection::event::RTCPeerConnectionEvent;
+    use rtc::sansio::Protocol;
+    std::iter::from_fn(|| pc.poll_event())
+        .filter(|e| matches!(e, RTCPeerConnectionEvent::OnNegotiationNeededEvent))
+        .count()
+}
+
+#[test]
+fn local_stop_requests_one_negotiation_and_settles_after_rejection() -> Result<()> {
+    let (mut a, mut b) = (peer()?, peer()?);
+    let video = a.add_transceiver_from_kind(RtpCodecKind::Video, None)?;
+    exchange(&mut a, &mut b)?;
+    negotiation_events(&mut a);
+    negotiation_events(&mut b);
+    a.rtp_transceiver(video).unwrap().stop()?;
+    a.rtp_transceiver(video).unwrap().stop()?;
+    assert_eq!(negotiation_events(&mut a), 1);
+    exchange(&mut a, &mut b)?;
+    assert_eq!(negotiation_events(&mut a), 0);
+    assert_eq!(negotiation_events(&mut b), 0);
+    assert_eq!(a.get_transceivers().count(), 0);
+    assert_eq!(b.get_transceivers().count(), 0);
+    assert!(a.rtp_transceiver(video).is_none());
+    Ok(())
+}
+
+#[test]
+fn local_stop_during_remote_offer_waits_for_our_next_offer() -> Result<()> {
+    use rtc::media_stream::MediaStreamTrack;
+    let (mut a, mut b) = (peer()?, peer()?);
+    a.add_track(MediaStreamTrack::new(
+        "stream".into(),
+        "track".into(),
+        "label".into(),
+        RtpCodecKind::Video,
+        vec![],
+    ))?;
+    let video = b.add_transceiver_from_kind(RtpCodecKind::Video, None)?;
+    exchange(&mut a, &mut b)?;
+    negotiation_events(&mut b);
+    let offer = a.create_offer(None)?;
+    a.set_local_description(Instant::now(), offer.clone())?;
+    b.set_remote_description(Instant::now(), offer)?;
+    b.rtp_transceiver(video).unwrap().stop()?;
+    assert_eq!(negotiation_events(&mut b), 0);
+    let answer = b.create_answer(None)?;
+    assert!(answer.sdp.contains("m=video 9 ") && answer.sdp.contains("a=recvonly"));
+    b.set_local_description(Instant::now(), answer.clone())?;
+    a.set_remote_description(Instant::now(), answer)?;
+    assert_eq!(negotiation_events(&mut b), 1);
+    check_rejected_video(&exchange(&mut b, &mut a)?.sdp, false);
+    assert_eq!(negotiation_events(&mut b), 0);
+    Ok(())
+}
+
+#[test]
+fn stopping_bundle_tag_moves_candidates_to_surviving_audio() -> Result<()> {
+    use rtc::peer_connection::transport::{CandidateConfig, CandidateHostConfig, RTCIceCandidate};
+    let (mut a, mut b) = (peer()?, peer()?);
+    let video = a.add_transceiver_from_kind(RtpCodecKind::Video, None)?;
+    let audio = a.add_transceiver_from_kind(RtpCodecKind::Audio, None)?;
+    let candidate = CandidateHostConfig {
+        base_config: CandidateConfig {
+            network: "udp".into(),
+            address: "192.0.2.1".into(),
+            port: 5555,
+            component: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+    .new_candidate_host()?;
+    a.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
+    exchange(&mut a, &mut b)?;
+    a.rtp_transceiver(video).unwrap().stop()?;
+    let offer = a.create_offer(None)?;
+    a.set_local_description(Instant::now(), offer.clone())?;
+    for sdp in [&offer.sdp, &a.local_description().unwrap().sdp] {
+        check_rejected_video(sdp, true);
+        assert!(
+            sdp.split_once("m=audio")
+                .unwrap()
+                .1
+                .contains("a=candidate:")
+        );
+    }
+    b.set_remote_description(Instant::now(), offer)?;
+    let answer = b.create_answer(None)?;
+    b.set_local_description(Instant::now(), answer.clone())?;
+    a.set_remote_description(Instant::now(), answer)?;
+    assert_eq!(a.get_transceivers().collect::<Vec<_>>(), [audio]);
+    assert!(!a.rtp_transceiver(audio).unwrap().stopped());
+    Ok(())
+}
+
+#[test]
+fn stopping_a_sender_removes_its_msid_and_does_not_reoffer_it() -> Result<()> {
+    use rtc::media_stream::MediaStreamTrack;
+    let (mut a, mut b) = (peer()?, peer()?);
+    a.add_track(MediaStreamTrack::new(
+        "stream".into(),
+        "track".into(),
+        "label".into(),
+        RtpCodecKind::Video,
+        vec![],
+    ))?;
+    let video = a.get_transceivers().next().unwrap();
+    exchange(&mut a, &mut b)?;
+    assert!(
+        a.current_local_description()
+            .unwrap()
+            .sdp
+            .contains("a=msid:")
+    );
+    a.rtp_transceiver(video).unwrap().stop()?;
+    check_rejected_video(&a.create_offer(None)?.sdp, false);
+    exchange(&mut a, &mut b)?;
+    assert!(a.get_senders().next().is_none());
+    assert!(b.get_receivers().next().is_none());
+    check_rejected_video(&a.create_offer(None)?.sdp, false);
     Ok(())
 }

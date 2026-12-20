@@ -1449,17 +1449,6 @@ impl RTCPeerConnection {
                 .map(|parsed| parsed.media_descriptions.clone());
 
             if let Some(media_descriptions) = media_descriptions {
-                // Handle rejection before direction parsing in both offers and answers.
-                // Rejected sections need not carry any direction attribute.
-                for media in &media_descriptions {
-                    if media.is_rejected()
-                        && !media.is_webrtc_datachannel()
-                        && let Some(mid) = get_mid_value(media)
-                        && let Some(i) = Self::find_by_mid(mid, &self.rtp_transceivers)
-                    {
-                        self.rtp_transceivers[i].stop(&self.media_engine, &mut self.interceptor)?;
-                    }
-                }
                 if !we_offer {
                     for media in &media_descriptions {
                         let mid_value = match get_mid_value(media) {
@@ -2158,13 +2147,17 @@ impl RTCPeerConnection {
     /// Returns an iterator over the `RTCRtpTransceiver` objects.
     ///
     /// The `RTCRtpTransceiver` objects represent the combination of an `RTCRtpSender`
-    /// and an `RTCRtpReceiver` that share a common mid.
+    /// and an `RTCRtpReceiver` that share a common mid. A final answer that rejects
+    /// a section retires its transceiver without renumbering surviving IDs.
     ///
     /// # Specification
     ///
     /// See [getTransceivers](https://www.w3.org/TR/webrtc/#dom-peerconnection-gettranseceivers)
     pub fn get_transceivers(&self) -> impl Iterator<Item = RTCRtpTransceiverId> {
-        0..self.rtp_transceivers.len()
+        self.rtp_transceivers
+            .iter()
+            .enumerate()
+            .filter_map(|(id, t)| (!t.retired()).then_some(id))
     }
 
     /// Adds a media track to the peer connection.
@@ -2499,7 +2492,7 @@ impl RTCPeerConnection {
     ///
     /// [`RTCRtpTransceiver`]: crate::rtp_transceiver::RTCRtpTransceiver
     pub fn rtp_transceiver(&mut self, id: RTCRtpTransceiverId) -> Option<RTCRtpTransceiver<'_>> {
-        if id < self.rtp_transceivers.len() {
+        if self.rtp_transceivers.get(id).is_some_and(|t| !t.retired()) {
             Some(RTCRtpTransceiver {
                 id,
                 peer_connection: self,

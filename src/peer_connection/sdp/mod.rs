@@ -759,8 +759,11 @@ impl RTCPeerConnection {
             return Ok((d, false));
         }
 
-        let parameters =
-            media_engine.get_rtp_parameters_by_kind(transceiver.kind(), transceiver.direction());
+        let preference = match params.role {
+            DescriptionRole::Offer => transceiver.direction(),
+            DescriptionRole::Answer => transceiver.answer_direction(),
+        };
+        let parameters = media_engine.get_rtp_parameters_by_kind(transceiver.kind(), preference);
         for rtp_extension in &parameters.header_extensions {
             let id = if media_section.match_extensions.is_empty() {
                 rtp_extension.id
@@ -848,11 +851,9 @@ impl RTCPeerConnection {
         let direction = if params.role == DescriptionRole::Answer
             && media_section.offered_direction != RTCRtpTransceiverDirection::Unspecified
         {
-            transceiver
-                .direction()
-                .intersect(media_section.offered_direction.reverse())
+            preference.intersect(media_section.offered_direction.reverse())
         } else {
-            transceiver.direction()
+            preference
         };
 
         media = media.with_property_attribute(direction.to_string());

@@ -357,7 +357,10 @@ impl RTCPeerConnection {
                     // RFC 3264 §6 requires a corresponding answer section even if the
                     // rejected offer has neither a direction nor a local transceiver.
                     if media.is_rejected()
-                        || index.is_some_and(|i| self.rtp_transceivers[i].stopped())
+                        || index.is_some_and(|i| {
+                            let t = &self.rtp_transceivers[i];
+                            t.stopped() && (role == DescriptionRole::Offer || !t.stopping())
+                        })
                     {
                         // Only a previously rejected slot can be recycled. A new
                         // local stop must be signaled to the peer first (RFC 9429 §5.2.2).
@@ -701,6 +704,25 @@ impl RTCPeerConnection {
 
         match next_state {
             Ok(next_state) => {
+                // Apply rejection before checking negotiation-needed, including for a
+                // directionless section. Retire the handle only on a final answer.
+                if (op == StateChangeOp::SetRemote || sd.sdp_type == RTCSdpType::Answer)
+                    && let Some(parsed) = &sd.parsed
+                {
+                    for media in &parsed.media_descriptions {
+                        if media.is_rejected()
+                            && !media.is_webrtc_datachannel()
+                            && let Some(mid) = get_mid_value(media)
+                            && let Some(index) = Self::find_by_mid(mid, &self.rtp_transceivers)
+                        {
+                            let t = &mut self.rtp_transceivers[index];
+                            t.stop(&self.media_engine, &mut self.interceptor)?;
+                            if sd.sdp_type == RTCSdpType::Answer {
+                                t.retire();
+                            }
+                        }
+                    }
+                }
                 self.signaling_state = next_state;
                 let reached_stable = self.signaling_state == RTCSignalingState::Stable;
                 if reached_stable {
@@ -862,6 +884,9 @@ impl RTCPeerConnection {
         )> = Vec::new();
 
         for (transceiver_id, transceiver) in self.rtp_transceivers.iter_mut().enumerate() {
+            if transceiver.stopped() {
+                continue;
+            }
             // Get kind and mid before mutable borrow of sender
             let kind = transceiver.kind();
             let mid = transceiver.mid().clone().unwrap_or_default();
@@ -1084,14 +1109,8 @@ impl RTCPeerConnection {
         );
     }
 
-    /// Called by the public `RTCRtpTransceiver::set_direction` when a transceiver's preferred
-    /// direction actually changes, to update the connection's negotiation-needed flag.
-    ///
-    /// This is a narrow, purpose-specific entry point so the general-purpose
-    /// [`Self::trigger_negotiation_needed`] can stay `pub(super)`.
-    ///
-    /// See <https://www.w3.org/TR/webrtc/#dom-rtcrtptransceiver-direction>.
-    pub(crate) fn on_transceiver_direction_changed(&mut self) {
+    /// A public direction change or stop updates the negotiation-needed flag.
+    pub(crate) fn on_transceiver_changed(&mut self) {
         self.trigger_negotiation_needed();
     }
 
@@ -1184,14 +1203,17 @@ impl RTCPeerConnection {
 
             for transceiver in &self.rtp_transceivers {
                 // https://www.w3.org/TR/webrtc/#dfn-update-the-negotiation-needed-flag
-                // Step 5.1
-                // if t.stopping && !t.stopped {
-                // 	return true
-                // }
                 let m = transceiver
                     .mid()
                     .as_ref()
                     .and_then(|mid| get_by_mid(mid.as_str(), local_desc));
+                if transceiver.stopped() {
+                    // A local stop needs an offer only while its section is live.
+                    if transceiver.stopping() && m.is_some_and(|media| !media.is_rejected()) {
+                        return true;
+                    }
+                    continue;
+                }
                 // Step 5.2
                 if m.is_none() {
                     return true;

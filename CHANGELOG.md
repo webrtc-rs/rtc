@@ -201,6 +201,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- Stopping a negotiated RTP transceiver now requests renegotiation. Subsequent offers
+  reject its media section with port zero and remove its MID from BUNDLE. Answers retain
+  rejected sections in place, and applying the final rejection retires the transceiver
+  without renumbering other handles ([#386](https://github.com/webrtc-rs/rtc/issues/386)).
+
 - Reliable SCTP DATA now keeps retrying after five consecutive timeouts by default
   ([#402](https://github.com/webrtc-rs/rtc/issues/402)). An explicit T3 retry limit closes the
   association with a timeout when exhausted. Per-stream partial reliability still applies.
