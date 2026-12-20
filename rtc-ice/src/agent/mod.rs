@@ -183,6 +183,8 @@ pub struct Agent {
     pub(crate) tie_breaker: u64,
     pub(crate) is_controlling: bool,
     pub(crate) lite: bool,
+    /// Whether the remote agent is an ICE-lite implementation. See [`Agent::set_remote_lite`].
+    pub(crate) remote_lite: bool,
 
     pub(crate) start_time: Instant,
 
@@ -311,6 +313,7 @@ impl Agent {
             tie_breaker,
             is_controlling: config.is_controlling,
             lite: config.lite,
+            remote_lite: false,
 
             start_time: now,
 
@@ -742,6 +745,26 @@ impl Agent {
         } else {
             None
         }
+    }
+
+    /// Tells the agent whether the remote agent is an ICE-lite implementation (`a=ice-lite`).
+    ///
+    /// A lite agent learns where its peer is only from nominations. So a controlling agent with a
+    /// lite remote repeats the nomination of its selected pair: every check it sends on that pair,
+    /// keepalives included, carries USE-CANDIDATE. If the controlling agent's address changes
+    /// after the selection (a NAT rebinding, a new network), its next check then moves the lite
+    /// agent to the new address. This nominates no other pair, which RFC 8445 Section 8.1.1
+    /// forbids; it is the same pair, nominated again.
+    ///
+    /// Call it before [`Agent::start_connectivity_checks`]. It defaults to `false`, and it has no
+    /// effect on a controlled agent.
+    pub fn set_remote_lite(&mut self, remote_lite: bool) {
+        self.remote_lite = remote_lite;
+    }
+
+    /// Whether the agent was told its remote is an ICE-lite implementation.
+    pub fn remote_lite(&self) -> bool {
+        self.remote_lite
     }
 
     /// start connectivity checks
