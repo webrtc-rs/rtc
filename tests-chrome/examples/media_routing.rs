@@ -571,3 +571,918 @@ async fn swap_tracks() -> Result<()> {
 }
 
 example_test!(d03_swap_tracks, 90, swap_tracks());
+
+/// One RTP packet as a sink received it.
+#[derive(Clone, Debug)]
+pub struct Rtp {
+    pub at: std::time::Instant,
+    pub pt: u8,
+    pub seq: u16,
+    pub ts: u32,
+    pub ssrc: u32,
+    pub marker: bool,
+    pub payload: Vec<u8>,
+}
+
+pub fn parse_rtp(b: &[u8]) -> Option<Rtp> {
+    if b.len() < 12 || b[0] >> 6 != 2 {
+        return None;
+    }
+    let cc = (b[0] & 0x0f) as usize;
+    let mut at = 12 + cc * 4;
+    if b[0] & 0x10 != 0 {
+        let len = u16::from_be_bytes([*b.get(at + 2)?, *b.get(at + 3)?]) as usize;
+        at += 4 + len * 4;
+    }
+    let mut end = b.len();
+    if b[0] & 0x20 != 0 {
+        end = end.checked_sub(*b.last()? as usize)?;
+    }
+    Some(Rtp {
+        at: std::time::Instant::now(),
+        pt: b[1] & 0x7f,
+        marker: b[1] & 0x80 != 0,
+        seq: u16::from_be_bytes([b[2], b[3]]),
+        ts: u32::from_be_bytes([b[4], b[5], b[6], b[7]]),
+        ssrc: u32::from_be_bytes([b[8], b[9], b[10], b[11]]),
+        payload: b.get(at..end)?.to_vec(),
+    })
+}
+
+/// A UDP port collecting RTP packets.
+pub struct Sink {
+    pub packets: std::sync::Arc<std::sync::Mutex<Vec<Rtp>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Sink {
+    pub async fn bind(addr: &str) -> Result<Self> {
+        let socket = tokio::net::UdpSocket::bind(addr)
+            .await
+            .with_context(|| format!("binding {addr}"))?;
+        let packets: std::sync::Arc<std::sync::Mutex<Vec<Rtp>>> = Default::default();
+        let store = packets.clone();
+        let task = tokio::spawn(async move {
+            let mut buf = vec![0u8; 2048];
+            while let Ok(n) = socket.recv(&mut buf).await {
+                if let Some(p) = parse_rtp(&buf[..n]) {
+                    store.lock().unwrap().push(p);
+                }
+            }
+        });
+        Ok(Self { packets, task })
+    }
+
+    pub fn snapshot(&self) -> Vec<Rtp> {
+        self.packets.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Sink {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Checks one forwarded stream: a single SSRC, the expected payload type,
+/// sequence numbers in order with few gaps, and a media clock of `rate`.
+pub fn check_stream(packets: &[Rtp], what: &str, pt: u8, rate: f64) -> Result<u32> {
+    ensure!(packets.len() > 50, "{what}: {} packets", packets.len());
+    let ssrcs: std::collections::BTreeSet<u32> = packets.iter().map(|p| p.ssrc).collect();
+    ensure!(ssrcs.len() == 1, "{what}: SSRCs {ssrcs:?}");
+    let pts: std::collections::BTreeSet<u8> = packets.iter().map(|p| p.pt).collect();
+    ensure!(
+        pts == [pt].into(),
+        "{what}: payload types {pts:?}, expected {pt}"
+    );
+    let mut gaps = 0;
+    for w in packets.windows(2) {
+        let step = w[1].seq.wrapping_sub(w[0].seq);
+        ensure!(
+            step != 0 && step < 0x8000,
+            "{what}: sequence {} then {}",
+            w[0].seq,
+            w[1].seq
+        );
+        gaps += (step - 1) as usize;
+    }
+    ensure!(
+        gaps * 50 <= packets.len(),
+        "{what}: {gaps} missing of {}",
+        packets.len()
+    );
+    let (first, last) = (&packets[0], packets.last().unwrap());
+    let ticks = last.ts.wrapping_sub(first.ts) as f64;
+    let secs = last.at.duration_since(first.at).as_secs_f64();
+    let clock = ticks / secs;
+    ensure!(
+        (clock / rate - 1.0).abs() < 0.2,
+        "{what}: timestamps advance {clock:.0}/s, expected {rate}"
+    );
+    Ok(first.ssrc)
+}
+
+/// Whether a VP8 RTP payload starts a keyframe of the given size
+/// (RFC 7741 §4.2 descriptor, RFC 6386 §9.1 frame header).
+pub fn vp8_keyframe(payload: &[u8]) -> Option<(u16, u16)> {
+    let x = payload.first()? & 0x80 != 0;
+    let start = payload.first()? & 0x10 != 0;
+    let pid = payload.first()? & 0x07;
+    if !start || pid != 0 {
+        return None;
+    }
+    let mut at = 1;
+    if x {
+        let ext = *payload.get(1)?;
+        at = 2;
+        if ext & 0x80 != 0 {
+            at += if payload.get(at)? & 0x80 != 0 { 2 } else { 1 };
+        }
+        if ext & 0x40 != 0 {
+            at += 1;
+        }
+        if ext & 0x30 != 0 {
+            at += 1;
+        }
+    }
+    let f = payload.get(at..at + 10)?;
+    (f[0] & 1 == 0 && f[3..6] == [0x9d, 0x01, 0x2a]).then(|| {
+        (
+            u16::from_le_bytes([f[6], f[7]]) & 0x3fff,
+            u16::from_le_bytes([f[8], f[9]]) & 0x3fff,
+        )
+    })
+}
+
+/// The sink ports the shipped rtp-forwarder.sdp describes.
+fn forwarder_ports() -> Result<(u16, u16)> {
+    let sdp = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples/rtp-forwarder/rtp-forwarder.sdp"),
+    )?;
+    let port = |kind: &str| -> Result<u16> {
+        sdp.lines()
+            .find_map(|l| l.strip_prefix(&format!("m={kind} ")))
+            .and_then(|l| l.split(' ').next())
+            .context(format!("no {kind} line"))?
+            .parse()
+            .map_err(Into::into)
+    };
+    Ok((port("audio")?, port("video")?))
+}
+
+/// Exchanges payload type numbers `a` and `b` throughout an SDP.
+fn swap_pt(sdp: &str, a: u8, b: u8) -> String {
+    let re = |n: u8| format!("{n}");
+    let (a, b) = (re(a), re(b));
+    let mut out = String::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        out.push_str(if *word == a {
+            &b
+        } else if *word == b {
+            &a
+        } else {
+            word
+        });
+        word.clear();
+    };
+    for c in sdp.chars() {
+        if c.is_ascii_digit() {
+            word.push(c);
+        } else {
+            // Only whole numbers bounded by SDP separators are payload types.
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+/// D04 rtp-forwarder: Chrome's media arrives on the ports of the shipped SDP
+/// with that SDP's payload types.
+async fn rtp_forwarder(case: &str, munge: bool) -> Result<()> {
+    let (audio_port, video_port) = forwarder_ports()?;
+    let audio = Sink::bind(&format!("127.0.0.1:{audio_port}")).await?;
+    let video = Sink::bind(&format!("127.0.0.1:{video_port}")).await?;
+    let s = if munge {
+        // The example sees VP8 as 98 and Opus as 110, answers with those
+        // numbers, and Chrome sends with them.
+        let chrome = crate::cdp::Chrome::launch(case, &[]).await?;
+        let page = chrome.open_local(case, "").await?;
+        let offer = page
+            .run(
+                r#"
+                const pc = new RTCPeerConnection();
+                const v = pattern("magenta", 320, 240), a = tone(523);
+                const stream = new MediaStream([v.track, a.track]);
+                for (const t of stream.getTracks()) {
+                    const tr = pc.addTransceiver(t, {direction: "sendonly", streams: [stream]});
+                    if (t.kind === "video") prefer(tr, "video/VP8");
+                }
+                await pc.setLocalDescription(await pc.createOffer());
+                await gathered(pc);
+                window.pc = pc;
+                return pc.localDescription.toJSON();
+                "#,
+            )
+            .await?;
+        let sdp = offer["sdp"].as_str().unwrap_or("");
+        ensure!(
+            sdp.contains("a=rtpmap:96 VP8/90000") && sdp.contains("a=rtpmap:111 opus/48000/2"),
+            "Chrome's own payload types changed"
+        );
+        let remapped =
+            serde_json::json!({"type": "offer", "sdp": swap_pt(&swap_pt(sdp, 96, 98), 111, 110)});
+        let ex = crate::flows::start_with_offer(
+            "rtp-forwarder",
+            &[],
+            Input::Stdin,
+            &crate::process::encode_sdp(&remapped),
+        )
+        .await?;
+        let answer = ex.wait_sdp("answer", 30).await?;
+        page.run(&format!("await pc.setRemoteDescription({answer});"))
+            .await?;
+        Session {
+            chrome,
+            page,
+            ex,
+            offer: remapped,
+            answer,
+        }
+    } else {
+        fiddle_offer(case, "rtp-forwarder", &[], Input::Stdin, "").await?
+    };
+    s.connected(&[]).await?;
+    if munge {
+        let offer = s.offer["sdp"].as_str().unwrap_or("");
+        ensure!(
+            offer.contains("a=rtpmap:98 VP8/90000") && offer.contains("a=rtpmap:110 opus/48000/2"),
+            "the offer kept Chrome's payload types"
+        );
+        let sent = s
+            .page
+            .run(
+                "const r = await pc.getStats(); return [...r.values()].filter(x => x.type === 'outbound-rtp')\
+                 .map(x => [x.kind, r.get(x.codecId).payloadType]);",
+            )
+            .await?;
+        ensure!(
+            sent.to_string().contains(r#"["video",98]"#)
+                && sent.to_string().contains(r#"["audio",110]"#),
+            "Chrome sends with payload types {sent}"
+        );
+    }
+    s.page
+        .wait(
+            "__sum('outbound-rtp', 'video', 'framesEncoded').then(n => n > 90)",
+            "three seconds of video",
+            20,
+        )
+        .await?;
+    let sent = s
+        .page
+        .eval("__stats('outbound-rtp').then(s => Object.fromEntries(s.map(x => [x.kind, x.ssrc])))")
+        .await?;
+    let a = audio.snapshot();
+    let v = video.snapshot();
+    let audio_ssrc = check_stream(&a, "audio sink", 111, 48_000.0)?;
+    let video_ssrc = check_stream(&v, "video sink", 96, 90_000.0)?;
+    ensure!(
+        sent["audio"] == audio_ssrc && sent["video"] == video_ssrc,
+        "sinks got SSRCs audio {audio_ssrc} video {video_ssrc}, Chrome sent {sent}"
+    );
+    let key = v.iter().find_map(|p| vp8_keyframe(&p.payload));
+    ensure!(key.is_some(), "no VP8 keyframe reached the video sink");
+    if munge {
+        ensure!(key == Some((320, 240)), "keyframe {key:?}");
+    }
+    // Padding-only packets (bandwidth probes) carry nothing; Opus does.
+    let empty = a.iter().filter(|p| p.payload.is_empty()).count();
+    ensure!(
+        empty * 10 < a.len(),
+        "{empty} of {} audio packets empty",
+        a.len()
+    );
+
+    // Nothing more once the browser hangs up.
+    s.page.eval("window.__pcs[0].close(); true").await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (na, nv) = (audio.snapshot().len(), video.snapshot().len());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    ensure!(
+        audio.snapshot().len() == na && video.snapshot().len() == nv,
+        "packets kept coming after close"
+    );
+    let mut ex = s.ex;
+    let status = ex.interrupt(10).await?;
+    ensure!(status.success(), "exited with {status}");
+    ensure!(ex.count("error") == 0, "{}", ex.transcript());
+    Ok(())
+}
+
+example_test!(d04_rtp_forwarder, 60, rtp_forwarder("d04", false));
+example_test!(
+    d04_rtp_forwarder_remapped_pt,
+    60,
+    rtp_forwarder("d04m", true)
+);
+
+/// Sends the VP8 fixture as RTP (RFC 7741 descriptor, payload type `pt`) to
+/// `to`, looping, at 30 fps. Setting `gap` drops the rest of the stream up
+/// to the next keyframe, leaving a hole in the sequence numbers.
+fn vp8_sender(
+    to: &'static str,
+    pt: u8,
+    gap: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<tokio::task::JoinHandle<()>> {
+    use std::sync::atomic::Ordering;
+    let ivf = crate::media::read_ivf(&crate::process::fixture("output_vp8.ivf"))?;
+    Ok(tokio::spawn(async move {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let (mut seq, mut ts, ssrc) =
+            (rand::random::<u16>(), rand::random::<u32>(), 0x1234_5678u32);
+        let mut tick = tokio::time::interval(Duration::from_millis(33));
+        let mut skipping = false;
+        for (_, frame) in ivf.frames.iter().cycle() {
+            tick.tick().await;
+            if gap.swap(false, Ordering::SeqCst) {
+                skipping = true;
+            }
+            if skipping && frame[0] & 1 == 0 {
+                skipping = false;
+            }
+            let chunks: Vec<&[u8]> = frame.chunks(1000).collect();
+            for (i, chunk) in chunks.iter().enumerate() {
+                let mut p = vec![0x80, pt | if i + 1 == chunks.len() { 0x80 } else { 0 }];
+                p.extend_from_slice(&seq.to_be_bytes());
+                p.extend_from_slice(&ts.to_be_bytes());
+                p.extend_from_slice(&ssrc.to_be_bytes());
+                p.push(if i == 0 { 0x10 } else { 0x00 });
+                p.extend_from_slice(chunk);
+                seq = seq.wrapping_add(1);
+                if !skipping {
+                    let _ = socket.send_to(&p, to).await;
+                }
+            }
+            ts = ts.wrapping_add(3000);
+        }
+    }))
+}
+
+/// D05 rtp-to-webrtc: VP8 RTP from outside reaches Chrome under the
+/// negotiated payload type, and survives junk and a gap.
+async fn rtp_to_webrtc() -> Result<()> {
+    let setup = r#"
+        const pc = new RTCPeerConnection();
+        pc.addTransceiver("video", {direction: "recvonly"});
+        pc.ontrack = e => { window.__rx = {video: sink(e.track)}; };
+    "#;
+    let s = local_offer("d05", "rtp-to-webrtc", &[], Input::Stdin, setup, &[]).await?;
+    s.ex.wait_line("Listening for RTP packets on 127.0.0.1:5004", 5)
+        .await?;
+    let gap = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sender = vp8_sender("127.0.0.1:5004", 100, gap.clone())?;
+    let r = async {
+        s.connected(&[]).await?;
+        s.page
+            .wait(
+                "__sum('inbound-rtp', 'video', 'framesDecoded').then(n => n > 30)",
+                "the forwarded video",
+                20,
+            )
+            .await?;
+        let size = s
+            .page
+            .eval("[window.__rx.video.videoWidth, window.__rx.video.videoHeight]")
+            .await?;
+        ensure!(size == serde_json::json!([176, 144]), "picture {size}");
+        let pt = s
+            .page
+            .run(
+                "const r = await window.__pcs[0].getStats(); \
+                 const i = [...r.values()].find(x => x.type === 'inbound-rtp'); \
+                 return r.get(i.codecId).payloadType;",
+            )
+            .await?;
+        let answer = s.answer["sdp"].as_str().unwrap_or("");
+        ensure!(
+            pt != 100 && answer.contains(&format!("a=rtpmap:{pt} VP8/90000")),
+            "Chrome decodes payload type {pt}"
+        );
+
+        // Junk on the RTP port is ignored.
+        let junk = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        for b in [
+            &b""[..],
+            b"\x00",
+            b"not rtp at all",
+            &[0x80, 100, 0, 1][..],
+            &[0xff; 40][..],
+        ] {
+            junk.send_to(b, "127.0.0.1:5004").await?;
+        }
+        ensure!(
+            still_decoding(&s.page).await?,
+            "the video stopped after junk"
+        );
+
+        // A hole in the stream, then a keyframe: decoding resumes.
+        gap.store(true, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let before = decoded(&s.page).await?;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let after = decoded(&s.page).await?;
+        ensure!(
+            after > before + 30.0,
+            "decoded {before} then {after} after the gap"
+        );
+        let lost = s
+            .page
+            .eval("__sum('inbound-rtp', 'video', 'packetsLost')")
+            .await?;
+        ensure!(
+            lost.as_i64().unwrap_or(0) > 0,
+            "the gap was not seen as loss"
+        );
+        s.page.check_clean(&[])?;
+        Ok(())
+    }
+    .await;
+    sender.abort();
+    r?;
+    s.finish(&[]).await
+}
+
+example_test!(d05_rtp_to_webrtc, 60, rtp_to_webrtc());
+
+/// One SenderReport as rtcp-processing printed it.
+#[derive(Debug)]
+struct PrintedSr {
+    track: String,
+    ssrc: u64,
+    ntp: u64,
+    packets: u64,
+    octets: u64,
+    blocks: usize,
+}
+
+/// The SenderReports and other packet types in rtcp-processing's output.
+fn printed_rtcp(lines: &[String]) -> (Vec<PrintedSr>, std::collections::BTreeMap<String, usize>) {
+    let mut srs = vec![];
+    let mut types = std::collections::BTreeMap::new();
+    let mut track = String::new();
+    let mut i = 0;
+    let field =
+        |l: &str, name: &str| -> Option<u64> { l.trim().strip_prefix(name)?.trim().parse().ok() };
+    while i < lines.len() {
+        let l = lines[i].trim();
+        if let Some(rest) = l.strip_prefix("=== RTCP Packet #") {
+            track = rest
+                .split("(Track: ")
+                .nth(1)
+                .unwrap_or("")
+                .trim_end_matches(") ===")
+                .to_string();
+        } else if let Some(rest) = l.strip_prefix("[") {
+            if let Some(t) = rest.split("Type: ").nth(1) {
+                *types
+                    .entry(t.split(',').next().unwrap_or("").to_string())
+                    .or_default() += 1;
+            }
+        } else if let Some(ssrc) = l.strip_prefix("SenderReport from ") {
+            let get = |name: &str| lines[i..].iter().take(8).find_map(|x| field(x, name));
+            // Report block rows sit between the column header and the
+            // profile extension line.
+            let start = lines[i..]
+                .iter()
+                .position(|x| x.contains("SSRC") && x.contains("Lost"));
+            let end = lines[i..]
+                .iter()
+                .position(|x| x.contains("Profile Extension"));
+            let blocks = match (start, end) {
+                (Some(a), Some(b)) if b > a => b - a - 1,
+                _ => 0,
+            };
+            srs.push(PrintedSr {
+                track: track.clone(),
+                ssrc: ssrc.trim().parse().unwrap_or(0),
+                ntp: get("NTPTime:").unwrap_or(0),
+                packets: get("PacketCount:").unwrap_or(0),
+                octets: get("OctetCount:").unwrap_or(0),
+                blocks,
+            });
+        }
+        i += 1;
+    }
+    (srs, types)
+}
+
+/// D06 rtcp-processing: Chrome's RTCP reaches the program through the
+/// example's own interceptor and reads back true.
+async fn rtcp_processing() -> Result<()> {
+    let s = fiddle_offer("d06", "rtcp-processing", &[], Input::Stdin, "").await?;
+    s.connected(&[]).await?;
+    // Chrome reports on video about every second and on audio about every
+    // five.
+    let started = std::time::Instant::now();
+    loop {
+        let (srs, _) = printed_rtcp(&s.ex.stdout());
+        let per: std::collections::BTreeSet<u64> = srs.iter().map(|r| r.ssrc).collect();
+        let enough = per.len() >= 2
+            && per
+                .iter()
+                .all(|ssrc| srs.iter().filter(|r| r.ssrc == *ssrc).count() >= 2);
+        if enough {
+            break;
+        }
+        ensure!(
+            started.elapsed() < Duration::from_secs(40),
+            "too few reports: {srs:?}"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let chrome = s
+        .page
+        .eval(
+            "__stats('outbound-rtp').then(s => s.map(x => [x.kind, x.ssrc, x.packetsSent, x.bytesSent]))",
+        )
+        .await?;
+    let lines = s.ex.stdout();
+    let (srs, types) = printed_rtcp(&lines);
+    // Which track is which kind, as the example announced them.
+    let mut kinds = std::collections::HashMap::new();
+    for w in lines.windows(2) {
+        if let Some(rest) = w[0].trim().strip_prefix("Track has started - track_id: ") {
+            let id = rest.split(',').next().unwrap_or("").to_string();
+            let kind = w[1]
+                .split("Kind: ")
+                .nth(1)
+                .and_then(|k| k.split(',').next())
+                .unwrap_or("");
+            kinds.insert(id, kind.to_string());
+        }
+    }
+    ensure!(kinds.len() == 2, "tracks {kinds:?}");
+    ensure!(
+        types
+            .keys()
+            .all(|t| t == "SenderReport" || t == "SourceDescription"),
+        "packet types {types:?}"
+    );
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    for kind in ["audio", "video"] {
+        let entry = chrome
+            .as_array()
+            .and_then(|a| a.iter().find(|x| x[0] == kind))
+            .context(format!("no outbound {kind}"))?;
+        let ssrc = entry[1].as_u64().unwrap_or(0);
+        let ours: Vec<&PrintedSr> = srs.iter().filter(|r| r.ssrc == ssrc).collect();
+        ensure!(
+            ours.len() >= 2,
+            "{} {kind} sender reports for SSRC {ssrc}",
+            ours.len()
+        );
+        for r in &ours {
+            ensure!(
+                kinds.get(&r.track).map(String::as_str) == Some(kind),
+                "{kind} report filed under track {} ({:?})",
+                r.track,
+                kinds.get(&r.track)
+            );
+            ensure!(
+                r.blocks == 0,
+                "Chrome reported on streams it never received: {r:?}"
+            );
+            let secs = (r.ntp >> 32).saturating_sub(2_208_988_800);
+            ensure!(
+                secs.abs_diff(unix) < 120,
+                "{kind} NTP time {secs}, now {unix}"
+            );
+        }
+        for w in ours.windows(2) {
+            ensure!(
+                w[1].packets > w[0].packets && w[1].octets > w[0].octets,
+                "{kind} counts went {:?} then {:?}",
+                w[0],
+                w[1]
+            );
+        }
+        let last = ours.last().unwrap();
+        ensure!(
+            last.packets <= entry[2].as_u64().unwrap_or(0)
+                && last.octets <= entry[3].as_u64().unwrap_or(0) + 4096,
+            "{kind} report {last:?} beyond Chrome's own count {entry}"
+        );
+    }
+    ensure!(srs.iter().all(|r| r.ssrc != 0), "unparsed reports");
+    s.finish(&[]).await
+}
+
+example_test!(d06_rtcp_processing, 90, rtcp_processing());
+
+/// The stats example's reports: each a list of (heading, JSON object).
+fn printed_stats(lines: &[String]) -> Vec<Vec<(String, Value)>> {
+    let mut reports = vec![];
+    let mut current: Option<Vec<(String, Value)>> = None;
+    let mut heading = String::new();
+    let mut json = String::new();
+    for l in lines {
+        if l.starts_with("=== WebRTC Stats ===") {
+            current = Some(vec![]);
+            heading = "peer-connection".into();
+        } else if l.starts_with("====================") {
+            if let Some(r) = current.take() {
+                reports.push(r);
+            }
+        } else if let Some(r) = current.as_mut() {
+            if l == "{" || !json.is_empty() {
+                json.push_str(l);
+                if l == "}" {
+                    if let Ok(v) = serde_json::from_str(&json) {
+                        r.push((heading.clone(), v));
+                    }
+                    json.clear();
+                }
+            } else if !l.trim().is_empty() {
+                heading = l.trim().trim_end_matches(':').to_string();
+            }
+        }
+    }
+    reports
+}
+
+/// D07 stats: the example's reports match what Chrome sends.
+async fn stats() -> Result<()> {
+    let s = local_offer("d07", "stats", &[], Input::Stdin, SEND_AV, &[]).await?;
+    s.connected(&[]).await?;
+    let chrome_out = |page: &Page| {
+        let page = page.clone();
+        async move {
+            page.run(
+                r#"
+                const r = await window.__pcs[0].getStats();
+                const out = {};
+                for (const x of r.values()) if (x.type === "outbound-rtp")
+                    out[x.kind] = {ssrc: x.ssrc, packets: x.packetsSent, bytes: x.bytesSent, mid: x.mid,
+                                   pt: r.get(x.codecId).payloadType, mime: r.get(x.codecId).mimeType.toLowerCase()};
+                return out;
+                "#,
+            )
+            .await
+        }
+    };
+    // Two reports during traffic, with Chrome's counters at each.
+    let mut samples = vec![];
+    for n in 1..=2 {
+        loop {
+            if printed_stats(&s.ex.stdout()).len() >= n {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        samples.push((
+            printed_stats(&s.ex.stdout()).remove(n - 1),
+            chrome_out(&s.page).await?,
+        ));
+    }
+    let pair = s.page.eval("__pair()").await?;
+    for (report, chrome) in &samples {
+        ensure!(
+            report[0].1["type"] == "peer-connection",
+            "first entry {}",
+            report[0].1
+        );
+        let inbound: Vec<&(String, Value)> = report
+            .iter()
+            .filter(|(_, v)| v["type"] == "inbound-rtp")
+            .collect();
+        ensure!(inbound.len() == 2, "{} inbound streams", inbound.len());
+        for (heading, v) in &inbound {
+            let kind = v["kind"].as_str().unwrap_or("");
+            let sent = &chrome[kind];
+            ensure!(
+                v["ssrc"] == sent["ssrc"],
+                "{kind} SSRC {} vs Chrome's {}",
+                v["ssrc"],
+                sent["ssrc"]
+            );
+            ensure!(
+                v["mid"] == sent["mid"],
+                "{kind} mid {} vs Chrome's {}",
+                v["mid"],
+                sent["mid"]
+            );
+            let mime = sent["mime"].as_str().unwrap_or("");
+            ensure!(
+                heading == &format!("Inbound RTP Stats for: {mime}"),
+                "{heading} for {mime}"
+            );
+            ensure!(
+                v["codecId"]
+                    .as_str()
+                    .unwrap_or("")
+                    .ends_with(&format!("_PT{}", sent["pt"])),
+                "{kind} codec {} vs Chrome's PT {}",
+                v["codecId"],
+                sent["pt"]
+            );
+        }
+        let remote: Vec<&Value> = report
+            .iter()
+            .filter(|(_, v)| v["type"] == "remote-candidate")
+            .map(|(_, v)| v)
+            .collect();
+        let used = remote
+            .iter()
+            .find(|c| c["address"] == pair["localAddress"] && c["port"] == pair["localPort"])
+            .with_context(|| format!("Chrome's {pair} is not among the remote candidates"))?;
+        ensure!(
+            inbound
+                .iter()
+                .all(|(_, v)| v["transportId"] == used["transportId"]),
+            "streams and candidate on different transports"
+        );
+    }
+    // Both sides count the same traffic between the two reports.
+    let (r1, c1) = &samples[0];
+    let (r2, c2) = &samples[1];
+    for kind in ["audio", "video"] {
+        let get = |r: &Vec<(String, Value)>, f: &str| {
+            r.iter()
+                .find(|(_, v)| v["type"] == "inbound-rtp" && v["kind"] == kind)
+                .and_then(|(_, v)| v[f].as_f64())
+                .unwrap_or(0.0)
+        };
+        let ours = get(r2, "packetsReceived") - get(r1, "packetsReceived");
+        let bytes = get(r2, "bytesReceived") - get(r1, "bytesReceived");
+        let theirs = c2[kind]["packets"].as_f64().unwrap_or(0.0)
+            - c1[kind]["packets"].as_f64().unwrap_or(0.0);
+        ensure!(ours > 0.0 && bytes > 0.0, "{kind} counters did not grow");
+        ensure!(
+            (ours / theirs - 1.0).abs() < 0.25,
+            "{kind}: example counted {ours} packets, Chrome sent {theirs}"
+        );
+        ensure!(
+            get(r2, "timestamp") > get(r1, "timestamp"),
+            "{kind} timestamps did not advance"
+        );
+    }
+
+    // After the page stops sending, the next report stands still.
+    s.page
+        .eval("window.__pcs[0].getSenders().forEach(s => s.track && s.track.stop()); true")
+        .await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let base = printed_stats(&s.ex.stdout()).len();
+    let mut stopped = vec![];
+    for _ in 0..2 {
+        let at = stopped.len() + base + 1;
+        loop {
+            let all = printed_stats(&s.ex.stdout());
+            if all.len() >= at {
+                stopped.push(all[at - 1].clone());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    let count = |r: &Vec<(String, Value)>| -> f64 {
+        r.iter()
+            .filter(|(_, v)| v["type"] == "inbound-rtp")
+            .map(|(_, v)| v["packetsReceived"].as_f64().unwrap_or(0.0))
+            .sum()
+    };
+    let idle = count(&stopped[1]) - count(&stopped[0]);
+    ensure!(
+        idle <= 5.0,
+        "{idle} packets counted after the page stopped sending"
+    );
+    ensure!(
+        stopped[1]
+            .iter()
+            .any(|(_, v)| v["type"] == "peer-connection"),
+        "no peer connection stats after stopping"
+    );
+    s.finish(&[]).await
+}
+
+example_test!(d07_stats, 60, stats());
+
+/// Per simulcast layer: what Chrome sends and what comes back on the track
+/// the example labels with that rid.
+async fn layers(page: &Page) -> Result<Value> {
+    page.run(
+        r#"
+        const r = await window.__pcs[0].getStats();
+        const out = {}, back = {};
+        for (const x of r.values()) {
+            if (x.type === "outbound-rtp" && x.rid)
+                out[x.rid] = {ssrc: x.ssrc, width: x.frameWidth, active: x.active, frames: x.framesEncoded};
+            if (x.type === "inbound-rtp" && x.kind === "video") {
+                const rid = (window.__streamOf[x.trackIdentifier] || "").replace("webrtc-rs_", "");
+                back[rid] = {width: x.frameWidth, decoded: x.framesDecoded || 0, ssrc: x.ssrc};
+            }
+        }
+        return {out, back};
+        "#,
+    )
+    .await
+}
+
+/// D08 simulcast through its demo page.
+async fn simulcast() -> Result<()> {
+    let init = "window.__streamOf = {}; addEventListener('DOMContentLoaded', () => \
+                window.__pcs[0].addEventListener('track', e => \
+                window.__streamOf[e.track.id] = e.streams[0] && e.streams[0].id));";
+    let s = fiddle_offer("d08", "simulcast", &[], Input::Stdin, init).await?;
+    let offer = s.offer["sdp"].as_str().unwrap_or("");
+    let answer = s.answer["sdp"].as_str().unwrap_or("");
+    ensure!(
+        offer.contains("a=simulcast:send f;h;q"),
+        "offer without simulcast"
+    );
+    ensure!(
+        answer.contains("a=simulcast:recv f;h;q"),
+        "answer does not receive f;h;q"
+    );
+    s.connected(&[]).await?;
+    s.page
+        .wait(
+            "__stats('inbound-rtp').then(s => s.filter(x => x.kind === 'video' && x.framesDecoded > 20).length === 3)",
+            "three reflected layers",
+            30,
+        )
+        .await?;
+    let l = layers(&s.page).await?;
+    for rid in ["f", "h", "q"] {
+        let (out, back) = (&l["out"][rid], &l["back"][rid]);
+        ensure!(
+            back["width"] == out["width"] && out["width"].as_u64().unwrap_or(0) > 0,
+            "layer {rid}: sent {out}, came back {back}"
+        );
+        ensure!(
+            s.ex.count(&format!("Track Open with rid: {rid}")) == 1,
+            "no track for {rid}"
+        );
+        // The example asks each layer for keyframes every three seconds.
+        s.ex.wait_line(&format!("rid: {rid}, media_ssrc: {}", out["ssrc"]), 8)
+            .await
+            .with_context(|| {
+                format!("no keyframe request for {rid} on its SSRC {}", out["ssrc"])
+            })?;
+    }
+    let width = |rid: &str| l["out"][rid]["width"].as_f64().unwrap_or(0.0);
+    ensure!(
+        width("f") >= 1.8 * width("h") && width("h") >= 1.8 * width("q"),
+        "layer widths {}",
+        l["out"]
+    );
+
+    // Pause the middle layer; the others keep going; resume it.
+    let set_active = |on: bool| {
+        format!(
+            "(async () => {{ const s = window.__pcs[0].getSenders().find(s => s.track); \
+             const p = s.getParameters(); p.encodings.find(e => e.rid === 'h').active = {on}; \
+             await s.setParameters(p); return true; }})()"
+        )
+    };
+    s.page.eval(&set_active(false)).await?;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let a = layers(&s.page).await?;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let b = layers(&s.page).await?;
+    let grew = |rid: &str| {
+        b["back"][rid]["decoded"].as_f64().unwrap_or(0.0)
+            - a["back"][rid]["decoded"].as_f64().unwrap_or(0.0)
+    };
+    ensure!(
+        grew("h") <= 2.0,
+        "the paused layer kept arriving: {}",
+        grew("h")
+    );
+    ensure!(
+        grew("f") > 10.0 && grew("q") > 10.0,
+        "other layers stalled: f {} q {}",
+        grew("f"),
+        grew("q")
+    );
+    s.page.eval(&set_active(true)).await?;
+    let resumed = a["back"]["h"]["decoded"].as_f64().unwrap_or(0.0) + 15.0;
+    s.page
+        .wait(
+            &format!(
+                "__stats('inbound-rtp').then(s => s.some(x => window.__streamOf[x.trackIdentifier] === 'webrtc-rs_h' && x.framesDecoded > {resumed}))"
+            ),
+            "the resumed layer decoding",
+            15,
+        )
+        .await?;
+    s.finish(&[]).await
+}
+
+example_test!(d08_simulcast, 90, simulcast());

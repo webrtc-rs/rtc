@@ -245,7 +245,7 @@ async fn data_channels_close(
     )
     .await?;
     let answer = ex.wait_sdp("answer", 20).await?;
-    ensure!(setup(answer["sdp"].as_str().unwrap()) == answer_setup(args));
+    ensure!(setup(answer["sdp"].as_str().unwrap()) == answer_setup("data-channels-close", args));
     page.eval(&format!("pc.setRemoteDescription({answer})"))
         .await?;
     page.wait("t.opens === 1", "channel open", 30).await?;

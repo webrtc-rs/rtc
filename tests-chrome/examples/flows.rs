@@ -23,8 +23,15 @@ pub struct Session {
 }
 
 /// The DTLS role an answering example must take: `--client` answers active.
-pub fn answer_setup(args: &[&str]) -> &'static str {
-    if args.contains(&"--client") {
+/// Examples that leave the answering DTLS role to the library, which answers
+/// `a=setup:active` (RFC 8842 §5.3 defers the answer's `setup` value to the
+/// RFC 4145 procedures).
+const DEFAULT_ROLE: &[&str] = &["rtp-to-webrtc", "rtcp-processing"];
+
+/// The `a=setup` an example's answer must carry: `passive` (DTLS server)
+/// unless `--client` asks otherwise or the example keeps the library default.
+pub fn answer_setup(example: &str, args: &[&str]) -> &'static str {
+    if args.contains(&"--client") || DEFAULT_ROLE.contains(&example) {
         "active"
     } else {
         "passive"
@@ -94,7 +101,7 @@ pub async fn fiddle_offer_in(
     let answer = ex.wait_sdp("answer", 30).await?;
     let sdp = answer["sdp"].as_str().unwrap_or_default();
     ensure!(
-        setup(sdp) == answer_setup(args),
+        setup(sdp) == answer_setup(example, args),
         "{example} {args:?} answered a=setup:{}",
         setup(sdp)
     );
@@ -125,7 +132,7 @@ impl Session {
             .page
             .eval_str("window.__stats('transport').then(t => t[0].dtlsRole)")
             .await?;
-        let expected = if answer_setup(args) == "active" {
+        let expected = if answer_setup(&self.ex.name, args) == "active" {
             "server"
         } else {
             "client"
@@ -187,7 +194,7 @@ pub async fn local_offer(
     let sdp = answer["sdp"].as_str().unwrap_or_default();
     // An answer that rejects every section carries no DTLS role at all.
     ensure!(
-        setup(sdp) == answer_setup(args) || !sdp.contains("a=setup:"),
+        setup(sdp) == answer_setup(example, args) || !sdp.contains("a=setup:"),
         "{example} {args:?} answered a=setup:{}",
         setup(sdp)
     );

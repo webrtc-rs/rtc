@@ -35,30 +35,35 @@ Copy the text that `stats` just emitted and copy into second text area
 
 ### Hit 'Start Session' in jsfiddle
 
-The `stats` program will now print WebRTC statistics every 5 seconds, including InboundRTPStreamStats for each incoming stream and Remote IP+Ports.
-You will see the following in your console:
+The `stats` program will now print WebRTC statistics every 5 seconds as JSON: the peer connection's stats, an
+`inbound-rtp` entry for each incoming stream headed by its codec, and every remote candidate. Shortened:
 
 ```
 === WebRTC Stats ===
-Peer Connection Stats:
-  Data channels opened: 0
-  Data channels closed: 0
+{
+  "type": "peer-connection",
+  "dataChannelsOpened": 0,
+  ...
+}
 
 Inbound RTP Stats for: video/vp8
-  SSRC: 1234567890
-  Packets Received: 1255
-  Bytes Received: 1361125
-  Packets Lost: 0
-  Jitter: 588.9559641717999
+{
+  "type": "inbound-rtp",
+  "ssrc": 193895346,
+  "kind": "video",
+  "codecId": "RTCCodec_RTCTransport_recv_PT96",
+  "packetsReceived": 175,
+  "bytesReceived": 9996,
+  ...
+}
 
-Inbound RTP Stats for: audio/opus
-  SSRC: 987654321
-  Packets Received: 2450
-  Bytes Received: 245000
-  Packets Lost: 0
-  Jitter: 12.5
-
-Remote Candidate: IP(192.168.1.93) Port(59239)
+Remote Candidate:
+{
+  "type": "remote-candidate",
+  "address": "192.168.1.93",
+  "port": 59239,
+  ...
+}
 ====================
 ```
 
