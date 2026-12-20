@@ -631,15 +631,15 @@ fn send_page(mime: &str, audio: bool) -> String {
     )
 }
 
-/// C03 with a codec the writer did not ask for: VP8 offered to a VP9
-/// recorder must be rejected, not recorded.
-async fn save_vpx_mismatch() -> Result<()> {
+/// A VP8-only offer must never be routed into another codec's writer.
+async fn reject_vp8(case: &str, target: &str, options: &[&str]) -> Result<()> {
     let scratch = Scratch::new()?;
-    let video = scratch.path("video.ivf").display().to_string();
-    let args = ["--video", video.as_str(), "--vp9"];
+    let video = scratch.path("video.bin");
+    let mut args = options.to_vec();
+    args.extend(["--video", video.to_str().unwrap()]);
     let mut s = local_offer(
-        "c03m",
-        "save-to-disk-vpx",
+        case,
+        target,
         &args,
         Input::Stdin,
         &send_page("video/VP8", false),
@@ -653,19 +653,39 @@ async fn save_vpx_mismatch() -> Result<()> {
         .unwrap_or("");
     ensure!(
         video_section.starts_with("video 0 ") || video_section.contains("a=inactive"),
-        "VP8 was accepted by a VP9 recorder: {video_section}"
+        "VP8 was accepted by {target}: {video_section}"
     );
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    ensure!(s.ex.count("Got VP") == 0, "a mismatched track was recorded");
-    let _ = s.ex.interrupt(15).await;
-    let frames = media::read_ivf(std::path::Path::new(&video))
-        .map(|i| i.frames.len())
-        .unwrap_or(0);
-    ensure!(frames == 0, "{frames} frames recorded");
+    ensure!(
+        s.ex.count("track, saving to disk") == 0,
+        "a mismatched track was recorded"
+    );
+    stop_recording(&mut s).await?;
+    if video.exists() {
+        let data = std::fs::read(video)?;
+        ensure!(
+            data.is_empty() || (data.starts_with(b"DKIF") && data.len() == 32),
+            "unexpected media in rejected recording"
+        );
+    }
     Ok(())
 }
 
-example_test!(c03_save_codec_mismatch, 60, save_vpx_mismatch());
+example_test!(
+    c03_save_codec_mismatch,
+    60,
+    reject_vp8("c03m", "save-to-disk-vpx", &["--vp9"])
+);
+example_test!(
+    c04_save_codec_mismatch,
+    60,
+    reject_vp8("c04m", "save-to-disk-h26x", &[])
+);
+example_test!(
+    c05_save_codec_mismatch,
+    60,
+    reject_vp8("c05m", "save-to-disk-av1", &[])
+);
 
 /// Whether this Chrome can send `mime`.
 async fn chrome_sends(mime: &str) -> Result<bool> {
@@ -684,8 +704,13 @@ async fn chrome_sends(mime: &str) -> Result<bool> {
 async fn save_h26x(case: &str, hevc: bool, audio: bool, extra: &[&str]) -> Result<()> {
     let mime = if hevc { "video/H265" } else { "video/H264" };
     if !chrome_sends(mime).await? {
-        eprintln!("{case}: this Chrome cannot send {mime}; not recorded");
-        return Ok(());
+        eprintln!("{case}: this Chrome cannot send {mime}; checking rejection only");
+        return reject_vp8(
+            case,
+            "save-to-disk-h26x",
+            if hevc { &["--hevc"] } else { &[] },
+        )
+        .await;
     }
     let scratch = Scratch::new()?;
     let video = scratch.path("video.bin").display().to_string();
@@ -791,8 +816,8 @@ fn obu_types(mut tu: &[u8]) -> Vec<u8> {
 /// sequence header.
 async fn save_av1(case: &str, extra: &[&str]) -> Result<()> {
     if !chrome_sends("video/AV1").await? {
-        eprintln!("{case}: this Chrome cannot send AV1; not recorded");
-        return Ok(());
+        eprintln!("{case}: this Chrome cannot send AV1; checking rejection only");
+        return reject_vp8(case, "save-to-disk-av1", extra).await;
     }
     let scratch = Scratch::new()?;
     let video = scratch.path("video.av1").display().to_string();
@@ -837,7 +862,8 @@ example_test!(c05_save_av1_client, 60, save_av1("c05c", &["--client"]));
 /// C05 with no path: the default output.ivf in the working directory.
 async fn save_av1_default_path() -> Result<()> {
     if !chrome_sends("video/AV1").await? {
-        return Ok(());
+        eprintln!("c05d: this Chrome cannot send AV1; checking rejection only");
+        return reject_vp8("c05d", "save-to-disk-av1", &[]).await;
     }
     let mut s = local_offer(
         "c05d",
@@ -1718,8 +1744,13 @@ example_test!(
 async fn save_h26x_default_path(case: &str, hevc: bool) -> Result<()> {
     let mime = if hevc { "video/H265" } else { "video/H264" };
     if !chrome_sends(mime).await? {
-        eprintln!("{case}: this Chrome cannot send {mime}; not recorded");
-        return Ok(());
+        eprintln!("{case}: this Chrome cannot send {mime}; checking rejection only");
+        return reject_vp8(
+            case,
+            "save-to-disk-h26x",
+            if hevc { &["--hevc"] } else { &[] },
+        )
+        .await;
     }
     let args: &[&str] = if hevc { &["--hevc"] } else { &[] };
     let mut s = local_offer(
