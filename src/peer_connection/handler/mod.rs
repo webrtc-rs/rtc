@@ -438,6 +438,14 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
 
     fn handle_read(&mut self, msg: TaggedBytesMut) -> Result<(), Self::Error> {
         self.pipeline_context.observe(msg.now);
+        if self
+            .pipeline_context
+            .dtls_handler_context
+            .peer_closed
+            .is_some()
+        {
+            self.resume_bundle_transport(&msg)?;
+        }
         let msg = TaggedRTCMessageInternal {
             now: msg.now,
             transport: msg.transport,

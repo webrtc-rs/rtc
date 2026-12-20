@@ -21,6 +21,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub(crate) struct DtlsHandlerContext {
+    pub(crate) bundle_tag_rejected: Option<Instant>,
+    pub(crate) peer_closed: Option<Instant>,
     pub(crate) dtls_transport: DtlsTransport,
 
     pub(crate) read_outs: VecDeque<TaggedRTCMessageInternal>,
@@ -36,6 +38,8 @@ impl DtlsHandlerContext {
     pub(crate) fn new(dtls_transport: DtlsTransport) -> Self {
         Self {
             dtls_transport,
+            bundle_tag_rejected: None,
+            peer_closed: None,
             read_outs: VecDeque::new(),
             write_outs: VecDeque::new(),
             event_outs: VecDeque::new(),
@@ -333,6 +337,7 @@ impl<'a>
             // The SCTP association and every data channel run over this transport, so they end
             // with it (rtc#255).
             if peer_closed {
+                self.ctx.peer_closed = Some(msg.now);
                 self.ctx
                     .dtls_transport
                     .state_change(RTCDtlsTransportState::Closed);

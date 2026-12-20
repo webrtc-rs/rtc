@@ -541,12 +541,38 @@ impl RTCPeerConnection {
     // 4.4.1.6 Set the SessionDescription
     pub(super) fn set_description(
         &mut self,
+        now: Instant,
         sd: &RTCSessionDescription,
         op: StateChangeOp,
     ) -> Result<()> {
         if sd.sdp_type == RTCSdpType::Unspecified {
             return Err(Error::ErrPeerConnSDPTypeInvalidValue);
         }
+
+        fn bundle_tag(desc: &RTCSessionDescription) -> Option<&str> {
+            let mut group = desc
+                .parsed
+                .as_ref()?
+                .attribute(ATTR_KEY_GROUP)?
+                .split_whitespace();
+            if group.next()? != "BUNDLE" {
+                return None;
+            }
+            group.next()
+        }
+
+        // Compare final answers. A pending offer can still be rolled back.
+        let tag_rejected = sd.sdp_type == RTCSdpType::Answer
+            && self
+                .current_local_description
+                .iter()
+                .chain(&self.current_remote_description)
+                .find(|d| d.sdp_type == RTCSdpType::Answer)
+                .and_then(bundle_tag)
+                .zip(bundle_tag(sd))
+                .is_some_and(|(old, new)| {
+                    old != new && get_by_mid(old, sd).is_some_and(MediaDescriptionExt::is_rejected)
+                });
 
         let next_state = {
             let cur = self.signaling_state;
@@ -723,6 +749,11 @@ impl RTCPeerConnection {
                         }
                     }
                 }
+                if tag_rejected {
+                    self.pipeline_context
+                        .dtls_handler_context
+                        .bundle_tag_rejected = Some(now);
+                }
                 self.signaling_state = next_state;
                 let reached_stable = self.signaling_state == RTCSignalingState::Stable;
                 if reached_stable {
@@ -755,6 +786,79 @@ impl RTCPeerConnection {
         self.pipeline_context.event_outs.push_back(
             RTCPeerConnectionEvent::OnSignalingStateChangeEvent(new_state),
         );
+    }
+
+    // Chrome can close the old DTLS association and move to a new port on
+    // BUNDLE tag rejection. The close_notify and final answer may arrive in
+    // either order. Never tear down a live association just because the tag moved.
+    pub(super) fn resume_bundle_transport(&mut self, msg: &shared::TaggedBytesMut) -> Result<()> {
+        use ::dtls::content::ContentType;
+        use ::dtls::handshake::{HandshakeType, handshake_header::HandshakeHeader};
+        use ::dtls::record_layer::record_layer_header::RecordLayerHeader;
+        let now = msg.now;
+        let dtls = &mut self.pipeline_context.dtls_handler_context;
+        let recent =
+            |t: Instant| now.saturating_duration_since(t) < std::time::Duration::from_secs(30);
+        if !dtls.bundle_tag_rejected.is_some_and(recent)
+            || !dtls.peer_closed.is_some_and(recent)
+            || dtls.close_requested.is_some()
+            || dtls.dtls_transport.state != RTCDtlsTransportState::Closed
+            || dtls.dtls_transport.role() != RTCDtlsRole::Server
+            || dtls
+                .dtls_transport
+                .disable_certificate_fingerprint_verification
+            || self.peer_connection_state == RTCPeerConnectionState::Closed
+        {
+            return Ok(());
+        }
+        // A normal peer close must remain terminal. Require a new ClientHello
+        // on a path already authenticated by ICE before touching the checklist.
+        let mut body = &msg.message[..];
+        let Ok(header) = RecordLayerHeader::unmarshal(&mut body) else {
+            return Ok(());
+        };
+        let ice = &mut self.pipeline_context.ice_handler_context;
+        let agent = &mut ice.ice_transport.agent;
+        let addr = msg.transport.peer_addr;
+        if header.epoch != 0
+            || header.content_type != ContentType::Handshake
+            || usize::from(header.content_len) > body.len()
+            || usize::from(header.content_len) < HandshakeHeader::default().size()
+            || body.first() != Some(&(HandshakeType::ClientHello as u8))
+            || !agent.is_authenticated_remote(addr)
+            || agent.has_pending_restart()
+        {
+            return Ok(());
+        }
+        if agent
+            .get_selected_candidate_pair()
+            .is_some_and(|(_, remote)| remote.addr() != addr)
+        {
+            let Some(remote) = agent.get_remote_credentials().cloned() else {
+                return Ok(());
+            };
+            let Some(candidate) = agent
+                .get_remote_candidates()
+                .iter()
+                .find(|c| c.addr() == addr)
+                .cloned()
+            else {
+                return Ok(());
+            };
+            // Check and nominate the new transport with the negotiated credentials.
+            // Sending the server flight on the retired pair would strand the peer.
+            agent.apply_restart(now, true)?;
+            ice.held_writes.clear();
+            agent.add_remote_candidate(candidate)?;
+            agent.start_connectivity_checks(now, agent.role(), remote.ufrag, remote.pwd)?;
+        }
+        // Endpoint removed the old connection on close_notify and retains
+        // the server config, including the negotiated fingerprint check.
+        dtls.bundle_tag_rejected = None;
+        dtls.peer_closed = None;
+        dtls.dtls_transport
+            .state_change(RTCDtlsTransportState::Connecting);
+        Ok(())
     }
 
     pub(crate) fn ice_transport(&self) -> &IceTransport {

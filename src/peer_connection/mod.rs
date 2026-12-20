@@ -1199,7 +1199,7 @@ impl RTCPeerConnection {
         if local_description.sdp_type != RTCSdpType::Rollback {
             local_description.parsed = Some(local_description.unmarshal()?);
         }
-        self.set_description(&local_description, StateChangeOp::SetLocal)?;
+        self.set_description(now, &local_description, StateChangeOp::SetLocal)?;
 
         if local_description.sdp_type == RTCSdpType::Offer
             && !matches!(self.ice_transport().sped, sped::IceSped::Disabled)
@@ -1409,7 +1409,7 @@ impl RTCPeerConnection {
                 .as_ref()
                 .and_then(get_application_media),
         )?;
-        self.set_description(&remote_description, StateChangeOp::SetRemote)?;
+        self.set_description(now, &remote_description, StateChangeOp::SetRemote)?;
         self.sctp_transport_mut()
             .snap
             .on_remote_description_applied(remote_sctp_init);
@@ -3261,6 +3261,62 @@ mod tests {
             .with_media_engine(me)
             .build(Instant::now())
             .unwrap()
+    }
+
+    #[test]
+    fn only_final_bundle_tag_rejection_permits_transport_handoff() -> Result<()> {
+        let now = Instant::now();
+        for stop_tag in [false, true] {
+            let (mut a, mut b) = (media_pc(), media_pc());
+            let video = a.add_transceiver_from_kind(RtpCodecKind::Video, None)?;
+            let audio = a.add_transceiver_from_kind(RtpCodecKind::Audio, None)?;
+            for renegotiating in [false, true] {
+                if renegotiating {
+                    a.rtp_transceiver(if stop_tag { video } else { audio })
+                        .unwrap()
+                        .stop()?;
+                }
+                let offer = a.create_offer(None)?;
+                a.set_local_description(now, offer.clone())?;
+                b.set_remote_description(now, offer)?;
+                assert!(
+                    a.pipeline_context
+                        .dtls_handler_context
+                        .bundle_tag_rejected
+                        .is_none()
+                );
+                assert!(
+                    b.pipeline_context
+                        .dtls_handler_context
+                        .bundle_tag_rejected
+                        .is_none()
+                );
+                let answer = b.create_answer(None)?;
+                b.set_local_description(now, answer.clone())?;
+                a.set_remote_description(now, answer)?;
+                for pc in [&a, &b] {
+                    assert_eq!(
+                        pc.pipeline_context.dtls_handler_context.bundle_tag_rejected,
+                        (stop_tag && renegotiating).then_some(now)
+                    );
+                }
+            }
+
+            // A late datagram from an address that has not authenticated via
+            // ICE cannot reopen even a recently closed server.
+            a.dtls_transport_mut()
+                .state_change(RTCDtlsTransportState::Closed);
+            a.pipeline_context.dtls_handler_context.peer_closed = Some(now);
+            let mut hello = vec![22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 1];
+            hello.resize(25, 0);
+            a.resume_bundle_transport(&shared::TaggedBytesMut {
+                now,
+                transport: Default::default(),
+                message: hello.as_slice().into(),
+            })?;
+            assert_eq!(a.dtls_transport().state, RTCDtlsTransportState::Closed);
+        }
+        Ok(())
     }
 
     /// Builds an audio+video offer from a freshly-created peer connection.

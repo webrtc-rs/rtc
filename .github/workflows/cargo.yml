@@ -35,6 +35,11 @@ jobs:
       - uses: actions/checkout@v3
       - name: Run tests
         run: cargo test --verbose
+      - name: Integration Tests with Headless Chrome
+        timeout-minutes: 4
+        run: |
+          google-chrome --version
+          cargo test -p rtc --test chrome_transceiver_stop -- --ignored --nocapture
 
   crypto_backend_baseline:
     name: Crypto baseline (${{ matrix.backend }})
