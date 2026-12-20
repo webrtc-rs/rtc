@@ -379,3 +379,7 @@ bench = false
 name = "perfect-negotiation"
 path = "examples/perfect-negotiation/perfect-negotiation.rs"
 bench = false
+
+[[test]]
+name = "chrome_integration"
+path = "tests-chrome/main.rs"

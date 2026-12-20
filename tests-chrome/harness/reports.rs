@@ -1,0 +1,111 @@
+//! Observe plaintext packets on the interceptor belt. Only packets explicitly
+//! marked by the last interceptor should surface through poll_read().
+use rtc::{
+    interceptor::{Attribute, Interceptor, Packet, StreamInfo, TaggedPacket},
+    sansio::Protocol,
+    shared::error::Error,
+};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+#[derive(Default, Debug)]
+pub struct Reports {
+    pub sr: usize,
+    pub rr: usize,
+    pub inbound_sr: usize,
+    pub requests: usize,
+}
+
+pub fn keyframe(pkt: &dyn rtcp::Packet) -> bool {
+    pkt.as_any()
+        .is::<rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication>()
+        || pkt
+            .as_any()
+            .is::<rtcp::payload_feedbacks::full_intra_request::FullIntraRequest>()
+}
+
+#[derive(Default)]
+pub struct Observer {
+    pub counts: Arc<Mutex<Reports>>,
+    pub deliver: bool,
+    pub requests_only: bool,
+    pub read: VecDeque<TaggedPacket>,
+    pub write: VecDeque<TaggedPacket>,
+}
+
+impl Protocol<TaggedPacket, TaggedPacket, ()> for Observer {
+    type Rout = TaggedPacket;
+    type Wout = TaggedPacket;
+    type Eout = ();
+    type Error = Error;
+    type Time = Instant;
+    fn handle_read(&mut self, mut msg: TaggedPacket) -> Result<(), Error> {
+        if let Packet::Rtcp(packets) = &mut msg.message.packet {
+            let mut counts = self.counts.lock().unwrap();
+            for pkt in packets.iter() {
+                if pkt.as_any().is::<rtcp::sender_report::SenderReport>() {
+                    counts.inbound_sr += 1;
+                }
+                if keyframe(pkt.as_ref()) {
+                    counts.requests += 1;
+                }
+            }
+            if self.requests_only {
+                packets.retain(|p| keyframe(p.as_ref()));
+                if packets.is_empty() {
+                    return Ok(());
+                }
+            }
+            if self.deliver {
+                msg.message.add(Attribute::DeliverToApplication);
+            }
+        }
+        self.read.push_back(msg);
+        Ok(())
+    }
+    fn poll_read(&mut self) -> Option<Self::Rout> {
+        self.read.pop_front()
+    }
+    fn handle_write(&mut self, msg: TaggedPacket) -> Result<(), Error> {
+        if let Packet::Rtcp(packets) = &msg.message.packet {
+            let mut counts = self.counts.lock().unwrap();
+            for pkt in packets {
+                if let Some(sr) = pkt
+                    .as_any()
+                    .downcast_ref::<rtcp::sender_report::SenderReport>()
+                    && sr.ssrc == 1001
+                    && sr.packet_count > 0
+                {
+                    counts.sr += 1;
+                }
+                if let Some(rr) = pkt
+                    .as_any()
+                    .downcast_ref::<rtcp::receiver_report::ReceiverReport>()
+                    && !rr.reports.is_empty()
+                {
+                    counts.rr += 1;
+                }
+            }
+        }
+        self.write.push_back(msg);
+        Ok(())
+    }
+    fn poll_write(&mut self) -> Option<Self::Wout> {
+        self.write.pop_front()
+    }
+    fn handle_timeout(&mut self, _: Instant) -> Result<(), Error> {
+        Ok(())
+    }
+    fn poll_timeout(&mut self) -> Option<Instant> {
+        None
+    }
+}
+impl Interceptor for Observer {
+    fn bind_local_stream(&mut self, _: &StreamInfo) {}
+    fn bind_remote_stream(&mut self, _: &StreamInfo) {}
+    fn unbind_local_stream(&mut self, _: &StreamInfo) {}
+    fn unbind_remote_stream(&mut self, _: &StreamInfo) {}
+}
