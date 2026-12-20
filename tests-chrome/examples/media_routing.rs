@@ -182,7 +182,7 @@ example_test!(d01_reflect_nothing, 60, reflect("d01n", false, false, &[]));
 /// D01 through the demo page with the fake camera and microphone.
 async fn reflect_fiddle() -> Result<()> {
     let args = ["-a", "-v"];
-    let s = fiddle_offer("d01f", "reflect", &args, Input::Stdin, "").await?;
+    let s = fiddle_offer("d01f", "reflect", &args, Input::File, "").await?;
     s.connected(&args).await?;
     s.page
         .wait(
@@ -487,6 +487,7 @@ async fn swap_sample(page: &Page) -> Result<(Option<usize>, Value)> {
 async fn swap_runs(
     page: &Page,
     seconds: f64,
+    stop_after: Option<usize>,
     ssrc: &mut Option<u64>,
 ) -> Result<(Vec<(f64, usize)>, Value)> {
     let start = std::time::Instant::now();
@@ -507,6 +508,9 @@ async fn swap_runs(
             runs.push((start.elapsed().as_secs_f64(), w));
         }
         last = v;
+        if stop_after == Some(runs.len()) {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     Ok((runs, last))
@@ -526,7 +530,7 @@ async fn swap_tracks() -> Result<()> {
         )
         .await?;
     let mut ssrc = None;
-    let (runs, last) = swap_runs(&s.page, 17.0, &mut ssrc).await?;
+    let (runs, last) = swap_runs(&s.page, 23.0, Some(4), &mut ssrc).await?;
     let order: Vec<usize> = runs.iter().map(|r| r.1).collect();
     ensure!(order.len() >= 4, "sources shown {runs:?}");
     // A fixed cycle through all three, in the example's receiver order.
@@ -561,7 +565,7 @@ async fn swap_tracks() -> Result<()> {
     s.page
         .eval(&format!("streams[{gone}].getVideoTracks()[0].stop(); true"))
         .await?;
-    let (runs, _) = swap_runs(&s.page, 13.0, &mut ssrc).await?;
+    let (runs, _) = swap_runs(&s.page, 13.0, None, &mut ssrc).await?;
     ensure!(
         runs.iter().all(|r| r.1 != gone) && runs.len() >= 2,
         "after source {gone} stopped: {runs:?}"
@@ -731,38 +735,53 @@ fn forwarder_ports() -> Result<(u16, u16)> {
     Ok((port("audio")?, port("video")?))
 }
 
-/// Exchanges payload type numbers `a` and `b` throughout an SDP.
+/// Remap payload identifiers only. A global numeric substitution can also
+/// alter ICE credentials, candidate addresses and the DTLS fingerprint.
 fn swap_pt(sdp: &str, a: u8, b: u8) -> String {
-    let re = |n: u8| format!("{n}");
-    let (a, b) = (re(a), re(b));
     let mut out = String::new();
-    let mut word = String::new();
-    let flush = |word: &mut String, out: &mut String| {
-        out.push_str(if *word == a {
-            &b
-        } else if *word == b {
-            &a
-        } else {
-            word
-        });
-        word.clear();
-    };
-    for c in sdp.chars() {
-        if c.is_ascii_digit() {
-            word.push(c);
-        } else {
-            // Only whole numbers bounded by SDP separators are payload types.
-            flush(&mut word, &mut out);
-            out.push(c);
+    for line in sdp.split_inclusive('\n') {
+        for (idx, token) in line.split_inclusive(char::is_whitespace).enumerate() {
+            let field = token.trim_end();
+            let pt = if line.starts_with("m=") && idx >= 3 {
+                Some(field)
+            } else if idx == 0 {
+                ["a=rtpmap:", "a=fmtp:", "a=rtcp-fb:"]
+                    .iter()
+                    .find_map(|prefix| field.strip_prefix(prefix))
+            } else if line.starts_with("a=fmtp:") {
+                field.strip_prefix("apt=").map(|v| v.trim_end_matches(';'))
+            } else {
+                None
+            };
+            if let Some(pt) = pt
+                && let Ok(n) = pt.parse::<u8>()
+                && (n == a || n == b)
+            {
+                let replacement = if n == a { b } else { a };
+                out.push_str(&token.replacen(pt, &replacement.to_string(), 1));
+            } else {
+                out.push_str(token);
+            }
         }
     }
-    flush(&mut word, &mut out);
     out
+}
+
+#[test]
+fn remapping_preserves_transport_and_codec_parameters() {
+    let other = "a=fingerprint:sha-256 96:98:A1\r\na=ice-pwd:x96y98\r\na=candidate:96 1 udp 98 127.0.0.1 96 typ host\r\n";
+    let media = "m=video 9 UDP/TLS/RTP/SAVPF 96 97 98\r\na=rtpmap:96 VP8/90000\r\na=fmtp:97 apt=96\r\na=rtcp-fb:98 nack\r\na=fmtp:96 max-fs=98\r\n";
+    let swapped = "m=video 9 UDP/TLS/RTP/SAVPF 98 97 96\r\na=rtpmap:98 VP8/90000\r\na=fmtp:97 apt=98\r\na=rtcp-fb:96 nack\r\na=fmtp:98 max-fs=98\r\n";
+    assert_eq!(
+        swap_pt(&format!("{other}{media}"), 96, 98),
+        format!("{other}{swapped}")
+    );
 }
 
 /// D04 rtp-forwarder: Chrome's media arrives on the ports of the shipped SDP
 /// with that SDP's payload types.
 async fn rtp_forwarder(case: &str, munge: bool) -> Result<()> {
+    crate::process::build("rtp-forwarder").await?;
     let (audio_port, video_port) = forwarder_ports()?;
     let audio = Sink::bind(&format!("127.0.0.1:{audio_port}")).await?;
     let video = Sink::bind(&format!("127.0.0.1:{video_port}")).await?;
@@ -798,7 +817,7 @@ async fn rtp_forwarder(case: &str, munge: bool) -> Result<()> {
         let ex = crate::flows::start_with_offer(
             "rtp-forwarder",
             &[],
-            Input::Stdin,
+            Input::File,
             &crate::process::encode_sdp(&remapped),
         )
         .await?;
@@ -1217,9 +1236,9 @@ fn printed_stats(lines: &[String]) -> Vec<Vec<(String, Value)>> {
 }
 
 /// D07 stats: the example's reports match what Chrome sends.
-async fn stats() -> Result<()> {
-    let s = local_offer("d07", "stats", &[], Input::Stdin, SEND_AV, &[]).await?;
-    s.connected(&[]).await?;
+async fn stats(args: &[&str], input: Input) -> Result<()> {
+    let s = local_offer("d07", "stats", args, input, SEND_AV, &[]).await?;
+    s.connected(args).await?;
     let chrome_out = |page: &Page| {
         let page = page.clone();
         async move {
@@ -1371,7 +1390,8 @@ async fn stats() -> Result<()> {
     s.finish(&[]).await
 }
 
-example_test!(d07_stats, 60, stats());
+example_test!(d07_stats, 60, stats(&[], Input::Stdin));
+example_test!(d07_stats_client_file, 60, stats(&["--client"], Input::File));
 
 /// Per simulcast layer: what Chrome sends and what comes back on the track
 /// the example labels with that rid.

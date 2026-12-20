@@ -240,7 +240,11 @@ async fn data_channels_close(
     let ex = start_with_offer(
         "data-channels-close",
         args,
-        Input::Stdin,
+        if args.contains(&"--client") {
+            Input::File
+        } else {
+            Input::Stdin
+        },
         offer.as_str().unwrap(),
     )
     .await?;
@@ -326,16 +330,10 @@ async fn flow_control_pair() -> Result<()> {
     let mut ex = Example::spawn("data-channels-flow-control", &[]).await?;
     ex.wait_line("Requester: Data channel opened", 20).await?;
     ex.wait_line("Responder: Data channel opened", 20).await?;
-    ex.wait_from(0, "four throughput reports", 20, |_| {
-        (throughputs(&ex).len() >= 4).then_some(())
+    ex.wait_from(0, "four throughput reports and two drains", 30, |_| {
+        (throughputs(&ex).len() >= 4 && count(&ex, "OnBufferedAmountLow") >= 2).then_some(())
     })
     .await?;
-    // Over loopback the pair drains fast enough that the buffer may only pass
-    // the low-water mark; the pause itself is checked against Chrome below.
-    ensure!(
-        count(&ex, "OnBufferedAmountLow") >= 2,
-        "no repeated drain below the low-water mark"
-    );
     ensure!(
         throughputs(&ex).iter().all(|v| *v > 0.0),
         "{:?}",

@@ -734,7 +734,11 @@ async fn mdns(case: &str, args: &[&str]) -> Result<()> {
         case,
         "mdns-query-and-gather",
         args,
-        crate::flows::Input::Stdin,
+        if args.contains(&"--client") {
+            crate::flows::Input::File
+        } else {
+            crate::flows::Input::Stdin
+        },
         "",
         &[crate::cdp::NO_FAKE_MEDIA],
     )
