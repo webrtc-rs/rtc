@@ -38,7 +38,8 @@
 </body>
 
 <script>
-  const socket = new WebSocket(`ws://${window.location.hostname}:8081`)
+  const wsPort = new URLSearchParams(window.location.search).get('wsPort') || 8081
+  const socket = new WebSocket(`ws://${window.location.hostname}:${wsPort}`)
   let pc = null
   let dc = null
   let offerCreated = false

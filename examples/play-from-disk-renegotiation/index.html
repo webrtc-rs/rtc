@@ -41,8 +41,12 @@
       document.getElementById('remoteVideos').appendChild(el)
     }
 
+    // Exchanges run one at a time: a click during a pending exchange waits
+    // for it to finish instead of starting a second offer.
+    let signaling = Promise.resolve()
     let doSignaling = method => {
-      pc.createOffer()
+      signaling = signaling
+        .then(() => pc.createOffer())
         .then(offer => {
           pc.setLocalDescription(offer)
 
@@ -75,6 +79,10 @@
     };
 
     window.removeVideo = () => {
+      // The freed video section is reused by the next added video.
+      if (activeVideos > 0) {
+        activeVideos--
+      }
       doSignaling('removeVideo')
     };
   </script>

@@ -40,7 +40,7 @@ use tokio::sync::broadcast;
 const DEFAULT_TIMEOUT_DURATION: Duration = Duration::from_secs(86400); // 1 day duration
 
 #[derive(Parser)]
-#[command(name = "simulcast")]
+#[command(name = "simulcast_bidirection")]
 #[command(author = "Rain Liu <yliu@webrtc.rs>")]
 #[command(version = "0.1.0")]
 #[command(about = "An example of simulcast using sans-I/O architecture.")]
@@ -184,30 +184,6 @@ async fn run(
         .with_interceptor_registry(registry)
         .build(Instant::now())?;
 
-    // Create Track that we send video back to browser on
-    // Create tracks for each simulcast layer: quarter (q), half (h), full (f)
-    let mut codings = vec![];
-    for rid in ["low", "mid", "high"] {
-        let ssrc = rand::random::<u32>();
-        codings.push(RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                rid: rid.to_string(),
-                ssrc: Some(ssrc),
-                ..Default::default()
-            },
-            codec: video_codec.rtp_codec.clone(),
-            ..Default::default()
-        });
-    }
-    let output_track = MediaStreamTrack::new(
-        format!("rtc-rs_simulcast"),
-        format!("video_simulcast"),
-        format!("video_simulcast"),
-        RtpCodecKind::Video,
-        codings,
-    );
-    let sender_id = peer_connection.add_track(output_track)?;
-
     // Wait for the offer to be pasted
     println!("Paste offer from browser and press Enter:");
     let line = if input_sdp_file.is_empty() {
@@ -218,6 +194,63 @@ async fn run(
     let desc_data = signal::decode(line.as_str())?;
     let offer = serde_json::from_str::<RTCSessionDescription>(&desc_data)?;
     println!("Offer received: {}", offer);
+
+    // Chrome generally offers send simulcast only. In that case return
+    // one continuous quarter-size stream, without inventing receive RIDs.
+    // Only the first video section is considered: that is the one the
+    // track added below is matched with.
+    let layers = [("q", "low"), ("h", "mid"), ("f", "high")];
+    let video_section: Vec<&str> = offer
+        .sdp
+        .lines()
+        .skip_while(|l| !l.starts_with("m=video"))
+        .enumerate()
+        .take_while(|(i, l)| *i == 0 || !l.starts_with("m="))
+        .map(|(_, l)| l)
+        .collect();
+    let simulcast = video_section
+        .iter()
+        .any(|l| l.starts_with("a=simulcast:") && l.contains("recv "));
+    let mut routes = HashMap::new();
+    let mut codings = vec![];
+    for (input, output) in layers {
+        if simulcast
+            && !video_section.iter().any(|l| {
+                l.split_whitespace()
+                    .take(2)
+                    .eq([format!("a=rid:{output}").as_str(), "recv"])
+            })
+        {
+            continue;
+        }
+        if !simulcast && input != "q" {
+            continue;
+        }
+        let rid = if simulcast { output } else { "" };
+        let ssrc = rand::random::<u32>();
+        routes.insert(input, (ssrc, rid));
+        codings.push(RTCRtpEncodingParameters {
+            rtp_coding_parameters: RTCRtpCodingParameters {
+                rid: rid.to_string(),
+                ssrc: Some(ssrc),
+                ..Default::default()
+            },
+            codec: video_codec.rtp_codec.clone(),
+            ..Default::default()
+        });
+    }
+    anyhow::ensure!(
+        !codings.is_empty(),
+        "expected low, mid or high receive RIDs"
+    );
+    let output_track = MediaStreamTrack::new(
+        format!("rtc-rs_simulcast"),
+        format!("video_simulcast"),
+        format!("video_simulcast"),
+        RtpCodecKind::Video,
+        codings,
+    );
+    let sender_id = peer_connection.add_track(output_track)?;
 
     // Set the remote SessionDescription
     peer_connection.set_remote_description(Instant::now(), offer)?;
@@ -242,6 +275,13 @@ async fn run(
 
     // Sets the LocalDescription
     peer_connection.set_local_description(Instant::now(), answer)?;
+
+    // The MID header extension carries the identification tag of the media
+    // section this sender was matched with (RFC 8843 section 15).
+    let mid = peer_connection
+        .rtp_transceiver(sender_id.into())
+        .and_then(|t| t.mid().clone())
+        .ok_or_else(|| anyhow::anyhow!("the video sender has no negotiated mid"))?;
 
     // Output the answer in base64 so we can paste it in browser
     if let Some(local_desc) = peer_connection.local_description() {
@@ -351,7 +391,10 @@ async fn run(
 
                     ssrc2rid.insert(rtp_packet.header.ssrc, (rid.clone(), receiver_id));
 
-                    // Forward to corresponding output track
+                    let Some(&(ssrc, output)) = routes.get(rid.as_str()) else {
+                        continue;
+                    };
+                    // Forward to corresponding output encoding
                     let mut rtp_sender = peer_connection
                         .rtp_sender(sender_id)
                         .ok_or(Error::ErrRTPSenderNotExisted)?;
@@ -386,15 +429,25 @@ async fn run(
                             .map(|candidate| candidate.payload_type)
                             .ok_or(Error::ErrRTPTransceiverCodecUnsupported)?
                     };
-                    rtp_packet.header.ssrc = rtp_sender
-                        .track()
-                        .ssrcs()
-                        .last()
-                        .ok_or(Error::ErrSenderWithNoSSRCs)?;
-                    debug!(
-                        "forwarding rtp packet for rid={}, sender_ssrc={}",
-                        rid, rtp_packet.header.ssrc
-                    );
+                    rtp_packet.header.ssrc = ssrc;
+                    // Extensions belong to a leg. Rebuild MID/RID with the
+                    // negotiated outgoing IDs instead of copying the input RID.
+                    rtp_packet.header.extensions.clear();
+                    rtp_packet.header.extension = false;
+                    for ext in &rtp_sender.get_parameters().rtp_parameters.header_extensions {
+                        let value = if ext.uri.ends_with(":mid") {
+                            mid.as_str()
+                        } else if ext.uri.ends_with(":rtp-stream-id") && !output.is_empty() {
+                            output
+                        } else {
+                            continue;
+                        };
+                        rtp_packet.header.set_extension(
+                            ext.id as u8,
+                            bytes::Bytes::copy_from_slice(value.as_bytes()),
+                        )?;
+                    }
+                    debug!("forwarding rid={rid} as {output}, sender_ssrc={ssrc}");
                     rtp_sender.write_rtp(Instant::now(), rtp_packet)?;
                 }
                 RTCMessage::RtcpPacket(_, _) => {

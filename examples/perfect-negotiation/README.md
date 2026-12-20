@@ -222,3 +222,14 @@ This example proves that Perfect Negotiation **does not require library support*
 - [MDN: Perfect Negotiation](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Perfect_negotiation)
 - [W3C WebRTC Spec: Perfect Negotiation Example](https://www.w3.org/TR/webrtc/#perfect-negotiation-example)
 - [webrtc-rs/rtc Perfect Negotiation Analysis](https://webrtc.rs/blog/perfect-negotiation-analysis.html)
+
+### Local endpoints
+
+Use `--http-addr 127.0.0.1:8080 --ws-addr 127.0.0.1:8081` to bind both
+servers to loopback. Open the polite page first. Roles follow WebSocket
+acceptance order. Changing the WebSocket port also updates the served page.
+
+With `--single-peer polite` or `--single-peer impolite`, the Rust peer takes
+that role and accepts one external WebSocket peer instead of running the
+two-page demo. Exchange JSON description, candidate and message events on
+that socket. Closing it ends the session.

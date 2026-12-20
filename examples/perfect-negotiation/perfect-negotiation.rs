@@ -32,7 +32,7 @@ use rtc::peer_connection::message::{RTCMessage, TaggedRTCMessage};
 use rtc::peer_connection::sdp::{RTCSdpType, RTCSessionDescription};
 use rtc::peer_connection::state::{RTCPeerConnectionState, RTCSignalingState};
 use rtc::peer_connection::transport::{
-    CandidateConfig, CandidateHostConfig, RTCIceCandidate, RTCIceCandidateInit, RTCIceServer,
+    CandidateConfig, CandidateHostConfig, RTCIceCandidate, RTCIceCandidateInit,
 };
 use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
 use rtc::sansio::Protocol;
@@ -54,6 +54,13 @@ const DEFAULT_TIMEOUT_DURATION: Duration = Duration::from_secs(86400);
 struct Cli {
     #[arg(short, long)]
     debug: bool,
+    #[arg(long, default_value = "0.0.0.0:8080")]
+    http_addr: SocketAddr,
+    #[arg(long, default_value = "0.0.0.0:8081")]
+    ws_addr: SocketAddr,
+    /// Negotiate directly over one WebSocket instead of relaying between Rust peers.
+    #[arg(long,value_parser=["polite","impolite"])]
+    single_peer: Option<String>,
 }
 
 static INDEX: &str = "examples/perfect-negotiation/index.html";
@@ -219,7 +226,7 @@ impl PerfectNegotiationHandler {
     /// Ignores candidates if we're currently ignoring an offer.
     fn handle_remote_candidate(&mut self, candidate: RTCIceCandidateInit) -> Result<()> {
         if self.ignore_offer {
-            trace!(
+            info!(
                 "[{}] Ignoring ICE candidate (ignoring offer)",
                 if self.polite { "POLITE" } else { "IMPOLITE" }
             );
@@ -280,32 +287,33 @@ async fn main() -> Result<()> {
     let log_level = if cli.debug { "trace" } else { "info" };
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(log_level)).init();
 
+    let listener = TcpListener::bind(cli.ws_addr).await?;
+    let port = listener.local_addr()?.port();
+    info!("WebSocket signaling server listening on port {port}");
+    if let Some(role) = cli.single_peer {
+        let ws = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+        // In external mode the connected WebSocket owns all signaling.
+        let (_tx, rx) = tokio::sync::mpsc::channel(1);
+        return run_peer(role == "polite", ws, rx, None).await;
+    }
+    let http = cli.http_addr;
     println!(
-        "Open\n- http://localhost:8080/polite\n- http://localhost:8080/impolite\n in two browser tabs"
+        "Open http://localhost:{}/polite then /impolite. Click Connect on either page, or on both to trigger glare.",
+        http.port()
     );
-    println!("Click 'Connect' in EITHER browser to create data channel and start connection");
-    println!("  - Try clicking in BOTH browsers quickly to test collision handling!");
-    println!("After connection, click 'Renegotiate' to test renegotiation collision handling");
-    println!("Press ctrl-c to stop");
-
-    // Start HTTP server for serving web pages
-    tokio::spawn(async {
-        if let Err(e) = run_http_server().await {
-            error!("HTTP server error: {}", e);
-        }
-    });
-
-    // Start WebSocket signaling server
-    run_signaling_server().await
+    tokio::select! {
+        r = run_http_server(http, port) => r,
+        r = run_signaling_server(listener) => r,
+    }
 }
 
-/// Run HTTP server for serving demo web pages
-async fn run_http_server() -> Result<()> {
-    let make_service = make_service_fn(|_conn| async {
+async fn run_http_server(addr: SocketAddr, port: u16) -> Result<()> {
+    let make_service = make_service_fn(move |_conn| async move {
         Ok::<_, hyper::Error>(service_fn(move |req| async move {
             match (req.method(), req.uri().path()) {
                 (&Method::GET, "/polite") | (&Method::GET, "/impolite") => {
-                    let html = std::fs::read_to_string(INDEX)?;
+                    let html = std::fs::read_to_string(INDEX)?
+                        .replace("localhost:8081", &format!("localhost:{port}"));
                     Ok::<_, anyhow::Error>(
                         Response::builder()
                             .header("Content-Type", "text/html")
@@ -323,7 +331,6 @@ async fn run_http_server() -> Result<()> {
         }))
     });
 
-    let addr: SocketAddr = "0.0.0.0:8080".parse()?;
     info!("HTTP server listening on http://{}", addr);
 
     Server::bind(&addr).serve(make_service).await?;
@@ -331,11 +338,33 @@ async fn run_http_server() -> Result<()> {
     Ok(())
 }
 
-/// Run WebSocket signaling server that coordinates two peers
-async fn run_signaling_server() -> Result<()> {
-    let listener = TcpListener::bind("0.0.0.0:8081").await?;
-    info!("WebSocket signaling server listening on ws://localhost:8081");
+/// Runs one Rust peer on its own thread and current-thread runtime. The
+/// returned receiver resolves when the peer finishes, or fails if it panics.
+fn spawn_peer(
+    polite: bool,
+    ws: WebSocketStream<TcpStream>,
+    peer_rx: tokio::sync::mpsc::Receiver<String>,
+    peer_tx: tokio::sync::mpsc::Sender<String>,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("peer runtime");
+        rt.block_on(async move {
+            if let Err(e) = run_peer(polite, ws, peer_rx, Some(peer_tx)).await {
+                let role = if polite { "Polite" } else { "Impolite" };
+                error!("{role} peer error: {e}");
+            }
+        });
+        let _ = done_tx.send(());
+    });
+    done_rx
+}
 
+/// Run WebSocket signaling server that coordinates two peers
+async fn run_signaling_server(listener: TcpListener) -> Result<()> {
     // Create channels for inter-peer communication
     let (polite_to_impolite_tx, polite_to_impolite_rx) = tokio::sync::mpsc::channel::<String>(100);
     let (impolite_to_polite_tx, impolite_to_polite_rx) = tokio::sync::mpsc::channel::<String>(100);
@@ -345,56 +374,31 @@ async fn run_signaling_server() -> Result<()> {
     let polite_ws = tokio_tungstenite::accept_async(polite_stream).await?;
     info!("Polite peer connected");
 
-    let polite_handle = std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-
-        rt.block_on(async move {
-            if let Err(e) = run_peer(
-                true,
-                polite_ws,
-                impolite_to_polite_rx,
-                polite_to_impolite_tx,
-            )
-            .await
-            {
-                error!("Polite peer error: {}", e);
-            }
-        })
-    });
+    let polite_done = spawn_peer(
+        true,
+        polite_ws,
+        impolite_to_polite_rx,
+        polite_to_impolite_tx,
+    );
 
     // Accept impolite peer and start processing immediately
     let (impolite_stream, _) = listener.accept().await?;
     let impolite_ws = tokio_tungstenite::accept_async(impolite_stream).await?;
     info!("Impolite peer connected");
 
-    let impolite_handle = std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+    let impolite_done = spawn_peer(
+        false,
+        impolite_ws,
+        polite_to_impolite_rx,
+        impolite_to_polite_tx,
+    );
 
-        rt.block_on(async move {
-            if let Err(e) = run_peer(
-                false,
-                impolite_ws,
-                polite_to_impolite_rx,
-                impolite_to_polite_tx,
-            )
-            .await
-            {
-                error!("Impolite peer error: {}", e);
-            }
-        })
-    });
-
-    // Wait for both peers to complete
-    polite_handle.join().expect("Polite peer thread panicked");
-    impolite_handle
-        .join()
-        .expect("Impolite peer thread panicked");
+    // Await the peers without blocking, so the HTTP server keeps serving. Plain
+    // threads rather than `spawn_blocking`: if `main` returns early, the
+    // runtime would otherwise wait for the peers before the process can exit.
+    let (polite, impolite) = tokio::join!(polite_done, impolite_done);
+    polite.map_err(|_| anyhow::anyhow!("polite peer thread panicked"))?;
+    impolite.map_err(|_| anyhow::anyhow!("impolite peer thread panicked"))?;
 
     Ok(())
 }
@@ -407,7 +411,7 @@ async fn run_peer(
     polite: bool,
     mut ws: WebSocketStream<TcpStream>,
     mut peer_rx: tokio::sync::mpsc::Receiver<String>,
-    peer_tx: tokio::sync::mpsc::Sender<String>,
+    peer_tx: Option<tokio::sync::mpsc::Sender<String>>,
 ) -> Result<()> {
     let role = if polite { "POLITE" } else { "IMPOLITE" };
     info!("[{}] Starting peer", role);
@@ -419,12 +423,7 @@ async fn run_peer(
 
     // Configure peer connection
     let setting_engine = SettingEngine::default();
-    let config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_string()],
-            ..Default::default()
-        }])
-        .build();
+    let config = RTCConfigurationBuilder::new().build();
 
     let pc = RTCPeerConnectionBuilder::new()
         .with_configuration(config)
@@ -489,7 +488,9 @@ async fn run_peer(
                             let json = serde_json::to_string(&msg)?;
 
                             // Send to OTHER peer via relay channel
-                            peer_tx.send(json.clone()).await.ok();
+                            if let Some(tx) = &peer_tx {
+                                tx.send(json.clone()).await.ok();
+                            }
 
                             // Also send to browser for display
                             ws.send(Message::Text(json.into())).await?;
@@ -565,7 +566,9 @@ async fn run_peer(
 
                     // Send to OTHER Rust peer via relay channel
                     info!("[{}] >>> Relaying offer via channel to other peer", role);
-                    if let Err(e) = peer_tx.send(json.clone()).await {
+                    if let Some(tx) = &peer_tx
+                        && let Err(e) = tx.send(json.clone()).await
+                    {
                         error!("[{}] Failed to relay to other peer: {}", role, e);
                     }
 
@@ -606,8 +609,14 @@ async fn run_peer(
             }
 
             // Handle WebSocket messages
-            Some(msg) = ws.next() => {
+            msg = ws.next() => {
+                let Some(msg) = msg else {
+                    break;
+                };
                 let msg = msg?;
+                if msg.is_close() {
+                    break;
+                }
                 if let Message::Text(text) = msg {
                     let text_str = text.to_string();
 
@@ -646,7 +655,9 @@ async fn run_peer(
                                         let json = serde_json::to_string(&msg)?;
 
                                         // Send to OTHER peer via relay channel
-                                        peer_tx.send(json.clone()).await.ok();
+                                        if let Some(tx) = &peer_tx {
+                                            tx.send(json.clone()).await.ok();
+                                        }
 
                                         // Also send to browser for display
                                         ws.send(Message::Text(json.into())).await?;
@@ -691,7 +702,9 @@ async fn run_peer(
                                 let json = serde_json::to_string(&msg)?;
 
                                 // Send to OTHER peer via relay channel
-                                peer_tx.send(json.clone()).await.ok();
+                                if let Some(tx) = &peer_tx {
+                                    tx.send(json.clone()).await.ok();
+                                }
 
                                 // Also send to browser for display
                                 ws.send(Message::Text(json.into())).await?;
@@ -738,6 +751,7 @@ async fn run_peer(
         }
     }
 
+    negotiation.peer_connection().close()?;
     info!("[{}] Peer shutdown", role);
     Ok(())
 }

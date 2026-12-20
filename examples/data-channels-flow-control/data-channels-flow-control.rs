@@ -24,6 +24,8 @@ use rtc::peer_connection::transport::{CandidateConfig, CandidateHostConfig, RTCI
 const DEFAULT_TIMEOUT_DURATION: Duration = Duration::from_secs(86400); // 1 day duration
 const BUFFERED_AMOUNT_LOW_THRESHOLD: u32 = 512 * 1024; // 512 KB
 const BUFFERED_AMOUNT_HIGH_THRESHOLD: u32 = 1024 * 1024; // 1 MB
+/// Messages queued per loop iteration while the buffer is below the high-water mark.
+const SEND_BURST: usize = 64;
 
 #[derive(Parser)]
 #[command(name = "data-channels-flow-control")]
@@ -37,6 +39,11 @@ struct Cli {
     log_level: String,
     #[arg(short, long, default_value_t = format!(""))]
     output_log_file: String,
+    /// Run only one side and exchange its SDP as base64 through stdin and
+    /// stdout, so another peer can take the other side. Both sides run in
+    /// this process by default.
+    #[arg(long, value_parser = ["requester", "responder"])]
+    role: Option<String>,
 }
 
 #[tokio::main]
@@ -73,8 +80,8 @@ async fn main() -> Result<()> {
     }
 
     let (stop_tx, _stop_rx) = tokio::sync::broadcast::channel::<()>(1);
-    let (offer_tx, offer_rx) = tokio::sync::mpsc::channel::<RTCSessionDescription>(8);
-    let (answer_tx, answer_rx) = tokio::sync::mpsc::channel::<RTCSessionDescription>(8);
+    let (offer_tx, mut offer_rx) = tokio::sync::mpsc::channel::<RTCSessionDescription>(8);
+    let (answer_tx, mut answer_rx) = tokio::sync::mpsc::channel::<RTCSessionDescription>(8);
 
     println!("Press Ctrl-C to stop");
     let stop_tx_clone = stop_tx.clone();
@@ -83,44 +90,105 @@ async fn main() -> Result<()> {
         let _ = stop_tx_clone.send(());
     });
 
-    let stop_tx_clone = stop_tx.clone();
-    let requester_handle = std::thread::spawn(move || {
-        // Create a new tokio runtime for this thread
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-
-        rt.block_on(async move {
-            if let Err(err) = run_requester(stop_tx_clone, offer_tx, answer_rx).await {
-                eprintln!("run got error: {}", err);
-            }
-        });
-    });
-
-    let stop_tx_clone = stop_tx.clone();
-    let responder_handle = std::thread::spawn(move || {
-        // Create a new tokio runtime for this thread
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-
-        rt.block_on(async move {
-            if let Err(err) = run_responder(stop_tx_clone, offer_rx, answer_tx).await {
-                eprintln!("run got error: {}", err);
-            }
-        });
-    });
-
-    if let Err(err) = requester_handle.join() {
-        eprintln!("requester thread exited with error: {:?}", err);
+    let mut handles = vec![];
+    match cli.role.as_deref() {
+        // The requester's offer leaves on stdout and the remote answer arrives on stdin.
+        Some("requester") => {
+            let (remote_tx, remote_rx) = tokio::sync::mpsc::channel(1);
+            tokio::spawn(async move {
+                if let Some(offer) = offer_rx.recv().await {
+                    print_description(&offer);
+                    if let Some(answer) = read_description().await {
+                        let _ = remote_tx.send(answer).await;
+                    }
+                }
+            });
+            let stop = stop_tx.clone();
+            handles.push(spawn_side("requester", move || {
+                run_requester(stop, offer_tx, remote_rx)
+            }));
+        }
+        // The remote offer arrives on stdin and the responder's answer leaves on stdout.
+        Some(_) => {
+            let (remote_tx, remote_rx) = tokio::sync::mpsc::channel(1);
+            tokio::spawn(async move {
+                if let Some(offer) = read_description().await {
+                    let _ = remote_tx.send(offer).await;
+                    if let Some(answer) = answer_rx.recv().await {
+                        print_description(&answer);
+                    }
+                }
+            });
+            let stop = stop_tx.clone();
+            handles.push(spawn_side("responder", move || {
+                run_responder(stop, remote_rx, answer_tx)
+            }));
+        }
+        None => {
+            let stop = stop_tx.clone();
+            handles.push(spawn_side("requester", move || {
+                run_requester(stop, offer_tx, answer_rx)
+            }));
+            let stop = stop_tx.clone();
+            handles.push(spawn_side("responder", move || {
+                run_responder(stop, offer_rx, answer_tx)
+            }));
+        }
     }
-    if let Err(err) = responder_handle.join() {
-        eprintln!("responder thread exited with error: {:?}", err);
+
+    for (name, handle) in handles {
+        if let Err(err) = handle.join() {
+            eprintln!("{name} thread exited with error: {:?}", err);
+        }
     }
 
     Ok(())
+}
+
+/// Run one peer on its own thread with a single-threaded runtime.
+fn spawn_side<F, Fut>(name: &'static str, f: F) -> (&'static str, std::thread::JoinHandle<()>)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    let handle = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            if let Err(err) = f().await {
+                eprintln!("run got error: {}", err);
+            }
+        });
+    });
+    (name, handle)
+}
+
+fn print_description(desc: &RTCSessionDescription) {
+    match serde_json::to_string(desc) {
+        Ok(json) => println!("{}", signal::encode(&json)),
+        Err(err) => eprintln!("encoding description failed: {err}"),
+    }
+}
+
+/// Read a base64 description pasted on stdin.
+async fn read_description() -> Option<RTCSessionDescription> {
+    let line = tokio::task::spawn_blocking(signal::must_read_stdin)
+        .await
+        .ok()?
+        .ok()?;
+    match signal::decode(&line).map(|json| serde_json::from_str(&json)) {
+        Ok(Ok(desc)) => Some(desc),
+        Ok(Err(err)) => {
+            eprintln!("invalid description: {err}");
+            None
+        }
+        Err(err) => {
+            eprintln!("invalid base64: {err}");
+            None
+        }
+    }
 }
 
 async fn run_requester(
@@ -227,11 +295,21 @@ async fn run_requester(
             }
         }
 
-        // Requester: send data when channel is open and can send
-        if req_data_channel_opened.is_some() && req_can_send_more {
+        // Requester: keep the channel's buffer filled until the high-water mark
+        // pauses sending. Waiting for network activity between sends would cap
+        // the rate at one message per wake-up.
+        let can_send = req_data_channel_opened.is_some() && req_can_send_more;
+        if can_send {
             let channel_id = req_data_channel_opened.unwrap();
             if let Some(mut dc) = requester.data_channel(channel_id) {
-                let _ = dc.send(Instant::now(), BytesMut::from(&send_buf[..]));
+                for _ in 0..SEND_BURST {
+                    if dc
+                        .send(Instant::now(), BytesMut::from(&send_buf[..]))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
             }
         }
 
@@ -242,6 +320,33 @@ async fn run_requester(
         let delay_from_now = req_timeout
             .checked_duration_since(Instant::now())
             .unwrap_or(Duration::from_secs(0));
+
+        if can_send {
+            if !matches!(
+                stop_rx.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ) {
+                break 'EventLoop;
+            }
+            // Take whatever has arrived without waiting, then send more.
+            while let Ok((n, peer_addr)) = req_socket.try_recv_from(&mut req_buf) {
+                requester.handle_read(TaggedBytesMut {
+                    now: Instant::now(),
+                    transport: TransportContext {
+                        local_addr: req_local_addr,
+                        peer_addr,
+                        ecn: None,
+                        transport_protocol: TransportProtocol::UDP,
+                    },
+                    message: BytesMut::from(&req_buf[..n]),
+                })?;
+            }
+            if delay_from_now.is_zero() {
+                requester.handle_timeout(Instant::now())?;
+            }
+            tokio::task::yield_now().await;
+            continue;
+        }
 
         if delay_from_now.is_zero() {
             requester.handle_timeout(Instant::now())?;

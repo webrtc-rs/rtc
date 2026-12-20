@@ -127,12 +127,26 @@ struct Cli {
 struct ReportingEstimator<E: BandwidthEstimator> {
     inner: E,
     target: watch::Sender<f64>,
+    /// Feedback is summarised at most once per [`FEEDBACK_LOG_INTERVAL`]: reports arrive many
+    /// times a second, and a line per report would bury everything else in the log.
+    reported_packets: usize,
+    last_feedback_log: Option<Instant>,
 }
+
+const FEEDBACK_LOG_INTERVAL: Duration = Duration::from_secs(1);
 
 impl<E: BandwidthEstimator> ReportingEstimator<E> {
     fn new(inner: E) -> (Self, watch::Receiver<f64>) {
         let (target, target_rx) = watch::channel(inner.target_bitrate());
-        (Self { inner, target }, target_rx)
+        (
+            Self {
+                inner,
+                target,
+                reported_packets: 0,
+                last_feedback_log: None,
+            },
+            target_rx,
+        )
     }
 
     fn publish(&self) {
@@ -145,6 +159,20 @@ impl<E: BandwidthEstimator> ReportingEstimator<E> {
 impl<E: BandwidthEstimator> BandwidthEstimator for ReportingEstimator<E> {
     fn on_reports(&mut self, now: Instant, reports: &[PacketReport]) {
         self.inner.on_reports(now, reports);
+        self.reported_packets += reports.len();
+        if self
+            .last_feedback_log
+            .is_none_or(|last| now >= last + FEEDBACK_LOG_INTERVAL)
+        {
+            log::info!(
+                "feedback packets={} target={} stats={:?}",
+                self.reported_packets,
+                self.inner.target_bitrate(),
+                self.inner.stats()
+            );
+            self.reported_packets = 0;
+            self.last_feedback_log = Some(now);
+        }
         self.publish();
     }
 
@@ -211,6 +239,16 @@ async fn main() -> Result<()> {
         if !path.exists() {
             return Err(anyhow::anyhow!("video file '{}' not found", path.display()));
         }
+        let (mut reader, header) = IVFReader::new(BufReader::new(File::open(&path)?))?;
+        anyhow::ensure!(
+            header.four_cc == *b"VP80"
+                && header.timebase_denominator > 0
+                && u64::from(header.timebase_numerator) * 1000
+                    >= u64::from(header.timebase_denominator)
+                && is_keyframe(&reader.parse_next_frame()?.0),
+            "invalid VP8 rendition {}",
+            path.display()
+        );
     }
 
     let (stop_tx, stop_rx) = channel::<()>(1);
@@ -577,7 +615,7 @@ async fn stream_video(
     // Pace at playback speed. Sending the file as fast as it parses would saturate the path and
     // make the estimator measure this example's own impatience rather than the network.
     let frame_duration = Duration::from_millis(
-        ((1000 * header.timebase_numerator) / header.timebase_denominator) as u64,
+        1000 * u64::from(header.timebase_numerator) / u64::from(header.timebase_denominator),
     );
     let samples = (frame_duration.as_secs_f64() * codec.rtp_codec.clock_rate as f64) as u32;
     let mut ticker = tokio::time::interval(frame_duration);
@@ -593,18 +631,10 @@ async fn stream_video(
         // rendition being sent — if the path will not carry what is already going out, that is a
         // problem now. Climbing is judged against the *next* rendition, because there is no point
         // moving up until the estimate covers what the move would cost.
-        let new_quality =
-            if current_quality != 0 && target_bitrate < QUALITY_LEVELS[current_quality].1 {
-                println!("target_bitrate is changed to {}", target_bitrate);
-                Some(current_quality - 1)
-            } else if current_quality + 1 < QUALITY_LEVELS.len()
-                && target_bitrate > QUALITY_LEVELS[current_quality + 1].1
-            {
-                println!("target_bitrate is changed to {}", target_bitrate);
-                Some(current_quality + 1)
-            } else {
-                None
-            };
+        let new_quality = next_quality(current_quality, target_bitrate);
+        if new_quality.is_some() {
+            println!("target_bitrate is changed to {}", target_bitrate);
+        }
 
         let frame = match new_quality {
             Some(new_quality) => {
@@ -659,7 +689,7 @@ fn reset_to(video_dir: &str, file_name: &str) -> rtc::media::io::ResetFn<BufRead
 ///
 /// Two conditions have to hold for that frame, and dropping either one produces a switch that
 /// looks like it worked. It must be a **keyframe**, or the receiver decodes it against reference
-/// frames from a file it was never sent. And its timestamp must be at or after the last one sent,
+/// frames from a file it was never sent. And its timestamp must be strictly after the last one sent,
 /// or the stream jumps backwards in time and the receiver discards everything until it catches up.
 fn switch_quality_level(
     video_dir: &str,
@@ -676,9 +706,33 @@ fn switch_quality_level(
     ivf.reset_reader(reset_to(video_dir, QUALITY_LEVELS[new_quality].0));
 
     loop {
-        let (frame, frame_header) = ivf.parse_next_frame().ok()?;
-        if frame_header.timestamp >= current_timestamp && is_keyframe(&frame) {
+        let Ok((frame, frame_header)) = ivf.parse_next_frame() else {
+            // No keyframe is left after the current position. The caller restarts the new
+            // rendition from its first frame, which is a keyframe, so the switch still lands on
+            // one; the packetizer keeps the RTP clock moving forward across the restart.
+            log::info!(
+                "switch keyframe {current_timestamp} -> none, restarting {}",
+                QUALITY_LEVELS[new_quality].0
+            );
+            return None;
+        };
+        if frame_header.timestamp > current_timestamp && is_keyframe(&frame) {
+            log::info!(
+                "switch keyframe {} -> {}",
+                current_timestamp,
+                frame_header.timestamp
+            );
             return Some((frame, frame_header));
         }
+    }
+}
+
+fn next_quality(current: usize, target: f64) -> Option<usize> {
+    if current > 0 && target < QUALITY_LEVELS[current].1 {
+        Some(current - 1)
+    } else if current + 1 < QUALITY_LEVELS.len() && target > QUALITY_LEVELS[current + 1].1 {
+        Some(current + 1)
+    } else {
+        None
     }
 }

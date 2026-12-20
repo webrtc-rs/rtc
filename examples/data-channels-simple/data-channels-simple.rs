@@ -8,6 +8,7 @@
 
 use anyhow::Result;
 use bytes::BytesMut;
+use clap::Parser;
 use hyper::service::{make_service_fn, service_fn};
 use hyper::{Body, Method, Request, Response, Server, StatusCode};
 use log::{error, info, trace};
@@ -40,8 +41,18 @@ struct AppState {
     candidate_tx: mpsc::Sender<RTCIceCandidateInit>,
 }
 
+#[derive(Parser)]
+#[command(name = "data-channels-simple")]
+#[command(about = "Serve a data channel demo page and answer its offers", long_about = None)]
+struct Cli {
+    /// HTTP address for the demo page and signaling routes.
+    #[arg(long, default_value_t = format!("127.0.0.1:8080"))]
+    addr: String,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    let cli = Cli::parse();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     // Channels for communication between HTTP handlers and WebRTC event loop
@@ -57,7 +68,7 @@ async fn main() -> Result<()> {
     }));
 
     // Start HTTP server in background
-    let addr: SocketAddr = "127.0.0.1:8080".parse()?;
+    let addr: SocketAddr = cli.addr.parse()?;
     info!("Signaling server started on http://{}", addr);
 
     let state_clone = state.clone();

@@ -59,10 +59,14 @@ struct Cli {
     host: String,
     #[arg(long, default_value_t = 0)]
     port: u16,
-    #[arg(short, long, default_value = "output.264")]
+    /// Video output [default: output.264, or output.265 with --hevc]
+    #[arg(short, long)]
     video: Option<String>,
     #[arg(short, long)]
     audio: Option<String>,
+    /// Record only Opus and omit the default video output.
+    #[arg(long, requires = "audio", conflicts_with_all = ["video", "hevc"])]
+    audio_only: bool,
     #[arg(long)]
     hevc: bool,
 }
@@ -77,7 +81,14 @@ async fn main() -> Result<()> {
     let output_log_file = cli.output_log_file;
     let log_level = log::LevelFilter::from_str(&cli.log_level)?;
     let is_hevc = cli.hevc;
-    let video_file = cli.video;
+    let video_file = if cli.audio_only {
+        None
+    } else {
+        Some(
+            cli.video
+                .unwrap_or_else(|| if is_hevc { "output.265" } else { "output.264" }.to_owned()),
+        )
+    };
     let audio_file = cli.audio;
     if cli.debug {
         env_logger::Builder::new()

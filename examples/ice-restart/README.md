@@ -36,6 +36,10 @@ Then open your browser to:
 http://localhost:8080
 ```
 
+The page is served from `examples/ice-restart/index.html`, so run the example
+from the repository root. To listen elsewhere, pass `--addr`, for example
+`--addr 127.0.0.1:9000`.
+
 The web page will:
 1. Automatically create a peer connection
 2. Establish an ICE connection with the Rust peer

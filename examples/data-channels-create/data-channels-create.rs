@@ -247,7 +247,12 @@ async fn run(
                             let dc = peer_connection
                                 .data_channel(channel_id)
                                 .ok_or(Error::ErrDataChannelClosed)?;
-                            println!("Data channel '{}'-'{}' open", dc.label(), dc.id());
+                            println!(
+                                "Data channel '{}'-'{}' open on SCTP stream {:?}",
+                                dc.label(),
+                                dc.id(),
+                                dc.stream_id()
+                            );
                             data_channel_opened = Some(dc.id());
                         }
                         RTCDataChannelEvent::OnClose(channel_id) => {
