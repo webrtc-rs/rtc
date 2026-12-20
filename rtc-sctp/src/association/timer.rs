@@ -378,21 +378,30 @@ impl RtoManager {
 }
 
 fn calculate_next_timeout(rto: u64, n_rtos: usize, rto_max: u64) -> u64 {
-    // RFC 4096 sec 6.3.3.  Handle T3-rtx Expiration
-    //   E2)  For the destination address for which the timer expires, set RTO
-    //        <- RTO * 2 ("back off the timer").  The maximum value discussed
-    //        in rule C7 above (RTO.max) may be used to provide an upper bound
-    //        to this doubling operation.
-    if n_rtos < 31 {
-        std::cmp::min(rto << n_rtos, rto_max)
-    } else {
-        rto_max
+    // All configured RTOs are at least 1 ms. Beyond 63 doublings even
+    // the smallest interval exceeds u64::MAX, so the cap always applies.
+    if n_rtos >= u64::BITS as usize {
+        return rto_max;
     }
+    rto.saturating_mul(1u64 << n_rtos).min(rto_max)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_backoff_saturates_without_wrapping_or_capping_early() {
+        let high = 1u64 << 63;
+        assert_eq!(calculate_next_timeout(high, 1, high), high);
+        assert_eq!(calculate_next_timeout(high + 1, 1, u64::MAX), u64::MAX);
+        assert_eq!(calculate_next_timeout(1, 31, u64::MAX), 1u64 << 31);
+        assert_eq!(calculate_next_timeout(1, 63, u64::MAX), high);
+        for retries in [64, usize::MAX] {
+            assert_eq!(calculate_next_timeout(1, retries, u64::MAX), u64::MAX);
+            assert_eq!(calculate_next_timeout(1, retries, 3000), 3000);
+        }
+    }
 
     #[test]
     fn zero_rtt_variation_uses_the_clock_granularity() {
