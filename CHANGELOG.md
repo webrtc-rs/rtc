@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Configurable SCTP retransmission timeout**
+  ([#402](https://github.com/webrtc-rs/rtc/issues/402)).
+  `SettingEngineBuilder::with_sctp_rto(initial, min, max)` sets RFC 9260's RTO.Initial, RTO.Min
+  and RTO.Max for data channels, and `rtc-sctp` gains `RtoConfig` and
+  `TransportConfig::with_rto`. A data channel that sends small, sparse messages rarely has enough
+  in flight for fast retransmit, so a lost message waits for the RTO, and repeated losses double
+  it up to the configured maximum. This maximum caps both the measured RTO and retransmission
+  backoff for DATA, INIT, COOKIE ECHO, SHUTDOWN and RE-CONFIG. The RTO defaults remain 1 s
+  initial, 1 s minimum and 60 s maximum, as recommended by RFC 9260 §16.
 - **TURN over TLS building blocks (`turns:` URLs, RFC 7065)**
   ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
   [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). Behind new Cargo features, all
@@ -192,6 +201,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- Reliable SCTP DATA now keeps retrying after five consecutive timeouts by default
+  ([#402](https://github.com/webrtc-rs/rtc/issues/402)). An explicit T3 retry limit closes the
+  association with a timeout when exhausted. Per-stream partial reliability still applies.
 - A controlling agent facing an ICE-lite peer keeps nominating its selected pair, so the lite
   peer follows it to a new address ([#410](https://github.com/webrtc-rs/rtc/issues/410)). A lite
   agent learns its peer's address only from nominations, and the controlling agent sent

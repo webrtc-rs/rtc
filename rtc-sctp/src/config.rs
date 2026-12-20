@@ -1,6 +1,6 @@
 use crate::util::{AssociationIdGenerator, RandomAssociationIdGenerator};
 
-use crate::TimerConfig;
+use crate::{RtoConfig, TimerConfig};
 use std::fmt;
 use std::sync::Arc;
 
@@ -74,6 +74,7 @@ pub struct TransportConfig {
     max_num_outbound_streams: u16,
     max_num_inbound_streams: u16,
     timer_config: TimerConfig,
+    rto: RtoConfig,
     stream_scheduler: StreamScheduler,
     rack_tlp: bool,
     data_channel_buffer_accounting: bool,
@@ -89,6 +90,7 @@ impl Default for TransportConfig {
             max_num_outbound_streams: u16::MAX,
             max_num_inbound_streams: u16::MAX,
             timer_config: TimerConfig::default(),
+            rto: RtoConfig::default(),
             stream_scheduler: StreamScheduler::default(),
             rack_tlp: false,
             data_channel_buffer_accounting: false,
@@ -146,6 +148,13 @@ impl TransportConfig {
         self
     }
 
+    /// Sets the bounds of the retransmission timeout; see [`RtoConfig`]. Defaults to RFC 9260's
+    /// 1 s initial, 1 s minimum and 60 s maximum.
+    pub fn with_rto(mut self, value: RtoConfig) -> Self {
+        self.rto = value;
+        self
+    }
+
     /// Chooses how the next message to send is picked among the streams.
     pub fn with_stream_scheduler(mut self, value: StreamScheduler) -> Self {
         self.stream_scheduler = value;
@@ -200,6 +209,11 @@ impl TransportConfig {
     /// The configured retransmission limits.
     pub fn timer_config(&self) -> TimerConfig {
         self.timer_config
+    }
+
+    /// The configured bounds of the retransmission timeout.
+    pub fn rto(&self) -> RtoConfig {
+        self.rto
     }
 
     /// The configured stream scheduler.

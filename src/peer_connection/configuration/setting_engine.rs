@@ -442,6 +442,8 @@ pub struct SettingEngine {
 
     /// Time-based SCTP loss detection with the undo of a needless cut (RFC 8985), off by default.
     pub(crate) sctp_rack_tlp: bool,
+    /// Bounds of the SCTP retransmission timeout. `None` uses RFC 9260's 1 s, 1 s and 60 s.
+    pub(crate) sctp_rto: Option<sctp::RtoConfig>,
     pub(crate) ignore_rid_pause_for_recv: bool,
     pub(crate) write_ssrc_attributes_for_simulcast: bool,
 }
@@ -1622,6 +1624,38 @@ impl SettingEngineBuilder {
     /// a congestion window cut once the peer's duplicate reports prove the resends needless.
     pub fn with_sctp_rack_tlp(mut self, enabled: bool) -> Self {
         self.0.sctp_rack_tlp = enabled;
+        self
+    }
+
+    /// Sets the bounds of the SCTP retransmission timeout (RTO): the value it starts from before
+    /// a round trip is measured, and the lowest and highest it may take, backoff included.
+    ///
+    /// The default is RFC 9260's recommendation: 1 s initial, 1 s minimum and 60 s maximum. A
+    /// data channel that sends small, sparse messages rarely has enough in flight for fast
+    /// retransmit, so a lost message waits for the RTO, and repeated losses double it up to the
+    /// maximum. The example below caps both the measured RTO and timer backoff at 3 s.
+    /// For comparison, libwebrtc uses a 500 ms initial RTO, a 400 ms minimum and a 60 s
+    /// maximum, with a separate 3 s cap on timer backoff.
+    ///
+    /// RFC 9260 says the minimum SHOULD be 1 s, because a low one causes needless
+    /// retransmissions. Keep it above the peer's delayed acknowledgement, 200 ms by default.
+    /// The bounds are kept consistent: `min` is at least 1 ms, `max` at least `min`, and
+    /// `initial` between the two.
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+    /// let engine = SettingEngineBuilder::default()
+    ///     .with_sctp_rto(
+    ///         Duration::from_millis(500),
+    ///         Duration::from_millis(400),
+    ///         Duration::from_secs(3),
+    ///     )
+    ///     .build();
+    /// # let _ = engine;
+    /// ```
+    pub fn with_sctp_rto(mut self, initial: Duration, min: Duration, max: Duration) -> Self {
+        self.0.sctp_rto = Some(sctp::RtoConfig::new(initial, min, max));
         self
     }
 

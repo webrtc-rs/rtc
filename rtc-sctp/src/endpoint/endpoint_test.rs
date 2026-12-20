@@ -882,6 +882,37 @@ fn test_assoc_reliable_unordered_ordered() -> Result<()> {
     Ok(())
 }
 
+/// A single reliable message has no later DATA to trigger fast retransmission.
+#[test]
+fn t3_retry_recovers_after_six_consecutive_losses() -> Result<()> {
+    let (mut pair, client, server) = create_association_pair(AckMode::NoDelay, 0)?;
+    establish_session_pair(&mut pair, client, server, 1)?;
+    let msg = Bytes::from_static(b"12345678");
+    let now = pair.time;
+    pair.client_stream(client, 1)?
+        .write_sctp(now, &msg, PayloadProtocolIdentifier::Binary)?;
+
+    // Drop the original transmission and the first five retries, then restore the path.
+    for _ in 0..6 {
+        pair.drive_client();
+        assert_eq!(pair.server.inbound.len(), 1);
+        pair.server.inbound.clear();
+        pair.time = pair.client.next_wakeup().expect("DATA retry scheduled");
+    }
+    pair.drive_client();
+    pair.drive_server();
+    let chunks = pair
+        .server_stream(server, 1)?
+        .read_sctp()?
+        .expect("sixth retry delivered");
+    let mut buf = [0; 8];
+    assert_eq!(chunks.read(&mut buf)?, msg.len());
+    assert_eq!(&buf[..], &msg[..]);
+    pair.drive_client();
+    assert!(pair.client.next_wakeup().is_none(), "SACK stops T3");
+    Ok(())
+}
+
 #[test]
 fn test_assoc_reliable_retransmission() -> Result<()> {
     //let _guard = subscribe();
