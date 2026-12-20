@@ -67,13 +67,9 @@ jobs:
           if-no-files-found: ignore
 
   headless_chrome_examples:
-    name: Chrome examples (${{ matrix.waves }})
+    name: Chrome examples
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        waves: ["A", "B", "C", "D", "E", "F"]
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -89,11 +85,11 @@ jobs:
       - name: Verify inventory and exercise example binaries
         shell: bash
         run: |
-          python3 tests-chrome/examples/inventory.py --run ${{ matrix.waves }} 2>&1 | tee "$RUNNER_TEMP/examples.log"
+          python3 tests-chrome/examples/inventory.py --run A B C D E F 2>&1 | tee "$RUNNER_TEMP/examples.log"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: chrome-examples-${{ strategy.job-index }}
+          name: chrome-examples-log
           path: ${{ runner.temp }}/examples.log
 
   crypto_backend_baseline:
