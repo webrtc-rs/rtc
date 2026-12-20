@@ -63,12 +63,23 @@ async fn pages(first: &str) -> Result<()> {
     ex.wait_line("[POLITE] Data channel '", 15).await?;
     ex.wait_line("[IMPOLITE] Data channel '", 15).await?;
     if first == "both" {
-        // The crossed offers must have gone through collision handling: the
-        // polite peer rolls back, or the impolite peer ignores the other offer.
+        // Both pages click at once, but the Rust peers relay in-process, so
+        // the offers need not cross: one peer may answer the other's offer
+        // before handling its own negotiation-needed event. Accept either
+        // outcome, each complete. The `*_glare` cases force the collision.
+        let collided = ex.count("rolling back local offer") + ex.count("Ignoring remote offer") > 0;
+        let serialized = ["[POLITE] Sending Offer", "[IMPOLITE] Sending Offer"]
+            .into_iter()
+            .chain(["[POLITE] Sending Answer", "[IMPOLITE] Sending Answer"])
+            .all(|line| ex.count(line) > 0);
         ensure!(
-            ex.count("rolling back local offer") + ex.count("Ignoring remote offer") > 0,
-            "simultaneous connect produced no offer collision: {}",
+            collided || serialized,
+            "simultaneous connect neither resolved a collision nor completed both offers: {}",
             ex.transcript()
+        );
+        eprintln!(
+            "simultaneous connect {}",
+            if collided { "collided" } else { "serialized" }
         );
     }
     for page in [&a, &b] {
