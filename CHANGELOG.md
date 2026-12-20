@@ -419,6 +419,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `add_transceiver_from_kind` with a sending direction and no `send_encodings` returns
   `ErrPeerConnAddTransceiverFromKindNoSendEncodings`, and no longer `ErrInvalidDirection`
   ([#445](https://github.com/webrtc-rs/rtc/issues/445)).
+- `MediaEngine::register_codec` rejects a codec with a clock rate of `0` with the new
+  `Error::ErrCodecClockRateUnspecified`. The clock rate is part of a codec's identity, and with
+  matching now strict such a codec could never match a real offer.
 
 ### Deprecated
 

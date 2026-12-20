@@ -1169,6 +1169,11 @@ pub enum Error {
     #[error("codec not found")]
     ErrCodecNotFound,
 
+    /// ErrCodecClockRateUnspecified is returned when registering a codec with a clock rate of
+    /// `0`. The clock rate is part of a codec's identity (`RTCRtpCodec.clockRate` is required).
+    #[error("codec clock rate must be specified")]
+    ErrCodecClockRateUnspecified,
+
     /// ErrNoRemoteDescription indicates that an operation was rejected because
     /// the remote description is not set
     #[error("remote description is not set")]
