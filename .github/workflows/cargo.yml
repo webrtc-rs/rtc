@@ -35,11 +35,19 @@ jobs:
       - uses: actions/checkout@v3
       - name: Run tests
         run: cargo test --verbose
-      - name: Integration Tests with Headless Chrome
-        timeout-minutes: 4
-        run: |
-          google-chrome --version
-          cargo test -p rtc --test chrome_transceiver_stop -- --ignored --nocapture
+
+  headless_chrome_integration:
+    name: Integration Tests with Headless Chrome
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Show Chrome version
+        run: google-chrome --version
+      - name: Test transceiver stops and renegotiation
+        run: cargo test -p rtc --test chrome_transceiver_stop -- --ignored --nocapture
 
   crypto_backend_baseline:
     name: Crypto baseline (${{ matrix.backend }})
