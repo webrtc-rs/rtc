@@ -100,7 +100,10 @@ async function channelTest(mode) {
             const candidate = candidates.find(c => c.protocol === "udp" && c.type === "host");
             check(candidate, "missing browser UDP candidate");
             if (mdns) check(candidate.address.endsWith(".local"), "Chrome did not hide host");
-            await call("candidate", candidate.candidate);
+            // Outside the mDNS cases, replace the hidden address with loopback on
+            // Chrome's port, so the selected pair proves rtc applied this candidate.
+            await call("candidate", mdns ? candidate.candidate
+                : candidate.candidate.replace(candidate.address, "127.0.0.1"));
             await call("end");
             const rtcCandidate = remote.match(/^a=(candidate:.*)$/m)?.[1];
             check(rtcCandidate, "missing rtc candidate");

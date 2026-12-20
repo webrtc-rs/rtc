@@ -395,9 +395,12 @@ impl Peer {
                 anyhow::bail!("no remote candidate")
             };
             eprintln!("Selected remote type {:?}", remote.candidate_type);
+            // mDNS and trickle cases must use the signaled candidate, not one
+            // learned from Chrome's connectivity checks.
+            let signaled = self.responder.is_some() || self.case.starts_with("trickle_");
             ensure!(
-                self.responder.is_none() || remote.candidate_type == RTCIceCandidateType::Host,
-                "mDNS bypass via {:?}",
+                !signaled || remote.candidate_type == RTCIceCandidateType::Host,
+                "signaled candidate bypassed via {:?}",
                 remote.candidate_type
             );
         }
