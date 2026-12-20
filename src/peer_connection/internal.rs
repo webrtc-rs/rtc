@@ -31,6 +31,17 @@ use rand::RngExt;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 
+// Recycling a rejected slot gives it a fresh MID, which may equal the
+// section count normally used for the application section.
+fn application_mid(sections: &[MediaSection]) -> String {
+    let mut mid = sections.len();
+    let used: HashSet<_> = sections.iter().map(|s| s.mid.as_str()).collect();
+    while used.contains(mid.to_string().as_str()) {
+        mid += 1;
+    }
+    mid.to_string()
+}
+
 impl RTCPeerConnection {
     pub(super) fn new(
         now: Instant,
@@ -224,6 +235,21 @@ impl RTCPeerConnection {
         let mut media_sections = vec![];
 
         for (i, t) in self.rtp_transceivers.iter_mut().enumerate() {
+            if t.stopped() {
+                // A previous create_offer can have allocated a MID without the
+                // offer ever being applied. Only an applied slot needs rejecting.
+                if let Some(mid) = t.mid()
+                    && let Some(desc) = &self.pending_local_description
+                    && let Some(media) = get_by_mid(mid, desc)
+                {
+                    media_sections.push(MediaSection {
+                        mid: mid.clone(),
+                        rejected: Some(media.media_name.clone()),
+                        ..Default::default()
+                    });
+                }
+                continue;
+            }
             if let Some(sender) = t.sender_mut() {
                 sender.set_negotiated();
             }
@@ -239,7 +265,7 @@ impl RTCPeerConnection {
 
         if self.data_channel_created || !self.data_channels.is_empty() {
             media_sections.push(MediaSection {
-                mid: format!("{}", media_sections.len()),
+                mid: application_mid(&media_sections),
                 transceiver_index: usize::MAX,
                 data: true,
                 ..Default::default()
@@ -308,6 +334,7 @@ impl RTCPeerConnection {
             .and_then(|r| r.parsed.as_ref())
             .map(|parsed| parsed.media_descriptions.clone());
 
+        let mut reusable = VecDeque::new();
         if let Some(media_descriptions) = media_descriptions {
             for media in &media_descriptions {
                 if let Some(mid_value) = get_mid_value(media) {
@@ -326,6 +353,35 @@ impl RTCPeerConnection {
                         continue;
                     }
 
+                    let index = RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers);
+                    // RFC 3264 §6 requires a corresponding answer section even if the
+                    // rejected offer has neither a direction nor a local transceiver.
+                    if media.is_rejected()
+                        || index.is_some_and(|i| {
+                            let t = &self.rtp_transceivers[i];
+                            t.stopped() && (role == DescriptionRole::Offer || !t.stopping())
+                        })
+                    {
+                        // Only a previously rejected slot can be recycled. A new
+                        // local stop must be signaled to the peer first (RFC 9429 §5.2.2).
+                        if role == DescriptionRole::Offer
+                            && (media.is_rejected()
+                                || self
+                                    .current_local_description
+                                    .as_ref()
+                                    .and_then(|d| get_by_mid(mid_value, d))
+                                    .is_some_and(MediaDescriptionExt::is_rejected))
+                        {
+                            reusable.push_back(media_sections.len());
+                        }
+                        media_sections.push(MediaSection {
+                            mid: mid_value.to_owned(),
+                            rejected: Some(media.media_name.clone()),
+                            ..Default::default()
+                        });
+                        continue;
+                    }
+
                     let kind = RtpCodecKind::from(media.media_name.media.as_str());
                     let direction = get_peer_direction(media);
                     if kind == RtpCodecKind::Unspecified
@@ -334,9 +390,7 @@ impl RTCPeerConnection {
                         continue;
                     }
 
-                    if let Some(i) =
-                        RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers)
-                    {
+                    if let Some(i) = index {
                         if let Some(sender) = self.rtp_transceivers[i].sender_mut() {
                             sender.set_negotiated();
                         }
@@ -364,7 +418,7 @@ impl RTCPeerConnection {
 
             for (i, t) in self.rtp_transceivers.iter_mut().enumerate() {
                 if let Some(mid) = t.mid().clone() {
-                    if already_matched.contains(&mid) {
+                    if t.stopped() || already_matched.contains(&mid) {
                         continue;
                     }
 
@@ -372,11 +426,16 @@ impl RTCPeerConnection {
                         sender.set_negotiated();
                     }
 
-                    media_sections.push(MediaSection {
+                    let section = MediaSection {
                         mid,
                         transceiver_index: i,
                         ..Default::default()
-                    });
+                    };
+                    if let Some(slot) = reusable.pop_front() {
+                        media_sections[slot] = section;
+                    } else {
+                        media_sections.push(section);
+                    }
                 }
             }
 
@@ -384,7 +443,7 @@ impl RTCPeerConnection {
                 && !already_have_application_media_section
             {
                 media_sections.push(MediaSection {
-                    mid: format!("{}", media_sections.len()),
+                    mid: application_mid(&media_sections),
                     transceiver_index: usize::MAX,
                     data: true,
                     ..Default::default()
@@ -452,8 +511,12 @@ impl RTCPeerConnection {
                 Err(_) => return Some(sd.clone()),
             };
 
-            if !parsed.media_descriptions.is_empty() {
-                let mut m = parsed.media_descriptions.remove(0);
+            if let Some(index) = parsed
+                .media_descriptions
+                .iter()
+                .position(|m| m.media_name.port.value != 0)
+            {
+                let mut m = parsed.media_descriptions.remove(index);
                 m = match add_candidates_to_media_descriptions(
                     &candidates,
                     m,
@@ -462,7 +525,7 @@ impl RTCPeerConnection {
                     Ok(m) => m,
                     Err(_) => return Some(sd.clone()),
                 };
-                parsed.media_descriptions.insert(0, m);
+                parsed.media_descriptions.insert(index, m);
             }
 
             Some(RTCSessionDescription {
@@ -478,12 +541,38 @@ impl RTCPeerConnection {
     // 4.4.1.6 Set the SessionDescription
     pub(super) fn set_description(
         &mut self,
+        now: Instant,
         sd: &RTCSessionDescription,
         op: StateChangeOp,
     ) -> Result<()> {
         if sd.sdp_type == RTCSdpType::Unspecified {
             return Err(Error::ErrPeerConnSDPTypeInvalidValue);
         }
+
+        fn bundle_tag(desc: &RTCSessionDescription) -> Option<&str> {
+            let mut group = desc
+                .parsed
+                .as_ref()?
+                .attribute(ATTR_KEY_GROUP)?
+                .split_whitespace();
+            if group.next()? != "BUNDLE" {
+                return None;
+            }
+            group.next()
+        }
+
+        // Compare final answers. A pending offer can still be rolled back.
+        let tag_rejected = sd.sdp_type == RTCSdpType::Answer
+            && self
+                .current_local_description
+                .iter()
+                .chain(&self.current_remote_description)
+                .find(|d| d.sdp_type == RTCSdpType::Answer)
+                .and_then(bundle_tag)
+                .zip(bundle_tag(sd))
+                .is_some_and(|(old, new)| {
+                    old != new && get_by_mid(old, sd).is_some_and(MediaDescriptionExt::is_rejected)
+                });
 
         let next_state = {
             let cur = self.signaling_state;
@@ -641,6 +730,30 @@ impl RTCPeerConnection {
 
         match next_state {
             Ok(next_state) => {
+                // Apply rejection before checking negotiation-needed, including for a
+                // directionless section. Retire the handle only on a final answer.
+                if (op == StateChangeOp::SetRemote || sd.sdp_type == RTCSdpType::Answer)
+                    && let Some(parsed) = &sd.parsed
+                {
+                    for media in &parsed.media_descriptions {
+                        if media.is_rejected()
+                            && !media.is_webrtc_datachannel()
+                            && let Some(mid) = get_mid_value(media)
+                            && let Some(index) = Self::find_by_mid(mid, &self.rtp_transceivers)
+                        {
+                            let t = &mut self.rtp_transceivers[index];
+                            t.stop(&self.media_engine, &mut self.interceptor)?;
+                            if sd.sdp_type == RTCSdpType::Answer {
+                                t.retire();
+                            }
+                        }
+                    }
+                }
+                if tag_rejected {
+                    self.pipeline_context
+                        .dtls_handler_context
+                        .bundle_tag_rejected = Some(now);
+                }
                 self.signaling_state = next_state;
                 let reached_stable = self.signaling_state == RTCSignalingState::Stable;
                 if reached_stable {
@@ -673,6 +786,79 @@ impl RTCPeerConnection {
         self.pipeline_context.event_outs.push_back(
             RTCPeerConnectionEvent::OnSignalingStateChangeEvent(new_state),
         );
+    }
+
+    // Chrome can close the old DTLS association and move to a new port on
+    // BUNDLE tag rejection. The close_notify and final answer may arrive in
+    // either order. Never tear down a live association just because the tag moved.
+    pub(super) fn resume_bundle_transport(&mut self, msg: &shared::TaggedBytesMut) -> Result<()> {
+        use ::dtls::content::ContentType;
+        use ::dtls::handshake::{HandshakeType, handshake_header::HandshakeHeader};
+        use ::dtls::record_layer::record_layer_header::RecordLayerHeader;
+        let now = msg.now;
+        let dtls = &mut self.pipeline_context.dtls_handler_context;
+        let recent =
+            |t: Instant| now.saturating_duration_since(t) < std::time::Duration::from_secs(30);
+        if !dtls.bundle_tag_rejected.is_some_and(recent)
+            || !dtls.peer_closed.is_some_and(recent)
+            || dtls.close_requested.is_some()
+            || dtls.dtls_transport.state != RTCDtlsTransportState::Closed
+            || dtls.dtls_transport.role() != RTCDtlsRole::Server
+            || dtls
+                .dtls_transport
+                .disable_certificate_fingerprint_verification
+            || self.peer_connection_state == RTCPeerConnectionState::Closed
+        {
+            return Ok(());
+        }
+        // A normal peer close must remain terminal. Require a new ClientHello
+        // on a path already authenticated by ICE before touching the checklist.
+        let mut body = &msg.message[..];
+        let Ok(header) = RecordLayerHeader::unmarshal(&mut body) else {
+            return Ok(());
+        };
+        let ice = &mut self.pipeline_context.ice_handler_context;
+        let agent = &mut ice.ice_transport.agent;
+        let addr = msg.transport.peer_addr;
+        if header.epoch != 0
+            || header.content_type != ContentType::Handshake
+            || usize::from(header.content_len) > body.len()
+            || usize::from(header.content_len) < HandshakeHeader::default().size()
+            || body.first() != Some(&(HandshakeType::ClientHello as u8))
+            || !agent.is_authenticated_remote(addr)
+            || agent.has_pending_restart()
+        {
+            return Ok(());
+        }
+        if agent
+            .get_selected_candidate_pair()
+            .is_some_and(|(_, remote)| remote.addr() != addr)
+        {
+            let Some(remote) = agent.get_remote_credentials().cloned() else {
+                return Ok(());
+            };
+            let Some(candidate) = agent
+                .get_remote_candidates()
+                .iter()
+                .find(|c| c.addr() == addr)
+                .cloned()
+            else {
+                return Ok(());
+            };
+            // Check and nominate the new transport with the negotiated credentials.
+            // Sending the server flight on the retired pair would strand the peer.
+            agent.apply_restart(now, true)?;
+            ice.held_writes.clear();
+            agent.add_remote_candidate(candidate)?;
+            agent.start_connectivity_checks(now, agent.role(), remote.ufrag, remote.pwd)?;
+        }
+        // Endpoint removed the old connection on close_notify and retains
+        // the server config, including the negotiated fingerprint check.
+        dtls.bundle_tag_rejected = None;
+        dtls.peer_closed = None;
+        dtls.dtls_transport
+            .state_change(RTCDtlsTransportState::Connecting);
+        Ok(())
     }
 
     pub(crate) fn ice_transport(&self) -> &IceTransport {
@@ -802,6 +988,9 @@ impl RTCPeerConnection {
         )> = Vec::new();
 
         for (transceiver_id, transceiver) in self.rtp_transceivers.iter_mut().enumerate() {
+            if transceiver.stopped() {
+                continue;
+            }
             // Get kind and mid before mutable borrow of sender
             let kind = transceiver.kind();
             let mid = transceiver.mid().clone().unwrap_or_default();
@@ -1024,14 +1213,8 @@ impl RTCPeerConnection {
         );
     }
 
-    /// Called by the public `RTCRtpTransceiver::set_direction` when a transceiver's preferred
-    /// direction actually changes, to update the connection's negotiation-needed flag.
-    ///
-    /// This is a narrow, purpose-specific entry point so the general-purpose
-    /// [`Self::trigger_negotiation_needed`] can stay `pub(super)`.
-    ///
-    /// See <https://www.w3.org/TR/webrtc/#dom-rtcrtptransceiver-direction>.
-    pub(crate) fn on_transceiver_direction_changed(&mut self) {
+    /// A public direction change or stop updates the negotiation-needed flag.
+    pub(crate) fn on_transceiver_changed(&mut self) {
         self.trigger_negotiation_needed();
     }
 
@@ -1124,14 +1307,17 @@ impl RTCPeerConnection {
 
             for transceiver in &self.rtp_transceivers {
                 // https://www.w3.org/TR/webrtc/#dfn-update-the-negotiation-needed-flag
-                // Step 5.1
-                // if t.stopping && !t.stopped {
-                // 	return true
-                // }
                 let m = transceiver
                     .mid()
                     .as_ref()
                     .and_then(|mid| get_by_mid(mid.as_str(), local_desc));
+                if transceiver.stopped() {
+                    // A local stop needs an offer only while its section is live.
+                    if transceiver.stopping() && m.is_some_and(|media| !media.is_rejected()) {
+                        return true;
+                    }
+                    continue;
+                }
                 // Step 5.2
                 if m.is_none() {
                     return true;

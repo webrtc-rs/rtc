@@ -1,0 +1,119 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>RTC transceiver stop interop</title>
+<body>
+<script>
+const ws = new WebSocket("ws://127.0.0.1:PORT/");
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+function check(ok, message) {
+    if (!ok) throw new Error(message);
+}
+async function waitFor(predicate, message) {
+    for (let i = 0; i < 100; ++i) {
+        if (await predicate()) return;
+        await delay(100);
+    }
+    throw new Error(message);
+}
+
+// One outstanding signaling request at a time.
+function call(command, value = "") {
+    return new Promise(resolve => {
+        ws.onmessage = e => resolve(e.data);
+        ws.send(JSON.stringify([command, value]));
+    });
+}
+
+async function run(mode) {
+    await call("start", mode);
+    const pc = new RTCPeerConnection({iceServers: []});
+    const videos = [];
+    let ended = 0;
+    pc.ontrack = ({track}) => {
+        if (track.kind !== "video") return;
+        track.onended = () => ++ended;
+        const video = document.createElement("video");
+        video.autoplay = video.muted = true;
+        video.srcObject = new MediaStream([track]);
+        videos.push(video);
+        document.body.append(video);
+    };
+
+    async function exchange() {
+        const sdp = await call("offer");
+        await pc.setRemoteDescription({type: "offer", sdp});
+        await pc.setLocalDescription(await pc.createAnswer());
+        await call("answer", pc.localDescription.sdp);
+        return sdp;
+    }
+    async function received(kind, field) {
+        const stats = await pc.getStats();
+        return [...stats.values()].filter(s => s.type === "inbound-rtp" && s.kind === kind)
+            .reduce((n, s) => n + (s[field] || 0), 0);
+    }
+    const audio = () => received("audio", "packetsReceived");
+    const frames = () => received("video", "framesDecoded");
+    try {
+        const initial = await exchange();
+        if (mode === "before") {
+            check(!initial.includes("m=video"), "stopped channel offered");
+            return;
+        }
+        await waitFor(async () => await frames() >= 2, "initial VP8 decode failed");
+        const track = videos[0].srcObject.getVideoTracks()[0];
+        if (mode !== "single") await waitFor(async () => await audio() > 0, "no initial audio");
+        if (mode === "hold") {
+            await call("hold");
+            await exchange();
+            check(track.readyState === "live" && !ended, "hold ended video");
+            const previous = await frames();
+            await call("resume");
+            await exchange();
+            await waitFor(async () => await frames() > previous + 2, "resume failed");
+            check(track.readyState === "live" && !ended, "track replaced");
+            return;
+        }
+        if (mode.endsWith("reverse")) {
+            pc.getTransceivers().find(t => t.receiver.track.kind === "video").stop();
+            await pc.setLocalDescription(await pc.createOffer());
+            const sdp = await call("remote", pc.localDescription.sdp);
+            await pc.setRemoteDescription({type: "answer", sdp});
+        } else {
+            await call("stop");
+            await exchange();
+        }
+        await waitFor(() => track.readyState === "ended" && ended === 1, "video never ended");
+        check(!pc.getTransceivers().some(t => t.receiver.track.kind === "video"), "video retained");
+        if (mode === "single") return;
+
+        // Require fresh packets after the exchange, even if Chrome reset the stats.
+        const previous = await audio();
+        await waitFor(async () => pc.connectionState === "connected" && await audio() > previous + 15,
+                      "audio stalled after stop");
+        if (mode === "recycle") {
+            await call("new");
+            const next = await exchange();
+            check(!next.includes("a=mid:1\r\n"), "old MID reused");
+            await waitFor(() => videos.length === 2 && videos[1].videoWidth > 0, "no recycled video");
+        }
+    } finally {
+        pc.close();
+        videos.forEach(v => v.remove());
+    }
+}
+
+ws.onopen = async () => {
+    await call("hello", "TOKEN");
+    const failures = [];
+    for (const mode of ["before", "single", "hold", "recycle", "reverse", "tag", "tag-reverse"]) {
+        try {
+            await run(mode);
+            await call("passed", mode);
+        } catch (e) {
+            failures.push(mode + ": " + e.message);
+            await call("failed", failures.at(-1));
+        }
+    }
+    await call("done", failures.join("\n"));
+};
+</script>

@@ -835,6 +835,10 @@ impl RTCPeerConnection {
             }
         }
         for transceiver in &mut self.rtp_transceivers {
+            // RFC 9429 §§5.2.1–5.2.2: a stop before association needs no MID.
+            if transceiver.stopped() {
+                continue;
+            }
             if let Some(mid) = transceiver.mid()
                 && !mid.is_empty()
             {
@@ -1005,7 +1009,14 @@ impl RTCPeerConnection {
             return Err(Error::ErrIncorrectSignalingState);
         }
 
-        let mut connection_role = self.setting_engine.answering_dtls_role.to_connection_role();
+        // RFC 8842 §5.3: a subsequent answer reusing the association must
+        // retain its DTLS role even when the peers exchange signaling roles.
+        let mut connection_role =
+            if self.current_local_description.is_some() && self.dtls_transport().is_started() {
+                self.dtls_transport().role().to_connection_role()
+            } else {
+                self.setting_engine.answering_dtls_role.to_connection_role()
+            };
         // RFC 5763 §5: "The answerer MUST use either a setup attribute value of setup:active or
         // setup:passive." `actpass` is an offer-only value, so an answering role of
         // `RTCDtlsRole::Auto` — which maps to it — means "no preference" and has to be resolved
@@ -1188,7 +1199,7 @@ impl RTCPeerConnection {
         if local_description.sdp_type != RTCSdpType::Rollback {
             local_description.parsed = Some(local_description.unmarshal()?);
         }
-        self.set_description(&local_description, StateChangeOp::SetLocal)?;
+        self.set_description(now, &local_description, StateChangeOp::SetLocal)?;
 
         if local_description.sdp_type == RTCSdpType::Offer
             && !matches!(self.ice_transport().sped, sped::IceSped::Disabled)
@@ -1211,7 +1222,7 @@ impl RTCPeerConnection {
                     _ => return Err(Error::ErrPeerConnLocalDescriptionWithoutMidValue),
                 };
 
-                if media.is_webrtc_datachannel() {
+                if media.is_webrtc_datachannel() || media.is_rejected() {
                     continue;
                 }
 
@@ -1383,7 +1394,8 @@ impl RTCPeerConnection {
             .ssrc_owners
             .clear();
 
-        let is_renegotiation = self.current_remote_description.is_some();
+        // A previous all-rejected exchange may have had no transport to start.
+        let is_renegotiation = self.ice_transport().state() != transport::RTCIceTransportState::New;
 
         // Parse SDP (skip for rollback as content is ignored per spec)
         if remote_description.sdp_type != RTCSdpType::Rollback {
@@ -1397,7 +1409,7 @@ impl RTCPeerConnection {
                 .as_ref()
                 .and_then(get_application_media),
         )?;
-        self.set_description(&remote_description, StateChangeOp::SetRemote)?;
+        self.set_description(now, &remote_description, StateChangeOp::SetRemote)?;
         self.sctp_transport_mut()
             .snap
             .on_remote_description_applied(remote_sctp_init);
@@ -1451,21 +1463,7 @@ impl RTCPeerConnection {
                             _ => return Err(Error::ErrPeerConnRemoteDescriptionWithoutMidValue),
                         };
 
-                        if media.is_webrtc_datachannel() {
-                            continue;
-                        }
-
-                        // A rejected m= section (port 0) is how the peer stops its transceiver,
-                        // so stop ours (W3C: setRemoteDescription stops a transceiver for a
-                        // rejected m-line in a remote offer; RFC 9429 section 4.2.2). Checked
-                        // before the direction, which a rejected section may leave out
-                        // (RFC 3264 section 6). `a=inactive` alone is only a hold.
-                        if media.media_name.port.value == 0
-                            && let Some(i) =
-                                RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers)
-                        {
-                            self.rtp_transceivers[i]
-                                .stop(&self.media_engine, &mut self.interceptor)?;
+                        if media.is_webrtc_datachannel() || media.is_rejected() {
                             continue;
                         }
 
@@ -1544,7 +1542,7 @@ impl RTCPeerConnection {
                             _ => return Err(Error::ErrPeerConnRemoteDescriptionWithoutMidValue),
                         };
 
-                        if media.is_webrtc_datachannel() {
+                        if media.is_webrtc_datachannel() || media.is_rejected() {
                             continue;
                         }
 
@@ -1579,6 +1577,18 @@ impl RTCPeerConnection {
                         )?;
                     }
                 }
+            }
+
+            // No active transport parameters are required when every section is rejected.
+            if parsed_remote_description
+                .media_descriptions
+                .iter()
+                .all(MediaDescriptionExt::is_rejected)
+            {
+                if we_offer {
+                    self.resume_early_checks(now);
+                }
+                return Ok(());
             }
 
             let (remote_ufrag, remote_pwd, candidates) =
@@ -2144,13 +2154,17 @@ impl RTCPeerConnection {
     /// Returns an iterator over the `RTCRtpTransceiver` objects.
     ///
     /// The `RTCRtpTransceiver` objects represent the combination of an `RTCRtpSender`
-    /// and an `RTCRtpReceiver` that share a common mid.
+    /// and an `RTCRtpReceiver` that share a common mid. A final answer that rejects
+    /// a section retires its transceiver without renumbering surviving IDs.
     ///
     /// # Specification
     ///
     /// See [getTransceivers](https://www.w3.org/TR/webrtc/#dom-peerconnection-gettranseceivers)
     pub fn get_transceivers(&self) -> impl Iterator<Item = RTCRtpTransceiverId> {
-        0..self.rtp_transceivers.len()
+        self.rtp_transceivers
+            .iter()
+            .enumerate()
+            .filter_map(|(id, t)| (!t.retired()).then_some(id))
     }
 
     /// Adds a media track to the peer connection.
@@ -2485,7 +2499,7 @@ impl RTCPeerConnection {
     ///
     /// [`RTCRtpTransceiver`]: crate::rtp_transceiver::RTCRtpTransceiver
     pub fn rtp_transceiver(&mut self, id: RTCRtpTransceiverId) -> Option<RTCRtpTransceiver<'_>> {
-        if id < self.rtp_transceivers.len() {
+        if self.rtp_transceivers.get(id).is_some_and(|t| !t.retired()) {
             Some(RTCRtpTransceiver {
                 id,
                 peer_connection: self,
@@ -3247,6 +3261,62 @@ mod tests {
             .with_media_engine(me)
             .build(Instant::now())
             .unwrap()
+    }
+
+    #[test]
+    fn only_final_bundle_tag_rejection_permits_transport_handoff() -> Result<()> {
+        let now = Instant::now();
+        for stop_tag in [false, true] {
+            let (mut a, mut b) = (media_pc(), media_pc());
+            let video = a.add_transceiver_from_kind(RtpCodecKind::Video, None)?;
+            let audio = a.add_transceiver_from_kind(RtpCodecKind::Audio, None)?;
+            for renegotiating in [false, true] {
+                if renegotiating {
+                    a.rtp_transceiver(if stop_tag { video } else { audio })
+                        .unwrap()
+                        .stop()?;
+                }
+                let offer = a.create_offer(None)?;
+                a.set_local_description(now, offer.clone())?;
+                b.set_remote_description(now, offer)?;
+                assert!(
+                    a.pipeline_context
+                        .dtls_handler_context
+                        .bundle_tag_rejected
+                        .is_none()
+                );
+                assert!(
+                    b.pipeline_context
+                        .dtls_handler_context
+                        .bundle_tag_rejected
+                        .is_none()
+                );
+                let answer = b.create_answer(None)?;
+                b.set_local_description(now, answer.clone())?;
+                a.set_remote_description(now, answer)?;
+                for pc in [&a, &b] {
+                    assert_eq!(
+                        pc.pipeline_context.dtls_handler_context.bundle_tag_rejected,
+                        (stop_tag && renegotiating).then_some(now)
+                    );
+                }
+            }
+
+            // A late datagram from an address that has not authenticated via
+            // ICE cannot reopen even a recently closed server.
+            a.dtls_transport_mut()
+                .state_change(RTCDtlsTransportState::Closed);
+            a.pipeline_context.dtls_handler_context.peer_closed = Some(now);
+            let mut hello = vec![22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 1];
+            hello.resize(25, 0);
+            a.resume_bundle_transport(&shared::TaggedBytesMut {
+                now,
+                transport: Default::default(),
+                message: hello.as_slice().into(),
+            })?;
+            assert_eq!(a.dtls_transport().state, RTCDtlsTransportState::Closed);
+        }
+        Ok(())
     }
 
     /// Builds an audio+video offer from a freshly-created peer connection.

@@ -265,3 +265,30 @@ async fn offerer_pinned_to_client_connects_to_answerer_configured_auto() -> Resu
 
     Ok(())
 }
+
+/// RFC 8842 §5.3: exchanging offerer and answerer duties must preserve the
+/// roles of the DTLS association being reused.
+#[test]
+fn reversing_offerer_preserves_both_dtls_roles() -> Result<()> {
+    for (initial_role, expected) in [
+        (RTCDtlsRole::Client, "passive"),
+        (RTCDtlsRole::Server, "active"),
+    ] {
+        // Prefer the opposite of the role the original offerer will negotiate.
+        let mut a = peer(Some(initial_role))?;
+        let mut b = peer(Some(initial_role))?;
+        a.create_data_channel("data", None)?;
+        let offer = a.create_offer(None)?;
+        a.set_local_description(Instant::now(), offer.clone())?;
+        b.set_remote_description(Instant::now(), offer)?;
+        let answer = b.create_answer(None)?;
+        b.set_local_description(Instant::now(), answer.clone())?;
+        a.set_remote_description(Instant::now(), answer)?;
+
+        let reoffer = b.create_offer(None)?;
+        b.set_local_description(Instant::now(), reoffer.clone())?;
+        a.set_remote_description(Instant::now(), reoffer)?;
+        assert_eq!(setup_attr(&a.create_answer(None)?)?, expected);
+    }
+    Ok(())
+}

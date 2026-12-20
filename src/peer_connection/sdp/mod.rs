@@ -233,7 +233,8 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
         let mut track_id = "";
 
         // If media section is recvonly or inactive skip
-        if media.attribute(ATTR_KEY_RECV_ONLY).is_some()
+        if media.is_rejected()
+            || media.attribute(ATTR_KEY_RECV_ONLY).is_some()
             || media.attribute(ATTR_KEY_INACTIVE).is_some()
         {
             continue;
@@ -758,8 +759,11 @@ impl RTCPeerConnection {
             return Ok((d, false));
         }
 
-        let parameters =
-            media_engine.get_rtp_parameters_by_kind(transceiver.kind(), transceiver.direction());
+        let preference = match params.role {
+            DescriptionRole::Offer => transceiver.direction(),
+            DescriptionRole::Answer => transceiver.answer_direction(),
+        };
+        let parameters = media_engine.get_rtp_parameters_by_kind(transceiver.kind(), preference);
         for rtp_extension in &parameters.header_extensions {
             let id = if media_section.match_extensions.is_empty() {
                 rtp_extension.id
@@ -847,11 +851,9 @@ impl RTCPeerConnection {
         let direction = if params.role == DescriptionRole::Answer
             && media_section.offered_direction != RTCRtpTransceiverDirection::Unspecified
         {
-            transceiver
-                .direction()
-                .intersect(media_section.offered_direction.reverse())
+            preference.intersect(media_section.offered_direction.reverse())
         } else {
-            transceiver.direction()
+            preference
         };
 
         media = media.with_property_attribute(direction.to_string());
@@ -1029,6 +1031,8 @@ fn bundle_match(bundle: Option<&String>, id: &str) -> bool {
 
 #[derive(Default)]
 pub(crate) struct MediaSection {
+    /// Preserve the original media type, transport and formats in a rejected slot.
+    pub(crate) rejected: Option<MediaName>,
     pub(crate) mid: String,
     pub(crate) transceiver_index: usize,
     pub(crate) data: bool,
@@ -1099,7 +1103,10 @@ impl RTCPeerConnection {
         for possible_direction in get_preferred_directions() {
             // Find the index first to avoid multiple mutable borrows
             if let Some(index) = local_transceivers.iter().position(|t| {
-                t.mid().is_none() && t.kind() == remote_kind && possible_direction == t.direction()
+                !t.stopped()
+                    && t.mid().is_none()
+                    && t.kind() == remote_kind
+                    && possible_direction == t.direction()
             }) {
                 return Some(&mut local_transceivers[index]);
             }
@@ -1133,14 +1140,28 @@ impl RTCPeerConnection {
             *count += 1;
         };
 
-        for (i, m) in media_sections.iter().enumerate() {
+        for m in media_sections {
+            if let Some(name) = &m.rejected {
+                // RFC 9429 §5.2.2 and RFC 9143 §7.5.3. Keep the MID for correlation,
+                // without advertising a track, transport or BUNDLE membership.
+                let mut media =
+                    MediaDescription::new_jsep_media_description(name.media.clone(), vec![]);
+                media.media_name = name.clone();
+                media.media_name.port = RangedPort {
+                    value: 0,
+                    range: None,
+                };
+                d = d
+                    .with_media(media.with_value_attribute(ATTR_KEY_MID.to_owned(), m.mid.clone()));
+                continue;
+            }
             if m.data && m.transceiver_index != usize::MAX {
                 return Err(Error::ErrSDPMediaSectionMediaDataChanInvalid);
             } else if !m.data && m.transceiver_index >= transceivers.len() {
                 return Err(Error::ErrSDPMediaSectionTrackInvalid);
             }
 
-            let should_add_candidates = i == 0;
+            let should_add_candidates = bundle_count == 0;
 
             let should_add_id = if m.data {
                 let params = AddDataMediaSectionParams {
@@ -1284,6 +1305,9 @@ pub(crate) fn extract_ice_details(
     let mut remote_pwd = desc.attribute("ice-pwd").map(|s| s.as_str());
 
     for m in &desc.media_descriptions {
+        if m.is_rejected() {
+            continue;
+        }
         let ufrag = m.attribute("ice-ufrag").and_then(|o| o);
         let pwd = m.attribute("ice-pwd").and_then(|o| o);
 
@@ -1342,12 +1366,19 @@ pub(crate) fn is_lite_set(desc: &SessionDescription) -> bool {
 }
 
 pub(crate) trait MediaDescriptionExt {
+    /// A zero port with bundle-only still offers media (RFC 9143 §7.2).
+    fn is_rejected(&self) -> bool;
+
     /// Reports whether `self` is the WebRTC SCTP data channel m-line, as opposed to some
     /// other RTP-carried media that also uses the SDP media name `"application"`.
     fn is_webrtc_datachannel(&self) -> bool;
 }
 
 impl MediaDescriptionExt for MediaDescription {
+    fn is_rejected(&self) -> bool {
+        self.media_name.port.value == 0 && self.attribute("bundle-only").is_none()
+    }
+
     fn is_webrtc_datachannel(&self) -> bool {
         self.media_name.media == MEDIA_SECTION_APPLICATION
             && self.media_name.formats == ["webrtc-datachannel"]
