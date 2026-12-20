@@ -33,3 +33,4 @@ mod negotiation;
 mod playback_recording;
 mod recovery;
 mod signaling;
+mod simulcast;

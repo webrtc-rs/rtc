@@ -1,6 +1,10 @@
-# simulcast
+# Bidirectional simulcast
 
-demonstrates of how to handle incoming track with multiple simulcast rtp streams and show all them back.
+The example receives one VP8 track with three encodings. A peer requesting
+receive simulcast gets a separate return SSRC and RID per encoding. The
+mapping is `q → low`, `h → mid` and `f → high`. A browser offering only send
+simulcast gets a single continuous quarter-resolution stream. The example
+sends keyframe requests for the individual incoming SSRCs.
 
 The browser will not send higher quality streams unless it has the available bandwidth. You can look at
 the bandwidth estimation in `chrome://webrtc-internals`. It is under `VideoBwe` when
@@ -12,7 +16,7 @@ is selected.
 ### Build simulcast
 
 ```shell
-cargo build --example simulcast
+cargo build --example simulcast_bidirection
 ```
 
 ### Open simulcast example page
