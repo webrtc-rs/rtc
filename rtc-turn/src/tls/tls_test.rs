@@ -135,6 +135,43 @@ mod with_test_server {
         }
     }
 
+    /// RFC 8446 §6.2: on a fatal error an implementation "SHOULD send an appropriate fatal
+    /// alert". A rejected certificate fails the handshake with the alert rustls queued, which the
+    /// server receives; a server that sent the fatal alert itself gets none back.
+    #[test]
+    fn a_failed_handshake_hands_over_its_alert() {
+        let ca = TestCa::generate();
+        let mut server = ca.server(&["other.example.com"]);
+        let mut handshake = start(&ca.config(), "turn.example.com");
+        server.receive(&handshake.take_outgoing());
+        let mut failed = match handshake.advance(&server.take_outgoing()) {
+            Err(failed) => failed,
+            Ok(_) => panic!("the certificate names another server"),
+        };
+        assert!(matches!(
+            failed.reason(),
+            TurnTlsClosed::CertificateRejected(_)
+        ));
+        assert!(matches!(
+            server.observe(&failed.take_alert()).client,
+            TestTlsClientState::Alerted(_)
+        ));
+        assert!(failed.take_alert().is_empty(), "handed over once");
+
+        let handshake_failure_alert = [21, 3, 3, 0, 2, 2, 40];
+        let mut handshake = start(&ca.config(), "turn.example.com");
+        assert!(
+            !handshake.take_outgoing().is_empty(),
+            "the ClientHello is sent"
+        );
+        let mut failed = match handshake.advance(&handshake_failure_alert) {
+            Err(failed) => failed,
+            Ok(_) => panic!("the server sent a fatal alert"),
+        };
+        assert!(matches!(failed.reason(), TurnTlsClosed::Protocol(_)));
+        assert!(failed.take_alert().is_empty(), "no alert answers an alert");
+    }
+
     #[test]
     fn a_server_that_presents_no_certificate_is_rejected() {
         let key = rcgen::KeyPair::generate().unwrap();
@@ -167,7 +204,7 @@ mod with_test_server {
             match handshake.advance(&server_flight) {
                 Ok(HandshakeProgress::Pending(next)) => handshake = next,
                 Ok(HandshakeProgress::Established(_)) => panic!("no certificate was verified"),
-                Err(closed) => break closed,
+                Err(failed) => break failed.into_reason(),
             }
         };
         assert!(
@@ -453,7 +490,9 @@ mod with_test_server {
     fn a_fatal_alert_during_the_handshake_is_a_protocol_error() {
         let ca = TestCa::generate();
         let handshake_failure_alert = [21, 3, 3, 0, 2, 2, 40];
-        let closed = start(&ca.config(), "turn.example.com").advance(&handshake_failure_alert);
+        let closed = start(&ca.config(), "turn.example.com")
+            .advance(&handshake_failure_alert)
+            .map_err(TurnTlsHandshakeFailed::into_reason);
         assert!(matches!(
             closed,
             Err(TurnTlsClosed::Protocol(rustls::Error::AlertReceived(
@@ -465,8 +504,9 @@ mod with_test_server {
     #[test]
     fn bytes_that_are_not_tls_are_a_protocol_error() {
         let ca = TestCa::generate();
-        let closed =
-            start(&ca.config(), "turn.example.com").advance(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+        let closed = start(&ca.config(), "turn.example.com")
+            .advance(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+            .map_err(TurnTlsHandshakeFailed::into_reason);
         assert!(matches!(closed, Err(TurnTlsClosed::Protocol(_))));
     }
 

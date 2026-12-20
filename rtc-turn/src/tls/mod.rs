@@ -14,7 +14,8 @@ pub mod test_support;
 pub use config::{TurnTlsConfig, TurnTlsConfigError, TurnTlsTrust};
 pub use server_name::{InvalidTurnTlsServerName, TurnTlsServerName};
 pub use session::{
-    HandshakeProgress, TurnTlsClosed, TurnTlsHandshake, TurnTlsStartError, TurnTlsStream,
+    HandshakeProgress, TurnTlsClosed, TurnTlsHandshake, TurnTlsHandshakeFailed, TurnTlsStartError,
+    TurnTlsStream,
 };
 
 /// The rustls API.

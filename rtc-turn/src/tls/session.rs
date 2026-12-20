@@ -32,6 +32,41 @@ pub enum HandshakeProgress {
     Established(TurnTlsStream),
 }
 
+/// A TLS handshake with a TURN server that failed, with the alert to send the server.
+///
+/// RFC 8446 §6.2: an implementation that encounters a fatal error "SHOULD send an appropriate
+/// fatal alert". The caller sends [`take_alert`](Self::take_alert) and then drops the socket.
+#[derive(Debug)]
+pub struct TurnTlsHandshakeFailed {
+    reason: TurnTlsClosed,
+    alert: Vec<u8>,
+}
+
+impl TurnTlsHandshakeFailed {
+    /// Why the handshake failed.
+    pub fn reason(&self) -> &TurnTlsClosed {
+        &self.reason
+    }
+
+    /// Why the handshake failed, discarding the alert.
+    pub fn into_reason(self) -> TurnTlsClosed {
+        self.reason
+    }
+
+    /// Returns, once, the TLS bytes the handshake still had for the server, ending with its fatal
+    /// alert; empty if there is nothing to send, as when the server itself sent a fatal alert and
+    /// everything before it was taken with [`TurnTlsHandshake::take_outgoing`].
+    pub fn take_alert(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.alert)
+    }
+}
+
+impl From<TurnTlsHandshakeFailed> for TurnTlsClosed {
+    fn from(failed: TurnTlsHandshakeFailed) -> Self {
+        failed.reason
+    }
+}
+
 /// rustls refused to start a handshake with this configuration and server name.
 #[derive(Debug)]
 pub struct TurnTlsStartError(rustls::Error);
@@ -71,14 +106,14 @@ impl TurnTlsHandshake {
     /// A `close_notify` before the handshake finishes is unauthenticated, so rustls ignores it and
     /// this never reports [`TurnTlsClosed::PeerClosed`]; a fatal alert is a protocol failure.
     ///
-    /// On failure the handshake is consumed, so the alert rustls queued for the server cannot be
-    /// sent; the caller drops the socket.
+    /// On failure the handshake is consumed; the error holds the alert rustls queued for the
+    /// server, which the caller sends before it drops the socket.
     ///
     /// Application data that arrives with the server's last handshake bytes is kept and returned
     /// by the first [`TurnTlsStream::decrypt`], which may be passed an empty slice to collect it.
     /// A close or failure in the same bytes after the handshake finished is reported by `decrypt`
     /// after that data, as for any other bytes on the stream.
-    pub fn advance(mut self, received: &[u8]) -> Result<HandshakeProgress, TurnTlsClosed> {
+    pub fn advance(mut self, received: &[u8]) -> Result<HandshakeProgress, TurnTlsHandshakeFailed> {
         let mut plaintext = Vec::new();
         let ending = ending(receive(&mut self.connection, received, &mut plaintext));
         if matches!(ending, Some(TurnTlsClosed::PeerClosed)) {
@@ -87,7 +122,10 @@ impl TurnTlsHandshake {
         }
         if self.connection.is_handshaking() {
             return match ending {
-                Some(closed) => Err(closed),
+                Some(reason) => Err(TurnTlsHandshakeFailed {
+                    reason,
+                    alert: take_outgoing(&mut self.connection),
+                }),
                 None => Ok(HandshakeProgress::Pending(self)),
             };
         }
@@ -231,6 +269,18 @@ impl fmt::Debug for TurnTlsStream {
             .field("buffered_plaintext", &self.received.len())
             .field("ending", &self.ending)
             .finish()
+    }
+}
+
+impl fmt::Display for TurnTlsHandshakeFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the TLS handshake with the TURN server failed")
+    }
+}
+
+impl std::error::Error for TurnTlsHandshakeFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.reason)
     }
 }
 
