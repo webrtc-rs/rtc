@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **TURN over TLS building blocks (`turns:` URLs, RFC 7065)**
+  ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
+  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). Behind new Cargo features, all
+  off by default: `tls` and `tls-test-support` on `rtc-turn`, and `turn-tls` and
+  `turn-tls-test-support` on `rtc`, which enable them. With `tls`, the new `rtc_turn::tls` module
+  holds the TLS configuration (`TurnTlsConfig` built from `TurnTlsTrust::Roots` or
+  `TurnTlsTrust::Verifier`; nothing is trusted by default), the server name checked against the
+  certificate (`TurnTlsServerName`), and a Sans-I/O client session, `TurnTlsHandshake` and then
+  `TurnTlsStream`, that takes and returns bytes and reports how the connection ended as
+  `TurnTlsClosed`. It re-exports the rustls it takes as `rtc_turn::tls::rustls`.
+  `TurnTlsConfig::new` uses the `crypto-ring` or `crypto-aws-lc-rs` backend;
+  `TurnTlsConfig::with_crypto_provider` takes any rustls `CryptoProvider`, and
+  `TurnTlsConfig::with_stun_turn_alpn` offers the `stun.turn` ALPN ID (RFC 7443). With `turn-tls`,
+  `SettingEngineBuilder::with_turn_tls` and `SettingEngine::turn_tls` hold the configuration an
+  I/O layer uses for `turns:` servers; `rtc` itself opens no connection. `tls-test-support` adds an
+  in-memory certificate authority and TLS server (`rtc_turn::tls::test_support`). With the
+  features off, `rtc-turn` does not depend on rustls.
 - **SPED: the DTLS handshake can ride ICE connectivity checks**
   ([draft-hancke-webrtc-sped](https://datatracker.ietf.org/doc/draft-hancke-webrtc-sped/),
   [rtc#325](https://github.com/webrtc-rs/rtc/issues/325)). With
