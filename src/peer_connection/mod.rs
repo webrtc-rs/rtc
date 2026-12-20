@@ -1009,7 +1009,14 @@ impl RTCPeerConnection {
             return Err(Error::ErrIncorrectSignalingState);
         }
 
-        let mut connection_role = self.setting_engine.answering_dtls_role.to_connection_role();
+        // RFC 8842 §5.3: a subsequent answer reusing the association must
+        // retain its DTLS role even when the peers exchange signaling roles.
+        let mut connection_role =
+            if self.current_local_description.is_some() && self.dtls_transport().is_started() {
+                self.dtls_transport().role().to_connection_role()
+            } else {
+                self.setting_engine.answering_dtls_role.to_connection_role()
+            };
         // RFC 5763 §5: "The answerer MUST use either a setup attribute value of setup:active or
         // setup:passive." `actpass` is an offer-only value, so an answering role of
         // `RTCDtlsRole::Auto` — which maps to it — means "no preference" and has to be resolved
