@@ -641,7 +641,12 @@ async fn reject_vp8(case: &str, target: &str, options: &[&str]) -> Result<()> {
         case,
         target,
         &args,
-        Input::Stdin,
+        // Same signaling path as the positive case it stands in for.
+        if args.contains(&"--client") {
+            Input::File
+        } else {
+            Input::Stdin
+        },
         &send_page("video/VP8", false),
         &[],
     )
@@ -705,12 +710,11 @@ async fn save_h26x(case: &str, hevc: bool, audio: bool, extra: &[&str]) -> Resul
     let mime = if hevc { "video/H265" } else { "video/H264" };
     if !chrome_sends(mime).await? {
         eprintln!("{case}: this Chrome cannot send {mime}; checking rejection only");
-        return reject_vp8(
-            case,
-            "save-to-disk-h26x",
-            if hevc { &["--hevc"] } else { &[] },
-        )
-        .await;
+        let mut options = extra.to_vec();
+        if hevc {
+            options.push("--hevc");
+        }
+        return reject_vp8(case, "save-to-disk-h26x", &options).await;
     }
     let scratch = Scratch::new()?;
     let video = scratch.path("video.bin").display().to_string();
