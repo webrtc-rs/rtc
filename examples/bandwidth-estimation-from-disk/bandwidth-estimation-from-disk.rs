@@ -127,12 +127,26 @@ struct Cli {
 struct ReportingEstimator<E: BandwidthEstimator> {
     inner: E,
     target: watch::Sender<f64>,
+    /// Feedback is summarised at most once per [`FEEDBACK_LOG_INTERVAL`]: reports arrive many
+    /// times a second, and a line per report would bury everything else in the log.
+    reported_packets: usize,
+    last_feedback_log: Option<Instant>,
 }
+
+const FEEDBACK_LOG_INTERVAL: Duration = Duration::from_secs(1);
 
 impl<E: BandwidthEstimator> ReportingEstimator<E> {
     fn new(inner: E) -> (Self, watch::Receiver<f64>) {
         let (target, target_rx) = watch::channel(inner.target_bitrate());
-        (Self { inner, target }, target_rx)
+        (
+            Self {
+                inner,
+                target,
+                reported_packets: 0,
+                last_feedback_log: None,
+            },
+            target_rx,
+        )
     }
 
     fn publish(&self) {
@@ -145,12 +159,20 @@ impl<E: BandwidthEstimator> ReportingEstimator<E> {
 impl<E: BandwidthEstimator> BandwidthEstimator for ReportingEstimator<E> {
     fn on_reports(&mut self, now: Instant, reports: &[PacketReport]) {
         self.inner.on_reports(now, reports);
-        log::info!(
-            "feedback packets={} target={} stats={:?}",
-            reports.len(),
-            self.inner.target_bitrate(),
-            self.inner.stats()
-        );
+        self.reported_packets += reports.len();
+        if self
+            .last_feedback_log
+            .is_none_or(|last| now >= last + FEEDBACK_LOG_INTERVAL)
+        {
+            log::info!(
+                "feedback packets={} target={} stats={:?}",
+                self.reported_packets,
+                self.inner.target_bitrate(),
+                self.inner.stats()
+            );
+            self.reported_packets = 0;
+            self.last_feedback_log = Some(now);
+        }
         self.publish();
     }
 
