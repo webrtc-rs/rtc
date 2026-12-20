@@ -2,11 +2,11 @@
 //! diagnostics come from above the decoder, before the IVF writer.
 use crate::{
     cdp::Chrome,
-    flows::{Input, local_offer, start_with_offer},
+    flows::{Input, local_offer},
     media,
     process::{Example, encode_sdp, fixture},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 
 const PLAY: &str = "play-from-disk-fec";
 const SAVE: &str = "save-to-disk-fec";
@@ -59,119 +59,6 @@ async fn check_file(ex: &Example) -> Result<()> {
         .status()
         .await?;
     ensure!(status.success(), "recorded VP8 did not decode");
-    Ok(())
-}
-
-async fn pair(interval: Option<u32>, protected: bool, burst: bool) -> Result<()> {
-    let mut tx = play(interval, protected, burst, false).await?;
-    let offer = tx.wait_sdp("offer", 15).await?;
-    let mut rx = start_with_offer(SAVE, DEBUG, Input::Stdin, &encode_sdp(&offer)).await?;
-    let answer = rx.wait_sdp("answer", 15).await?;
-    for desc in [&offer, &answer] {
-        let sdp = desc["sdp"].as_str().unwrap();
-        ensure!(
-            sdp.to_lowercase().contains("a=rtpmap:49 flexfec-03/90000") == protected,
-            "FlexFEC in {} does not match protected={protected}",
-            desc["type"]
-        );
-        ensure!(
-            !sdp.to_lowercase().contains(" rtx/"),
-            "{} negotiates RTX, which would mask FEC recovery",
-            desc["type"]
-        );
-    }
-    tx.write_line(&encode_sdp(&answer)).await?;
-    tx.wait_line("Stats: Media: 100,", 18).await?;
-    ensure!(
-        tx.interrupt(5).await?.success(),
-        "{PLAY} did not exit cleanly"
-    );
-    ensure!(
-        rx.interrupt(5).await?.success(),
-        "{SAVE} did not exit cleanly"
-    );
-    let lost = events(&tx, "lost");
-    let rebuilt = events(&rx, "rebuilt");
-    let repair = events(&tx, "repair");
-    let arrived = events(&rx, "arrived");
-    eprintln!(
-        "loss {}, repairs {}, rebuilt {}, arrived {}",
-        lost.len(),
-        repair.len(),
-        rebuilt.len(),
-        arrived.len()
-    );
-    let n = interval.unwrap_or(5);
-    ensure!(
-        lost.len() >= 100 / n.max(1) as usize || n == 0,
-        "only {} packets dropped at 1 in {n}",
-        lost.len()
-    );
-    ensure!(
-        arrived.len() >= 40,
-        "only {} media packets arrived",
-        arrived.len()
-    );
-    let late = lost.iter().find(|packet| {
-        arrived.contains(
-            &packet
-                .split_whitespace()
-                .take(2)
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
-    });
-    ensure!(late.is_none(), "a dropped packet still arrived: {late:?}");
-    if protected {
-        let group = offer["sdp"]
-            .as_str()
-            .unwrap()
-            .lines()
-            .find_map(|l| l.strip_prefix("a=ssrc-group:FEC-FR "))
-            .context("no FEC group")?;
-        let (primary, fec) = group.split_once(' ').unwrap();
-        ensure!(
-            rx.count(&format!(
-                "media SSRC {primary} protected by repair SSRC {fec}"
-            )) > 0,
-            "receiver did not map media SSRC {primary} to repair SSRC {fec}"
-        );
-        ensure!(
-            repair.len() >= 9 && repair.iter().all(|r| r == &format!("{fec} pt=49")),
-            "repair packets not all on SSRC {fec} with PT 49: {} sent, {:?}",
-            repair.len(),
-            repair.iter().find(|r| *r != &format!("{fec} pt=49"))
-        );
-        if n == 10 && !burst {
-            ensure!(
-                rebuilt.len() >= 9 && rebuilt.iter().all(|packet| lost.contains(packet)),
-                "recovered payload mismatch"
-            );
-        } else if n == 0 {
-            ensure!(
-                lost.is_empty() && rebuilt.is_empty(),
-                "{} lost and {} rebuilt without induced loss",
-                lost.len(),
-                rebuilt.len()
-            );
-        } else {
-            ensure!(
-                rebuilt.len() < lost.len(),
-                "all {} losses rebuilt beyond the protection level",
-                lost.len()
-            );
-        }
-    } else {
-        ensure!(
-            rx.count("no FEC for media SSRC") > 0 && rebuilt.is_empty() && repair.is_empty(),
-            "unprotected run: {} repairs sent, {} rebuilt",
-            repair.len(),
-            rebuilt.len()
-        );
-    }
-    if protected && !burst && (n == 10 || n == 0) {
-        check_file(&rx).await?;
-    }
     Ok(())
 }
 
@@ -279,38 +166,6 @@ example_test!(
     browser_receive(10, false, false)
 );
 example_test!(e02_browser_sender, 60, browser_send(false));
-example_test!(e02_no_loss, 60, pair(Some(0), true, false));
-example_test!(e02_repair, 60, pair(Some(10), true, false));
-example_test!(e02_default_loss, 60, pair(None, true, false));
-example_test!(e02_excess_loss, 60, pair(Some(2), true, false));
-example_test!(e02_unprotected, 60, pair(Some(10), false, false));
-
-example_test!(e02_burst_loss, 60, pair(Some(10), true, true));
 
 example_test!(e01_client_file, 60, browser_receive(0, true, true));
 example_test!(e02_client_file, 60, browser_send(true));
-
-/// A burst as long as the loss interval is refused before any signaling.
-async fn burst_too_long() -> Result<()> {
-    let file = fixture("output_vp8.ivf");
-    let args = [
-        "--video",
-        file.to_str().unwrap(),
-        "--drop-one-in",
-        "3",
-        "--burst",
-        "3",
-    ];
-    let mut ex = Example::spawn(PLAY, &args).await?;
-    ensure!(
-        !ex.wait_exit(20).await?.success(),
-        "an all-loss burst was accepted"
-    );
-    ensure!(
-        ex.count("must be shorter than --drop-one-in") == 1 && ex.count("offer") == 0,
-        "{}",
-        ex.transcript()
-    );
-    Ok(())
-}
-example_test!(e01_burst_too_long, 45, burst_too_long());

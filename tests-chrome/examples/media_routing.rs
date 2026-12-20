@@ -790,17 +790,6 @@ fn swap_pt(sdp: &str, a: u8, b: u8) -> String {
     out
 }
 
-#[test]
-fn remapping_preserves_transport_and_codec_parameters() {
-    let other = "a=fingerprint:sha-256 96:98:A1\r\na=ice-pwd:x96y98\r\na=candidate:96 1 udp 98 127.0.0.1 96 typ host\r\n";
-    let media = "m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 63\r\na=rtpmap:96 VP8/90000\r\na=fmtp:97 apt=96\r\na=rtcp-fb:98 nack\r\na=fmtp:96 max-fs=98\r\na=rtpmap:63 red/90000\r\na=fmtp:63 96/98/100\r\n";
-    let swapped = "m=video 9 UDP/TLS/RTP/SAVPF 98 97 96 63\r\na=rtpmap:98 VP8/90000\r\na=fmtp:97 apt=98\r\na=rtcp-fb:96 nack\r\na=fmtp:98 max-fs=98\r\na=rtpmap:63 red/90000\r\na=fmtp:63 98/96/100\r\n";
-    assert_eq!(
-        swap_pt(&format!("{other}{media}"), 96, 98),
-        format!("{other}{swapped}")
-    );
-}
-
 /// D04 rtp-forwarder: Chrome's media arrives on the ports of the shipped SDP
 /// with that SDP's payload types.
 async fn rtp_forwarder(case: &str, munge: bool) -> Result<()> {

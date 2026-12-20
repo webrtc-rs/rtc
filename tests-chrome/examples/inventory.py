@@ -9,8 +9,9 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 CARGO = ["cargo", "test", "-p", "rtc", "--test", "chrome_examples", "--", "--ignored"]
+# Chrome cannot take the passive ICE-TCP role, so the active-offer binary is
+# covered only by running it against the passive-answer binary.
 PAIRS = {
-    "data_channels::a05_a06_native_pair": {"A05", "A06"},
     "ice::b08_b09_ice_tcp_native_pair": {"B08", "B09"},
 }
 
@@ -45,7 +46,7 @@ def inventory():
                 raise SystemExit(f"Duplicate {test} in {group}")
             owners.setdefault(test, set()).add(group)
     if {k: v for k, v in owners.items() if len(v) > 1} != PAIRS:
-        raise SystemExit("Only the two binary pairs should share a case")
+        raise SystemExit("Only the ICE-TCP binary pair should share a case")
     discovered = [s.removesuffix(": test") for s in output(CARGO + ["--list"]).splitlines()
                   if s.endswith(": test")]
     check("Example cases", owners, discovered)

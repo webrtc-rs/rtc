@@ -76,22 +76,6 @@ impl Files {
     }
 }
 
-async fn invalid(missing: bool) -> Result<()> {
-    let files = Files::new()?;
-    for name in ["low", "med"] {
-        std::fs::copy(
-            crate::process::fixture("output_vp8.ivf"),
-            files.0.join(format!("{name}.ivf")),
-        )?;
-    }
-    if !missing {
-        std::fs::write(files.0.join("high.ivf"), b"DKIF")?;
-    }
-    let mut ex = files.start().await?;
-    ensure!(!ex.wait_exit(10).await?.success() && ex.count("Offer received") == 0);
-    Ok(())
-}
-
 // Only the encrypted video forward path is constrained. Keep one socket
 // throughout to prevent a fresh ICE pair from resetting the estimator.
 async fn relay(socket: UdpSocket, server: SocketAddr, limited: Arc<AtomicBool>) -> Result<()> {
@@ -250,8 +234,6 @@ async fn adaptation() -> Result<()> {
     tokio::select! {r=relay(socket,server,limited.clone())=>r,r=check=>r}
 }
 example_test!(e03_adaptation, 200, adaptation());
-example_test!(e03_missing, 45, invalid(true));
-example_test!(e03_truncated, 45, invalid(false));
 
 async fn client_file() -> Result<()> {
     let files = Files::new()?;

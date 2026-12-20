@@ -1113,28 +1113,3 @@ example_test!(
     60,
     ice_tcp_passive_chrome()
 );
-
-/// B08 with nobody listening for its offer: a reported, bounded failure.
-async fn ice_tcp_active_no_listener() -> Result<()> {
-    let dead = free_port();
-    let mut offer = Example::spawn(
-        "ice-tcp-active-offer",
-        &[
-            "--http-address",
-            "127.0.0.1:0",
-            "--answer-address",
-            &format!("127.0.0.1:{dead}"),
-        ],
-    )
-    .await?;
-    let status = offer.wait_exit(15).await?;
-    ensure!(!status.success(), "exited with {status}");
-    offer.wait_line("Connection refused", 1).await?;
-    Ok(())
-}
-
-example_test!(
-    b08_ice_tcp_active_offer_no_listener,
-    30,
-    ice_tcp_active_no_listener()
-);

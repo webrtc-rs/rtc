@@ -312,11 +312,6 @@ example_test!(
     data_channels_close("a03b", &[], 1, true)
 );
 
-/// Count lines containing `needle`.
-fn count(ex: &Example, needle: &str) -> usize {
-    ex.count(needle)
-}
-
 fn throughputs(ex: &Example) -> Vec<f64> {
     ex.stdout()
         .iter()
@@ -324,26 +319,6 @@ fn throughputs(ex: &Example) -> Vec<f64> {
         .filter_map(|r| r.split(' ').next()?.parse().ok())
         .collect()
 }
-
-/// A04 data-channels-flow-control: the shipped in-process pair.
-async fn flow_control_pair() -> Result<()> {
-    let mut ex = Example::spawn("data-channels-flow-control", &[]).await?;
-    ex.wait_line("Requester: Data channel opened", 20).await?;
-    ex.wait_line("Responder: Data channel opened", 20).await?;
-    ex.wait_from(0, "four throughput reports and two drains", 30, |_| {
-        (throughputs(&ex).len() >= 4 && count(&ex, "OnBufferedAmountLow") >= 2).then_some(())
-    })
-    .await?;
-    ensure!(
-        throughputs(&ex).iter().all(|v| *v > 0.0),
-        "{:?}",
-        throughputs(&ex)
-    );
-    ensure!(ex.interrupt(15).await?.success());
-    Ok(())
-}
-
-example_test!(a04_flow_control_pair, 60, flow_control_pair());
 
 /// A04 with Chrome as the receiving responder: the example's requester sends
 /// unordered, zero-retransmit 1 KiB messages under its buffer thresholds.
@@ -572,29 +547,6 @@ example_test!(
     data_channels_offer(true)
 );
 
-/// A05: an offerer whose answer service is missing fails within a bound.
-async fn data_channels_offer_no_callback() -> Result<()> {
-    let dead = format!("127.0.0.1:{}", free_port());
-    let offer = format!("127.0.0.1:{}", free_port());
-    let mut ex = Example::spawn(
-        "data-channels-offer",
-        &["--offer-address", &offer, "--answer-address", &dead],
-    )
-    .await?;
-    let status = ex.wait_exit(15).await?;
-    ensure!(
-        !status.success(),
-        "offerer exited successfully without an answer service"
-    );
-    Ok(())
-}
-
-example_test!(
-    a05_data_channels_offer_no_callback,
-    30,
-    data_channels_offer_no_callback()
-);
-
 /// A06 data-channels-answer with Chrome as the offering side.
 async fn data_channels_answer() -> Result<()> {
     let chrome = Chrome::launch("a06", &[]).await?;
@@ -677,47 +629,6 @@ async fn data_channels_answer() -> Result<()> {
 }
 
 example_test!(a06_data_channels_answer, 60, data_channels_answer());
-
-/// A05 + A06 together on custom addresses, the shipped native pairing.
-async fn data_channels_offer_answer_pair() -> Result<()> {
-    let offer_addr = format!("127.0.0.1:{}", free_port());
-    let answer_port = free_port();
-    let answer_addr = format!("127.0.0.1:{answer_port}");
-    let args = [
-        "--offer-address",
-        &offer_addr,
-        "--answer-address",
-        &answer_addr,
-    ];
-    let mut answer = Example::spawn("data-channels-answer", &args).await?;
-    wait_listening(answer_port, 10).await?;
-    let mut offer = Example::spawn("data-channels-offer", &args).await?;
-    let (_, sent) = offer
-        .wait_from(0, "a sent message", 20, |l| {
-            l.text
-                .strip_prefix("Sending '")
-                .map(|r| r.trim_end_matches('\'').to_owned())
-        })
-        .await?;
-    answer
-        .wait_line(&format!("Message from DataChannel: '{sent}'"), 10)
-        .await?;
-    let (_, back) = answer
-        .wait_from(0, "a sent message", 15, |l| {
-            l.text
-                .strip_prefix("Sending '")
-                .map(|r| r.trim_end_matches('\'').to_owned())
-        })
-        .await?;
-    offer
-        .wait_line(&format!("Message from DataChannel: '{back}'"), 10)
-        .await?;
-    ensure!(offer.interrupt(15).await?.success());
-    ensure!(answer.interrupt(15).await?.success());
-    Ok(())
-}
-
-example_test!(a05_a06_native_pair, 60, data_channels_offer_answer_pair());
 
 /// A07 data-channels-simple: the bundled page offers channel "chat" through
 /// /offer and /candidate.

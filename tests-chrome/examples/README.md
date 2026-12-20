@@ -22,24 +22,23 @@ Cargo can also run the suite directly. Prebuild on a cold checkout to avoid spen
 cargo build -p rtc --examples
 cargo build -p rtc-turn --example turn_server_udp
 cargo test -p rtc --test chrome_examples -- --ignored --nocapture --test-threads=1
-cargo test -p rtc --test chrome_examples -- --ignored --exact recovery::e02_repair --nocapture
-cargo test -p rtc --test chrome_examples --example bandwidth-estimation-from-disk
+cargo test -p rtc --test chrome_examples -- --ignored --exact recovery::e01_browser_loss --nocapture
 ```
 
-The last command runs browser-independent checks, including bitrate boundaries and what happens when switching at the end of a file. Ordinary Cargo runs leave the external-process cases ignored.
+Ordinary Cargo runs leave these cases ignored.
 
 ## What the waves exercise
 
 | Wave | IDs | Evidence |
 |---|---|---|
-| A | A01–A07 | Data-channel messages, close events, flow control under a stalled browser, paired binaries and signaling errors |
+| A | A01–A07 | Data-channel messages, close events, flow control under a stalled browser and signaling errors |
 | B | B01–B09 | ICE restart, trickle candidates, local STUN and TURN, mDNS, active and passive ICE-TCP |
 | C | C01–C08 | Playback and recording, decoded media, file structure, renegotiation, playlist control and encoded transforms |
 | D | D01–D08 | Reflection, broadcast, track changes, RTP input and output, RTCP, stats and simulcast |
-| E | E01–E03 | FlexFEC with controlled loss, packet identity on recovery and bitrate transitions across a shaped link |
-| F | F01–F02 | Competing offers in both roles, browser-controlled Rust peers and bidirectional simulcast on one video section |
+| E | E01–E03 | FlexFEC negotiation and controlled loss with Chrome, and bitrate transitions across a shaped link |
+| F | F01–F02 | Competing offers in both roles, browser-controlled Rust peers and simulcast returned on one video section |
 
-When a demo includes a local page the harness can drive its controls through the Chrome DevTools Protocol. Other cases use local pages that implement the demo's signaling contract. A browser controlling Rust peers does not prove browser interoperability. For example, F01 also negotiates a data channel directly with Chrome. Native peers check packet recovery and individual return RIDs when browser statistics cannot show them. Malformed signaling cases exercise the CLI without starting Chrome.
+When a demo includes a local page the harness can drive its controls through the Chrome DevTools Protocol. Other cases use local pages that implement the demo's signaling contract. A browser controlling Rust peers does not prove browser interoperability. For example, F01 also negotiates a data channel directly with Chrome. Every case uses Chrome as a peer except one: Chrome cannot take the passive ICE-TCP role, so `ice-tcp-active-offer` is run against `ice-tcp-passive-answer`.
 
 Codec support varies by host. Without HEVC reception the playback test checks rejection. When Chrome cannot encode a requested codec the recording case reports the limitation and checks that a VP8-only offer is rejected. Read the capability report before counting successful codec paths. Use a host advertising H.265 send and receive to validate positive HEVC paths.
 
@@ -59,4 +58,4 @@ These are library behaviours, not example bugs. The cases tolerate them or avoid
 
 The cargo workflow runs A, B, C, D and E/F on separate Ubuntu runners. Check the failing case and child output in the job log or download the failure artifact. Reproduce a case with its fully qualified name and `--exact`. For timing failures check the browser version, machine load and local port use.
 
-When adding an example, add its Cargo target, a positive case prefixed with the lowercase group ID and an entry in the manifest. Include negative and companion cases there too. The inventory rejects missing or unlisted targets and tests. Only the two native offer/answer and active/passive pairs share a test between entries.
+When adding an example, add its Cargo target, a positive case prefixed with the lowercase group ID and an entry in the manifest. Include negative and companion cases there too. The inventory rejects missing or unlisted targets and tests. Only the ICE-TCP active/passive pair shares a test between entries.

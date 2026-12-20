@@ -258,10 +258,6 @@ impl Example {
         Ok(())
     }
 
-    pub fn close_stdin(&mut self) {
-        self.stdin = None;
-    }
-
     pub fn pid(&self) -> Option<u32> {
         self.child.id()
     }
