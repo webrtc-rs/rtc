@@ -2706,6 +2706,34 @@ mod tests {
         check_restart_mode(false, false, false);
     }
 
+    /// rtc#402: the SCTP retransmission timeout bounds reach the peer connection's SCTP
+    /// transport, and are left to the sctp crate's RFC 9260 defaults unless set.
+    #[test]
+    fn with_sctp_rto_reaches_the_sctp_transport() {
+        use std::time::Duration;
+        let (initial, min, max) = (
+            Duration::from_millis(500),
+            Duration::from_millis(400),
+            Duration::from_secs(3),
+        );
+        let setting_engine = SettingEngineBuilder::new()
+            .with_sctp_rto(initial, min, max)
+            .build();
+        let pc = RTCPeerConnectionBuilder::new()
+            .with_setting_engine(setting_engine)
+            .build(Instant::now())
+            .unwrap();
+        assert_eq!(
+            pc.sctp_transport().rto,
+            Some(::sctp::RtoConfig::new(initial, min, max))
+        );
+
+        let pc = RTCPeerConnectionBuilder::new()
+            .build(Instant::now())
+            .unwrap();
+        assert_eq!(pc.sctp_transport().rto, None);
+    }
+
     // The graph the spec exposes: `pc.sctp` is the only way in, and the rest is walked.
     #[test]
     fn sctp_is_none_until_sctp_is_negotiated() {

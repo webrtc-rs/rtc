@@ -2425,6 +2425,9 @@ fn test_timed_zero_fragment_loss_restores_receive_window() -> Result<()> {
 #[path = "timer_deadline_test.rs"]
 mod timer_deadline_test;
 
+#[path = "rto_config_test.rs"]
+mod rto_config_test;
+
 #[path = "retransmission_review_test.rs"]
 mod retransmission_review_test;
 

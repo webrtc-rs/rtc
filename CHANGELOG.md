@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Configurable SCTP retransmission timeout**
+  ([#402](https://github.com/webrtc-rs/rtc/issues/402)).
+  `SettingEngineBuilder::with_sctp_rto(initial, min, max)` sets RFC 9260's RTO.Initial, RTO.Min
+  and RTO.Max for data channels, and `rtc-sctp` gains `RtoConfig` and
+  `TransportConfig::with_rto`. A data channel that sends small, sparse messages rarely has enough
+  in flight for fast retransmit, so a lost message waits for the RTO, and repeated losses double
+  it up to 60 s. Lower bounds recover sooner; libwebrtc uses 500 ms, 400 ms and 3 s. The maximum
+  caps the backoff of every SCTP timer, INIT, COOKIE ECHO, SHUTDOWN and RE-CONFIG included. The
+  defaults stay at RFC 9260's 1 s, 1 s and 60 s, whose Section 16 says the minimum SHOULD be 1 s.
 - **TURN over TLS building blocks (`turns:` URLs, RFC 7065)**
   ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
   [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). Behind new Cargo features, all

@@ -562,8 +562,8 @@ impl Association {
             my_max_num_inbound_streams: config.max_num_inbound_streams(),
             max_payload_size,
 
-            rto_mgr: RtoManager::new(),
-            timers: TimerTable::new(config.timer_config()),
+            rto_mgr: RtoManager::new(config.rto()),
+            timers: TimerTable::new(config.timer_config(), config.rto()),
             pending_queue: PendingQueue::with_scheduler(config.stream_scheduler()),
             rack: config.rack_tlp().then(Rack::default),
 

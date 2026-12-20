@@ -41,6 +41,77 @@ impl Default for TimerConfig {
     }
 }
 
+/// Bounds of the retransmission timeout (RTO): RFC 9260's protocol parameters RTO.Initial,
+/// RTO.Min and RTO.Max (Sections 6.3.1 and 16).
+///
+/// `Default` is RFC 9260's recommendation: 1 s, 1 s and 60 s. An interactive data channel that
+/// sends small, sparse messages rarely has enough in flight for fast retransmit, so a lost
+/// message waits for the RTO, and repeated losses double it up to the maximum. Lower bounds
+/// recover sooner; libwebrtc uses 500 ms, 400 ms and 3 s for data channels.
+///
+/// RFC 9260 says RTO.Min SHOULD be 1 s, because a low minimum causes needless retransmissions
+/// (Section 6.3.1, rule C6). A minimum below the peer's delayed acknowledgement, 200 ms by
+/// default, retransmits a message the peer has simply not acknowledged yet.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct RtoConfig {
+    initial_ms: u64,
+    min_ms: u64,
+    max_ms: u64,
+}
+
+impl Default for RtoConfig {
+    fn default() -> Self {
+        Self {
+            initial_ms: RTO_INITIAL,
+            min_ms: RTO_MIN,
+            max_ms: RTO_MAX,
+        }
+    }
+}
+
+impl RtoConfig {
+    /// The RTO starts at `initial`, and stays within `min` and `max`, backoff included.
+    ///
+    /// The bounds are kept consistent: `min` is at least 1 ms, `max` at least `min`, and
+    /// `initial` between the two. Timeouts have millisecond resolution; a finer part is dropped.
+    pub fn new(initial: Duration, min: Duration, max: Duration) -> Self {
+        let millis = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+        let min_ms = millis(min).max(1);
+        let max_ms = millis(max).max(min_ms);
+        let initial_ms = millis(initial).clamp(min_ms, max_ms);
+        let config = Self {
+            initial_ms,
+            min_ms,
+            max_ms,
+        };
+        if (config.initial(), config.min(), config.max()) != (initial, min, max) {
+            log::warn!(
+                "sctp rto bounds adjusted from initial {initial:?}, min {min:?}, max {max:?} to \
+                 {:?}, {:?}, {:?}",
+                config.initial(),
+                config.min(),
+                config.max()
+            );
+        }
+        config
+    }
+
+    /// The RTO before a round trip has been measured (RTO.Initial).
+    pub fn initial(&self) -> Duration {
+        Duration::from_millis(self.initial_ms)
+    }
+
+    /// The lowest RTO (RTO.Min).
+    pub fn min(&self) -> Duration {
+        Duration::from_millis(self.min_ms)
+    }
+
+    /// The highest RTO, backoff included (RTO.Max).
+    pub fn max(&self) -> Duration {
+        Duration::from_millis(self.max_ms)
+    }
+}
+
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq)]
 pub(crate) enum Timer {
     T1Init = 0,
@@ -67,7 +138,7 @@ impl Timer {
 }
 
 /// A table of data associated with each distinct kind of `Timer`
-#[derive(Debug, Copy, Clone, Default)]
+#[derive(Debug, Copy, Clone)]
 pub(crate) struct TimerTable {
     data: [Option<Instant>; TIMER_COUNT],
     retrans: [usize; TIMER_COUNT],
@@ -75,11 +146,28 @@ pub(crate) struct TimerTable {
     shutdown_interval: Option<u64>,
     reconfig_interval: Option<u64>,
     reconfig_in_progress: bool,
+    /// RTO.Max: the cap on the backoff of the timers this table doubles itself.
+    rto_max: u64,
+}
+
+impl Default for TimerTable {
+    fn default() -> Self {
+        Self {
+            data: Default::default(),
+            retrans: Default::default(),
+            max_retrans: Default::default(),
+            shutdown_interval: None,
+            reconfig_interval: None,
+            reconfig_in_progress: false,
+            rto_max: RTO_MAX,
+        }
+    }
 }
 
 impl TimerTable {
-    pub fn new(time_config: TimerConfig) -> Self {
+    pub fn new(time_config: TimerConfig, rto: RtoConfig) -> Self {
         TimerTable {
+            rto_max: rto.max_ms,
             max_retrans: [
                 time_config.max_t1_init_retrans,     //T1Init
                 time_config.max_t1_cookie_retrans,   //T1Cookie
@@ -126,7 +214,7 @@ impl TimerTable {
         } else if matches!(timer, Timer::Ack | Timer::T3RTX) {
             interval
         } else {
-            calculate_next_timeout(interval, self.retrans[timer as usize])
+            calculate_next_timeout(interval, self.retrans[timer as usize], self.rto_max)
         };
 
         let time = now + Duration::from_millis(interval);
@@ -171,8 +259,9 @@ impl TimerTable {
     pub fn is_expired(&mut self, timer: Timer, after: Instant) -> (bool, bool, usize) {
         let expired = self.data[timer as usize].is_some_and(|x| x <= after);
         let mut failure = false;
+        let rto_max = self.rto_max;
         if expired && let Some(interval) = self.control_interval(timer) {
-            *interval = interval.map(|previous| calculate_next_timeout(previous, 1));
+            *interval = interval.map(|previous| calculate_next_timeout(previous, 1, rto_max));
         }
         if expired && !(timer == Timer::Reconfig && self.reconfig_in_progress) {
             self.retrans[timer as usize] += 1;
@@ -196,7 +285,7 @@ const RTT_CLOCK_GRANULARITY_MS: f64 = 1.0;
 
 /// rtoManager manages Rtx timeout values.
 /// This is an implementation of RFC 9260 sec 6.3.1.
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub(crate) struct RtoManager {
     // Keep fractional milliseconds between samples. Rounding each update
     // can pin the estimate at zero on a low-latency path.
@@ -204,13 +293,29 @@ pub(crate) struct RtoManager {
     pub(crate) rttvar: f64,
     pub(crate) rto: u64,
     pub(crate) no_update: bool,
+    bounds: RtoConfig,
+}
+
+impl Default for RtoManager {
+    /// The RFC 9260 bounds, with the RTO at zero until set: a placeholder for an association
+    /// that is not built from a config.
+    fn default() -> Self {
+        RtoManager {
+            srtt_ms: None,
+            rttvar: 0.0,
+            rto: 0,
+            no_update: false,
+            bounds: RtoConfig::default(),
+        }
+    }
 }
 
 impl RtoManager {
     /// newRTOManager creates a new rtoManager.
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(bounds: RtoConfig) -> Self {
         RtoManager {
-            rto: RTO_INITIAL,
+            rto: bounds.initial_ms,
+            bounds,
             ..Default::default()
         }
     }
@@ -239,7 +344,8 @@ impl RtoManager {
             self.rttvar = RTT_CLOCK_GRANULARITY_MS;
         }
         self.srtt_ms = Some(estimate);
-        self.rto = ((estimate + 4.0 * self.rttvar) as u64).clamp(RTO_MIN, RTO_MAX);
+        self.rto =
+            ((estimate + 4.0 * self.rttvar) as u64).clamp(self.bounds.min_ms, self.bounds.max_ms);
         estimate.round() as u64
     }
 
@@ -251,7 +357,7 @@ impl RtoManager {
     /// RFC 9260 6.3.3 E2: retain backoff until a new RTT measurement updates RTO.
     pub(crate) fn backoff(&mut self) {
         if !self.no_update {
-            self.rto = self.rto.saturating_mul(2).min(RTO_MAX);
+            self.rto = self.rto.saturating_mul(2).min(self.bounds.max_ms);
         }
     }
 
@@ -263,7 +369,7 @@ impl RtoManager {
 
         self.srtt_ms = None;
         self.rttvar = 0.0;
-        self.rto = RTO_INITIAL;
+        self.rto = self.bounds.initial_ms;
     }
 
     /// set RTO value for testing
@@ -273,16 +379,16 @@ impl RtoManager {
     }
 }
 
-fn calculate_next_timeout(rto: u64, n_rtos: usize) -> u64 {
+fn calculate_next_timeout(rto: u64, n_rtos: usize, rto_max: u64) -> u64 {
     // RFC 4096 sec 6.3.3.  Handle T3-rtx Expiration
     //   E2)  For the destination address for which the timer expires, set RTO
     //        <- RTO * 2 ("back off the timer").  The maximum value discussed
     //        in rule C7 above (RTO.max) may be used to provide an upper bound
     //        to this doubling operation.
     if n_rtos < 31 {
-        std::cmp::min(rto << n_rtos, RTO_MAX)
+        std::cmp::min(rto << n_rtos, rto_max)
     } else {
-        RTO_MAX
+        rto_max
     }
 }
 
@@ -292,7 +398,7 @@ mod tests {
 
     #[test]
     fn zero_rtt_variation_uses_the_clock_granularity() {
-        let mut rto = RtoManager::new();
+        let mut rto = RtoManager::new(RtoConfig::default());
         // A submillisecond RTT reaches the estimator as zero milliseconds.
         rto.set_new_rtt(0);
         assert_eq!(rto.srtt(), Some(0));
@@ -310,7 +416,7 @@ mod tests {
 
     #[test]
     fn rto_backoff_respects_pinned_rto() {
-        let mut rto = RtoManager::new();
+        let mut rto = RtoManager::new(RtoConfig::default());
         rto.set_rto(1000, true);
         rto.backoff();
         assert_eq!(1000, rto.get_rto());
@@ -325,15 +431,19 @@ mod tests {
     #[test]
     fn rto_manager_uses_rfc9260_initial_rto() {
         assert_eq!(RTO_INITIAL, 1000);
-        assert_eq!(RtoManager::new().get_rto(), RTO_INITIAL);
+        assert_eq!(RtoManager::new(RtoConfig::default()).get_rto(), RTO_INITIAL);
     }
 
     #[test]
     fn t1_init_starts_at_initial_rto_before_an_rtt_is_measured() {
         let now = Instant::now();
-        let mut timers = TimerTable::new(TimerConfig::default());
+        let mut timers = TimerTable::new(TimerConfig::default(), RtoConfig::default());
 
-        timers.start(Timer::T1Init, now, RtoManager::new().get_rto());
+        timers.start(
+            Timer::T1Init,
+            now,
+            RtoManager::new(RtoConfig::default()).get_rto(),
+        );
 
         assert_eq!(timers.next_timeout(), Some(now + Duration::from_secs(1)));
     }
@@ -341,10 +451,13 @@ mod tests {
     #[test]
     fn control_backoff_uses_one_interval_until_stopped() {
         for timer in [Timer::T2Shutdown, Timer::Reconfig] {
-            let mut timers = TimerTable::new(TimerConfig {
-                max_reconfig_retrans: usize::MAX,
-                ..TimerConfig::default()
-            });
+            let mut timers = TimerTable::new(
+                TimerConfig {
+                    max_reconfig_retrans: usize::MAX,
+                    ..TimerConfig::default()
+                },
+                RtoConfig::default(),
+            );
             let mut now = Instant::now();
             // A new procedure uses the current RTO, including previous DATA
             // backoff. Later DATA RTT updates/backoffs cannot compound it.

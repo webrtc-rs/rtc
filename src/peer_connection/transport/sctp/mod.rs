@@ -68,6 +68,8 @@ pub(crate) struct SctpTransport {
 
     // Time-based loss detection with the undo of a needless cut (RFC 8985), off by default.
     pub(crate) rack_tlp: bool,
+    // Bounds of the retransmission timeout. None uses the sctp crate default (RFC 9260).
+    pub(crate) rto: Option<::sctp::RtoConfig>,
 
     pub(crate) internal_buffer: Vec<u8>,
 }
@@ -98,6 +100,7 @@ impl SctpTransport {
             max_inbound_streams: None,
 
             rack_tlp: false,
+            rto: None,
             internal_buffer: vec![],
         }
     }
@@ -130,6 +133,12 @@ impl SctpTransport {
     /// Turns on time-based loss detection for the association `start()` builds.
     pub(crate) fn with_rack_tlp(mut self, enabled: bool) -> Self {
         self.rack_tlp = enabled;
+        self
+    }
+
+    /// Sets the retransmission timeout bounds of the association `start()` builds.
+    pub(crate) fn with_rto(mut self, rto: Option<::sctp::RtoConfig>) -> Self {
+        self.rto = rto;
         self
     }
 
@@ -294,7 +303,7 @@ impl SctpTransport {
         } else {
             ::sctp::StreamScheduler::FirstComeFirstServed
         };
-        let sctp_transport_config = self
+        let mut sctp_transport_config = self
             .unnegotiated_transport_config()
             .with_max_message_size(max_message_size)
             .with_sctp_port(local_port)
@@ -302,6 +311,9 @@ impl SctpTransport {
             .with_stream_scheduler(scheduler)
             .with_data_channel_buffer_accounting(true)
             .with_rack_tlp(self.rack_tlp);
+        if let Some(rto) = self.rto {
+            sctp_transport_config = sctp_transport_config.with_rto(rto);
+        }
 
         let server_config = match self.snap.on_transport_start(sctp_transport_config) {
             // Neither DTLS role waits for an INIT or sends one: each side creates its
@@ -692,6 +704,49 @@ mod tests {
             .sctp_transport_config
             .expect("client transport config")
             .rack_tlp()
+    }
+
+    fn rto_after_start(transport: SctpTransport) -> ::sctp::RtoConfig {
+        let mut transport = transport;
+        transport
+            .start(
+                RTCDtlsRole::Client,
+                SCTPTransportCapabilities {
+                    max_message_size: 0,
+                },
+                5000,
+                5000,
+            )
+            .expect("start");
+        transport
+            .sctp_transport_config
+            .expect("client transport config")
+            .rto()
+    }
+
+    /// rtc#402: `start()` builds the association with the configured RTO bounds, and with the
+    /// RFC 9260 defaults when none are set.
+    #[test]
+    fn start_applies_the_rto_bounds() {
+        let new = || {
+            SctpTransport::new(
+                SctpMaxMessageSize::default(),
+                None,
+                None,
+                test_transport_id(TransportKind::Sctp),
+                test_transport_id(TransportKind::Dtls),
+            )
+        };
+        let rto = ::sctp::RtoConfig::new(
+            std::time::Duration::from_millis(500),
+            std::time::Duration::from_millis(400),
+            std::time::Duration::from_secs(3),
+        );
+        assert_eq!(rto, rto_after_start(new().with_rto(Some(rto))));
+        assert_eq!(
+            ::sctp::RtoConfig::default(),
+            rto_after_start(new().with_rto(None))
+        );
     }
 
     #[test]
