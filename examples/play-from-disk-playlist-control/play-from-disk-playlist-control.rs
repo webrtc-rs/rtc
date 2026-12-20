@@ -659,7 +659,7 @@ async fn run_peer_connection(
     );
 
     let mut buf = vec![0; 2000];
-    let mut last_stream_time = Instant::now();
+    let mut next_page_at = Instant::now();
 
     loop {
         // Send outgoing messages
@@ -687,6 +687,7 @@ async fn run_peer_connection(
                     println!("Peer Connection State: {}", state);
                     if state == RTCPeerConnectionState::Connected {
                         connected = true;
+                        next_page_at = Instant::now();
                     } else if state == RTCPeerConnectionState::Failed
                         || state == RTCPeerConnectionState::Closed
                     {
@@ -743,7 +744,7 @@ async fn run_peer_connection(
         }
 
         // Stream audio if connected
-        if connected && last_stream_time.elapsed() >= Duration::from_millis(20) {
+        if connected && Instant::now() >= next_page_at {
             let track_idx = current_track.load(Ordering::SeqCst) as usize;
             if track_idx < tracks.len() {
                 let track = &tracks[track_idx];
@@ -787,7 +788,12 @@ async fn run_peer_connection(
                         rtp_sender.write_rtp(Instant::now(), packet)?;
                     }
 
-                    last_stream_time = Instant::now();
+                    // Preserve the media clock across late timer wakes. Re-basing every
+                    // packet on now accumulates scheduling jitter across the whole song.
+                    next_page_at += sample_duration;
+                    if next_page_at < Instant::now() {
+                        next_page_at = Instant::now();
+                    }
 
                     // Check for track switch
                     let switch = switch_track.swap(-1, Ordering::SeqCst);
@@ -832,7 +838,7 @@ async fn run_peer_connection(
             continue;
         }
 
-        let timer = tokio::time::sleep(delay_from_now.min(Duration::from_millis(10)));
+        let timer = tokio::time::sleep(delay_from_now);
         tokio::pin!(timer);
 
         tokio::select! {
@@ -841,6 +847,7 @@ async fn run_peer_connection(
             _ = shutdown_rx.changed() => {
                 break;
             }
+            _ = tokio::time::sleep_until(next_page_at.into()), if connected => {}
             _ = timer.as_mut() => {
                 peer_connection.handle_timeout(Instant::now())?;
             }
