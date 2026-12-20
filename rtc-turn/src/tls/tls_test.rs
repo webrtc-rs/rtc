@@ -450,6 +450,30 @@ mod with_test_server {
         ));
     }
 
+    /// A server that closes in the same bytes as its last handshake flight is answered too: the
+    /// client's `Finished` and its `close_notify` leave together.
+    #[test]
+    fn a_close_with_the_last_handshake_bytes_is_answered_with_a_close() {
+        let ca = TestCa::generate();
+        let mut server = ca.server(&["turn.example.com"]);
+        let mut handshake = start(&ca.config(), "turn.example.com");
+        server.receive(&handshake.take_outgoing());
+        server.close();
+        let HandshakeProgress::Established(mut stream) =
+            handshake.advance(&server.take_outgoing()).unwrap()
+        else {
+            panic!("the server's first flight completes a TLS 1.3 handshake");
+        };
+        assert!(matches!(
+            stream.decrypt(&[]),
+            Err(TurnTlsClosed::PeerClosed)
+        ));
+        assert_eq!(
+            server.observe(&stream.take_outgoing()).client,
+            TestTlsClientState::ClosedCleanly
+        );
+    }
+
     #[test]
     fn decrypting_nothing_on_an_idle_stream_returns_no_plaintext() {
         let ca = TestCa::generate();
