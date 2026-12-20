@@ -271,6 +271,13 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   or removed it with DTLS still up, as after the peer's ABORT, a channel waits for the next one
   rather than being opened on it, where a negotiated channel reported open with nothing to carry
   it. A negotiated channel created after the association is up still reports no `OnOpen`.
+- Data channels get every stream id the association negotiated. With N streams the ids are 0 to
+  N - 1, but the last id of each side's half was never handed out: with 4 streams, the DTLS server
+  got only id 1, not 3. Running out of ids also returned an error from the whole connected
+  procedure, so no channel waiting for it opened. As W3C has it, a channel that gets no id below the
+  negotiated stream count, an out-of-band one too, now closes with `OnError` and `OnClose` and the
+  others open; `create_data_channel` on a connected transport returns `ErrMaxDataChannelID` and
+  keeps nothing, where the channel stayed behind.
 - SCTP coalesces requests to repeat an unchanged FORWARD TSN for one smoothed RTT
   (1–200 ms), or 200 ms before the first sample. `poll_timeout` exposes the repeat
   deadline. A new forward point or a retransmission timeout still triggers an

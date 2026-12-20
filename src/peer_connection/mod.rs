@@ -2054,9 +2054,23 @@ impl RTCPeerConnection {
             && self.sctp_transport().is_association_connected(handle)
             && matches!(dtls_role, RTCDtlsRole::Client | RTCDtlsRole::Server)
         {
+            // W3C createDataChannel: with the DTLS role known, the id is generated now, and "if
+            // no available ID could be generated", or the transport is connected and the id is
+            // not below [[MaxChannels]], it throws an OperationError. The channel is not kept.
             let max_channels = self.sctp_transport().max_channels();
-            self.data_channels
+            let unassigned = self
+                .data_channels
                 .assign_stream_ids(dtls_role, max_channels)?;
+            let out_of_range = self
+                .data_channels
+                .get(&id)
+                .and_then(|dc| dc.stream_id)
+                .zip(max_channels)
+                .is_some_and(|(stream_id, max)| stream_id >= max);
+            if unassigned.contains(&id) || out_of_range {
+                self.data_channels.remove(&id);
+                return Err(Error::ErrMaxDataChannelID);
+            }
 
             let data_channel = self
                 .data_channels
@@ -2543,10 +2557,20 @@ mod tests {
     /// An established association, as SCTP-over-SDP (SNAP) sets one up: both INITs are known
     /// up front, so it is established without a handshake on the wire.
     fn established_association() -> (AssociationHandle, sctp::Association) {
+        established_association_with_streams(u16::MAX)
+    }
+
+    /// [`established_association`] with `streams` streams negotiated each way.
+    fn established_association_with_streams(
+        streams: u16,
+    ) -> (AssociationHandle, sctp::Association) {
         use sctp::{
             ClientConfig, Endpoint, EndpointConfig, LocalInit, RemoteInit, TransportConfig,
         };
-        let peer = LocalInit::generate(&TransportConfig::default());
+        let config = TransportConfig::default()
+            .with_max_num_outbound_streams(streams)
+            .with_max_num_inbound_streams(streams);
+        let peer = LocalInit::generate(&config);
         let remote = RemoteInit::parse(&peer.chunk_bytes()).unwrap();
         let mut endpoint = Endpoint::new(
             "127.0.0.1:5000".parse().unwrap(),
@@ -2558,7 +2582,7 @@ mod tests {
             .connect_with_snap(
                 ClientConfig::default(),
                 "127.0.0.1:5001".parse().unwrap(),
-                LocalInit::generate(&TransportConfig::default()),
+                LocalInit::generate(&config),
                 &remote,
             )
             .unwrap();
@@ -2960,6 +2984,45 @@ mod tests {
             );
             assert_eq!(internal.ready_state, RTCDataChannelState::Connecting);
         }
+    }
+
+    /// W3C createDataChannel: once the transport is connected, a channel that cannot be given
+    /// an id below [[MaxChannels]] throws an OperationError, and is not kept. With four streams
+    /// the DTLS client has ids 0 and 2; id 2 is a valid one.
+    #[test]
+    fn create_data_channel_fails_without_a_stream_and_keeps_nothing() {
+        let mut pc = RTCPeerConnectionBuilder::new()
+            .build(Instant::now())
+            .unwrap();
+        pc.dtls_transport_mut().dtls_role = RTCDtlsRole::Client;
+        let (handle, association) = established_association_with_streams(4);
+        pc.sctp_transport_mut()
+            .sctp_associations
+            .insert(handle, association);
+        assert_eq!(pc.sctp_transport().max_channels(), Some(4));
+        pc.pipeline_context
+            .datachannel_handler_context
+            .connected_association = Some(handle.0);
+
+        for expected in [0, 2] {
+            let id = pc.create_data_channel("in-band", None).unwrap().id();
+            assert_eq!(pc.data_channels.get(&id).unwrap().stream_id, Some(expected));
+        }
+        let kept = pc.data_channels.len();
+        assert!(matches!(
+            pc.create_data_channel("one too many", None).err(),
+            Some(Error::ErrMaxDataChannelID)
+        ));
+        let negotiated = RTCDataChannelInit {
+            negotiated: Some(4),
+            ..Default::default()
+        };
+        assert!(matches!(
+            pc.create_data_channel("past the streams", Some(negotiated))
+                .err(),
+            Some(Error::ErrMaxDataChannelID)
+        ));
+        assert_eq!(pc.data_channels.len(), kept, "a failed channel is not kept");
     }
 
     /// The mirror of the first case: with no resolved DTLS role there is no correct parity, so

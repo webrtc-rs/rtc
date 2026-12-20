@@ -12,6 +12,7 @@ use crate::peer_connection::message::internal::{
     ApplicationMessage, DTLSMessage, DataChannelEvent, RTCMessageInternal, TaggedRTCMessageInternal,
 };
 use crate::peer_connection::transport::dtls::role::RTCDtlsRole;
+use crate::peer_connection::transport::sctp::SCTP_MAX_CHANNELS;
 use crate::statistics::accumulator::RTCStatsAccumulator;
 use log::{debug, warn};
 use sctp::{PayloadProtocolIdentifier, StreamId};
@@ -169,6 +170,38 @@ impl<'a> DataChannelHandler<'a> {
                 RTCDataChannelEvent::OnClose(channel_id),
             )),
         });
+    }
+
+    /// W3C §6.1.1.3, the connected procedure: a channel that could not be given a stream id,
+    /// or whose id is not below `[[MaxChannels]]`, is closed due to a failure, with an
+    /// `OnError` and then an `OnClose`. The other channels are opened all the same.
+    ///
+    /// `unassigned` are the channels [`DataChannelRegistry::assign_stream_ids`] left without an
+    /// id; a negotiated channel can hold an id past the negotiated stream count.
+    fn fail_channels_without_a_stream(&mut self, now: Instant, unassigned: Vec<RTCDataChannelId>) {
+        let max = self.max_channels.unwrap_or(SCTP_MAX_CHANNELS);
+        let mut failed = unassigned;
+        failed.extend(
+            self.data_channels
+                .values()
+                .filter(|dc| dc.data_channel.is_none() && dc.stream_id.is_some_and(|id| id >= max))
+                .map(|dc| dc.id),
+        );
+        failed.sort_unstable();
+        for id in failed {
+            let Some(mut dc) = self.data_channels.remove(&id) else {
+                continue;
+            };
+            warn!("closing data channel {id}: no stream id below the {max} streams negotiated");
+            dc.ready_state = RTCDataChannelState::Closed;
+            self.ctx.event_outs.push_back(TaggedRTCEventInternal {
+                now,
+                event: RTCEventInternal::RTCPeerConnectionEvent(
+                    RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnError(id)),
+                ),
+            });
+            self.announce_closed(now, dc);
+        }
     }
 
     /// Emit the `DataChannelEvent::Open` application message and record the
@@ -475,8 +508,10 @@ impl<'a>
                 // the DTLS role is resolved and the negotiated stream count is known. This is
                 // the first moment a stream id can be chosen correctly, and therefore the
                 // moment it is chosen at all (RFC 8832 §6).
-                self.data_channels
+                let unassigned = self
+                    .data_channels
                     .assign_stream_ids(self.dtls_role, self.max_channels)?;
+                self.fail_channels_without_a_stream(now, unassigned);
 
                 // Out-of-band negotiated channels have no DCEP handshake, so they are
                 // open immediately and fire the open event here. In-band channels stay
@@ -1045,6 +1080,67 @@ mod tests {
             .collect();
         closes.sort_unstable();
         assert_eq!(handles, closes);
+    }
+
+    /// W3C §6.1.1.3: with four streams negotiated, the DTLS server has ids 1 and 3. A third
+    /// in-band channel, and a negotiated one pinned to id 5, close due to a failure; the
+    /// others still open, and the connected procedure is not cut short.
+    #[test]
+    fn channels_without_a_stream_close_and_the_others_open() {
+        let now = Instant::now();
+        let mut ctx = DataChannelHandlerContext::new(now);
+        let pending = || {
+            let mut dc = in_band_channel(0);
+            dc.stream_id = None;
+            dc
+        };
+        let (mut data_channels, handles) =
+            registry(vec![pending(), pending(), pending(), negotiated_channel(5)]);
+        let mut stats = RTCStatsAccumulator::new();
+
+        let mut handler = DataChannelHandler::new(
+            &mut ctx,
+            &mut data_channels,
+            &mut stats,
+            None,
+            RTCDtlsRole::Server,
+            Some(4),
+        );
+        handler
+            .handle_event(TaggedRTCEventInternal {
+                now,
+                event: RTCEventInternal::SCTPHandshakeComplete(0),
+            })
+            .unwrap();
+
+        for (handle, stream_id) in [(handles[0], 1), (handles[1], 3)] {
+            let dc = data_channels.get(&handle).expect("opened");
+            assert_eq!(dc.stream_id, Some(stream_id));
+            assert!(dc.data_channel.is_some(), "dialed");
+        }
+        let failed = [handles[2], handles[3]];
+        for handle in failed {
+            assert!(!data_channels.contains(&handle), "removed");
+        }
+        let events: Vec<_> = ctx
+            .event_outs
+            .iter()
+            .filter_map(|e| match &e.event {
+                RTCEventInternal::RTCPeerConnectionEvent(
+                    RTCPeerConnectionEvent::OnDataChannel(event),
+                ) => Some(format!("{event:?}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            events,
+            [
+                format!("OnError({})", failed[0]),
+                format!("OnClose({})", failed[0]),
+                format!("OnError({})", failed[1]),
+                format!("OnClose({})", failed[1]),
+            ]
+        );
     }
 
     /// The handler forgets its connected association once SCTP removes it, and only that one:
