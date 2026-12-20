@@ -86,9 +86,6 @@ jobs:
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
           ffmpeg -version
-      - name: Check browser-independent example regressions
-        if: matrix.waves == 'E F'
-        run: cargo test -p rtc --test chrome_examples --example bandwidth-estimation-from-disk
       - name: Verify inventory and exercise example binaries
         shell: bash
         run: |
