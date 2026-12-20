@@ -739,9 +739,32 @@ fn forwarder_ports() -> Result<(u16, u16)> {
 /// alter ICE credentials, candidate addresses and the DTLS fingerprint.
 fn swap_pt(sdp: &str, a: u8, b: u8) -> String {
     let mut out = String::new();
+    let swap = |n: u8| {
+        if n == a {
+            b
+        } else if n == b {
+            a
+        } else {
+            n
+        }
+    };
     for line in sdp.split_inclusive('\n') {
         for (idx, token) in line.split_inclusive(char::is_whitespace).enumerate() {
             let field = token.trim_end();
+            // RED's parameters are the redundant encodings' payload types,
+            // as in `a=fmtp:63 111/111` (RFC 2198 section 5).
+            if line.starts_with("a=fmtp:")
+                && idx == 1
+                && field.contains('/')
+                && let Ok(pts) = field
+                    .split('/')
+                    .map(str::parse::<u8>)
+                    .collect::<Result<Vec<_>, _>>()
+            {
+                let remapped: Vec<String> = pts.iter().map(|&n| swap(n).to_string()).collect();
+                out.push_str(&token.replacen(field, &remapped.join("/"), 1));
+                continue;
+            }
             let pt = if line.starts_with("m=") && idx >= 3 {
                 Some(field)
             } else if idx == 0 {
@@ -770,8 +793,8 @@ fn swap_pt(sdp: &str, a: u8, b: u8) -> String {
 #[test]
 fn remapping_preserves_transport_and_codec_parameters() {
     let other = "a=fingerprint:sha-256 96:98:A1\r\na=ice-pwd:x96y98\r\na=candidate:96 1 udp 98 127.0.0.1 96 typ host\r\n";
-    let media = "m=video 9 UDP/TLS/RTP/SAVPF 96 97 98\r\na=rtpmap:96 VP8/90000\r\na=fmtp:97 apt=96\r\na=rtcp-fb:98 nack\r\na=fmtp:96 max-fs=98\r\n";
-    let swapped = "m=video 9 UDP/TLS/RTP/SAVPF 98 97 96\r\na=rtpmap:98 VP8/90000\r\na=fmtp:97 apt=98\r\na=rtcp-fb:96 nack\r\na=fmtp:98 max-fs=98\r\n";
+    let media = "m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 63\r\na=rtpmap:96 VP8/90000\r\na=fmtp:97 apt=96\r\na=rtcp-fb:98 nack\r\na=fmtp:96 max-fs=98\r\na=rtpmap:63 red/90000\r\na=fmtp:63 96/98/100\r\n";
+    let swapped = "m=video 9 UDP/TLS/RTP/SAVPF 98 97 96 63\r\na=rtpmap:98 VP8/90000\r\na=fmtp:97 apt=98\r\na=rtcp-fb:96 nack\r\na=fmtp:98 max-fs=98\r\na=rtpmap:63 red/90000\r\na=fmtp:63 98/96/100\r\n";
     assert_eq!(
         swap_pt(&format!("{other}{media}"), 96, 98),
         format!("{other}{swapped}")
