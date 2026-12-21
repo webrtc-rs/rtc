@@ -1445,13 +1445,23 @@ async fn simulcast() -> Result<()> {
         "answer does not receive f;h;q"
     );
     s.connected(&[]).await?;
-    s.page
+    if let Err(err) = s
+        .page
         .wait(
             "__stats('inbound-rtp').then(s => s.filter(x => x.kind === 'video' && x.framesDecoded > 20).length === 3)",
             "three reflected layers",
             30,
         )
-        .await?;
+        .await
+    {
+        // Name the layer that fell short: what Chrome sent on each rid, what came back, and
+        // why its encoder was limited.
+        let layers = match layers(&s.page).await {
+            Ok(layers) => layers.to_string(),
+            Err(stats_err) => format!("unavailable: {stats_err}"),
+        };
+        return Err(err.context(format!("per-layer stats: {layers}")));
+    }
     let l = layers(&s.page).await?;
     for rid in ["f", "h", "q"] {
         let (out, back) = (&l["out"][rid], &l["back"][rid]);
