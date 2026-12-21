@@ -147,6 +147,9 @@
 //TODO: #[cfg(test)]
 //TODO: mod sdp_test;
 
+#[cfg(test)]
+mod msid_test;
+
 pub(crate) mod sdp_type;
 pub(crate) mod session_description;
 
@@ -176,7 +179,7 @@ use sdp::description::session::*;
 use sdp::extmap::ExtMap;
 use sdp::util::ConnectionRole;
 use shared::error::{Error, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use url::Url;
 
@@ -330,15 +333,19 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
                 // Handle `a=msid:<stream_id> <track_label>` The first value is the same as MediaStream.id
                 // in the browser and can be used to figure out which tracks belong to the same stream. The browser should
                 // figure this out automatically when an ontrack event is emitted on RTCPeerConnection.
+                // RFC 8830 section 2: `msid-value = msid-id [ SP msid-appdata ]`. The appdata (the
+                // track id) is optional; RFC 9429 section 5.2.1 tells senders to omit it. A missing
+                // track id is left empty here and chosen by the receiver below.
                 ATTR_KEY_MSID => {
                     if let Some(value) = &attr.value {
                         let mut split = value.split(' ');
 
-                        if let (Some(sid), Some(tid), None) =
-                            (split.next(), split.next(), split.next())
+                        if let (Some(sid), tid, None) = (split.next(), split.next(), split.next())
+                            && !sid.is_empty()
+                            && tid.is_none_or(|tid| !tid.is_empty())
                         {
                             stream_id = sid;
-                            track_id = tid;
+                            track_id = tid.unwrap_or_default();
                         }
                     }
                 }
@@ -417,7 +424,7 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
         // we will need to override tracks, and remove ssrcs.
         // This is in particular important for Firefox, as it uses both 'rid', 'simulcast'
         // and 'a=ssrc' lines.
-        if !track_id.is_empty() && !stream_id.is_empty() {
+        if !stream_id.is_empty() {
             let rids = get_rids(media);
             if !rids.is_empty() {
                 let simulcast_track = TrackDetails {
@@ -447,7 +454,39 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
         incoming_tracks.extend(tracks_in_media_section);
     }
 
+    assign_missing_track_ids(&mut incoming_tracks);
+
     incoming_tracks
+}
+
+/// Chooses a track id for every track whose `a=msid` line carried only the stream id
+/// (RFC 8830 section 3.2.2: the receiver creates the track and picks its identity).
+///
+/// The id is derived from the MID (plus the SSRC when a section declares several), so
+/// re-applying the same description yields the same identity and the receiver's track is
+/// kept across renegotiation. It is made unique against every other track id in the
+/// description, including ids a peer wrote explicitly.
+fn assign_missing_track_ids(tracks: &mut [TrackDetails]) {
+    let mut used: HashSet<String> = tracks
+        .iter()
+        .filter(|t| !t.track_id.is_empty())
+        .map(|t| t.track_id.clone())
+        .collect();
+
+    for track in tracks
+        .iter_mut()
+        .filter(|t| t.track_id.is_empty() && !t.stream_id.is_empty())
+    {
+        let mut id = match track.ssrc {
+            Some(ssrc) => format!("msid-{}-{ssrc}", track.mid),
+            None => format!("msid-{}", track.mid),
+        };
+        while used.contains(&id) {
+            id.push('_');
+        }
+        used.insert(id.clone());
+        track.track_id = id;
+    }
 }
 
 pub(crate) fn get_rids(media: &MediaDescription) -> Vec<SimulcastRid> {

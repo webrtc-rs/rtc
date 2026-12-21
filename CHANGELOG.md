@@ -201,6 +201,14 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- A remote media section whose `a=msid` line carries only the stream id now produces a receiver
+  track ([#339](https://github.com/webrtc-rs/rtc/issues/339)). RFC 8830 section 2 makes the
+  appdata optional and RFC 9429 section 5.2.1 omits it, so RID simulcast sections and sections
+  without `a=ssrc` lines used to be received without any track. The receiver now picks the track
+  id (`msid-<mid>`, with the SSRC appended when a section declares several, and made unique
+  against every other id in the description), so re-applying the same description keeps the
+  track's identity.
+
 - Stopping a negotiated RTP transceiver now requests renegotiation. Subsequent offers
   reject its media section with port zero and remove its MID from BUNDLE. Answers retain
   rejected sections in place, and applying the final rejection retires the transceiver
