@@ -2,11 +2,10 @@ use crate::{
     AeadAlgorithm, AeadCipher, BlockCipherAlgorithm, CbcAlgorithm, CbcCipher, CryptoError,
     SecretVec, StreamCipher, StreamCipherAlgorithm,
 };
-use aes::cipher::generic_array::GenericArray;
-use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit, KeyIvInit};
+use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit, KeyIvInit};
 use aes::{Aes128, Aes256};
 use ccm::Ccm;
-use ccm::aead::AeadInPlace;
+use ccm::aead::AeadInOut;
 use ccm::consts::{U8, U12, U16};
 use ctr::cipher::StreamCipher as CtrStreamCipher;
 use md5::{Digest, Md5};
@@ -48,18 +47,19 @@ pub(crate) fn block_encrypt(
     block: &mut [u8],
 ) -> Result<(), CryptoError> {
     check_len(AES_BLOCK_LEN, block.len(), LengthKind::Output)?;
+    let block: &mut [u8; AES_BLOCK_LEN] = block.try_into().expect("block length checked above");
     match algorithm {
         BlockCipherAlgorithm::Aes128 => {
             check_key_len(16, key.len())?;
             Aes128::new_from_slice(key)
                 .map_err(|_| invalid_key(16, key.len()))?
-                .encrypt_block(GenericArray::from_mut_slice(block));
+                .encrypt_block(block.into());
         }
         BlockCipherAlgorithm::Aes256 => {
             check_key_len(32, key.len())?;
             Aes256::new_from_slice(key)
                 .map_err(|_| invalid_key(32, key.len()))?
-                .encrypt_block(GenericArray::from_mut_slice(block));
+                .encrypt_block(block.into());
         }
     }
     Ok(())
@@ -135,13 +135,13 @@ impl ExpandedAesKey {
 
     fn encrypt(&self, block: &mut [u8; AES_BLOCK_LEN]) {
         match self {
-            Self::Aes256(cipher) => cipher.encrypt_block(GenericArray::from_mut_slice(block)),
+            Self::Aes256(cipher) => cipher.encrypt_block(block.into()),
         }
     }
 
     fn decrypt(&self, block: &mut [u8; AES_BLOCK_LEN]) {
         match self {
-            Self::Aes256(cipher) => cipher.decrypt_block(GenericArray::from_mut_slice(block)),
+            Self::Aes256(cipher) => cipher.decrypt_block(block.into()),
         }
     }
 }
@@ -170,15 +170,16 @@ enum AesKeyBits {
 impl StreamCipher for AesCtr {
     fn apply_keystream(&mut self, iv: &[u8], data: &mut [u8]) -> Result<(), CryptoError> {
         check_nonce_len(AES_BLOCK_LEN, iv.len())?;
-        let nonce = GenericArray::from_slice(iv);
         let key = self.key.as_ref();
         match self.bits {
             AesKeyBits::Aes128 => {
-                let mut stream = Aes128Ctr::new(GenericArray::from_slice(key), nonce);
+                let mut stream =
+                    Aes128Ctr::new_from_slices(key, iv).map_err(|_| invalid_key(16, key.len()))?;
                 stream.apply_keystream(data);
             }
             AesKeyBits::Aes256 => {
-                let mut stream = Aes256Ctr::new(GenericArray::from_slice(key), nonce);
+                let mut stream =
+                    Aes256Ctr::new_from_slices(key, iv).map_err(|_| invalid_key(32, key.len()))?;
                 stream.apply_keystream(data);
             }
         }
@@ -257,24 +258,17 @@ impl AeadCipher for CommonCcm {
     ) -> Result<(), CryptoError> {
         check_nonce_len(CCM_NONCE_LEN, nonce.len())?;
         check_tag_len(self.tag_len(), tag_out.len())?;
+        let nonce = nonce.try_into().expect("nonce length checked above");
         match self {
             Self::Full(cipher) => {
                 let tag = cipher
-                    .encrypt_in_place_detached(
-                        GenericArray::from_slice(nonce),
-                        aad,
-                        plaintext_and_ciphertext,
-                    )
+                    .encrypt_inout_detached(nonce, aad, plaintext_and_ciphertext.into())
                     .map_err(|_| CryptoError::AuthenticationFailed)?;
                 tag_out.copy_from_slice(&tag);
             }
             Self::Short(cipher) => {
                 let tag = cipher
-                    .encrypt_in_place_detached(
-                        GenericArray::from_slice(nonce),
-                        aad,
-                        plaintext_and_ciphertext,
-                    )
+                    .encrypt_inout_detached(nonce, aad, plaintext_and_ciphertext.into())
                     .map_err(|_| CryptoError::AuthenticationFailed)?;
                 tag_out.copy_from_slice(&tag);
             }
@@ -291,21 +285,22 @@ impl AeadCipher for CommonCcm {
     ) -> Result<(), CryptoError> {
         check_nonce_len(CCM_NONCE_LEN, nonce.len())?;
         check_tag_len(self.tag_len(), tag.len())?;
+        let nonce = nonce.try_into().expect("nonce length checked above");
         match self {
             Self::Full(cipher) => cipher
-                .decrypt_in_place_detached(
-                    GenericArray::from_slice(nonce),
+                .decrypt_inout_detached(
+                    nonce,
                     aad,
-                    ciphertext_and_plaintext,
-                    GenericArray::from_slice(tag),
+                    ciphertext_and_plaintext.into(),
+                    tag.try_into().expect("tag length checked above"),
                 )
                 .map_err(|_| CryptoError::AuthenticationFailed),
             Self::Short(cipher) => cipher
-                .decrypt_in_place_detached(
-                    GenericArray::from_slice(nonce),
+                .decrypt_inout_detached(
+                    nonce,
                     aad,
-                    ciphertext_and_plaintext,
-                    GenericArray::from_slice(tag),
+                    ciphertext_and_plaintext.into(),
+                    tag.try_into().expect("tag length checked above"),
                 )
                 .map_err(|_| CryptoError::AuthenticationFailed),
         }

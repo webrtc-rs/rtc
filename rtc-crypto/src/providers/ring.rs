@@ -6,7 +6,7 @@ use crate::{
     PublicKey, PublicKeyEncoding, RTCCrypto, RTCCryptoProvider, RTCRandom, SecretVec,
     SignatureScheme, SigningKey, StreamCipher, StreamCipherAlgorithm, constant_time_eq,
 };
-use ::hmac::Mac as RustCryptoMac;
+use ::hmac::{KeyInit as _, Mac as RustCryptoMac};
 use ring::aead;
 use ring::agreement;
 use ring::digest;
@@ -586,8 +586,7 @@ impl RustCryptoHmacSha1 {
     pub(crate) fn new(key: &[u8]) -> Self {
         Self {
             // HMAC accepts any key length: it hashes longer keys and zero-pads shorter ones.
-            keyed: <HmacSha1 as RustCryptoMac>::new_from_slice(key)
-                .expect("HMAC accepts keys of any length"),
+            keyed: HmacSha1::new_from_slice(key).expect("HMAC accepts keys of any length"),
         }
     }
 }
