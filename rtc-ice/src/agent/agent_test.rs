@@ -4558,3 +4558,27 @@ fn mapped_srflx_preserves_hidden_base_for_routing() -> Result<()> {
     assert!(mapped.marshal().contains("raddr 0.0.0.0 rport 9"));
     Ok(())
 }
+
+#[test]
+fn shared_external_address_keeps_both_local_bases() -> Result<()> {
+    let mut a = Agent::new_with_nat_1to1_ips(
+        Instant::now(),
+        Arc::new(AgentConfig::default()),
+        test_crypto_provider(),
+        &["203.0.113.1".into()],
+        CandidateType::Host,
+    )?;
+    a.add_remote_candidate(host_candidate("198.51.100.2", 6000)?)?;
+    for ip in ["10.0.0.1", "10.0.0.2"] {
+        assert!(a.add_local_candidate(host_candidate(ip, 5000)?)?);
+        assert!(!a.add_local_candidate(host_candidate(ip, 5000)?)?);
+        let base = SocketAddr::new(ip.parse().unwrap(), 5000);
+        let index = a
+            .find_local_candidate(base, TransportProtocol::UDP)
+            .unwrap();
+        assert_eq!(a.local_candidates[index].base_addr(), base);
+        assert!(a.find_pair(index, 0).is_some());
+    }
+    assert_eq!(a.candidate_pairs.len(), 2);
+    Ok(())
+}

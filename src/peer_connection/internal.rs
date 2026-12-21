@@ -16,7 +16,7 @@ use crate::peer_connection::state::signaling_state::check_next_signaling_state;
 use crate::peer_connection::transport::dtls::client_start::DtlsClientStart;
 use crate::peer_connection::transport::dtls::state::RTCDtlsTransportState;
 use crate::peer_connection::transport::ice::candidate::{
-    RTCIceCandidate, rtc_ice_candidates_from_ice_candidates,
+    RTCIceCandidate, first_advertisement, rtc_ice_candidates_from_ice_candidates,
 };
 use crate::peer_connection::transport::ice::sped;
 use crate::peer_connection::transport::{RTCIceCandidateType, RTCTransportId, TransportKind};
@@ -1706,21 +1706,28 @@ impl RTCPeerConnection {
         }
 
         // The agent may add a 1:1 NAT server reflexive candidate after the one given.
-        let added: Vec<RTCIceCandidate> = self.ice_transport().agent.get_local_candidates()
-            [count..]
-            .iter()
-            .map(RTCIceCandidate::from)
+        let candidates = self.ice_transport().agent.get_local_candidates();
+        let added: Vec<_> = (count..candidates.len())
+            .map(|index| {
+                (
+                    RTCIceCandidate::from(&candidates[index]),
+                    first_advertisement(candidates, index),
+                )
+            })
             .collect();
         let (ufrag, _) = self
             .pipeline_context
             .ice_handler_context
             .ice_transport
             .get_local_user_credentials();
-        for rtc_candidate in added {
+        for (rtc_candidate, announce) in added {
             self.pipeline_context
                 .stats
                 .register_local_candidate(&rtc_candidate, ufrag, url);
 
+            if !announce {
+                continue;
+            }
             // Emit OnIceCandidateEvent
             self.pipeline_context.event_outs.push_back(
                 RTCPeerConnectionEvent::OnIceCandidateEvent(RTCPeerConnectionIceEvent {

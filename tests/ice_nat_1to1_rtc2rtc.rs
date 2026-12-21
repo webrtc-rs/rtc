@@ -296,3 +296,19 @@ fn mdns_conceals_mapped_base_in_events_and_sdp() -> Result<()> {
     assert!(!sdp.contains("10.0.0.1"), "{sdp}");
     Ok(())
 }
+
+#[test]
+fn shared_external_address_is_signaled_once_per_component() -> Result<()> {
+    let mut pc = peer(
+        Instant::now(),
+        nat(&["203.0.113.1"], RTCIceCandidateType::Host).build(),
+    )?;
+    for base in [PRIVATE, "10.0.0.2:5000", PRIVATE] {
+        pc.add_local_candidate(host(base)?)?;
+    }
+    assert_eq!(announced(&mut pc).len(), 1);
+    pc.create_data_channel("test", None)?;
+    let sdp = pc.create_offer(None)?.sdp;
+    assert_eq!(sdp.matches("203.0.113.1 5000 typ host").count(), 2, "{sdp}");
+    Ok(())
+}

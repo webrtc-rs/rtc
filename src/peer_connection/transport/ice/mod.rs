@@ -82,7 +82,7 @@ impl IceTransport {
 
     /// get_local_candidates returns the sequence of valid local candidates associated with the ICEGatherer.
     pub(crate) fn get_local_candidates(&self) -> Result<Vec<RTCIceCandidate>> {
-        Ok(IceTransport::rtc_ice_candidates_from_ice_candidates(
+        Ok(candidate::rtc_ice_candidates_from_ice_candidates(
             self.agent.get_local_candidates(),
         ))
     }

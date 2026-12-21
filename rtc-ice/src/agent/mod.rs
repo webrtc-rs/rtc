@@ -579,7 +579,9 @@ impl Agent {
             c.conceal_related_address = true;
         }
         for cand in &self.local_candidates {
-            if cand.equal(&c) {
+            // RFC 8445 §5.1.3: identical advertised addresses can have distinct
+            // bases, e.g. a wildcard mux behind a single external address.
+            if cand.equal(&c) && cand.base_addr() == c.base_addr() {
                 return false;
             }
         }
