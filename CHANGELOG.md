@@ -9,6 +9,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`RTCTrackEvent::OnMute` and `RTCTrackEvent::OnUnmute`**
+  ([#382](https://github.com/webrtc-rs/rtc/issues/382)). A remote track is muted when a session
+  description stops this side receiving on its transceiver, as when the remote peer sets the
+  media section to `inactive`, or when an RTCP BYE names one of its SSRCs (W3C webrtc-pc,
+  "process the removal of a remote track"). Media arriving again on a transceiver that can
+  receive unmutes it. Only a track the application saw open is muted or unmuted.
+- **Configurable SCTP retransmission timeout**
+  ([#402](https://github.com/webrtc-rs/rtc/issues/402)).
+  `SettingEngineBuilder::with_sctp_rto(initial, min, max)` sets RFC 9260's RTO.Initial, RTO.Min
+  and RTO.Max for data channels, and `rtc-sctp` gains `RtoConfig` and
+  `TransportConfig::with_rto`. A data channel that sends small, sparse messages rarely has enough
+  in flight for fast retransmit, so a lost message waits for the RTO, and repeated losses double
+  it up to the configured maximum. This maximum caps both the measured RTO and retransmission
+  backoff for DATA, INIT, COOKIE ECHO, SHUTDOWN and RE-CONFIG. The RTO defaults remain 1 s
+  initial, 1 s minimum and 60 s maximum, as recommended by RFC 9260 §16.
+- **TURN over TLS building blocks (`turns:` URLs, RFC 7065)**
+  ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
+  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). Behind new Cargo features, all
+  off by default: `tls` and `tls-test-support` on `rtc-turn`, and `turn-tls` and
+  `turn-tls-test-support` on `rtc`, which enable them. With `tls`, the new `rtc_turn::tls` module
+  holds the TLS configuration (`TurnTlsConfig` built from `TurnTlsTrust::Roots` or
+  `TurnTlsTrust::Verifier`; nothing is trusted by default), the server name checked against the
+  certificate (`TurnTlsServerName`), and a Sans-I/O client session, `TurnTlsHandshake` and then
+  `TurnTlsStream`, that takes and returns bytes and reports how the connection ended as
+  `TurnTlsClosed`. It re-exports the rustls it takes as `rtc_turn::tls::rustls`.
+  `TurnTlsConfig::new` uses the `crypto-ring` or `crypto-aws-lc-rs` backend;
+  `TurnTlsConfig::with_crypto_provider` takes any rustls `CryptoProvider`, and
+  `TurnTlsConfig::with_stun_turn_alpn` offers the `stun.turn` ALPN ID (RFC 7443). With `turn-tls`,
+  `SettingEngineBuilder::with_turn_tls` and `SettingEngine::turn_tls` hold the configuration an
+  I/O layer uses for `turns:` servers; `rtc` itself opens no connection. `tls-test-support` adds an
+  in-memory certificate authority and TLS server (`rtc_turn::tls::test_support`). With the
+  features off, `rtc-turn` does not depend on rustls.
+- **A rejected TURN Allocate carries the server's STUN error code**
+  ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
+  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). `rtc_turn::client::Client`
+  reports an Allocate answered with an error response as `Event::AllocateError` with the new
+  `shared::error::Error::ErrTurnAllocateRejected { code, reason }`: the STUN error code and the
+  server's reason phrase, for authenticated and anonymous Allocates alike. Its `Display` is
+  `Allocate rejected with STUN error {code}: {reason}`; an authenticated rejection used to be
+  `Error::Other` with the text `"{message type} (error {code}: {reason})"`, so code that matched
+  that string must match the variant instead.
+- **SPED: the DTLS handshake can ride ICE connectivity checks**
+  ([draft-hancke-webrtc-sped](https://datatracker.ietf.org/doc/draft-hancke-webrtc-sped/),
+  [rtc#325](https://github.com/webrtc-rs/rtc/issues/325)). With
+  `SettingEngineBuilder::with_ice_sped(IceSpedMode::Negotiated)` each peer advertises
+  `a=ice-options:sped`, and when both did, the DTLS client starts with ICE and its flights travel
+  in the STUN Binding requests and responses, so the handshake can be complete by the time a pair
+  is selected. The non-standard interoperability mode
+  `IceSpedMode::InBand` can probe peers even when their SDP omits `sped`, contrary to
+  draft-01 §3.3.2.1. The default,
+  `IceSpedMode::Disabled`, leaves the SDP and every datagram unchanged.
+  `RTCDtlsTransport::ice_sped_outcome` reports whether the handshake was carried and, if not, why.
+- The pieces SPED is built from are public for standalone users: `rtc_stun::dtls_in_stun` (the
+  `DTLS-IN-STUN` and `DTLS-IN-STUN-ACK` attributes), `rtc_ice::Agent::start_sped` and the
+  `rtc_ice::sped` types with `rtc_ice::Event::EmbeddedDtlsPacket`, and
+  `rtc_dtls::Endpoint::set_handshake_retransmission` / `poll_handshake_flight` for handing
+  handshake flights to a carrier outside DTLS.
+- **SNAP: data channels can come up without the SCTP handshake**
+  ([draft-hancke-tsvwg-snap](https://datatracker.ietf.org/doc/draft-hancke-tsvwg-snap/)). With
+  `SettingEngineBuilder::with_sctp_snap(SctpSnapMode::Enabled)` each peer puts its SCTP INIT chunk
+  in an `a=sctp-init` attribute of the data section, and when both did, the association is
+  established as soon as DTLS is, two round trips sooner. The default, `SctpSnapMode::Disabled`,
+  writes and reads nothing, and a peer that does not answer with the attribute gets the handshake
+  as before. `RTCSctpTransport::snap_outcome` reports which happened and why. A later description
+  must repeat the INIT the association was started from; replacing the association to negotiate
+  a new one is not supported.
+- `rtc_sctp::Endpoint::connect_with_snap` starts an association from a `LocalInit` and the
+  peer's `RemoteInit` with no packets exchanged, for callers that carry the INIT chunks out of
+  band themselves. `TransportConfig::with_remote_sctp_port` sets the peer's port for it.
+- `rtc_sctp::TransportConfig::with_data_channel_buffer_accounting` enables application-byte
+  accounting for data channels. `TransportConfig::data_channel_buffer_accounting` reports
+  the setting. Standalone SCTP still counts all payload bytes by default.
+- `SettingEngineBuilder::with_sctp_max_inbound_streams` limits the inbound SCTP streams, and so
+  the data channels, a peer can use. It applies with SNAP too: the INIT in `a=sctp-init` carries
+  it.
 - `RTCCrypto::new_hmac` returns a keyed `Mac` whose key schedule is derived once, mirroring the
   existing keyed cipher factories. It replaces the removed one-shot `hmac`/`verify_hmac`.
 - **New `rtc-crypto` crate: a provider-neutral cryptographic API**
@@ -39,6 +114,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   application can send bandwidth probes of the size it chooses. With `padding` set and a
   `padding_size` of 0, the payload is padded to a multiple of four octets as before. **This breaks
   struct literals** of `Header` that name every field instead of using `..Default::default()`.
+- `H264Payloader::with_preserve_nalus` sends AUD, filler data, SPS and PPS NAL units on their own
+  and in input order, instead of dropping AUD and filler data and aggregating SPS and PPS into a
+  STAP-A. The depacketized access unit is then the one that was packetized. Off by default.
 
 ### Changed
 
@@ -47,7 +125,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ICE, STUN, TURN and mDNS types are closed with `close(now)`, and an implementation of
   `Interceptor` that overrides `close` takes the parameter. The final SCTP data and ABORT and the
   DTLS `close_notify` are stamped with it, instead of with the last instant the peer connection had
-  been given, which it no longer retains. `DataChannel` in `rtc-datachannel`, whose time is `()`, is
+  been given. `DataChannel` in `rtc-datachannel`, whose time is `()`, is
   closed with `close(())`.
 - Closing an ICE agent emits `Event::ConnectionStateChange(Closed)` again, so a peer connection that
   is closed raises `OnIceConnectionStateChangeEvent(Closed)`. The event had been dropped since 0.21,
@@ -56,6 +134,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose padding count is 0 ([#327](https://github.com/webrtc-rs/rtc/issues/327)). The count includes
   the octet that holds it (RFC 3550 section 5.1), so such a packet is malformed; its last octet used
   to be taken for payload. A peer connection drops such a packet with a warning.
+- DTLS handshake retransmissions now use exponential backoff per
+  [RFC 6347 §4.2.4.1](https://www.rfc-editor.org/rfc/rfc6347#section-4.2.4.1).
+  With the default one-second initial timeout and seven retries, an unanswered
+  first flight now times out after 183 seconds instead of eight. Use
+  `SettingEngineBuilder::with_dtls_flight_interval` and
+  `with_dtls_maximum_retransmit_number` to tune the initial timeout and retry limit.
+- **The ICE candidate error event has a typed cause**
+  ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
+  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). The new
+  `RTCIceCandidateErrorCause` (`#[non_exhaustive]`) says why gathering from a STUN or TURN server
+  failed. `RTCPeerConnectionIceErrorEvent::new(url, local, cause)` fills the W3C fields from it:
+  `error_code` is the server's STUN error code for a rejected allocation and 701 otherwise, and
+  `error_text` a fixed description. `RTCPeerConnectionIceErrorEvent::cause()` reads the cause back
+  from `error_code` and `error_text`, and returns `None` for an event whose values match no cause.
+  The event's fields, `Default` and struct-literal construction are unchanged.
+- An SCTP receiver counts each held chunk at least 256 bytes against its receive buffer, so a burst
+  of more than about buffer/256 unread small messages is dropped and retransmitted rather than held.
 - **No library code resolves a default crypto provider.** `crypto::default_provider()` is now
   called in exactly one place — peer-connection construction — where the application either
   supplied one via `SettingEngine::set_crypto_provider` or gets the feature-selected built-in.
@@ -132,6 +227,234 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `RTCTrackEvent::OnClose` is now emitted
+  ([#382](https://github.com/webrtc-rs/rtc/issues/382)). A remote track that opened ends once its
+  transceiver stops, through `RTCRtpTransceiver::stop`, a session description that rejects its
+  media section, or `close()` (W3C webrtc-pc, "stop sending and receiving"). Before, `OnOpen` was
+  the only track event rtc raised.
+
+- Stopping a negotiated RTP transceiver now requests renegotiation. Subsequent offers
+  reject its media section with port zero and remove its MID from BUNDLE. Answers retain
+  rejected sections in place, and applying the final rejection retires the transceiver
+  without renumbering other handles ([#386](https://github.com/webrtc-rs/rtc/issues/386)).
+
+- Reliable SCTP DATA now keeps retrying after five consecutive timeouts by default
+  ([#402](https://github.com/webrtc-rs/rtc/issues/402)). An explicit T3 retry limit closes the
+  association with a timeout when exhausted. Per-stream partial reliability still applies.
+- A controlling agent facing an ICE-lite peer keeps nominating its selected pair, so the lite
+  peer follows it to a new address ([#410](https://github.com/webrtc-rs/rtc/issues/410)). A lite
+  agent learns its peer's address only from nominations, and the controlling agent sent
+  USE-CANDIDATE only until a pair was selected. After a NAT rebinding or a change of network, the
+  lite peer kept sending to the old address until it failed the connection. Toward a lite remote,
+  every check of the selected pair, keepalives included, now carries USE-CANDIDATE, as libwebrtc
+  does. This repeats the nomination of the same pair, so RFC 8445 Section 8.1.1 is kept. Nothing
+  changes toward a full remote or on a controlled agent. `Agent::set_remote_lite` tells the agent
+  its remote is lite, and `RTCPeerConnection` sets it from `a=ice-lite`.
+  `IceTransport::get_remote_parameters` now reports `ice_lite` instead of always `false`.
+- The `rtc-turn` client handles Allocate error and success responses as
+  [RFC 8489 §9.2.5](https://www.rfc-editor.org/rfc/rfc8489#section-9.2.5) and
+  [RFC 8656 §7.2](https://www.rfc-editor.org/rfc/rfc8656#section-7.2) specify:
+  - An authenticated Allocate rejected with 438 (Stale Nonce) is sent again with the new nonce, up
+    to three times as a Refresh or CreatePermission is, instead of failing the allocation.
+  - An anonymous Allocate that the server grants without authentication is reported with
+    `Event::AllocateResponse`, where it was `AllocateError(ErrAttributeNotFound)`. That
+    allocation's CreatePermission, ChannelBind and Refresh carry no credentials, and
+    `Client::update_credentials` leaves it that way.
+  - Only a 401 makes the client retry an anonymous Allocate with credentials. Any other error,
+    even one carrying a NONCE and REALM, is reported as `AllocateError`.
+- `rtc-stun` decodes ERROR-CODE as [RFC 8489 §14.8](https://www.rfc-editor.org/rfc/rfc8489#section-14.8)
+  specifies. The Reserved bits above the three Class bits are ignored, where a set bit used to
+  change the code (a 401 could read as 1201). A Class outside 3 to 6 or a Number above 99 is no
+  STUN error code, and `ErrorCodeAttribute::get_from` now returns the new
+  `Error::ErrStunErrorCodeOutOfRange { class, number }` for it instead of a code outside 300 to
+  699.
+- RTCP source descriptions with a MID, RtpStreamId or RepairedRtpStreamId item are parsed, and items
+  of unknown type are skipped ([#381](https://github.com/webrtc-rs/rtc/issues/381)). They failed with
+  `PacketTooShort`, which dropped the whole compound packet, including its sender report.
+- `rtc-sctp` caps unused congestion avoidance credit at one window. This prevents
+  `partial_bytes_acked` from overflowing on long-lived connections. Credit resets
+  on T3 expiry or when all transmitted DATA is acknowledged or abandoned, even
+  if unsent DATA remains queued. Each congestion avoidance increment excludes
+  the SCTP common header and is limited to one maximum DATA chunk.
+- A stats report's candidate pairs now name candidates in the same report. `local_candidate_id`
+  and `remote_candidate_id` were the bare ICE candidate ids, while the candidate stats are keyed
+  `RTCLocalIceCandidate_{id}` and `RTCRemoteIceCandidate_{id}`, so no pair could be joined to its
+  candidates. Remote candidates that arrive in the remote description, and a peer-reflexive remote
+  candidate of the selected pair, are now reported as remote candidates too; before, only those
+  passed to `add_remote_candidate` were. A peer-reflexive remote candidate reports no address
+  until the application supplies a candidate with that address, as W3C webrtc-stats requires.
+- A stats report has a candidate-pair entry for every pair the ICE agent holds, with its state,
+  nomination, connectivity checks and round-trip times; before, only the selected pair had one.
+  An ICE restart now deletes the previous generation as W3C webrtc-stats specifies: every pair
+  but the current one at once, the current pair once a pair of the new generation is selected, and
+  each candidate once no remaining pair uses it. Local candidates kept across the restart report
+  the new username fragment.
+- **Local relay candidates report their relay protocol, and local srflx and relay candidates
+  their server URL**
+  ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
+  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). A relay candidate's
+  `relay_protocol` follows its server URL (`Udp`, `Tcp` or `Tls`; `Unspecified` for `turns:` over
+  UDP) in its candidate stats, on the `OnIceCandidateEvent` candidate and in
+  `ice_transport().get_local_candidates()` and the selected pair, instead of always being
+  `Unspecified`. A local srflx or relay candidate added with `RTCIceCandidateInit::url` now
+  carries that URL in `RTCIceCandidate::url` on the same paths, where it was always `None`; its
+  stats already did. Other candidate types report no URL, and a host candidate added with a URL
+  now reports none on `OnIceCandidateEvent` either, as W3C specifies.
+- Congestion control no longer counts packets of a stream without transport-wide CC as lost
+  ([#378](https://github.com/webrtc-rs/rtc/issues/378)). With video on TWCC and audio without it,
+  as `livekit-server` answers, every audio packet sent between two acknowledged video packets was
+  reported to the estimator as lost, so GCC saw 45–65% loss on a clean path and held the target at
+  its floor. A packet is now reported as lost only once feedback able to acknowledge it has
+  acknowledged a later packet: TWCC feedback for a packet carrying a transport-wide sequence
+  number, RFC 8888 feedback for a packet of a stream it reports on. RFC 8888 feedback split
+  across several packets now resolves each stream's packets when that stream's report arrives,
+  instead of losing them to a report on another stream. A report can therefore carry a packet
+  that left before one an earlier report carried; the order holds within one report.
+- Answer directions follow RFC 9429 (JSEP) section 5.3.1: The answer's per-media-section direction
+  is the transceiver's local preference intersected with the reverse of the offered direction,
+  instead of the preference written verbatim. A `sendonly` offer (a hold) is now answered
+  `recvonly`, and an `inactive` offer is answered `inactive`, instead of echoing the local
+  preference. The "check if negotiation is needed" step for answers uses the same logic, so a
+  held call no longer triggers an endless renegotiation loop.
+- An `inactive` offer no longer stops the transceiver. Inactive only pauses media flow, so a held
+  call can be taken off hold; previously the transceiver was stopped irreversibly and could never
+  send again. A remote offer that rejects the m= section (port 0), which is how a peer stops its
+  transceiver, stops it here instead, as the W3C `setRemoteDescription` steps require.
+  `RTCRtpTransceiver` gains a `stopped()` accessor, the `stopped` property of RFC 9429
+  section 4.2.2.
+- Applying a remote offer no longer rewrites the transceiver's local preference (the W3C
+  `[[Direction]]` slot). The rewrites existed to steer answer generation, which wrote the
+  preference verbatim; with answers following RFC 9429 section 5.3.1, the preference is preserved
+  and un-holding works without recreating the session.
+- During fast recovery, `rtc-sctp` counts new gap reports even when the cumulative
+  acknowledgment stalls. It no longer marks chunks beyond the highest reported TSN as
+  lost. RACK and gap reports share one retry queue. The sender retries missing chunks
+  before new DATA. Recovery covers the original flight. A loss of later DATA can
+  start a new recovery when the old one ends. Expiring DATA can free space for a
+  blocked retry on another stream. Recheck `poll_timeout` after each
+  `poll_transmit`, including a call that returns `None`.
+- An SCTP receiver SACKs every second DATA packet again within a burst read before one flush
+  (RFC 9260 section 6.2). Since [#124](https://github.com/webrtc-rs/rtc/pull/124) a burst got one
+  SACK, which held a browser upload over a 30 ms round trip to 0.20 MB/s (6.8 MB/s now).
+- A data channel delivers the messages sent right before `close()`. A `send()` is queued until the
+  next `poll_write`, but `close()` queued the DCEP close at once, ahead of it, so the SCTP stream
+  was reset first and the messages were dropped after `send()` had returned `Ok`. `close()` now
+  queues the pending messages in SCTP first, as the W3C closing procedure requires, and `send()`
+  on a closing or closed channel returns `ErrDataChannelClosed` instead of being dropped.
+- WebRTC data channels exclude DCEP messages and empty message padding from send buffer
+  counts. A delayed acknowledgment can no longer reduce `outstanding_bytes` for a later
+  message that is still queued.
+- SCTP accepts an INIT or INIT ACK that carries a parameter it does not recognize. One whose
+  type starts with the bits 00 or 01 ends the parameters read from the chunk, as RFC 9260
+  section 3.2.1 says; the chunk itself is still processed. It was rejected whole, which dropped
+  the INIT on the wire and refused a remote description whose `a=sctp-init` carried one.
+- SCTP counts new gap acknowledgments toward congestion window growth even if the
+  cumulative acknowledgment stalls. During slow start, batched SACKs can share
+  a full flight's utilization while queued DATA and receive credit allow a refill.
+  Unsent retries and receive-limited backlogs no longer trigger growth on their own.
+  A late SACK uses the retry that was waiting before the acknowledgment.
+- SCTP takes the peer's parameters from an INIT and from an INIT ACK the same way. An INIT that
+  announces partial reliability with the Forward-TSN-Supported parameter alone (RFC 3758) now
+  enables it, as an INIT ACK already did; an INIT enabled it only when FORWARD-TSN was listed in
+  Supported Extensions. An INIT ACK that arrives for other ports is now ignored before anything is
+  taken from it; it used to replace the peer's verification tag, TSN and stream limits first.
+- When ICE pair selection starts DTLS, the client makes ClientHello available to
+  `poll_write` immediately. Pending ICE responses go first so the peer can select
+  its pair, including when in-band SPED falls back to direct DTLS. This works
+  even if the driver polls writes before events. An applied ICE restart discards
+  pending Binding messages with the previous credentials.
+- DTLS verifies an ECDSA signature on the curve of the peer certificate's key, whichever hash the
+  signature algorithm names. A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246
+  section 7.4.1.4.1), but the curve was inferred from it, with a key-length exception only for
+  P-384 with SHA-256, so a handshake with a P-256 certificate that signs with SHA-384 failed with
+  `ErrKeySignatureMismatch`. The curve is now read from the certificate, as BoringSSL does, and a
+  certificate on a curve other than P-256 or P-384 is rejected with
+  `ErrKeySignatureVerifyUnimplemented`. `rtc_crypto::SignatureScheme` gains `EcdsaP256Sha384`,
+  which the ring and aws-lc-rs providers verify.
+- A data channel the peer opens on a stream id it has just closed is no longer taken for the old
+  one ([#311](https://github.com/webrtc-rs/rtc/issues/311)). The old channel's close reaches the
+  data channel handler only when events are polled, but the peer can reopen the id as soon as the
+  stream reset response has left. When the next channel's DCEP OPEN was read before that, the old
+  channel answered it and took its messages, or, if it had been closed locally, dropped it. Data
+  on a reused stream id now waits until the old channel's close has been polled.
+- A data channel closed before the SCTP association is up closes. It had no stream yet, and closing
+  it only marked it closed: it never reported `OnClose`, it stayed in the peer connection, and the
+  association coming up did not open it. An in-band channel, which the peer has not heard of, now
+  closes at once. A negotiated channel, whose side the peer opens by itself, stays closing until the
+  association is up, when its stream is reset without it opening, and closes when the peer answers;
+  until now the peer's side of it stayed open. The SCTP handler now also drops what the data channel
+  handler writes to a stream SCTP has removed before the data channel handler has heard of it, which
+  could open the stream again and reset it once more.
+- `dataChannelsClosed` in the peer connection stats counts only data channels that were open, as
+  W3C webrtc-stats defines it, so `dataChannelsOpened - dataChannelsClosed` is the number still
+  open. A channel whose DCEP handshake timed out was counted, and so were channels closed before
+  the association came up.
+- An ICE-lite agent follows the controlling peer's latest nomination
+  ([#348](https://github.com/webrtc-rs/rtc/issues/348)). It kept the first pair it selected, so when
+  a browser, which keeps USE-CANDIDATE on its checks against a lite agent, moved to another pair, the
+  lite agent went on sending to the old one and failed its consent checks about 30 s later. A
+  nomination on a pair whose check back has not yet succeeded now selects it too, instead of only
+  being answered by a check back (RFC 8445 section 7.3.2). Full agents are unchanged.
+- A negotiated data channel that the peer closes as it opens closes on both sides. The stream reset
+  reached this side before it had opened the stream and was answered without a reset of the outgoing
+  direction (RFC 8831 section 6.7), so the peer's close waited for it for good, and this side then
+  opened its channel on the reset stream and left it open. Every such reset, for a stream within the
+  agreed ones, now resets the outgoing direction too and is reported as `Event::AssociationLost` for
+  the stream, which `rtc-sctp` users can now get for a stream they have not opened. Against rtc
+  0.21.1 and earlier, which reset the stream again in reply, that is one reset and one report more.
+  A data channel that closes in the sweep that opens it, by a stream reset or by the peer closing
+  the connection, no longer gets its `OnOpen` after its `OnClose`. On a stream reset the data
+  channel handler also drops the writes it queued for the stream, which opened the stream again with
+  no channel behind it.
+- A data channel created after DTLS has come up, but before the SCTP association has, opens. It was
+  opened at once on the association, which the SCTP client creates as DTLS comes up and the server
+  on the peer's INIT. The association dropped an in-band channel's DATA_CHANNEL_OPEN as it was not
+  established yet, and as the channel counted as opened, the association coming up did not open it
+  again: it never opened on either side. A negotiated channel never reported `OnOpen`. The peer
+  connection reports `Connected` in that time, so a channel created on that event could hit it. A
+  channel is now opened at once only once the data channel handler has seen the association come up,
+  and only on that association; before that, it is opened as the association comes up, as one
+  created before negotiation, and only while that association is established: once SCTP has closed
+  or removed it with DTLS still up, as after the peer's ABORT, a channel waits for the next one
+  rather than being opened on it, where a negotiated channel reported open with nothing to carry
+  it. A negotiated channel created after the association is up still reports no `OnOpen`.
+- Data channels get every stream id the association negotiated. With N streams the ids are 0 to
+  N - 1, but the last id of each side's half was never handed out: with 4 streams, the DTLS server
+  got only id 1, not 3. Running out of ids also returned an error from the whole connected
+  procedure, so no channel waiting for it opened. As W3C has it, a channel that gets no id below the
+  negotiated stream count, an out-of-band one too, now closes with `OnError` and `OnClose` and the
+  others open; `create_data_channel` on a connected transport returns `ErrMaxDataChannelID` and
+  keeps nothing, where the channel stayed behind.
+- An SCTP association that closes is removed. `rtc_sctp::Association::close` now drains the
+  association, so its endpoint and the peer connection forget it, as RFC 9260 has an endpoint do:
+  on the peer's ABORT it "MUST remove the association from its record" (§9.1), and likewise on
+  SHUTDOWN COMPLETE, an inbound error, a stream reset that never completes, or this side's own
+  ABORT. Only a local `shutdown()` and an out-of-resource abort drained it before, so an
+  association the peer aborted stayed for good, with what the peer connection kept for it, and
+  a data channel created after that was opened on it. INIT or COOKIE ECHO retransmitted
+  `max_t1_init_retrans` or `max_t1_cookie_retrans` times now closes the association too, as
+  RFC 9260 §5.1 says the endpoint "MUST abort the initialization process", where it only
+  reported `HandshakeFailed` and stayed in COOKIE-WAIT or COOKIE-ECHOED; so does SHUTDOWN or
+  SHUTDOWN ACK retransmitted `max_t2_shutdown_retrans` times, which is unlimited by default
+  (§9.2). The peer connection's SCTP transport reports `Closed` once its association is gone.
+- SCTP coalesces requests to repeat an unchanged FORWARD TSN for one smoothed RTT
+  (1–200 ms), or 200 ms before the first sample. `poll_timeout` exposes the repeat
+  deadline. A new forward point or a retransmission timeout still triggers an
+  immediate send. The RTT estimator accepts a first sample of zero milliseconds
+  and retains fractional milliseconds between updates.
+- SCTP stream resets no longer stall against a peer that has more than one reset request in flight,
+  as pion, webrtc-rs 0.17 and rtc 0.21.1 do ([#349](https://github.com/webrtc-rs/rtc/issues/349)).
+  When one of its requests was lost or overtaken, the next one was answered "Error - Bad Sequence
+  Number". Such a peer drops a request on any response, so that request and every later one were
+  lost, and data channels it closed stayed open on this side. A request up to 16 ahead of the next
+  expected one is now held unanswered, and processed once the missing request arrives.
+- An SCTP stream reset is answered by resetting the outgoing direction too when the stream id was
+  reused while this side's previous reset of it still waited for its result. The new stream's reset
+  was taken for one already answered, so a data channel the peer opened again on the id and closed
+  never finished closing there. It needed the result to be lost or late, as on a lossy network, and
+  came with rtc 0.21.2.
+- `rtc_shared::ifaces::ifaces()` reports link-layer interfaces on tvOS, as on iOS and macOS. They
+  were skipped there ([webrtc#984](https://github.com/webrtc-rs/webrtc/pull/984)).
 - A message that reaches a peer in the same read sweep as the COOKIE-ACK (or COOKIE-ECHO) that
   completes its SCTP handshake is no longer dropped. The data now waits for
   `SCTPHandshakeComplete`, on which negotiated data channels open; it used to reach the data
@@ -148,6 +471,24 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   outbound stream's remote-inbound and feedback counts, and sender reports update the inbound
   stream. The read-side stats hook was lost when the interceptor started consuming RTCP
   ([#310](https://github.com/webrtc-rs/rtc/issues/310)).
+- TURN: a Refresh, CreatePermission or ChannelBind rejected with 438 (Stale Nonce) is now sent
+  again with the new nonce right away, as RFC 8489 §9.2.5 requires, up to three times in a row.
+  With a server that rotates its nonces, a stale Refresh used to wait for the next scheduled one,
+  half a lifetime away, and the allocation expired first; a stale ChannelBind dropped the
+  binding, and binding the peer again on a new number was refused with 400 while the server
+  kept the old one. A retried Refresh keeps its lifetime, so `close()` still releases the
+  allocation, and the outcome of a retried CreatePermission, timeouts included, is reported
+  under the id `create_permission()` returned ([#263](https://github.com/webrtc-rs/rtc/issues/263),
+  [#267](https://github.com/webrtc-rs/rtc/issues/267),
+  [#334](https://github.com/webrtc-rs/rtc/issues/334)).
+- TURN: a refresh that nobody answers is now tried again in time. A ChannelBind that times out
+  is sent again by the next packet to the peer, on the same channel number, instead of leaving a
+  refreshed binding in `Refresh` until the server expires the channel, or a first one on Send
+  indications. An allocation Refresh or a periodic permission refresh that times out is tried
+  again after 5 s instead of a full interval later, which for an allocation is when it expires,
+  and is reported as the new `Event::RefreshAllocationError` or `Event::RefreshPermissionsError`,
+  with its transaction id and relayed address
+  ([#294](https://github.com/webrtc-rs/rtc/issues/294)).
 
 - Ignore unrelated post-handshake DTLS records without consuming the final-flight
   retry budget or modifying the completed handshake cache.
@@ -191,10 +532,17 @@ tables and methodology.
 
 - Add RSA as an allowed private key kind in rtc_dtls::ConfigBuilder::
   validate- [PR #141](https://github.com/webrtc-rs/rtc/pull/141)
+- `rtc-turn`: client permissions are now tracked per peer IP address, as RFC 8656 §9 specifies,
+  instead of per IP and port. `Relay::send_to` to another port of an already-permitted IP no
+  longer fails with `ErrNoPermission`, and permission refreshes send one XOR-PEER-ADDRESS per IP
+  ([#304](https://github.com/webrtc-rs/rtc/issues/304)).
 
 ### Security
 
--
+- An SCTP receiver counts at most its receive buffer plus two `max_message_size` of incomplete
+  messages against the receive buffer, each chunk at least 256 bytes. A message that would take
+  more aborts the association with an Out of Resource cause (`ErrOutOfResource`). Received DATA
+  under 1 KiB, or under a quarter of its packet, is copied out of the packet.
 
 ## [0.20.0] - 2026-07-31
 

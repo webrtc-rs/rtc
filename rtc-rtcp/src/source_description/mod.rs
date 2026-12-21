@@ -47,6 +47,12 @@ pub enum SdesType {
     SdesNote = 7, // notice about the source         RFC 3550, 6.5.7
     /// PRIV: a private extension.
     SdesPrivate = 8, // private extensions              RFC 3550, 6.5.8  (not implemented)
+    /// RtpStreamId: the RID of the RTP stream ([RFC 8852]).
+    SdesRtpStreamId = 12, // RTP stream identifier       RFC 8852, 3.1
+    /// RepairedRtpStreamId: the RID of the stream that this stream repairs ([RFC 8852]).
+    SdesRepairedRtpStreamId = 13, // repaired stream id  RFC 8852, 3.2
+    /// MID: the media identification of the SDP media section ([RFC 8843]).
+    SdesMid = 15, // media identification            RFC 8843, 15.1
 }
 
 impl fmt::Display for SdesType {
@@ -61,6 +67,9 @@ impl fmt::Display for SdesType {
             SdesType::SdesTool => "TOOL",
             SdesType::SdesNote => "NOTE",
             SdesType::SdesPrivate => "PRIV",
+            SdesType::SdesRtpStreamId => "RtpStreamId",
+            SdesType::SdesRepairedRtpStreamId => "RepairedRtpStreamId",
+            SdesType::SdesMid => "MID",
         };
         write!(f, "{s}")
     }
@@ -77,6 +86,9 @@ impl From<u8> for SdesType {
             6 => SdesType::SdesTool,
             7 => SdesType::SdesNote,
             8 => SdesType::SdesPrivate,
+            12 => SdesType::SdesRtpStreamId,
+            13 => SdesType::SdesRepairedRtpStreamId,
+            15 => SdesType::SdesMid,
             _ => SdesType::SdesEnd,
         }
     }
@@ -166,6 +178,22 @@ impl Unmarshal for SourceDescriptionChunk {
         let mut offset = SDES_SOURCE_LEN;
         let mut items = vec![];
         while offset < raw_packet_len {
+            // Skip an item of unknown type. Only type 0 ends the list.
+            let item_type = raw_packet.chunk()[0];
+            if item_type != 0 && SdesType::from(item_type) == SdesType::SdesEnd {
+                if raw_packet.remaining() < SDES_TEXT_OFFSET {
+                    return Err(Error::PacketTooShort);
+                }
+                raw_packet.advance(SDES_TYPE_LEN);
+                let octet_count = raw_packet.get_u8() as usize;
+                if raw_packet.remaining() < octet_count {
+                    return Err(Error::PacketTooShort);
+                }
+                raw_packet.advance(octet_count);
+                offset += SDES_TEXT_OFFSET + octet_count;
+                continue;
+            }
+
             let item = SourceDescriptionItem::unmarshal(raw_packet)?;
             if item.sdes_type == SdesType::SdesEnd {
                 // offset + 1 (one byte for SdesEnd)
@@ -429,9 +457,9 @@ impl Unmarshal for SourceDescription {
         let mut offset = HEADER_LENGTH;
         let mut chunks = vec![];
         while offset < raw_packet_len {
-            let chunk = SourceDescriptionChunk::unmarshal(raw_packet)?;
-            offset += chunk.marshal_size();
-            chunks.push(chunk);
+            chunks.push(SourceDescriptionChunk::unmarshal(raw_packet)?);
+            // Not chunk.marshal_size(): it does not include skipped items.
+            offset = raw_packet_len - raw_packet.remaining();
         }
 
         if chunks.len() != h.count as usize {

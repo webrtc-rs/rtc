@@ -69,6 +69,8 @@ pub mod mdns;
 pub mod network_type;
 /// Random ICE credentials and identifiers.
 pub mod rand;
+/// DTLS packets embedded in connectivity checks (SPED).
+pub mod sped;
 /// Connection and gathering states.
 pub mod state;
 /// Per-candidate and per-pair counters, surfaced through `getStats`.

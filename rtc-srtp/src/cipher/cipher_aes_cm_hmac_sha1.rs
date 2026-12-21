@@ -160,100 +160,12 @@ impl Cipher for CipherAesCmHmacSha1 {
         self.profile.aead_auth_tag_len()
     }
 
-    fn get_rtcp_index(&self, input: &[u8]) -> usize {
-        let tail_offset = input.len() - (self.profile.rtcp_auth_tag_len() + SRTCP_INDEX_SIZE);
-        (BigEndian::read_u32(&input[tail_offset..tail_offset + SRTCP_INDEX_SIZE]) & !(1 << 31))
-            as usize
-    }
-
-    fn encrypt_rtp(
+    fn encrypt_rtcp_in_place(
         &mut self,
-        plaintext: &[u8],
-        header: &rtp::Header,
-        roc: u32,
-    ) -> Result<BytesMut> {
-        let mut writer = BytesMut::with_capacity(plaintext.len() + self.rtp_auth_tag_len());
-
-        // Write the plaintext to the destination buffer.
-        writer.extend_from_slice(plaintext);
-
-        // Encrypt the payload
-        let counter = generate_counter(
-            header.sequence_number,
-            roc,
-            header.ssrc,
-            &self.srtp_session_salt,
-        );
-
-        self.srtp_cipher
-            .apply_keystream(&counter, &mut writer[header.marshal_size()..])
-            .map_err(crypto_error)?;
-
-        // Generate the auth tag.
-        let full_auth_tag = self.generate_srtp_auth_tag(&writer, roc)?;
-        let auth_tag = &full_auth_tag[..self.rtp_auth_tag_len()];
-        writer.extend_from_slice(auth_tag);
-
-        Ok(writer)
-    }
-
-    fn decrypt_rtp(
-        &mut self,
-        encrypted: &[u8],
-        header: &rtp::Header,
-        roc: u32,
-    ) -> Result<BytesMut> {
-        let encrypted_len = encrypted.len();
-        if encrypted_len < self.rtp_auth_tag_len() {
-            return Err(Error::SrtpTooSmall(encrypted_len, self.rtp_auth_tag_len()));
-        }
-
-        let mut writer = BytesMut::with_capacity(encrypted_len - self.rtp_auth_tag_len());
-
-        // Split the auth tag and the cipher text into two parts.
-        let actual_tag = &encrypted[encrypted_len - self.rtp_auth_tag_len()..];
-        let cipher_text = &encrypted[..encrypted_len - self.rtp_auth_tag_len()];
-
-        // Generate the auth tag we expect to see from the ciphertext.
-        let full_expected_tag = self.generate_srtp_auth_tag(cipher_text, roc)?;
-        let expected_tag = &full_expected_tag[..self.rtp_auth_tag_len()];
-
-        // See if the auth tag actually matches.
-        // We use a constant time comparison to prevent timing attacks.
-        if !constant_time_eq(actual_tag, expected_tag) {
-            return Err(Error::RtpFailedToVerifyAuthTag);
-        }
-
-        // Write cipher_text to the destination buffer.
-        writer.extend_from_slice(cipher_text);
-
-        // Decrypt the ciphertext for the payload.
-        let counter = generate_counter(
-            header.sequence_number,
-            roc,
-            header.ssrc,
-            &self.srtp_session_salt,
-        );
-
-        self.srtp_cipher
-            .apply_keystream(&counter, &mut writer[header.marshal_size()..])
-            .map_err(crypto_error)?;
-
-        Ok(writer)
-    }
-
-    fn encrypt_rtcp(
-        &mut self,
-        decrypted: &[u8],
+        packet: &mut BytesMut,
         srtcp_index: usize,
         ssrc: u32,
-    ) -> Result<BytesMut> {
-        let mut writer =
-            BytesMut::with_capacity(decrypted.len() + SRTCP_INDEX_SIZE + self.rtcp_auth_tag_len());
-
-        // Write the decrypted to the destination buffer.
-        writer.extend_from_slice(decrypted);
-
+    ) -> Result<()> {
         // Encrypt everything after header
         let counter = generate_counter(
             (srtcp_index & 0xFFFF) as u16,
@@ -263,27 +175,26 @@ impl Cipher for CipherAesCmHmacSha1 {
         );
 
         self.srtcp_cipher
-            .apply_keystream(&counter, &mut writer[HEADER_LENGTH + SSRC_LENGTH..])
+            .apply_keystream(&counter, &mut packet[HEADER_LENGTH + SSRC_LENGTH..])
             .map_err(crypto_error)?;
 
         // Add SRTCP index and set Encryption bit
-        writer.put_u32(srtcp_index as u32 | (1u32 << 31));
+        packet.put_u32(srtcp_index as u32 | (1u32 << 31));
 
         // Generate the auth tag.
-        let full_auth_tag = self.generate_srtcp_auth_tag(&writer)?;
+        let full_auth_tag = self.generate_srtcp_auth_tag(packet)?;
         let auth_tag = &full_auth_tag[..self.rtcp_auth_tag_len()];
-        writer.extend_from_slice(auth_tag);
-
-        Ok(writer)
+        packet.extend_from_slice(auth_tag);
+        Ok(())
     }
 
-    fn decrypt_rtcp(
+    fn decrypt_rtcp_in_place(
         &mut self,
-        encrypted: &[u8],
+        packet: &mut BytesMut,
         srtcp_index: usize,
         ssrc: u32,
-    ) -> Result<BytesMut> {
-        let encrypted_len = encrypted.len();
+    ) -> Result<()> {
+        let encrypted_len = packet.len();
         if encrypted_len < self.rtcp_auth_tag_len() + SRTCP_INDEX_SIZE {
             return Err(Error::SrtcpTooSmall(
                 encrypted_len,
@@ -296,48 +207,105 @@ impl Cipher for CipherAesCmHmacSha1 {
             return Err(Error::ErrTooShortRtcp);
         }
 
-        // Split the auth tag and the cipher text into two parts.
-        let actual_tag = &encrypted[encrypted_len - self.rtcp_auth_tag_len()..];
-        if actual_tag.len() != self.rtcp_auth_tag_len() {
-            return Err(Error::RtcpInvalidLengthAuthTag(
-                actual_tag.len(),
-                self.rtcp_auth_tag_len(),
-            ));
-        }
+        let actual_tag = &packet[encrypted_len - self.rtcp_auth_tag_len()..];
+        let cipher_text = &packet[..encrypted_len - self.rtcp_auth_tag_len()];
 
-        let cipher_text = &encrypted[..encrypted_len - self.rtcp_auth_tag_len()];
-
-        // Generate the auth tag we expect to see from the ciphertext.
         let full_expected_tag = self.generate_srtcp_auth_tag(cipher_text)?;
         let expected_tag = &full_expected_tag[..self.rtcp_auth_tag_len()];
-
-        // See if the auth tag actually matches.
-        // We use a constant time comparison to prevent timing attacks.
         if !constant_time_eq(actual_tag, expected_tag) {
             return Err(Error::RtcpFailedToVerifyAuthTag);
         }
 
-        let mut writer = BytesMut::with_capacity(tail_offset);
-        writer.extend_from_slice(&encrypted[..tail_offset]);
-
         // The E flag says whether the packet is encrypted. It is always authenticated
         // (RFC 3711 section 3.4), so this has to come after the tag has been verified.
-        let is_encrypted = encrypted[tail_offset] >> 7;
-        if is_encrypted == 0 {
-            return Ok(writer);
+        let is_encrypted = packet[tail_offset] >> 7;
+
+        // Decrypt the payload - only when the E flag says it is encrypted; an
+        // authenticated-only packet is already plaintext.
+        if is_encrypted != 0 {
+            let counter = generate_counter(
+                (srtcp_index & 0xFFFF) as u16,
+                (srtcp_index >> 16) as u32,
+                ssrc,
+                &self.srtcp_session_salt,
+            );
+
+            self.srtcp_cipher
+                .apply_keystream(
+                    &counter,
+                    &mut packet[HEADER_LENGTH + SSRC_LENGTH..tail_offset],
+                )
+                .map_err(crypto_error)?;
         }
 
+        packet.truncate(tail_offset);
+        Ok(())
+    }
+
+    fn get_rtcp_index(&self, input: &[u8]) -> usize {
+        let tail_offset = input.len() - (self.profile.rtcp_auth_tag_len() + SRTCP_INDEX_SIZE);
+        (BigEndian::read_u32(&input[tail_offset..tail_offset + SRTCP_INDEX_SIZE]) & !(1 << 31))
+            as usize
+    }
+
+    fn encrypt_rtp_in_place(
+        &mut self,
+        packet: &mut BytesMut,
+        header: &rtp::Header,
+        roc: u32,
+    ) -> Result<()> {
         let counter = generate_counter(
-            (srtcp_index & 0xFFFF) as u16,
-            (srtcp_index >> 16) as u32,
-            ssrc,
-            &self.srtcp_session_salt,
+            header.sequence_number,
+            roc,
+            header.ssrc,
+            &self.srtp_session_salt,
         );
 
-        self.srtcp_cipher
-            .apply_keystream(&counter, &mut writer[HEADER_LENGTH + SSRC_LENGTH..])
+        self.srtp_cipher
+            .apply_keystream(&counter, &mut packet[header.marshal_size()..])
             .map_err(crypto_error)?;
 
-        Ok(writer)
+        let full_auth_tag = self.generate_srtp_auth_tag(packet, roc)?;
+        let auth_tag = &full_auth_tag[..self.rtp_auth_tag_len()];
+        packet.extend_from_slice(auth_tag);
+        Ok(())
+    }
+
+    fn decrypt_rtp_in_place(
+        &mut self,
+        packet: &mut BytesMut,
+        header: &rtp::Header,
+        roc: u32,
+    ) -> Result<()> {
+        let tag_len = self.rtp_auth_tag_len();
+        if packet.len() < tag_len {
+            return Err(Error::SrtpTooSmall(packet.len(), tag_len));
+        }
+
+        let tag_offset = packet.len() - tag_len;
+
+        // Generate the auth tag we expect to see from the ciphertext.
+        let full_expected_tag = self.generate_srtp_auth_tag(&packet[..tag_offset], roc)?;
+        let expected_tag = &full_expected_tag[..tag_len];
+
+        // Constant-time comparison to prevent timing attacks.
+        if !constant_time_eq(&packet[tag_offset..], expected_tag) {
+            return Err(Error::RtpFailedToVerifyAuthTag);
+        }
+
+        // Decrypt the ciphertext for the payload.
+        let counter = generate_counter(
+            header.sequence_number,
+            roc,
+            header.ssrc,
+            &self.srtp_session_salt,
+        );
+
+        self.srtp_cipher
+            .apply_keystream(&counter, &mut packet[header.marshal_size()..tag_offset])
+            .map_err(crypto_error)?;
+
+        packet.truncate(tag_offset);
+        Ok(())
     }
 }

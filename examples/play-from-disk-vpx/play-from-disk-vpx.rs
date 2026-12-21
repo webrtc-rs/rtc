@@ -381,6 +381,7 @@ async fn run(
     }
 
     let mut connection_established = false;
+    let (mut video_done, mut audio_done) = (false, false);
     let mut buf = vec![0; 2000];
     'EventLoop: loop {
         while let Some(msg) = peer_connection.poll_write() {
@@ -421,10 +422,12 @@ async fn run(
         }
 
         // Check if both streams are done
-        if connection_established
-            && video_done_rx.try_recv().is_ok()
-            && audio_done_rx.try_recv().is_ok()
-        {
+        // A stream is done once it reports so or its task has ended; a kind
+        // that was never requested is done from the start.
+        use tokio::sync::mpsc::error::TryRecvError;
+        video_done |= !matches!(video_done_rx.try_recv(), Err(TryRecvError::Empty));
+        audio_done |= !matches!(audio_done_rx.try_recv(), Err(TryRecvError::Empty));
+        if connection_established && video_done && audio_done {
             println!("All media streaming completed");
             break 'EventLoop;
         }

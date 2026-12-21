@@ -18,7 +18,7 @@ ffmpeg -i $INPUT_FILE -map 0:a -c:a dca -ac 2 -c:a libopus -page_duration 20000 
 
 ### Run play-from-disk-vpx with your browsers SessionDescription as stdin
 
-The `output_vp8.ivf`/`output_vp9.ivf` you created should be in the same directory as `play-from-disk-vpx`. In the jsfiddle the top textarea is your browser, copy that and:
+Pass the files you created with `-v` (video) and `-a` (audio); either may be left out. In the jsfiddle the top textarea is your browser, copy that and:
 
 #### Linux/macOS
 

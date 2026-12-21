@@ -47,9 +47,8 @@ This example uses Active (offer) + Passive (answer) which is the most common pat
 
 ### What Port Should Be Used for Active Candidates?
 
-According to **RFC 6544 Section 3**:
-
-> For active candidates, the port MUST be set to 9 (the discard port).
+According to **RFC 6544 Section 4.5**, an active candidate carries the IP address that will be
+used for the connection attempt, but its "port(s) MUST be set to 9 (i.e., Discard)".
 
 Port 9 is the "discard" service port (defined in RFC 863). It's used as a placeholder because:
 

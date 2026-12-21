@@ -18,6 +18,8 @@ use bytes::{BufMut, Bytes, BytesMut};
 /// H264Payloader payloads H264 packets
 #[derive(Default, Debug, Clone)]
 pub struct H264Payloader {
+    /// See [`H264Payloader::with_preserve_nalus`].
+    preserve_nalus: bool,
     sps_nalu: Option<Bytes>,
     pps_nalu: Option<Bytes>,
 }
@@ -60,6 +62,27 @@ pub const OUTPUT_STAP_AHEADER: u8 = 0x78;
 pub static ANNEXB_NALUSTART_CODE: Bytes = Bytes::from_static(&[0x00, 0x00, 0x00, 0x01]);
 
 impl H264Payloader {
+    /// Sends every NAL unit on its own, in the order it was given.
+    ///
+    /// By default the payloader drops access unit delimiters and filler data, and holds SPS
+    /// and PPS back to send them together as one STAP-A in front of the next NAL unit. With
+    /// this set, those NAL units are sent like any other one: as a single NAL unit packet, or
+    /// as FU-A fragments when larger than the MTU. A depacketizer then rebuilds the access
+    /// unit exactly as it was given, which a receiver needs when it checks the access unit as
+    /// a whole, or when it relies on AUDs or the position of in-band parameter sets.
+    ///
+    /// Chosen when the payloader is built, so a stream is packetized one way throughout.
+    ///
+    /// ```
+    /// use rtc_rtp::codec::h264::H264Payloader;
+    ///
+    /// let payloader = H264Payloader::default().with_preserve_nalus(true);
+    /// ```
+    pub fn with_preserve_nalus(mut self, preserve_nalus: bool) -> Self {
+        self.preserve_nalus = preserve_nalus;
+        self
+    }
+
     fn next_ind(finder: &memchr::memmem::Finder<'_>, nalu: &Bytes, start: usize) -> (isize, isize) {
         let data = &nalu[start..];
         if let Some(pos) = finder.find(data) {
@@ -81,27 +104,30 @@ impl H264Payloader {
         let nalu_type = nalu[0] & NALU_TYPE_BITMASK;
         let nalu_ref_idc = nalu[0] & NALU_REF_IDC_BITMASK;
 
-        if nalu_type == AUD_NALU_TYPE || nalu_type == FILLER_NALU_TYPE {
-            return;
-        } else if nalu_type == SPS_NALU_TYPE {
-            self.sps_nalu = Some(nalu.clone());
-            return;
-        } else if nalu_type == PPS_NALU_TYPE {
-            self.pps_nalu = Some(nalu.clone());
-            return;
-        } else if let (Some(sps_nalu), Some(pps_nalu)) = (&self.sps_nalu, &self.pps_nalu) {
-            // Pack current NALU with SPS and PPS as STAP-A
-            let sps_len = (sps_nalu.len() as u16).to_be_bytes();
-            let pps_len = (pps_nalu.len() as u16).to_be_bytes();
+        if !self.preserve_nalus {
+            if nalu_type == AUD_NALU_TYPE || nalu_type == FILLER_NALU_TYPE {
+                return;
+            } else if nalu_type == SPS_NALU_TYPE {
+                self.sps_nalu = Some(nalu.clone());
+                return;
+            } else if nalu_type == PPS_NALU_TYPE {
+                self.pps_nalu = Some(nalu.clone());
+                return;
+            } else if let (Some(sps_nalu), Some(pps_nalu)) = (&self.sps_nalu, &self.pps_nalu) {
+                // Pack current NALU with SPS and PPS as STAP-A
+                let sps_len = (sps_nalu.len() as u16).to_be_bytes();
+                let pps_len = (pps_nalu.len() as u16).to_be_bytes();
 
-            let mut stap_a_nalu = Vec::with_capacity(1 + 2 + sps_nalu.len() + 2 + pps_nalu.len());
-            stap_a_nalu.push(OUTPUT_STAP_AHEADER);
-            stap_a_nalu.extend(sps_len);
-            stap_a_nalu.extend_from_slice(sps_nalu);
-            stap_a_nalu.extend(pps_len);
-            stap_a_nalu.extend_from_slice(pps_nalu);
-            if stap_a_nalu.len() <= mtu {
-                payloads.push(Bytes::from(stap_a_nalu));
+                let mut stap_a_nalu =
+                    Vec::with_capacity(1 + 2 + sps_nalu.len() + 2 + pps_nalu.len());
+                stap_a_nalu.push(OUTPUT_STAP_AHEADER);
+                stap_a_nalu.extend(sps_len);
+                stap_a_nalu.extend_from_slice(sps_nalu);
+                stap_a_nalu.extend(pps_len);
+                stap_a_nalu.extend_from_slice(pps_nalu);
+                if stap_a_nalu.len() <= mtu {
+                    payloads.push(Bytes::from(stap_a_nalu));
+                }
             }
         }
 

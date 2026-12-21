@@ -17,8 +17,18 @@ use shared::error::{Error, Result};
 use std::fmt;
 use unicase::UniCase;
 
-/// Internal representation of an RTP transceiver.
-///
+/// A local stop immediately ends media and changes subsequent offers.
+/// Answers retain the previous preference until the peer rejects the section.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum StopState {
+    #[default]
+    Active,
+    Stopping,
+    Stopped,
+    // The final answer committed rejection. Keep the slot to preserve other handle IDs.
+    Retired,
+}
+
 /// Represents a permanent pairing of an RTP sender and RTP receiver that share a common mid.
 /// The transceiver manages the direction of media flow and codec preferences.
 ///
@@ -34,13 +44,19 @@ pub(crate) struct RTCRtpTransceiverInternal {
     direction: RTCRtpTransceiverDirection,
     current_direction: RTCRtpTransceiverDirection,
     preferred_codecs: Vec<RTCRtpCodecParameters>,
-    stopped: bool,
+    stop_state: StopState,
     /// Whether this transceiver was implicitly created while applying a remote offer
     /// (as opposed to being created by the application via `add_track`/`add_transceiver_*`).
     /// Used by rollback (RFC 9429, Section 5.7): transceivers created by a remote offer that
     /// is subsequently rolled back must be stopped and removed, unless a track was later
     /// attached to them via `add_track`.
     created_by_remote_description: bool,
+    /// W3C webrtc-pc `[[Receptive]]`: whether the last applied description lets this side
+    /// receive. Media that arrives while it is false leaves a muted track muted.
+    receptive: bool,
+    /// W3C webrtc-pc `[[FiredDirection]]`: the direction the remote track was last processed
+    /// with, so a move away from receiving mutes the track once.
+    fired_direction: RTCRtpTransceiverDirection,
 }
 
 impl fmt::Debug for RTCRtpTransceiverInternal {
@@ -53,7 +69,7 @@ impl fmt::Debug for RTCRtpTransceiverInternal {
             .field("direction", &self.direction)
             .field("current_direction", &self.current_direction)
             .field("preferred_codecs", &self.preferred_codecs)
-            .field("stopped", &self.stopped)
+            .field("stop_state", &self.stop_state)
             .finish()
     }
 }
@@ -85,9 +101,27 @@ impl RTCRtpTransceiverInternal {
             direction: init.direction,
             current_direction: RTCRtpTransceiverDirection::Unspecified,
             preferred_codecs: vec![],
-            stopped: false,
+            stop_state: StopState::Active,
             created_by_remote_description: false,
+            receptive: false,
+            fired_direction: RTCRtpTransceiverDirection::Unspecified,
         }
+    }
+
+    pub(crate) fn receptive(&self) -> bool {
+        self.receptive
+    }
+
+    pub(crate) fn set_receptive(&mut self, receptive: bool) {
+        self.receptive = receptive;
+    }
+
+    pub(crate) fn fired_direction(&self) -> RTCRtpTransceiverDirection {
+        self.fired_direction
+    }
+
+    pub(crate) fn set_fired_direction(&mut self, direction: RTCRtpTransceiverDirection) {
+        self.fired_direction = direction;
     }
 
     /// Returns the media stream identification tag (mid) for this transceiver.
@@ -137,6 +171,14 @@ impl RTCRtpTransceiverInternal {
     ///
     /// See [RTCRtpTransceiver.direction](https://www.w3.org/TR/webrtc/#dom-rtcrtptransceiver-direction).
     pub(crate) fn direction(&self) -> RTCRtpTransceiverDirection {
+        if self.stopped() {
+            return RTCRtpTransceiverDirection::Inactive;
+        }
+        self.direction
+    }
+
+    /// WebRTC stop(): a pending local stop does not change a concurrent answer.
+    pub(crate) fn answer_direction(&self) -> RTCRtpTransceiverDirection {
         self.direction
     }
 
@@ -153,7 +195,9 @@ impl RTCRtpTransceiverInternal {
         // renegotiation would be incorrect. The public `RTCRtpTransceiver::set_direction` (which
         // maps to the spec's `direction` setter) performs that step.
         // See https://www.w3.org/TR/webrtc/#dom-rtcrtptransceiver-direction
-        self.direction = direction;
+        if !self.stopped() {
+            self.direction = direction;
+        }
     }
 
     /// Returns the negotiated direction of the transceiver.
@@ -182,10 +226,22 @@ impl RTCRtpTransceiverInternal {
         media_engine: &MediaEngine,
         interceptor: &mut dyn Interceptor,
     ) -> Result<()> {
-        if self.stopped {
+        if self.retired() {
             return Ok(());
         }
-        self.stopped = true;
+        self.begin_stop(media_engine, interceptor)?;
+        self.stop_state = StopState::Stopped;
+        Ok(())
+    }
+
+    pub(crate) fn begin_stop(
+        &mut self,
+        media_engine: &MediaEngine,
+        interceptor: &mut dyn Interceptor,
+    ) -> Result<()> {
+        if self.stopped() {
+            return Ok(());
+        }
 
         if let Some(sender) = self.sender_mut() {
             sender.stop(media_engine, interceptor)?;
@@ -194,7 +250,7 @@ impl RTCRtpTransceiverInternal {
             receiver.stop(media_engine, interceptor)?;
         }
 
-        self.direction = RTCRtpTransceiverDirection::Inactive;
+        self.stop_state = StopState::Stopping;
         self.current_direction = RTCRtpTransceiverDirection::Inactive;
 
         Ok(())
@@ -259,7 +315,22 @@ impl RTCRtpTransceiverInternal {
     }
 
     pub(crate) fn stopped(&self) -> bool {
-        self.stopped
+        self.stop_state != StopState::Active
+    }
+
+    pub(crate) fn retire(&mut self) {
+        self.stop_state = StopState::Retired;
+        self.sender = None;
+        self.receiver = None;
+        self.preferred_codecs.clear();
+    }
+
+    pub(crate) fn retired(&self) -> bool {
+        self.stop_state == StopState::Retired
+    }
+
+    pub(crate) fn stopping(&self) -> bool {
+        self.stop_state == StopState::Stopping
     }
 
     /// Returns whether this transceiver was implicitly created while applying a remote offer.
@@ -282,6 +353,9 @@ impl RTCRtpTransceiverInternal {
     }
 
     pub(crate) fn set_current_direction(&mut self, d: RTCRtpTransceiverDirection) {
+        if self.stopped() {
+            return;
+        }
         let previous: RTCRtpTransceiverDirection = self.current_direction;
         self.current_direction = d;
 

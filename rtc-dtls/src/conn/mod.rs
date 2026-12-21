@@ -84,7 +84,7 @@ pub struct DTLSConn {
 
     pub(crate) state: State, // Internal state
 
-    handshake_completed: bool,
+    pub(crate) handshake_completed_at: Option<Instant>,
     connection_closed_by_user: bool,
     // closeLock              sync.Mutex
     closed: bool, //  *closer.Closer
@@ -104,6 +104,7 @@ pub struct DTLSConn {
     */
     pub(crate) current_handshake_state: HandshakeState,
     pub(crate) current_retransmit_timer: Option<Instant>,
+    pub(crate) current_retransmit_interval: Duration,
     pub(crate) current_retransmit_count: usize,
 
     pub(crate) current_flight: Box<dyn Flight>,
@@ -111,6 +112,8 @@ pub struct DTLSConn {
     pub(crate) handshake_config: Arc<HandshakeConfig>,
     pub(crate) retransmit: bool,
     pub(crate) handshake_rx: Option<()>,
+    pub(crate) prev_flight_recv_range: Option<(u16, u16)>,
+    pub(crate) repeated_flight_seqs: std::collections::HashSet<u16>,
     /// Whether the datagram most recently passed to [`Self::read`] carried an accepted handshake
     /// record. After completion, only an authenticated repeat of the peer's Finished is accepted.
     /// Reset on every `read`, unlike the sticky `handshake_rx`, so a completed association can tell
@@ -167,13 +170,14 @@ impl DTLSConn {
 
             cache: HandshakeCache::new(),
             state,
-            handshake_completed: false,
+            handshake_completed_at: None,
             connection_closed_by_user: false,
             closed: false,
             closed_by_peer: false,
 
             current_handshake_state: initial_fsm_state,
             current_retransmit_timer: None,
+            current_retransmit_interval: handshake_config.retransmit_interval,
             current_retransmit_count: 0,
 
             current_flight: flight,
@@ -181,8 +185,16 @@ impl DTLSConn {
             handshake_config,
             retransmit: false,
             handshake_rx: None,
+            prev_flight_recv_range: None,
+            repeated_flight_seqs: std::collections::HashSet::new(),
             received_handshake_in_last_datagram: false,
         }
+    }
+
+    pub(crate) fn has_complete_repeated_peer_flight(&self) -> bool {
+        self.prev_flight_recv_range.is_some_and(|(start, end)| {
+            start < end && (start..end).all(|seq| self.repeated_flight_seqs.contains(&seq))
+        })
     }
 
     // Read reads data from the connection.
@@ -257,7 +269,9 @@ impl DTLSConn {
         &self.state
     }
 
-    // selected_srtp_protection_profile returns the selected SRTPProtectionProfile
+    /// selected_srtp_protection_profile returns the SRTPProtectionProfile
+    /// negotiated via the `use_srtp` extension
+    /// ([`SrtpProtectionProfile::Unsupported`] when SRTP is not negotiated).
     pub(crate) fn selected_srtp_protection_profile(&self) -> SrtpProtectionProfile {
         self.state.srtp_protection_profile
     }
@@ -472,14 +486,14 @@ impl DTLSConn {
         Ok(fragmented_handshakes)
     }
 
-    pub(crate) fn set_handshake_completed(&mut self) {
-        self.handshake_completed = true;
+    pub(crate) fn set_handshake_completed(&mut self, now: Instant) {
+        self.handshake_completed_at = Some(now);
         // Handshake records are no longer reassembled, so release whatever is left.
         self.fragment_buffer = FragmentBuffer::new();
     }
 
     pub(crate) fn is_handshake_completed(&self) -> bool {
-        self.handshake_completed
+        self.handshake_completed_at.is_some()
     }
 
     /// Feeds one received datagram into the connection.
@@ -735,7 +749,7 @@ impl DTLSConn {
                         // During a PSK handshake, a decrypt failure means a key mismatch, so
                         // alert. Afterwards, anyone can forge such a record, so silently
                         // discard it [RFC6347 Section-4.1.2.7].
-                        if cipher_suite.is_psk() && !self.handshake_completed {
+                        if cipher_suite.is_psk() && !self.is_handshake_completed() {
                             return (
                                 false,
                                 Some(Alert {
@@ -753,7 +767,7 @@ impl DTLSConn {
         }
 
         // Once complete, neither plaintext handshake records nor a new transcript
-        // may spend the last-flight retry budget. Authenticate a repeat and match it
+        // may trigger a last-flight retransmission. Authenticate a repeat and match it
         // against the Finished already received before signaling the endpoint.
         if self.is_handshake_completed() && h.content_type == ContentType::Handshake {
             let repeats_finished = h.epoch != 0
@@ -783,6 +797,15 @@ impl DTLSConn {
         };
         if is_handshake {
             self.replay_detector[h.epoch as usize].accept();
+            if self.current_handshake_state == HandshakeState::Waiting {
+                self.cache.match_repeated_messages(
+                    &pkt[RECORD_LAYER_HEADER_SIZE..],
+                    h.epoch,
+                    !self.is_client,
+                    None,
+                    Some(&mut self.repeated_flight_seqs),
+                );
+            }
             while let Ok((out, epoch)) = self.fragment_buffer.pop() {
                 //log::debug!("Extension Debug: out.len()={}", out.len());
                 let mut reader = out.as_slice();

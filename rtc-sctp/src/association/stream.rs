@@ -130,7 +130,13 @@ impl Stream<'_> {
         if let Some(s) = self.association.streams.get_mut(&self.stream_identifier)
             && (s.state == RecvSendState::ReadWritable || s.state == RecvSendState::Readable)
         {
+            let before = s.reassembly_queue.get_charge();
             let chunks = s.reassembly_queue.read();
+            self.association.reassembly_charge = self
+                .association
+                .reassembly_charge
+                .saturating_sub(before)
+                .saturating_add(s.reassembly_queue.get_charge());
             if !s.reassembly_queue.is_readable() {
                 self.association
                     .retry_deferred_resets(self.stream_identifier);
@@ -242,8 +248,13 @@ impl Stream<'_> {
         let id = self.association.allocate_message_id()?;
         let (p, _) = source.pop_chunk(self.association.max_message_size() as usize);
 
+        let buffered_bytes = if self.association.counts_toward_buffer(ppi) {
+            p.len()
+        } else {
+            0
+        };
         if let Some(s) = self.association.streams.get_mut(&self.stream_identifier) {
-            let (is_buffered_amount_high, chunks) = s.packetize(now, &p, ppi);
+            let (is_buffered_amount_high, chunks) = s.packetize(now, &p, ppi, buffered_bytes);
 
             if is_buffered_amount_high {
                 trace!("StreamEvent::BufferedAmountHigh");
@@ -281,7 +292,9 @@ impl Stream<'_> {
     }
 
     /// stop closes the read-direction of the stream.
-    /// Future calls to read are not permitted after calling stop.
+    /// Future calls to read are not permitted after calling stop. Messages not
+    /// read yet are dropped, and DATA that arrives later is acknowledged
+    /// without being delivered.
     ///
     /// `now` is the instant the caller is acting at: resetting the stream queues an outgoing
     /// chunk, so it is on the same write path as [`write_sctp`](Self::write_sctp).
@@ -290,12 +303,7 @@ impl Stream<'_> {
             .association
             .streams
             .get(&self.stream_identifier)
-            .is_some_and(|s| {
-                matches!(
-                    s.state,
-                    RecvSendState::Readable | RecvSendState::ReadWritable
-                )
-            });
+            .is_some_and(StreamState::is_read_open);
         if reset {
             // Reset the outgoing stream
             // https://tools.ietf.org/html/rfc6525
@@ -304,7 +312,17 @@ impl Stream<'_> {
         }
         if let Some(s) = self.association.streams.get_mut(&self.stream_identifier) {
             s.state = ((s.state as u8) & 0x2).into();
+            // Nothing can read these messages any more. Keeping them would
+            // hold receive window and an incoming reset waiting for a drain.
+            self.association.reassembly_charge = self
+                .association
+                .reassembly_charge
+                .saturating_sub(s.reassembly_queue.get_charge());
+            s.reassembly_queue = ReassemblyQueue::new(self.stream_identifier);
         }
+        // A peer reset already deferred for those messages can complete now.
+        self.association
+            .retry_deferred_resets(self.stream_identifier);
 
         Ok(())
     }
@@ -393,7 +411,9 @@ impl Stream<'_> {
         }
     }
 
-    /// buffered_amount returns the number of bytes of data currently queued to be sent over this stream.
+    /// Returns the stream's queued payload bytes. With
+    /// [data channel accounting](crate::TransportConfig::with_data_channel_buffer_accounting),
+    /// this excludes DCEP and empty-message padding.
     pub fn buffered_amount(&self) -> Result<usize> {
         if let Some(s) = self.association.streams.get(&self.stream_identifier) {
             Ok(s.buffered_amount)
@@ -507,25 +527,29 @@ impl StreamState {
         }
     }
 
+    /// Whether the application may still read, i.e. `stop()` has not closed the read half.
+    pub(crate) fn is_read_open(&self) -> bool {
+        matches!(
+            self.state,
+            RecvSendState::Readable | RecvSendState::ReadWritable
+        )
+    }
+
     pub(crate) fn handle_data(&mut self, pd: &ChunkPayloadData) -> bool {
         self.reassembly_queue.push(pd.clone())
     }
 
-    pub(crate) fn handle_forward_tsn_for_ordered(&mut self, ssn: u16) {
-        if self.unordered {
-            return; // unordered chunks are handled by handleForwardUnordered method
-        }
+    // The peer chooses ordered or unordered delivery per message (RFC 9260
+    // section 6.6), so `self.unordered`, which only sets how this side sends,
+    // must not select what FORWARD TSN skips (RFC 3758 section 3.6).
 
+    pub(crate) fn handle_forward_tsn_for_ordered(&mut self, ssn: u16) {
         // Remove all chunks older than or equal to the new TSN from
         // the reassembly_queue.
         self.reassembly_queue.forward_tsn_for_ordered(ssn);
     }
 
     pub(crate) fn handle_forward_tsn_for_unordered(&mut self, new_cumulative_tsn: u32) {
-        if !self.unordered {
-            return; // ordered chunks are handled by handleForwardTSNOrdered method
-        }
-
         // Remove all chunks older than or equal to the new TSN from
         // the reassembly_queue.
         self.reassembly_queue
@@ -537,6 +561,7 @@ impl StreamState {
         now: Instant,
         raw: &Bytes,
         ppi: PayloadProtocolIdentifier,
+        buffered_bytes: usize,
     ) -> (bool, Vec<ChunkPayloadData>) {
         let mut i = 0;
         let mut remaining = raw.len();
@@ -591,13 +616,12 @@ impl StreamState {
         }
 
         let old_amount = self.buffered_amount;
-        let n_bytes_added = raw.len();
-        self.buffered_amount += raw.len();
+        self.buffered_amount += buffered_bytes;
         let new_amount = self.buffered_amount;
 
         trace!(
             "[{}] new_amount = {}, old_amount = {}, buffered_amount_high = {}, n_bytes_added = {}",
-            self.side, new_amount, old_amount, self.buffered_amount_high, n_bytes_added,
+            self.side, new_amount, old_amount, self.buffered_amount_high, buffered_bytes,
         );
 
         let is_buffered_amount_high =
@@ -635,8 +659,9 @@ impl StreamState {
         old_amount > self.buffered_amount_low && new_amount <= self.buffered_amount_low
     }
 
+    /// The bytes the reassembly queue counts against the receive buffer: each held chunk's
+    /// user data, but at least `MIN_CHUNK_CHARGE` for each.
     pub(crate) fn get_num_bytes_in_reassembly_queue(&self) -> usize {
-        // No lock is required as it reads the size with atomic load function.
-        self.reassembly_queue.get_num_bytes()
+        self.reassembly_queue.get_charge()
     }
 }

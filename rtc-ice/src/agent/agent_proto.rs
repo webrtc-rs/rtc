@@ -75,13 +75,23 @@ impl sansio::Protocol<TaggedBytesMut, (), ()> for Agent {
     }
 
     fn poll_write(&mut self) -> Option<Self::Wout> {
+        if let Some(ready) = &mut self.early_checks.before_delivery {
+            if *ready == 0 {
+                return None;
+            }
+            *ready -= 1;
+        }
+        self.release_held_sped_responses();
         if let Some(mdns_conn) = &mut self.mdns {
             while let Some(msg) = mdns_conn.poll_write() {
-                self.write_outs.push_back(msg);
+                self.write_outs.push_back(QueuedWrite {
+                    kind: WriteKind::Mdns,
+                    datagram: msg,
+                });
             }
         }
 
-        self.write_outs.pop_front()
+        self.write_outs.pop_front().map(|out| out.datagram)
     }
 
     fn handle_event(&mut self, _evt: ()) -> std::result::Result<(), Self::Error> {
@@ -89,7 +99,14 @@ impl sansio::Protocol<TaggedBytesMut, (), ()> for Agent {
     }
 
     fn poll_event(&mut self) -> Option<Self::Eout> {
-        self.event_outs.pop_front()
+        let event = self.event_outs.pop_front()?;
+        if self.early_checks.before_delivery.is_some()
+            && matches!(event.event, Event::EmbeddedDtlsPacket(_))
+            && !self.embedded_packet_queued()
+        {
+            self.early_checks.before_delivery = None;
+        }
+        Some(event)
     }
 
     fn handle_timeout(&mut self, now: Self::Time) -> std::result::Result<(), Self::Error> {
@@ -126,6 +143,7 @@ impl sansio::Protocol<TaggedBytesMut, (), ()> for Agent {
             vec![]
         };
         self.trigger_request_connectivity_check(remote_candidates);
+        self.release_held_sped_responses();
 
         if self.ufrag_pwd.remote_credentials.is_some()
             && (self.force_candidate_contact
@@ -161,7 +179,10 @@ impl sansio::Protocol<TaggedBytesMut, (), ()> for Agent {
         };
 
         // This treats the two options as a collection and picks the minimum
-        [mdns_timeout, ice_timeout].into_iter().flatten().min()
+        [mdns_timeout, ice_timeout, self.sped_timeout()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn close(&mut self, now: Self::Time) -> std::result::Result<(), Self::Error> {

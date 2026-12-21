@@ -52,6 +52,10 @@ cargo run --example ice-tcp -- --debug
 ### Open the Web UI
 Open [http://localhost:8080](http://localhost:8080). This will automatically start a PeerConnection.
 
+Change the addresses with `--tcp-addr` (default `0.0.0.0:8443`) and `--http-addr` (default
+`0.0.0.0:8080`). Run the example from the repository root, since it serves
+`examples/ice-tcp/index.html`.
+
 The page displays:
 - ICE connection states
 - Inbound DataChannel messages (server sends timestamps every 3 seconds)

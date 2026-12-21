@@ -2,6 +2,7 @@ use super::stream::ReliabilityType;
 use super::*;
 
 use crate::param::param_forward_tsn_supported::ParamForwardTsnSupported;
+use crate::queue::reassembly_queue::MIN_CHUNK_CHARGE;
 
 const ACCEPT_CH_SIZE: usize = 16;
 
@@ -435,6 +436,78 @@ fn test_assoc_handle_init_ack_forward_tsn_supported_param() -> Result<()> {
     Ok(())
 }
 
+// The same parameter in an INIT must have the same effect: an association that accepts one is
+// otherwise left without partial reliability towards a peer that announced it this way only.
+#[test]
+fn test_assoc_handle_init_forward_tsn_supported_param() -> Result<()> {
+    let mut a = create_association(TransportConfig::default());
+    a.set_state(AssociationState::Closed);
+
+    let pkt = Packet {
+        common_header: CommonHeader {
+            source_port: 5001,
+            destination_port: 5002,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let init = ChunkInit {
+        initiate_tag: 123,
+        advertised_receiver_window_credit: 1500,
+        num_outbound_streams: 1,
+        num_inbound_streams: 1,
+        initial_tsn: 123,
+        params: vec![Box::new(ParamForwardTsnSupported)],
+        ..Default::default()
+    };
+
+    a.handle_init(&pkt, &init)?;
+
+    assert!(
+        a.use_forward_tsn,
+        "use_forward_tsn should be set from the ForwardTsnSupported parameter"
+    );
+
+    Ok(())
+}
+
+// An INIT ACK for other ports is ignored, so it must not leave its tag, TSN or window behind
+// for the INIT ACK that does arrive on this association's ports to be measured against.
+#[test]
+fn test_assoc_handle_init_ack_port_mismatch_changes_nothing() -> Result<()> {
+    let mut a = create_association(TransportConfig::default());
+    let (peer_tag, peer_last_tsn, rwnd) = (a.peer_verification_tag, a.peer_last_tsn, a.rwnd);
+
+    let pkt = Packet {
+        common_header: CommonHeader {
+            source_port: a.destination_port + 1,
+            destination_port: a.source_port,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let init_ack = ChunkInit {
+        is_ack: true,
+        initiate_tag: 123,
+        advertised_receiver_window_credit: 1500,
+        num_outbound_streams: 1,
+        num_inbound_streams: 1,
+        initial_tsn: 456,
+        params: vec![Box::new(ParamStateCookie::new())],
+    };
+
+    let reply = a.handle_init_ack(&pkt, &init_ack, Instant::now())?;
+
+    assert!(reply.is_empty(), "no COOKIE ECHO for an ignored INIT ACK");
+    assert_eq!(a.state(), AssociationState::CookieWait);
+    assert_eq!(
+        (a.peer_verification_tag, a.peer_last_tsn, a.rwnd),
+        (peer_tag, peer_last_tsn, rwnd)
+    );
+
+    Ok(())
+}
+
 // W3C `RTCSctpTransport.maxChannels` is the minimum of the negotiated inbound and outbound
 // stream counts, and is null until the association is established. `handle_init` is where the
 // negotiation happens: the peer's advertised counts narrow this endpoint's configured ones.
@@ -767,6 +840,609 @@ fn timed_test_association() -> Association {
     a
 }
 
+#[test]
+fn the_next_chunk_uses_payload_for_rwnd_and_padded_size_for_cwnd() -> Result<()> {
+    let now = Instant::now();
+    for (remaining_rwnd, expected) in [(1038, 4096), (1039, 4096 + 1016)] {
+        let mut sender = timed_test_association();
+        sender.cwnd = 4096;
+        sender.ssthresh = 8192;
+        sender.rwnd = 3000 + remaining_rwnd;
+        let protocol = PayloadProtocolIdentifier::Binary;
+        let mut stream = sender.open_stream(1, protocol)?;
+        for size in [1000, 1000, 1000, 1039] {
+            stream.write_sctp(now, &Bytes::from(vec![1; size]), protocol)?;
+        }
+        // The next chunk needs 1056 bytes in cwnd, which has 1048 left.
+        let sent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sender.inflight_queue.flight_size(), 3048);
+        sender.handle_sack(
+            &ChunkSelectiveAck {
+                cumulative_tsn_ack: sent[0].tsn,
+                advertised_receiver_window_credit: 65536,
+                ..Default::default()
+            },
+            now,
+        )?;
+        assert_eq!(sender.cwnd, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn batched_sacks_stop_growing_a_receive_or_application_limited_window() -> Result<()> {
+    let now = Instant::now();
+    for (threshold, expected) in [(8192, 5120), (1024, 4096)] {
+        // With no pending DATA the application is limiting the sender.
+        // With a backlog the peer either closes its window or allows
+        // only 500 more payload bytes beyond the three in-flight chunks.
+        for (chunks, advertised) in [(4, 65536), (8, 0), (8, 3 * 1008 + 500)] {
+            for poll_between in [false, true] {
+                let mut sender = timed_test_association();
+                sender.cwnd = 4096;
+                sender.ssthresh = threshold;
+                sender.partial_bytes_acked = 2048;
+                let protocol = PayloadProtocolIdentifier::Binary;
+                let mut stream = sender.open_stream(1, protocol)?;
+                for _ in 0..chunks {
+                    stream.write_sctp(now, &Bytes::from_static(&[1; 1008]), protocol)?;
+                }
+                let sent = transmitted_data(&sender.gather_outbound(now).0);
+                assert_eq!(sent.len(), 4);
+                for (i, chunk) in sent[..2].iter().enumerate() {
+                    let at = now + Duration::from_millis(10 + i as u64);
+                    sender.handle_sack(
+                        &ChunkSelectiveAck {
+                            cumulative_tsn_ack: chunk.tsn,
+                            advertised_receiver_window_credit: advertised,
+                            ..Default::default()
+                        },
+                        at,
+                    )?;
+                    if poll_between && i == 0 {
+                        assert!(sender.poll_transmit(at).is_none());
+                    }
+                }
+                assert_eq!(
+                    sender.cwnd, expected,
+                    "threshold={threshold}, poll={poll_between}, advertised={advertised}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_receive_window_can_hold_back_an_otherwise_backlogged_sender() -> Result<()> {
+    let now = Instant::now();
+    for threshold in [1024, 8192] {
+        let mut sender = timed_test_association();
+        sender.cwnd = 4096;
+        sender.ssthresh = threshold;
+        sender.rwnd = 2048;
+        sender.partial_bytes_acked = sender.cwnd - 1;
+        let protocol = PayloadProtocolIdentifier::Binary;
+        let mut stream = sender.open_stream(1, protocol)?;
+        for _ in 0..3 {
+            stream.write_sctp(now, &Bytes::from_static(&[0; 1024]), protocol)?;
+        }
+        let sent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(sent.len(), 2);
+        sender.handle_sack(
+            &ChunkSelectiveAck {
+                cumulative_tsn_ack: sent[0].tsn,
+                advertised_receiver_window_credit: 2048,
+                ..Default::default()
+            },
+            now,
+        )?;
+        assert_eq!(sender.cwnd, 4096);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_zero_window_probe_does_not_count_unsent_retries_as_flight() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 4096;
+    sender.rwnd = 2048;
+    let first = sender.my_next_tsn;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    for _ in 0..2 {
+        stream.write_sctp(now, &Bytes::from_static(&[0; 1024]), protocol)?;
+    }
+    assert_eq!(data_chunks(&sender.gather_outbound(now).0), 2);
+    assert_eq!(sender.rwnd, 0);
+    let deadline = sender.timers.get(Timer::T3RTX).expect("outstanding DATA");
+    sender.handle_timeout(deadline);
+    assert_eq!(data_chunks(&sender.gather_outbound(deadline).0), 1);
+    sender.handle_sack(
+        &ChunkSelectiveAck {
+            cumulative_tsn_ack: first,
+            advertised_receiver_window_credit: 0,
+            ..Default::default()
+        },
+        deadline,
+    )?;
+    assert_eq!(sender.cwnd, sender.mtu);
+    Ok(())
+}
+
+#[test]
+fn a_sack_does_not_rescan_the_window_after_a_zero_window_probe() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 128 * 1024;
+    sender.rwnd = 128 * 1008;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    for _ in 0..128 {
+        stream.write_sctp(now, &Bytes::from_static(&[1; 1008]), protocol)?;
+    }
+    assert_eq!(data_chunks(&sender.gather_outbound(now).0), 128);
+    let expiry = sender.timers.get(Timer::T3RTX).expect("outstanding DATA");
+    sender.handle_timeout(expiry);
+    let probes = transmitted_data(&sender.gather_outbound(expiry).0);
+    assert_eq!(probes.len(), 1);
+    sender.inflight_queue.track_lookups = true;
+    sender.handle_sack(
+        &ChunkSelectiveAck {
+            cumulative_tsn_ack: probes[0].tsn,
+            advertised_receiver_window_credit: 0,
+            ..Default::default()
+        },
+        expiry,
+    )?;
+    assert!(sender.inflight_queue.lookups.get() < 16);
+    assert_eq!(sender.cwnd, sender.mtu);
+    Ok(())
+}
+
+#[test]
+fn a_repeated_gap_block_does_not_need_a_second_scan_for_growth() -> Result<()> {
+    use crate::chunk::chunk_selective_ack::GapAckBlock;
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 128 * 1024;
+    sender.rwnd = sender.cwnd;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    for _ in 0..128 {
+        stream.write_sctp(now, &Bytes::from_static(&[1; 1008]), protocol)?;
+    }
+    assert_eq!(data_chunks(&sender.gather_outbound(now).0), 128);
+    let report = ChunkSelectiveAck {
+        cumulative_tsn_ack: sender.cumulative_tsn_ack_point,
+        advertised_receiver_window_credit: 65536,
+        gap_ack_blocks: vec![GapAckBlock { start: 2, end: 128 }],
+        ..Default::default()
+    };
+    sender.handle_sack(&report, now)?;
+    sender.gather_outbound(now);
+    sender.cwnd = sender.mtu;
+    sender.inflight_queue.track_lookups = true;
+    sender.handle_sack(&report, now)?;
+    assert!(
+        sender.inflight_queue.lookups.get() < 140,
+        "walked the gap block twice"
+    );
+    assert_eq!(sender.cwnd, sender.mtu);
+    Ok(())
+}
+
+#[test]
+fn duplicate_sacks_do_not_walk_expired_retries() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 32 * 1024;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let payload = Bytes::from_static(&[1; 1008]);
+    let mut stream = sender.open_stream(1, protocol)?;
+    stream.write_sctp(now, &payload, protocol)?;
+    stream.set_reliability_params(false, ReliabilityType::Timed, 1050)?;
+    for _ in 1..32 {
+        stream.write_sctp(now, &payload, protocol)?;
+    }
+    assert_eq!(data_chunks(&sender.gather_outbound(now).0), 32);
+    let timeout = sender.timers.get(Timer::T3RTX).expect("DATA arms T3");
+    sender.handle_timeout(timeout);
+    assert_eq!(data_chunks(&sender.gather_outbound(timeout).0), 1);
+    sender.inflight_queue.track_lookups = true;
+    let duplicate = ChunkSelectiveAck {
+        cumulative_tsn_ack: sender.cumulative_tsn_ack_point,
+        advertised_receiver_window_credit: 65536,
+        ..Default::default()
+    };
+    sender.handle_sack(&duplicate, now + Duration::from_millis(1060))?;
+    assert!(
+        sender.inflight_queue.lookups.get() < 16,
+        "a duplicate SACK must not scan the retry queue"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_late_ack_does_not_replace_a_receive_limited_retry_with_a_smaller_one() -> Result<()> {
+    use crate::chunk::chunk_selective_ack::GapAckBlock;
+
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 4096;
+    sender.rwnd = 4224;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    for size in [1024, 1200, 900] {
+        stream.write_sctp(now, &Bytes::from(vec![1; size]), protocol)?;
+    }
+    let sent = transmitted_data(&sender.gather_outbound(now).0);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sender.rwnd, 1100);
+    let deadline = sender.timers.get(Timer::T3RTX).expect("DATA arms T3");
+    sender.handle_timeout(deadline);
+    assert_eq!(data_chunks(&sender.gather_outbound(deadline).0), 1);
+    let window = sender.cwnd;
+    // The 1,200-byte retry did not fit the receive window. A late ACK for
+    // its original transmission leaves a 900-byte retry that would fit.
+    sender.handle_sack(
+        &ChunkSelectiveAck {
+            cumulative_tsn_ack: sent[0].tsn.wrapping_sub(1),
+            advertised_receiver_window_credit: 4224,
+            gap_ack_blocks: vec![GapAckBlock { start: 2, end: 2 }],
+            ..Default::default()
+        },
+        deadline,
+    )?;
+    assert_eq!(sender.cwnd, window);
+    assert_eq!(sender.inflight_queue.flight_size(), 1040);
+    Ok(())
+}
+
+#[test]
+fn a_late_cumulative_ack_preserves_the_full_flight_before_the_ack() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 4096;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    for _ in 0..2 {
+        stream.write_sctp(now, &Bytes::from_static(&[1; 1024]), protocol)?;
+    }
+    let sent = transmitted_data(&sender.gather_outbound(now).0);
+    let deadline = sender.timers.get(Timer::T3RTX).expect("DATA arms T3");
+    sender.handle_timeout(deadline);
+    assert_eq!(data_chunks(&sender.gather_outbound(deadline).0), 1);
+    let window = sender.cwnd;
+    // Only cwnd kept the second retry back. Its original transmission
+    // was acknowledged before the sender could transmit it again.
+    sender.handle_sack(
+        &ChunkSelectiveAck {
+            cumulative_tsn_ack: sent[1].tsn,
+            advertised_receiver_window_credit: 65536,
+            ..Default::default()
+        },
+        deadline,
+    )?;
+    assert!(sender.cwnd > window);
+    assert_eq!(sender.inflight_queue.flight_size(), 0);
+    Ok(())
+}
+
+#[test]
+fn delayed_acks_for_unsent_retries_cannot_reuse_an_empty_flight() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 4096;
+    sender.ssthresh = 8192;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    for _ in 0..3 {
+        stream.write_sctp(now, &Bytes::from_static(&[1; 1024]), protocol)?;
+    }
+    let sent = transmitted_data(&sender.gather_outbound(now).0);
+    let timeout = sender.timers.get(Timer::T3RTX).expect("DATA arms T3");
+    sender.handle_timeout(timeout);
+    assert_eq!(data_chunks(&sender.gather_outbound(timeout).0), 1);
+    let mut ack = ChunkSelectiveAck {
+        cumulative_tsn_ack: sent[0].tsn,
+        advertised_receiver_window_credit: 0,
+        ..Default::default()
+    };
+    sender.handle_sack(&ack, timeout)?;
+    let window = sender.cwnd;
+    assert_eq!(sender.inflight_queue.flight_size(), 0);
+    assert_eq!(sender.inflight_queue.get_num_bytes(), 2048);
+    // These SACKs acknowledge the original sends before another write.
+    for chunk in &sent[1..] {
+        ack.cumulative_tsn_ack = chunk.tsn;
+        sender.handle_sack(&ack, timeout)?;
+        assert_eq!(sender.cwnd, window);
+    }
+    Ok(())
+}
+
+#[test]
+fn expired_pending_data_does_not_hide_a_window_limited_sender() -> Result<()> {
+    use crate::StreamScheduler;
+    let now = Instant::now();
+    for scheduler in [
+        StreamScheduler::FirstComeFirstServed,
+        StreamScheduler::WeightedFairQueueing,
+    ] {
+        let mut sender = timed_test_association();
+        sender.pending_queue = PendingQueue::with_scheduler(scheduler);
+        sender.cwnd = 2500;
+        sender.ssthresh = 8192;
+        let protocol = PayloadProtocolIdentifier::Binary;
+        let payload = Bytes::from_static(&[1; 1024]);
+        let mut stream = sender.open_stream(1, protocol)?;
+        for _ in 0..2 {
+            stream.write_sctp(now, &payload, protocol)?;
+        }
+        let sent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(sent.len(), 2);
+        let mut timed = sender.open_stream(2, protocol)?;
+        timed.set_reliability_params(false, ReliabilityType::Timed, 10)?;
+        timed.write_sctp(now, &payload, protocol)?;
+        sender
+            .open_stream(3, protocol)?
+            .write_sctp(now, &payload, protocol)?;
+        assert!(sender.gather_outbound(now).0.is_empty());
+        let at = now + Duration::from_millis(11);
+        sender.handle_sack(
+            &ChunkSelectiveAck {
+                cumulative_tsn_ack: sent[0].tsn,
+                advertised_receiver_window_credit: 65536,
+                ..Default::default()
+            },
+            at,
+        )?;
+        assert_eq!(sender.cwnd, 2500 + 1040);
+        assert_eq!(sender.stream(2)?.buffered_amount()?, payload.len());
+        let remaining = transmitted_data(&sender.gather_outbound(at).0);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].stream_identifier, 3);
+        assert_eq!(sender.stream(2)?.buffered_amount()?, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn marked_retries_stay_out_of_the_flight_after_recovery() -> Result<()> {
+    use crate::chunk::chunk_selective_ack::GapAckBlock;
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 14 * 1024;
+    sender.ssthresh = 32768;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    for _ in 0..14 {
+        stream.write_sctp(now, &Bytes::from_static(&[1; 1008]), protocol)?;
+    }
+    let sent = transmitted_data(&sender.gather_outbound(now).0);
+    let mut report = ChunkSelectiveAck {
+        cumulative_tsn_ack: sent[0].tsn.wrapping_sub(1),
+        advertised_receiver_window_credit: 65536,
+        ..Default::default()
+    };
+    sender.enter_fast_recovery(sent[3].tsn);
+    let window = sender.cwnd;
+    // Repeated reports of the last chunk mark the intervening holes.
+    for offset in (10..=13).rev() {
+        report.cumulative_tsn_ack = report.cumulative_tsn_ack.wrapping_add(1);
+        report.gap_ack_blocks = vec![GapAckBlock {
+            start: offset,
+            end: offset,
+        }];
+        sender.handle_sack(&report, now)?;
+    }
+    assert!(!sender.in_fast_recovery);
+    assert!(
+        sender
+            .inflight_queue
+            .get(sent[4].tsn)
+            .expect("hole")
+            .is_fast_retransmit_candidate()
+    );
+    report.gap_ack_blocks[0].start = 9;
+    sender.handle_sack(&report, now)?;
+    assert_eq!(sender.cwnd, window);
+    Ok(())
+}
+
+#[test]
+fn a_gap_ack_counts_new_data_once_even_when_the_cumulative_ack_stalls() -> Result<()> {
+    use crate::chunk::chunk_selective_ack::GapAckBlock;
+
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 4096;
+    sender.ssthresh = 8192;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    // Each 1008-byte payload occupies 1024 bytes of the congestion window.
+    for _ in 0..4 {
+        stream.write_sctp(now, &Bytes::from_static(&[0; 1008]), protocol)?;
+    }
+    let sent = transmitted_data(&sender.gather_outbound(now).0);
+    assert_eq!(sent.len(), 4);
+    let sack = ChunkSelectiveAck {
+        cumulative_tsn_ack: sent[0].tsn.wrapping_sub(1),
+        advertised_receiver_window_credit: 65536,
+        gap_ack_blocks: vec![GapAckBlock { start: 2, end: 2 }],
+        ..Default::default()
+    };
+    let expiry = sender.timers.get(Timer::T3RTX).expect("DATA arms T3");
+    sender.handle_sack(&sack, now + Duration::from_millis(10))?;
+    assert_eq!(sender.cwnd, 5120);
+    sender.handle_sack(&sack, now + Duration::from_millis(20))?;
+    assert_eq!(sender.cwnd, 5120);
+    assert_eq!(sender.timers.get(Timer::T3RTX), Some(expiry));
+    Ok(())
+}
+
+#[test]
+fn congestion_avoidance_gap_ack_adds_one_pmdcs() -> Result<()> {
+    use crate::chunk::chunk_selective_ack::GapAckBlock;
+
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 4096;
+    sender.ssthresh = 1024;
+    sender.partial_bytes_acked = 3072;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    for _ in 0..4 {
+        stream.write_sctp(now, &Bytes::from_static(&[0; 1008]), protocol)?;
+    }
+    assert_eq!(data_chunks(&sender.gather_outbound(now).0), 4);
+    let sack = ChunkSelectiveAck {
+        cumulative_tsn_ack: sender.cumulative_tsn_ack_point,
+        advertised_receiver_window_credit: 65536,
+        gap_ack_blocks: vec![GapAckBlock { start: 2, end: 2 }],
+        ..Default::default()
+    };
+    let pmdcs = sender.max_payload_size + DATA_CHUNK_HEADER_SIZE;
+    for _ in 0..2 {
+        sender.handle_sack(&sack, now)?;
+        assert_eq!(sender.cwnd, 4096 + pmdcs);
+        assert_eq!(sender.partial_bytes_acked, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn congestion_avoidance_bounds_credit_by_the_window() -> Result<()> {
+    let now = Instant::now();
+    let payload = Bytes::from(vec![0; 1008]);
+    let protocol = PayloadProtocolIdentifier::Binary;
+    for (window, messages, grows) in [(u32::MAX, 2, false), (8192, 2, false), (2048, 3, true)] {
+        let mut sender = timed_test_association();
+        sender.cwnd = window;
+        sender.ssthresh = 1024;
+        sender.partial_bytes_acked = window - 1;
+        let mut stream = sender.open_stream(1, protocol)?;
+        for _ in 0..messages {
+            stream.write_sctp(now, &payload, protocol)?;
+        }
+        let sent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(sent.len(), 2);
+        let mut sack = ChunkSelectiveAck {
+            cumulative_tsn_ack: sent[0].tsn,
+            advertised_receiver_window_credit: 2048,
+            ..Default::default()
+        };
+        sender.handle_sack(&sack, now)?;
+        if grows {
+            assert_eq!(sender.cwnd, window + sender.mtu - COMMON_HEADER_SIZE);
+            assert_eq!(sender.partial_bytes_acked, 1023);
+        } else {
+            assert_eq!(sender.cwnd, window);
+            assert_eq!(sender.partial_bytes_acked, window);
+        }
+        sack.cumulative_tsn_ack = sent[1].tsn;
+        sender.handle_sack(&sack, now)?;
+        if grows {
+            let remaining = transmitted_data(&sender.gather_outbound(now).0);
+            assert_eq!(remaining.len(), 1);
+            sack.cumulative_tsn_ack = remaining[0].tsn;
+            sender.handle_sack(&sack, now)?;
+        }
+        assert_eq!(sender.partial_bytes_acked, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn congestion_avoidance_resets_credit_when_only_unsent_data_remains() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 2500;
+    sender.ssthresh = 1024;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    stream.set_reliability_params(false, ReliabilityType::Timed, 100)?;
+    for _ in 0..5 {
+        stream.write_sctp(now, &Bytes::from_static(&[0; 1008]), protocol)?;
+    }
+
+    // Each flight fills the window to within one chunk. One SACK clears
+    // the whole flight before the sender can poll for its next write.
+    for advertised in [65536, 0] {
+        let sent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(sent.len(), 2);
+        sender.handle_sack(
+            &ChunkSelectiveAck {
+                cumulative_tsn_ack: sent[1].tsn,
+                advertised_receiver_window_credit: advertised,
+                ..Default::default()
+            },
+            now,
+        )?;
+        assert_eq!(sender.inflight_queue.get_num_bytes(), 0);
+        assert!(sender.pending_queue.get_num_bytes() > 0);
+        assert_eq!(sender.partial_bytes_acked, 0);
+        assert_eq!(sender.cwnd, 2500, "no credit from the previous flight");
+    }
+    // The fifth chunk expires before the next write. No credit should
+    // survive until a new message arrives.
+    sender.gather_outbound(now + Duration::from_millis(100));
+    assert_eq!(sender.buffered_amount(), 0);
+    assert_eq!(sender.partial_bytes_acked, 0);
+    Ok(())
+}
+
+#[test]
+fn congestion_avoidance_clears_credit_while_forward_tsn_is_pending() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    sender.cwnd = 2800;
+    sender.ssthresh = 1024;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    let mut stream = sender.open_stream(1, protocol)?;
+    stream.write_sctp(now, &Bytes::from_static(&[1; 1024]), protocol)?;
+    stream.set_reliability_params(false, ReliabilityType::Timed, 10)?;
+    stream.write_sctp(now, &Bytes::from_static(&[2; 2500]), protocol)?;
+    let sent = transmitted_data(&sender.gather_outbound(now).0);
+    assert_eq!(sent.len(), 2);
+
+    // The unsent tail needs a TSN for abandonment, but holds no payload.
+    let expiry = now + Duration::from_millis(10);
+    sender.gather_outbound(expiry);
+    sender.handle_sack(
+        &ChunkSelectiveAck {
+            cumulative_tsn_ack: sent[1].tsn,
+            advertised_receiver_window_credit: 65536,
+            ..Default::default()
+        },
+        expiry,
+    )?;
+    assert_eq!(sender.inflight_queue.len(), 1);
+    assert_eq!(sender.inflight_queue.get_num_bytes(), 0);
+    assert_eq!(sender.partial_bytes_acked, 0);
+    assert!(sender.timers.get(Timer::T3RTX).is_some());
+    Ok(())
+}
+
+#[test]
+fn t3_expiry_clears_congestion_avoidance_credit() -> Result<()> {
+    let mut sender = timed_test_association();
+    let now = Instant::now();
+    let protocol = PayloadProtocolIdentifier::Binary;
+    sender
+        .open_stream(1, protocol)?
+        .write_sctp(now, &Bytes::from_static(b"data"), protocol)?;
+    assert_eq!(data_chunks(&sender.gather_outbound(now).0), 1);
+    sender.partial_bytes_acked = 100;
+    let deadline = sender.timers.get(Timer::T3RTX).expect("DATA starts T3");
+    sender.handle_timeout(deadline);
+    assert_eq!(sender.partial_bytes_acked, 0);
+    Ok(())
+}
+
 fn data_chunks(packets: &[Bytes]) -> usize {
     packets
         .iter()
@@ -787,6 +1463,71 @@ fn transmitted_data(packets: &[Bytes]) -> Vec<ChunkPayloadData> {
         .flat_map(|raw| Packet::unmarshal(raw).unwrap().chunks)
         .filter_map(|c| c.as_any().downcast_ref::<ChunkPayloadData>().cloned())
         .collect()
+}
+
+/// Polls `a` for transmit at `now` until it has nothing left to send, and returns the SACKs sent.
+fn sent_sacks(a: &mut Association, now: Instant) -> Vec<ChunkSelectiveAck> {
+    let mut sacks = vec![];
+    while let Some(outbound) = a.poll_transmit(now) {
+        let Payload::RawEncode(raw) = outbound.message else {
+            panic!("outbound SCTP is already encoded");
+        };
+        sacks.extend(
+            raw.iter()
+                .flat_map(|raw| Packet::unmarshal(raw).unwrap().chunks)
+                .filter_map(|c| c.as_any().downcast_ref::<ChunkSelectiveAck>().cloned()),
+        );
+    }
+    sacks
+}
+
+#[test]
+fn buffer_accounting_tracks_gap_acks_and_abandonment() -> Result<()> {
+    use crate::chunk::chunk_selective_ack::GapAckBlock;
+    use PayloadProtocolIdentifier::{Binary, BinaryEmpty, Dcep, StringEmpty};
+
+    for (data_channel, queued, remaining) in [(false, 9, 5), (true, 6, 4)] {
+        let mut sender = timed_test_association();
+        if data_channel {
+            sender.data_channel_buffer_accounting = true;
+        }
+        let now = Instant::now();
+        let first = sender.my_next_tsn;
+        let mut stream = sender.open_stream(1, Dcep)?;
+        stream.set_reliability_params(false, ReliabilityType::Rexmit, 0)?;
+        stream.write_sctp(now, &Bytes::from_static(&[2]), Dcep)?;
+        stream.write_sctp(now, &Bytes::from_static(&[0]), BinaryEmpty)?;
+        stream.write_sctp(now, &Bytes::from_static(&[0]), StringEmpty)?;
+        stream.write_sctp(now, &Bytes::from_static(b"ok"), Binary)?;
+        stream.write_sctp(now, &Bytes::from_static(b"lost"), Binary)?;
+        assert_eq!(stream.buffered_amount()?, queued);
+        sender.gather_outbound(now);
+
+        // Acknowledge DCEP, the empty string and "ok". The next timeout
+        // abandons the empty binary message and "lost".
+        sender.handle_sack(
+            &ChunkSelectiveAck {
+                cumulative_tsn_ack: first,
+                advertised_receiver_window_credit: 65536,
+                gap_ack_blocks: vec![GapAckBlock { start: 2, end: 3 }],
+                ..Default::default()
+            },
+            now,
+        )?;
+        assert_eq!(sender.stream(1)?.buffered_amount()?, remaining);
+        let timeout = sender.poll_timeout().expect("outstanding data arms T3");
+        sender.handle_timeout(timeout);
+        sender.gather_outbound(timeout);
+        assert_eq!(sender.stream(1)?.buffered_amount()?, 0);
+        let released: usize = std::iter::from_fn(|| sender.poll())
+            .filter_map(|event| match event {
+                Event::Stream(StreamEvent::BufferedAmountReleased { n_bytes, .. }) => Some(n_bytes),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(released, queued);
+    }
+    Ok(())
 }
 
 #[test]
@@ -955,7 +1696,7 @@ fn test_fast_retry_does_not_abandon_unsent_fragment_tail_of_new_rexmit_zero() ->
                 now,
             )?;
         }
-        assert!(a.will_retransmit_fast);
+        assert_eq!(a.inflight_queue.first_retry(), Some(old.tsn));
         let mut fresh = a.open_stream(2, ppi)?;
         fresh.set_reliability_params(false, policy, 0)?;
         fresh.write_sctp(now, &Bytes::from(vec![0x33; 16000]), ppi)?;
@@ -1014,11 +1755,22 @@ fn test_timed_abandonment_preserves_t3_restart_for_outstanding_data() -> Result<
             ..Default::default()
         };
         a.handle_sack(&sack, at)?;
-        assert_eq!(Some(at + Duration::from_secs(2)), a.poll_timeout());
-        a.handle_sack(&sack, at + Duration::from_millis(100))?;
+        // A gap SACK can schedule a FORWARD TSN repeat before T3.
+        let next = if gap_ack {
+            timeout + Duration::from_millis(200)
+        } else {
+            at + Duration::from_secs(2)
+        };
+        assert_eq!(a.poll_timeout(), Some(next));
         assert_eq!(
             Some(at + Duration::from_secs(2)),
-            a.poll_timeout(),
+            a.timers.get(Timer::T3RTX)
+        );
+        a.handle_sack(&sack, at + Duration::from_millis(100))?;
+        assert_eq!(a.poll_timeout(), Some(next));
+        assert_eq!(
+            Some(at + Duration::from_secs(2)),
+            a.timers.get(Timer::T3RTX),
             "duplicate SACK must not restart T3"
         );
     }
@@ -1095,7 +1847,7 @@ fn test_timed_abandonment_covers_pending_tail_and_retries_forward_tsn() -> Resul
     for unordered in [false, true] {
         for ack_prefix in [false, true] {
             let mut a = timed_test_association();
-            a.cwnd = a.max_payload_size;
+            a.cwnd = a.max_payload_size + DATA_CHUNK_HEADER_SIZE;
             let now = Instant::now();
             let first_tsn = a.my_next_tsn;
             let ppi = PayloadProtocolIdentifier::Binary;
@@ -1281,7 +2033,7 @@ fn test_timed_abandonment_discards_gap_acked_fragments() -> Result<()> {
             let queue = &receiver.streams.get(&1).unwrap().reassembly_queue;
             assert_eq!(
                 size,
-                queue.get_num_bytes(),
+                queue.get_charge(),
                 "abandoned fragments still occupy rwnd: unordered={unordered}, size={size}, lost_fragment={lost_fragment}"
             );
             let chunks = receiver
@@ -1375,7 +2127,7 @@ fn test_message_abandonment_is_idempotent_after_partial_and_late_acks() -> Resul
         let mut a = timed_test_association();
         let now = Instant::now();
         let ppi = PayloadProtocolIdentifier::Binary;
-        a.cwnd = 2 * a.max_payload_size + 1;
+        a.cwnd = 2 * (a.max_payload_size + DATA_CHUNK_HEADER_SIZE) + padded_data_size(1) as u32;
         let cumulative_ack = a.my_next_tsn.wrapping_sub(1);
         a.open_stream(2, ppi)?
             .write_sctp(now, &Bytes::from_static(b"x"), ppi)?;
@@ -1483,7 +2235,8 @@ fn test_rexmit_budget_counts_fast_and_timer_retransmissions() -> Result<()> {
             for attempt in 0..=max_retransmits {
                 let at = if fast_first && attempt == 0 {
                     a.inflight_queue.get_mut(first_tsn).unwrap().miss_indicator = 3;
-                    a.will_retransmit_fast = true;
+                    a.queue_retry(first_tsn);
+                    a.fast_retransmit = FastRetransmit::FirstPacket;
                     now + Duration::from_millis(1)
                 } else {
                     let at = a.timers.get(Timer::T3RTX).unwrap();
@@ -1539,9 +2292,28 @@ fn test_t3_recovers_with_acked_timed_zero_data() -> Result<()> {
             .write_sctp(now, &Bytes::from_static(b"lost timed message"), ppi)?;
         a.gather_outbound(now);
         for round in 1..=8 {
+            let expiry = a
+                .timers
+                .get(Timer::T3RTX)
+                .expect("unacknowledged DATA needs a T3 timer");
             now = a
                 .poll_timeout()
-                .expect("unacknowledged DATA needs a T3 timer");
+                .expect("a pending transmission needs a wakeup");
+            if now < expiry {
+                assert!(gap_ack);
+                a.handle_timeout(now);
+                let repeat = a.gather_outbound(now).0;
+                assert_eq!(repeat.len(), 1);
+                assert!(
+                    Packet::unmarshal(&repeat[0])?.chunks[0]
+                        .as_any()
+                        .is::<ChunkForwardTsn>()
+                );
+                now = a
+                    .poll_timeout()
+                    .expect("T3 must remain armed after a repeat");
+            }
+            assert_eq!(now, expiry);
             a.handle_timeout(now);
             let packets = a.gather_outbound(now).0;
             assert_eq!(
@@ -1644,7 +2416,7 @@ fn test_timed_zero_fragment_loss_restores_receive_window() -> Result<()> {
             .get(&1)
             .unwrap()
             .reassembly_queue
-            .get_num_bytes(),
+            .get_charge(),
         "abandoned Timed(0) message must not strand ACKed tail fragments in rwnd"
     );
     Ok(())
@@ -1653,8 +2425,20 @@ fn test_timed_zero_fragment_loss_restores_receive_window() -> Result<()> {
 #[path = "timer_deadline_test.rs"]
 mod timer_deadline_test;
 
+#[path = "rto_config_test.rs"]
+mod rto_config_test;
+
 #[path = "retransmission_review_test.rs"]
 mod retransmission_review_test;
+
+#[path = "fast_recovery_test.rs"]
+mod fast_recovery_test;
+
+#[path = "forward_tsn_receive_test.rs"]
+mod forward_tsn_receive_test;
+
+#[path = "forward_tsn_send_test.rs"]
+mod forward_tsn_send_test;
 
 #[test]
 fn test_reconfig_backoff_must_double_once() -> Result<()> {
@@ -1730,28 +2514,186 @@ fn test_full_buffer_reassembles_message_larger_than_buffer() -> Result<()> {
     Ok(())
 }
 
-/// The in-sequence chunks a full buffer takes are headroom for one message: once a message has
-/// grown past `max_message_size` beyond the buffer without ending, further chunks are refused.
+/// A message that grows past `max_message_size` without ending can never be read, so the next
+/// chunk of it ends the association rather than leaving it to hold the message for good. The
+/// association is drained once, even after a shutdown: the endpoint removes it on each `Drained`.
 #[test]
 fn test_full_buffer_in_sequence_headroom_is_one_message() -> Result<()> {
     let mut a = full_buffer_association();
+    a.set_state(AssociationState::Established);
+    a.shutdown()?;
     let first = a.peer_last_tsn.wrapping_add(1);
     let limit = (FULL_BUFFER_RECV_BUFFER + FULL_BUFFER_MAX_MESSAGE) as usize;
 
-    for i in 0..4 * limit / FULL_BUFFER_CHUNK {
-        // Retransmissions of whatever was refused arrive as the same in-sequence TSN.
-        let tsn = a.peer_last_tsn.wrapping_add(1);
-        a.handle_data(&ordered_fragment(tsn, tsn == first, false))?;
-        assert!(
-            a.bytes_in_reassembly_queues() <= limit,
-            "after chunk {i}: {} bytes queued, limit {limit}",
-            a.bytes_in_reassembly_queues()
-        );
+    for i in 0..limit / FULL_BUFFER_CHUNK {
+        let tsn = first.wrapping_add(i as u32);
+        a.handle_data(&ordered_fragment(tsn, i == 0, false))?;
     }
-
     assert_eq!(limit, a.bytes_in_reassembly_queues());
     assert_eq!(0, a.get_my_receiver_window_credit());
+
+    let next = ordered_fragment(a.peer_last_tsn.wrapping_add(1), false, false);
+    assert!(matches!(a.handle_data(&next), Err(Error::ErrOutOfResource)));
+    assert_aborted_out_of_resource(&a);
     Ok(())
+}
+
+/// A message that never ends is bounded by the receive buffer in chunks as well as in bytes, and
+/// ends the association. A peer that starts a new SSN with every fragment, so that no one message
+/// grows, is held to one more message past the headroom.
+#[test]
+fn test_endless_message_of_one_byte_chunks_is_bounded() -> Result<()> {
+    let limit = (FULL_BUFFER_RECV_BUFFER + FULL_BUFFER_MAX_MESSAGE) as usize;
+    let ceiling = FULL_BUFFER_RECV_BUFFER as usize
+        + 2 * (FULL_BUFFER_MAX_MESSAGE as usize + MIN_CHUNK_CHARGE);
+    for (unordered, ssn_per_chunk) in [(false, false), (true, false), (false, true)] {
+        let case = format!("unordered={unordered} ssn_per_chunk={ssn_per_chunk}");
+        let mut a = full_buffer_association();
+        let first = a.peer_last_tsn.wrapping_add(1);
+
+        let mut aborted = false;
+        for i in 0..4 * limit {
+            let tsn = first.wrapping_add(i as u32);
+            let chunk = ChunkPayloadData {
+                user_data: Bytes::from_static(b"x"),
+                unordered,
+                stream_sequence_number: if ssn_per_chunk { i as u16 } else { 0 },
+                ..ordered_fragment(tsn, i == 0, false)
+            };
+            if a.handle_data(&chunk).is_err() {
+                aborted = true;
+                break;
+            }
+            assert!(
+                a.bytes_in_reassembly_queues() <= ceiling,
+                "{case}: chunk {i}: {} held, ceiling {ceiling}",
+                a.bytes_in_reassembly_queues()
+            );
+        }
+
+        assert!(
+            aborted,
+            "{case}: the endless message should end the association"
+        );
+        assert_aborted_out_of_resource(&a);
+    }
+    Ok(())
+}
+
+/// Gap fills may spend the headroom on small messages that wait behind a lost fragment. The lost
+/// fragment, once it arrives, continues a message within `max_message_size`: it is taken, and
+/// the association goes on.
+#[test]
+fn test_full_buffer_takes_the_fragment_that_continues_a_message_past_the_headroom() -> Result<()> {
+    let mut a = full_buffer_association();
+    let first = a.peer_last_tsn.wrapping_add(1);
+    let limit = (FULL_BUFFER_RECV_BUFFER + FULL_BUFFER_MAX_MESSAGE) as usize;
+    let tiny = |tsn: u32, ssn: u16| ChunkPayloadData {
+        stream_sequence_number: ssn,
+        user_data: Bytes::from_static(b"x"),
+        ..ordered_fragment(tsn, true, true)
+    };
+
+    // SSN 0 spans `first` to `first + 3`, and `first + 1` is lost.
+    a.handle_data(&ordered_fragment(first, true, false))?;
+    a.handle_data(&ordered_fragment(first.wrapping_add(2), false, false))?;
+    a.handle_data(&ordered_fragment(first.wrapping_add(3), false, true))?;
+    // Small messages behind it, arriving out of order so that all but the last fill a gap.
+    let n = 2 * limit / MIN_CHUNK_CHARGE;
+    a.handle_data(&tiny(first.wrapping_add(4 + n as u32), 1 + n as u16))?;
+    for i in 0..n {
+        a.handle_data(&tiny(first.wrapping_add(4 + i as u32), 1 + i as u16))?;
+    }
+    assert!(
+        a.bytes_in_reassembly_queues() + MIN_CHUNK_CHARGE > limit,
+        "the gap fills should spend the headroom"
+    );
+    assert!(!a.has_readable_data());
+
+    let mut lost = ordered_fragment(first.wrapping_add(1), false, false);
+    lost.user_data = Bytes::from(vec![0u8; FULL_BUFFER_CHUNK]);
+    a.handle_data(&lost)?;
+
+    assert_ne!(AssociationState::Closed, a.state());
+    assert!(
+        a.has_readable_data(),
+        "SSN 0 should be complete and readable"
+    );
+    Ok(())
+}
+
+/// What a FORWARD TSN skips is no longer charged, ordered or unordered.
+#[test]
+fn test_forward_tsn_releases_the_charge() -> Result<()> {
+    for unordered in [false, true] {
+        let mut a = full_buffer_association();
+        a.use_forward_tsn = true;
+        let first = a.peer_last_tsn.wrapping_add(1);
+        for i in 0..3u32 {
+            a.handle_data(&ChunkPayloadData {
+                unordered,
+                user_data: Bytes::from_static(b"x"),
+                ..ordered_fragment(first.wrapping_add(i), i == 0, false)
+            })?;
+        }
+        assert_eq!(3 * MIN_CHUNK_CHARGE, a.bytes_in_reassembly_queues());
+
+        // The message's last fragment, at `first + 3`, was abandoned.
+        a.handle_forward_tsn(&ChunkForwardTsn {
+            new_cumulative_tsn: first.wrapping_add(3),
+            streams: vec![ChunkForwardTsnStream {
+                identifier: 0,
+                sequence: 0,
+            }],
+        })?;
+        assert_eq!(0, a.bytes_in_reassembly_queues(), "unordered={unordered}");
+    }
+    Ok(())
+}
+
+/// A message read beyond a gap releases its charge, and its bytes with it: the payload queue,
+/// which keeps the TSN until the gap fills, does not keep the bytes.
+#[test]
+fn test_message_read_beyond_a_gap_is_not_held() -> Result<()> {
+    let mut a = full_buffer_association();
+    let first = a.peer_last_tsn.wrapping_add(1);
+    let payload = Bytes::from(vec![0u8; 16384]);
+    // `first` never arrives; unordered messages behind it are readable all the same.
+    for i in 1..=4u32 {
+        let tsn = first.wrapping_add(i);
+        a.handle_data(&ChunkPayloadData {
+            unordered: true,
+            user_data: payload.clone(),
+            ..ordered_fragment(tsn, true, true)
+        })?;
+        assert!(a.stream(0)?.read_sctp()?.is_some());
+        assert!(
+            !a.payload_queue
+                .can_push(&ordered_fragment(tsn, true, true), a.peer_last_tsn)
+        );
+    }
+    assert_eq!(0, a.bytes_in_reassembly_queues());
+    assert!(payload.is_unique(), "a read message's bytes are released");
+    Ok(())
+}
+
+fn assert_aborted_out_of_resource(a: &Association) {
+    assert_eq!(AssociationState::Closed, a.state());
+    let abort = a
+        .control_queue
+        .back()
+        .and_then(|p| p.chunks.first())
+        .and_then(|c| c.as_any().downcast_ref::<ChunkAbort>())
+        .expect("an ABORT should be queued");
+    assert_eq!(OUT_OF_RESOURCE, abort.error_causes[0].code);
+    assert_eq!(
+        1,
+        a.endpoint_events
+            .iter()
+            .filter(|e| **e == EndpointEventInner::Drained)
+            .count(),
+        "the association should be drained once, so that what it held is dropped"
+    );
 }
 
 /// Chunks filling a gap below the highest TSN received are subject to the same headroom.
@@ -1812,11 +2754,26 @@ mod message_selection_test;
 #[path = "duplicate_report_test.rs"]
 mod duplicate_report_test;
 
+#[path = "sack_cadence_test.rs"]
+mod sack_cadence_test;
+
 #[path = "stream_scheduler_test.rs"]
 mod stream_scheduler_test;
 
 #[path = "transmit_reset_test.rs"]
 mod transmit_reset_test;
+
+#[path = "handshake_collision_test.rs"]
+mod handshake_collision_test;
+
+#[path = "reset_bounds_test.rs"]
+mod reset_bounds_test;
+
+#[path = "many_streams_test.rs"]
+mod many_streams_test;
+
+#[path = "stopped_receive_test.rs"]
+mod stopped_receive_test;
 
 /// DATA that is `ahead` of what was received in sequence.
 fn data_ahead(a: &Association, ahead: u32, stream_identifier: StreamId) -> ChunkPayloadData {
@@ -2083,5 +3040,135 @@ fn test_handle_data_across_the_tsn_wrap() -> Result<()> {
         a.handle_data(&d)?;
     }
     assert_eq!(a.peer_last_tsn, 1);
+    Ok(())
+}
+
+#[path = "rack_tlp_test.rs"]
+mod rack_tlp_test;
+
+fn drained_count(a: &Association) -> usize {
+    a.endpoint_events
+        .iter()
+        .filter(|e| **e == EndpointEventInner::Drained)
+        .count()
+}
+
+/// Runs `a`'s timers until it closes, with no peer answering.
+fn run_timers_until_closed(a: &mut Association) {
+    for _ in 0..64 {
+        if a.is_closed() {
+            return;
+        }
+        let Some(next) = a.poll_timeout() else {
+            break;
+        };
+        a.handle_timeout(next);
+        while a.poll_transmit(next).is_some() {}
+    }
+    panic!("the association never closed, in state {}", a.state());
+}
+
+/// RFC 9260 §5.1 steps 2 and 3: once INIT (or COOKIE ECHO) has been retransmitted
+/// 'Max.Init.Retransmits' times, the endpoint MUST abort the initialization and report it. The
+/// association closes, reports `HandshakeFailed`, and is drained so that its owner removes it.
+#[test]
+fn test_handshake_retransmission_failure_closes_and_drains() {
+    for cookie_echoed in [false, true] {
+        let mut a = create_association(TransportConfig::default());
+        assert_eq!(AssociationState::CookieWait, a.state());
+        if cookie_echoed {
+            a.timers.stop(Timer::T1Init);
+            a.set_state(AssociationState::CookieEchoed);
+            a.timers
+                .start(Timer::T1Cookie, Instant::now(), a.rto_mgr.get_rto());
+        }
+
+        run_timers_until_closed(&mut a);
+
+        assert_eq!(1, drained_count(&a), "cookie_echoed={cookie_echoed}");
+        let mut failed = false;
+        while let Some(event) = a.poll() {
+            failed |= matches!(event, Event::HandshakeFailed { .. });
+        }
+        assert!(
+            failed,
+            "cookie_echoed={cookie_echoed}: the failure is reported"
+        );
+    }
+}
+
+#[test]
+fn t3_retry_limit_reports_timeout_and_drains() -> Result<()> {
+    let mut a = create_association(TransportConfig::default().with_timer_config(
+        crate::TimerConfig {
+            max_t3_rtx_retrans: 1,
+            ..Default::default()
+        },
+    ));
+    a.control_queue.clear();
+    a.timers.stop(Timer::T1Init);
+    a.set_state(AssociationState::Established);
+    a.rwnd = 65536;
+    let now = Instant::now();
+    let ppi = PayloadProtocolIdentifier::Binary;
+    a.open_stream(1, ppi)?
+        .write_sctp(now, &Bytes::from_static(b"data"), ppi)?;
+    assert_eq!(transmitted_data(&a.gather_outbound(now).0).len(), 1);
+
+    let first = a.poll_timeout().unwrap();
+    a.handle_timeout(first);
+    assert_eq!(transmitted_data(&a.gather_outbound(first).0).len(), 1);
+    a.handle_timeout(a.poll_timeout().unwrap());
+    assert!(a.is_closed());
+    assert_eq!(drained_count(&a), 1);
+    assert!(a.poll_timeout().is_none());
+    assert!(std::iter::from_fn(|| a.poll()).any(|event| matches!(
+        event,
+        Event::AssociationLost {
+            id: 1,
+            reason: AssociationError::TimedOut
+        }
+    )));
+    Ok(())
+}
+
+/// RFC 9260 §9.2: once SHUTDOWN or SHUTDOWN ACK has been retransmitted
+/// 'Association.Max.Retrans' times, the endpoint SHOULD destroy the TCB. T2-shutdown has no
+/// limit by default, so this sets one.
+#[test]
+fn test_shutdown_retransmission_failure_closes_and_drains() {
+    for state in [
+        AssociationState::ShutdownSent,
+        AssociationState::ShutdownAckSent,
+    ] {
+        let mut a = create_association(TransportConfig::default().with_timer_config(
+            crate::TimerConfig {
+                max_t2_shutdown_retrans: 2,
+                ..crate::TimerConfig::default()
+            },
+        ));
+        a.timers.stop(Timer::T1Init);
+        a.set_state(state);
+        a.timers
+            .start(Timer::T2Shutdown, Instant::now(), a.rto_mgr.get_rto());
+
+        run_timers_until_closed(&mut a);
+
+        assert_eq!(1, drained_count(&a), "{state}");
+    }
+}
+
+/// Every close drains the association once (RFC 9260 §9.1: the receiver of an ABORT "MUST
+/// remove the association from its record"), and closing again drains nothing more.
+#[test]
+fn test_close_drains_once() -> Result<()> {
+    let mut a = create_association(TransportConfig::default());
+    a.set_state(AssociationState::Established);
+    assert_eq!(0, drained_count(&a));
+    a.close(AssociationError::Reset)?;
+    assert_eq!(1, drained_count(&a));
+    a.close(AssociationError::Reset)?;
+    a.abort()?;
+    assert_eq!(1, drained_count(&a));
     Ok(())
 }

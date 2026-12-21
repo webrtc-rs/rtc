@@ -1,4 +1,5 @@
 use super::*;
+use bytes::BytesMut;
 use shared::marshal::*;
 
 /// The built-in provider, for tests only. Library code never resolves a default: every public
@@ -308,6 +309,225 @@ fn test_forged_rtp_is_rejected_without_a_trace() -> Result<()> {
         }
         assert_eq!(decrypt_context.get_roc(1), Some(1));
         assert_eq!(decrypt_context.srtp_ssrc_states.len(), 1);
+    }
+    Ok(())
+}
+
+const MASTER_KEY: &[u8] = &[
+    96, 180, 31, 4, 119, 137, 128, 252, 75, 194, 252, 44, 63, 56, 61, 55,
+];
+const MASTER_SALT: &[u8] = &[247, 26, 49, 94, 99, 29, 79, 94, 5, 111, 252, 216, 62, 195];
+
+/// The in-place and allocating encrypt variants must produce identical packets, and the in-place
+/// decrypt must recover the plaintext — for both profiles, byte for byte. Replays and tampered
+/// ciphertexts must be rejected exactly like the allocating variants.
+#[test]
+fn encrypt_and_decrypt_rtp_in_place_matches_allocating() -> Result<()> {
+    for profile in [
+        ProtectionProfile::Aes128CmHmacSha1_80,
+        ProtectionProfile::AeadAes128Gcm,
+    ] {
+        let mut ctx = Context::new(
+            MASTER_KEY,
+            &MASTER_SALT[..profile.salt_len().min(MASTER_SALT.len())],
+            profile,
+            None,
+            None,
+            test_crypto_provider().crypto(),
+        )?;
+
+        let mut plaintext = BytesMut::new();
+        plaintext.extend_from_slice(&RTP_TEST_CASE_DECRYPTED);
+        plaintext.extend_from_slice(&[0x10; 190]); // a realistic 190-byte payload
+
+        let header = rtp::header::Header {
+            sequence_number: 5000,
+            timestamp: 5000u32,
+            ssrc: 0x1122_3344,
+            payload_type: 96,
+            marker: true,
+            ..Default::default()
+        };
+
+        // The allocating reference result.
+        let reference = ctx.encrypt_rtp_with_header(&plaintext, &header)?;
+
+        // The in-place result from a fresh context: reserve the tag capacity the way a
+        // zero-allocation caller would.
+        let mut ctx = Context::new(
+            MASTER_KEY,
+            &MASTER_SALT[..profile.salt_len().min(MASTER_SALT.len())],
+            profile,
+            None,
+            None,
+            test_crypto_provider().crypto(),
+        )?;
+        let mut packet = BytesMut::with_capacity(plaintext.len() + profile.rtp_auth_tag_len());
+        packet.extend_from_slice(&plaintext);
+        ctx.encrypt_rtp_with_header_in_place(&mut packet, &header)?;
+
+        assert_eq!(packet, reference, "in-place protect must match allocating");
+
+        // In-place decrypt recovers the plaintext and drops the tag.
+        ctx.decrypt_rtp_with_header_in_place(&mut packet, &header)?;
+        assert_eq!(packet, plaintext, "in-place unprotect must match plaintext");
+
+        // A replay of the same packet must be rejected, exactly like the allocating variant.
+        assert!(
+            ctx.decrypt_rtp_with_header_in_place(&mut packet, &header)
+                .is_err(),
+            "in-place decrypt must reject replays"
+        );
+
+        // A tampered ciphertext must fail authentication.
+        let mut ctx = Context::new(
+            MASTER_KEY,
+            &MASTER_SALT[..profile.salt_len().min(MASTER_SALT.len())],
+            profile,
+            None,
+            None,
+            test_crypto_provider().crypto(),
+        )?;
+        let mut packet = BytesMut::with_capacity(plaintext.len() + profile.rtp_auth_tag_len());
+        packet.extend_from_slice(&plaintext);
+        ctx.encrypt_rtp_with_header_in_place(&mut packet, &header)?;
+        let last = packet.len() - 1;
+        packet[last] ^= 0xff;
+        assert!(
+            ctx.decrypt_rtp_with_header_in_place(&mut packet, &header)
+                .is_err(),
+            "in-place decrypt must reject tampered packets"
+        );
+    }
+    Ok(())
+}
+
+/// Mirrors the AEAD bench flow: an extension profile with no extension body, decrypted with the
+/// allocating variant. The benches built their headers with version 0 and panicked with
+/// `BadVersion`; a protected packet must keep RTP version 2 and decrypt.
+#[test]
+fn aead_round_trip_keeps_the_rtp_version_with_an_empty_extension() -> Result<()> {
+    let profile = ProtectionProfile::AeadAes128Gcm;
+    let mut salt = MASTER_SALT.to_vec();
+    salt.resize(profile.salt_len(), 0x5a);
+    let mut encrypt_ctx = Context::new(
+        MASTER_KEY,
+        &salt,
+        profile,
+        None,
+        None,
+        test_crypto_provider().crypto(),
+    )?;
+    let mut decrypt_ctx = Context::new(
+        MASTER_KEY,
+        &salt,
+        profile,
+        None,
+        None,
+        test_crypto_provider().crypto(),
+    )?;
+
+    let mut pld = bytes::BytesMut::new();
+    for i in 0..1200 {
+        pld.extend_from_slice(&[i as u8]);
+    }
+    let pkt = rtp::packet::Packet {
+        header: rtp::header::Header {
+            version: 2,
+            sequence_number: 1,
+            timestamp: 1u32,
+            ssrc: 0xcafebabe,
+            extension_profile: 48862,
+            ..Default::default()
+        },
+        payload: pld.clone().freeze(),
+    };
+    let raw = pkt.marshal().unwrap();
+    let protected = encrypt_ctx.encrypt_rtp(&raw).unwrap();
+    assert_eq!(
+        protected[0] >> 6,
+        2,
+        "protected packet must keep RTP version"
+    );
+    decrypt_ctx.decrypt_rtp(&protected).unwrap();
+    Ok(())
+}
+
+/// With replay protection on, the in-place decrypt rejects a second copy of a packet it has
+/// accepted, for both profiles and both entry points. A copy whose tag fails must not take the
+/// genuine packet's place in the replay window: the window only records packets that
+/// authenticated (RFC 3711 §3.3).
+#[test]
+fn in_place_rtp_decrypt_rejects_replays() -> Result<()> {
+    use crate::option::{srtcp_replay_protection, srtp_replay_protection};
+
+    for profile in [
+        ProtectionProfile::Aes128CmHmacSha1_80,
+        ProtectionProfile::AeadAes128Gcm,
+    ] {
+        let mut salt = MASTER_SALT.to_vec();
+        salt.resize(profile.salt_len(), 0x5a);
+        let context = |replay_protection: bool| {
+            Context::new(
+                MASTER_KEY,
+                &salt,
+                profile,
+                replay_protection.then(|| srtp_replay_protection(64)),
+                replay_protection.then(|| srtcp_replay_protection(64)),
+                test_crypto_provider().crypto(),
+            )
+        };
+        let mut sender = context(false)?;
+        let mut receiver = context(true)?;
+
+        for (sequence_number, with_header) in [(7u16, true), (8u16, false)] {
+            let header = rtp::header::Header {
+                version: 2,
+                sequence_number,
+                timestamp: 1,
+                ssrc: 0x0102_0304,
+                payload_type: 96,
+                ..Default::default()
+            };
+            let mut packet = BytesMut::new();
+            packet.extend_from_slice(&header.marshal()?);
+            packet.extend_from_slice(&[0xab; 64]);
+            let plaintext = packet.clone();
+            sender.encrypt_rtp_with_header_in_place(&mut packet, &header)?;
+            let protected = packet.clone();
+
+            let mut decrypt = |packet: &mut BytesMut| {
+                if with_header {
+                    receiver.decrypt_rtp_with_header_in_place(packet, &header)
+                } else {
+                    receiver.decrypt_rtp_in_place(packet)
+                }
+            };
+
+            let mut tampered = protected.clone();
+            let last = tampered.len() - 1;
+            tampered[last] ^= 1;
+            assert!(
+                decrypt(&mut tampered).is_err(),
+                "{profile:?}: a tampered packet must fail authentication"
+            );
+
+            let mut genuine = protected.clone();
+            decrypt(&mut genuine)?;
+            assert_eq!(
+                genuine, plaintext,
+                "{profile:?}: the genuine packet decrypts"
+            );
+
+            let mut replayed = protected.clone();
+            assert!(
+                matches!(
+                    decrypt(&mut replayed),
+                    Err(Error::SrtpSsrcDuplicated(_, seq)) if seq == sequence_number
+                ),
+                "{profile:?}: a second copy must be rejected as a replay"
+            );
+        }
     }
     Ok(())
 }

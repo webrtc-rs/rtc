@@ -78,6 +78,8 @@ pub mod attributes;
 pub mod checks;
 /// A Sans-I/O STUN client for talking to a STUN server.
 pub mod client;
+/// DTLS packets carried in STUN Binding messages (draft-hancke-webrtc-sped).
+pub mod dtls_in_stun;
 /// The `ERROR-CODE` attribute and the codes defined by STUN, TURN and ICE.
 pub mod error_code;
 /// The `FINGERPRINT` attribute, a CRC-32 over the message.

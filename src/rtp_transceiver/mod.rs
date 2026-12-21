@@ -305,7 +305,7 @@ impl RTCRtpTransceiver<'_> {
             trace!(
                 "Changing direction of transceiver from {previous_direction} to {current_direction}"
             );
-            self.peer_connection.on_transceiver_direction_changed();
+            self.peer_connection.on_transceiver_changed();
         }
     }
 
@@ -327,7 +327,9 @@ impl RTCRtpTransceiver<'_> {
     /// Irreversibly stops the transceiver.
     ///
     /// After calling this method, the transceiver will no longer send or receive media.
-    /// This operation cannot be undone.
+    /// The next offer rejects its negotiated media section. A concurrent answer
+    /// keeps the previous preference until the peer rejects the section. Once
+    /// rejection is negotiated, the handle leaves the peer connection's set.
     ///
     /// # Errors
     ///
@@ -339,10 +341,33 @@ impl RTCRtpTransceiver<'_> {
     pub fn stop(&mut self) -> Result<()> {
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
-        self.peer_connection.rtp_transceivers[self.id].stop(
+        let transceiver = &mut self.peer_connection.rtp_transceivers[self.id];
+        if transceiver.stopped() {
+            return Ok(());
+        }
+        transceiver.begin_stop(
             &self.peer_connection.media_engine,
             &mut self.peer_connection.interceptor,
-        )
+        )?;
+        let now = self.peer_connection.pipeline_context.now;
+        self.peer_connection.end_remote_track(now, self.id);
+        self.peer_connection.on_transceiver_changed();
+        Ok(())
+    }
+
+    /// Returns `true` if this transceiver has been stopped.
+    ///
+    /// Stopping is irreversible: a stopped transceiver no longer sends or
+    /// receives media. `inactive` negotiated directions (like held calls) are temporary
+    /// and thus not considered stopped.
+    ///
+    /// # Specification
+    ///
+    /// See [RTCRtpTransceiver.stop()](https://www.w3.org/TR/webrtc/#dom-rtcrtptransceiver-stop).
+    pub fn stopped(&self) -> bool {
+        // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
+        // so, [self.id] here is safe.
+        self.peer_connection.rtp_transceivers[self.id].stopped()
     }
 
     /// Sets the preferred codec list for this transceiver.

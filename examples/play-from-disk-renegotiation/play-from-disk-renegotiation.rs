@@ -28,7 +28,6 @@ use rtc::rtp_transceiver::rtp_sender::{
 };
 use rtc::rtp_transceiver::{RTCRtpSenderId, SSRC};
 use rtc::sansio::Protocol;
-use rtc::shared::error::Error;
 use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -336,6 +335,9 @@ struct Cli {
     port: u16,
     #[arg(short, long)]
     video: Option<String>,
+    /// HTTP address serving the demo page and signaling.
+    #[arg(long, default_value_t = format!("0.0.0.0:8080"))]
+    http_addr: String,
 }
 
 #[tokio::main]
@@ -347,6 +349,7 @@ async fn main() -> Result<()> {
     let output_log_file = cli.output_log_file;
     let log_level = log::LevelFilter::from_str(&cli.log_level)?;
     let video_file = cli.video;
+    let http_addr = SocketAddr::from_str(&cli.http_addr)?;
 
     if cli.debug {
         env_logger::Builder::new()
@@ -397,7 +400,7 @@ async fn main() -> Result<()> {
         .expect("Error setting Ctrl-C handler");
     });
 
-    if let Err(err) = run(stop_rx, host, port, is_client, video_file_state).await {
+    if let Err(err) = run(stop_rx, host, port, is_client, video_file_state, http_addr).await {
         eprintln!("run got error: {}", err);
     }
 
@@ -410,6 +413,7 @@ async fn run(
     port: u16,
     is_client: bool,
     video_file: Arc<Mutex<Option<String>>>,
+    http_addr: SocketAddr,
 ) -> Result<()> {
     // Everything below is the RTC API! Thanks for using it ❤️.
     let socket = UdpSocket::bind(format!("{host}:{port}")).await?;
@@ -498,9 +502,12 @@ async fn run(
 
     let app_state_clone = app_state.clone();
     tokio::spawn(async move {
-        println!("Open http://localhost:8080 to access this demo");
+        println!(
+            "Open http://localhost:{} to access this demo",
+            http_addr.port()
+        );
 
-        let addr = SocketAddr::from_str("0.0.0.0:8080").unwrap();
+        let addr = http_addr;
         let service = make_service_fn(move |_| {
             let state = app_state_clone.clone();
             async move {
@@ -669,28 +676,34 @@ async fn run(
             res = message_rx.recv() => {
                 match res {
                     Some((rtp_sender_id, mut packet)) => {
-                        let mut rtp_sender = peer_connection
-                            .rtp_sender(rtp_sender_id)
-                            .ok_or(Error::ErrRTPReceiverNotExisted)?;
-
-                        packet.header.ssrc = rtp_sender
-                            .track()
-                            .ssrcs()
-                            .last()
-                            .ok_or(Error::ErrSenderWithNoSSRCs)?;
+                        // Packets of a sender removed meanwhile may still be queued:
+                        // drop them rather than end the session.
+                        let Some(mut rtp_sender) = peer_connection.rtp_sender(rtp_sender_id)
+                        else {
+                            continue;
+                        };
+                        let Some(ssrc) = rtp_sender.track().ssrcs().last() else {
+                            continue;
+                        };
+                        packet.header.ssrc = ssrc;
                         // The disk file was packetized with a fixed local payload type, but
                         // as the answerer we inherit the remote offer's payload types, and
                         // write_rtp now requires the packet's PT to match a negotiated codec.
                         // Each sender carries a single media codec, so stamp its negotiated PT.
-                        packet.header.payload_type = rtp_sender
+                        let Some(payload_type) = rtp_sender
                             .get_parameters()
                             .rtp_parameters
                             .codecs
                             .first()
                             .map(|codec| codec.payload_type)
-                            .ok_or(Error::ErrRTPTransceiverCodecUnsupported)?;
+                        else {
+                            continue;
+                        };
+                        packet.header.payload_type = payload_type;
                         debug!("sending rtp packet with media_ssrc={}", packet.header.ssrc);
-                        rtp_sender.write_rtp(Instant::now(), packet)?;
+                        if let Err(err) = rtp_sender.write_rtp(Instant::now(), packet) {
+                            debug!("dropped rtp packet of {rtp_sender_id:?}: {err}");
+                        }
                     }
                     None => {
                         eprintln!("message_rx.recv() is closed");

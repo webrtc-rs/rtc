@@ -157,7 +157,7 @@ pub(crate) mod ice_event;
 pub(crate) mod track_event;
 
 pub use data_channel_event::RTCDataChannelEvent;
-pub use ice_error_event::RTCPeerConnectionIceErrorEvent;
+pub use ice_error_event::{RTCIceCandidateErrorCause, RTCPeerConnectionIceErrorEvent};
 pub use ice_event::RTCPeerConnectionIceEvent;
 pub use track_event::{RTCTrackEvent, RTCTrackEventInit};
 
@@ -552,9 +552,6 @@ pub(crate) enum RTCEventInternal {
     /// Public peer connection event
     RTCPeerConnectionEvent(RTCPeerConnectionEvent),
 
-    /// ICE selected candidate pair has changed
-    ICESelectedCandidatePairChange,
-
     /// DTLS handshake completed successfully
     ///
     /// Parameters:
@@ -576,6 +573,11 @@ pub(crate) enum RTCEventInternal {
     ///
     /// Parameter: Association handle
     SCTPHandshakeComplete(usize /*AssociationHandle*/),
+
+    /// SCTP removed an association, after it closed and drained.
+    ///
+    /// Parameter: Association handle, which a later association may reuse
+    SCTPAssociationClosed(usize /*AssociationHandle*/),
 
     /// SCTP stream has been closed
     ///

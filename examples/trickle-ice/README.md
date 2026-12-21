@@ -22,6 +22,14 @@ Uses Google's public STUN server by default (`stun.l.google.com:19302`).
 ### For Relay Candidates (TURN)
 You need a TURN server running. The example defaults to `127.0.0.1:3478` with credentials `user=pass`.
 
+#### Option 0: rtc-turn turn server
+
+From this repository (`--allow-private-peers` lets the relay reach a browser on the same machine):
+
+```bash
+cargo run -p rtc-turn --example turn_server_udp -- --user user=pass --allow-private-peers
+```
+
 #### Option 1: webrtc-rs/webrtc turn server
 
 From the webrtc-rs/webrtc repository:
@@ -99,6 +107,12 @@ cargo run --example trickle-ice -- \
 Open [http://localhost:8080](http://localhost:8080). Click the "Start" button to initiate a PeerConnection.
 
 The WebSocket server runs on port 8081 and the HTTP server (for serving the HTML page) runs on port 8080.
+Change them with `--http-addr` and `--ws-addr`. With a WebSocket port other than 8081, open the page
+as `http://localhost:<http-port>/?wsPort=<ws-port>`; the example prints that URL. Run the example from
+the repository root, since it serves `examples/<name>/index.html`.
+
+Clicking "Stop" and then "Start" sends a new offer on the same WebSocket, which replaces the
+previous peer connection.
 
 ## Features
 
@@ -113,9 +127,13 @@ Supports the case where STUN/TURN allocations complete after SDP exchange. When 
 
 ### Configurable Candidate Types
 Enable/disable individual candidate types via CLI flags:
-- `--enable-host` / `--no-enable-host`
-- `--enable-srflx` / `--no-enable-srflx`
-- `--enable-relay` / `--no-enable-relay`
+- `--enable-host`
+- `--enable-srflx`
+- `--enable-relay`
+
+With none of them, the example falls back to host candidates. The host candidate advertises
+`--host-ip`, which defaults to the address of the interface holding the default route (127.0.0.1
+without one). The UDP socket listens on all interfaces so it can also reach STUN and TURN servers.
 
 ### Event-Loop Based Architecture
 Uses sansio APIs for:

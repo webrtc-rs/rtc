@@ -48,6 +48,9 @@ pub struct State {
     pub(crate) local_verify_data: Vec<u8>,         // cached VerifyData
     pub(crate) local_key_signature: Vec<u8>,       // cached keySignature
     pub(crate) peer_certificates_verified: bool,
+    /// Set by the server once it has verified the client's Certificate, ClientKeyExchange and
+    /// CertificateVerify: the handshake sequence that follows them.
+    pub(crate) client_flight_seq: Option<isize>,
     //pub(crate) replay_detector: Vec<Box<dyn ReplayDetector>>,
 }
 
@@ -103,6 +106,7 @@ impl State {
             local_verify_data: vec![],
             local_key_signature: vec![],
             peer_certificates_verified: false,
+            client_flight_seq: None,
         }
     }
 }
@@ -249,6 +253,10 @@ impl State {
 
     // unmarshal_binary is a binary.BinaryUnmarshaler.unmarshal_binary implementation
     /// Restores state previously produced by [`Self::marshal_binary`].
+    ///
+    /// Restore a given state once, and only after its connection stopped sending: AES-GCM and
+    /// AES-CCM records take their nonce from the epoch and sequence number, so two connections
+    /// sending from the same state would reuse nonces under one key.
     ///
     /// # Errors
     ///

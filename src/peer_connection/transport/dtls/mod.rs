@@ -1,13 +1,14 @@
 use crate::peer_connection::certificate::RTCCertificate;
 use crate::peer_connection::configuration::setting_engine::ReplayProtection;
 use crate::peer_connection::transport::RTCTransportId;
+use crate::peer_connection::transport::dtls::client_start::DtlsClientStart;
 use crate::peer_connection::transport::dtls::parameters::RTCDtlsParameters;
 use crate::peer_connection::transport::dtls::role::{DEFAULT_DTLS_ROLE_ANSWER, RTCDtlsRole};
 use crate::peer_connection::transport::dtls::state::RTCDtlsTransportState;
 use crate::peer_connection::transport::ice::role::RTCIceRole;
 use crypto::{HashAlgorithm, RTCCryptoProvider};
 use dtls::cipher_suite::CipherSuiteId;
-use dtls::config::{ClientAuthType, VerifyPeerCertificateFn};
+use dtls::config::{ClientAuthType, SrtpProfileSelection, VerifyPeerCertificateFn};
 use dtls::extension::extension_use_srtp::SrtpProtectionProfile;
 use rcgen::CertificateParams;
 use rustls::pki_types::CertificateDer;
@@ -16,6 +17,7 @@ use shared::{TransportContext, TransportProtocol};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+pub(crate) mod client_start;
 pub(crate) mod fingerprint;
 pub(crate) mod parameters;
 pub(crate) mod role;
@@ -56,9 +58,12 @@ pub(crate) struct DtlsTransport {
     // From SettingEngine
     pub(crate) answering_dtls_role: RTCDtlsRole,
     pub(crate) srtp_protection_profiles: Vec<SrtpProtectionProfile>,
+    pub(crate) srtp_profile_selection: SrtpProfileSelection,
     /// Empty means "use the `dtls` crate's default set" (see
     /// [`SettingEngineBuilder::with_dtls_cipher_suites`](crate::peer_connection::configuration::setting_engine::SettingEngineBuilder::with_dtls_cipher_suites)).
     pub(crate) dtls_cipher_suites: Vec<CipherSuiteId>,
+    pub(crate) dtls_flight_interval: Option<std::time::Duration>,
+    pub(crate) dtls_maximum_retransmit_number: Option<usize>,
     pub(crate) allow_insecure_verification_algorithm: bool,
     pub(crate) disable_certificate_fingerprint_verification: bool,
     pub(crate) replay_protection: ReplayProtection,
@@ -70,7 +75,10 @@ pub(crate) struct RTCDtlsTransportConfig {
     pub(crate) certificates: Vec<RTCCertificate>,
     pub(crate) answering_dtls_role: RTCDtlsRole,
     pub(crate) srtp_protection_profiles: Vec<SrtpProtectionProfile>,
+    pub(crate) srtp_profile_selection: SrtpProfileSelection,
     pub(crate) dtls_cipher_suites: Vec<CipherSuiteId>,
+    pub(crate) dtls_flight_interval: Option<std::time::Duration>,
+    pub(crate) dtls_maximum_retransmit_number: Option<usize>,
     pub(crate) allow_insecure_verification_algorithm: bool,
     pub(crate) disable_certificate_fingerprint_verification: bool,
     pub(crate) replay_protection: ReplayProtection,
@@ -85,7 +93,10 @@ impl DtlsTransport {
             mut certificates,
             answering_dtls_role,
             srtp_protection_profiles,
+            srtp_profile_selection,
             dtls_cipher_suites,
+            dtls_flight_interval,
+            dtls_maximum_retransmit_number,
             allow_insecure_verification_algorithm,
             disable_certificate_fingerprint_verification,
             replay_protection,
@@ -121,7 +132,10 @@ impl DtlsTransport {
 
             answering_dtls_role,
             srtp_protection_profiles,
+            srtp_profile_selection,
             dtls_cipher_suites,
+            dtls_flight_interval,
+            dtls_maximum_retransmit_number,
             allow_insecure_verification_algorithm,
             disable_certificate_fingerprint_verification,
             replay_protection,
@@ -182,6 +196,7 @@ impl DtlsTransport {
         &mut self,
         ice_role: RTCIceRole,
         remote_dtls_parameters: RTCDtlsParameters,
+        client_start: DtlsClientStart,
     ) -> Result<Arc<::dtls::config::HandshakeConfig>> {
         if self.state != RTCDtlsTransportState::New {
             return Err(Error::ErrInvalidDTLSStart);
@@ -239,25 +254,38 @@ impl DtlsTransport {
         } else {
             return Err(Error::ErrNonCertificate);
         };
-        self.state_change(RTCDtlsTransportState::Connecting);
 
         let profiles = self.supported_srtp_protection_profiles()?;
 
-        Ok(Arc::new(
-            ::dtls::config::ConfigBuilder::default()
-                .with_crypto_provider(self.crypto_provider.clone())
-                .with_certificates(vec![certificate])
-                .with_srtp_protection_profiles(profiles)
-                // Empty leaves `dtls`'s default set in place; a non-empty list replaces it.
-                .with_cipher_suites(self.dtls_cipher_suites.clone())
-                .with_client_auth(ClientAuthType::RequireAnyClientCert)
-                .with_insecure_skip_verify(true)
-                .with_insecure_verification(self.allow_insecure_verification_algorithm)
-                .with_verify_peer_certificate(verify_peer_certificate)
-                .with_extended_master_secret(::dtls::config::ExtendedMasterSecretType::Require)
-                .with_replay_protection_window(self.replay_protection.dtls)
-                .build(self.dtls_role == RTCDtlsRole::Client, None)?,
-        ))
+        let builder = ::dtls::config::ConfigBuilder::default();
+        let builder = match client_start.handshake_mtu() {
+            Some(mtu) => builder.with_mtu(mtu),
+            None => builder,
+        };
+        let builder = match self.dtls_flight_interval {
+            Some(interval) => builder.with_flight_interval(interval),
+            None => builder,
+        };
+        let builder = match self.dtls_maximum_retransmit_number {
+            Some(max_retransmits) => builder.with_maximum_retransmit_number(max_retransmits),
+            None => builder,
+        };
+        let config = builder
+            .with_crypto_provider(self.crypto_provider.clone())
+            .with_certificates(vec![certificate])
+            .with_srtp_protection_profiles(profiles)
+            .with_srtp_profile_selection(self.srtp_profile_selection)
+            // Empty leaves `dtls`'s default set in place; a non-empty list replaces it.
+            .with_cipher_suites(self.dtls_cipher_suites.clone())
+            .with_client_auth(ClientAuthType::RequireAnyClientCert)
+            .with_insecure_skip_verify(true)
+            .with_insecure_verification(self.allow_insecure_verification_algorithm)
+            .with_verify_peer_certificate(verify_peer_certificate)
+            .with_extended_master_secret(::dtls::config::ExtendedMasterSecretType::Require)
+            .with_replay_protection_window(self.replay_protection.dtls)
+            .build(self.dtls_role == RTCDtlsRole::Client, None)?;
+        self.state_change(RTCDtlsTransportState::Connecting);
+        Ok(Arc::new(config))
     }
 
     fn supported_srtp_protection_profiles(&self) -> Result<Vec<SrtpProtectionProfile>> {
@@ -293,9 +321,10 @@ impl DtlsTransport {
         &mut self,
         local_ice_role: RTCIceRole,
         remote_dtls_parameters: RTCDtlsParameters,
+        client_start: DtlsClientStart,
     ) -> Result<()> {
         let dtls_handshake_config =
-            self.prepare_transport(local_ice_role, remote_dtls_parameters)?;
+            self.prepare_transport(local_ice_role, remote_dtls_parameters, client_start)?;
 
         if self.dtls_role == RTCDtlsRole::Client {
             self.dtls_endpoint = Some(::dtls::endpoint::Endpoint::new(
@@ -391,7 +420,10 @@ mod tests {
             certificates: vec![],
             answering_dtls_role: DEFAULT_DTLS_ROLE_ANSWER,
             srtp_protection_profiles: vec![],
+            srtp_profile_selection: SrtpProfileSelection::default(),
             dtls_cipher_suites,
+            dtls_flight_interval: None,
+            dtls_maximum_retransmit_number: None,
             allow_insecure_verification_algorithm: false,
             disable_certificate_fingerprint_verification: false,
             replay_protection: ReplayProtection::default(),
@@ -444,7 +476,11 @@ mod tests {
         // The pre-#808 behaviour, and what every existing caller gets.
         assert!(
             transport(vec![])
-                .prepare_transport(RTCIceRole::Controlling, remote_params())
+                .prepare_transport(
+                    RTCIceRole::Controlling,
+                    remote_params(),
+                    DtlsClientStart::OnSelectedPair,
+                )
                 .is_ok()
         );
     }
@@ -459,7 +495,11 @@ mod tests {
                 CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_256_Cbc_Sha,
                 CipherSuiteId::Tls_Ecdhe_Ecdsa_With_ChaCha20_Poly1305_Sha256,
             ])
-            .prepare_transport(RTCIceRole::Controlling, remote_params())
+            .prepare_transport(
+                RTCIceRole::Controlling,
+                remote_params(),
+                DtlsClientStart::OnSelectedPair,
+            )
             .is_ok()
         );
     }
@@ -470,7 +510,11 @@ mod tests {
         // PSK is configured, leaving nothing usable. If `set_dtls_cipher_suites` were
         // dropped on the floor, the default set would be used and this would succeed.
         let err = transport(vec![CipherSuiteId::Tls_Psk_With_Aes_128_Ccm])
-            .prepare_transport(RTCIceRole::Controlling, remote_params())
+            .prepare_transport(
+                RTCIceRole::Controlling,
+                remote_params(),
+                DtlsClientStart::OnSelectedPair,
+            )
             .expect_err("a PSK-only list with no PSK leaves no usable suite");
         assert!(
             err.to_string().contains("CipherSuite"),
@@ -499,7 +543,10 @@ mod tests {
                 certificates: vec![certificate.clone()],
                 answering_dtls_role: DEFAULT_DTLS_ROLE_ANSWER,
                 srtp_protection_profiles: profiles,
+                srtp_profile_selection: SrtpProfileSelection::default(),
                 dtls_cipher_suites: vec![],
+                dtls_flight_interval: None,
+                dtls_maximum_retransmit_number: None,
                 allow_insecure_verification_algorithm: false,
                 disable_certificate_fingerprint_verification: false,
                 replay_protection: ReplayProtection::default(),
@@ -508,7 +555,11 @@ mod tests {
         };
 
         let error = build(vec![SrtpProtectionProfile::Srtp_Aead_Aes_128_Gcm])?
-            .prepare_transport(RTCIceRole::Controlling, remote_params())
+            .prepare_transport(
+                RTCIceRole::Controlling,
+                remote_params(),
+                DtlsClientStart::OnSelectedPair,
+            )
             .expect_err("the provider's unsupported profile must not be advertised");
         assert!(error.to_string().contains("supports none"));
 
@@ -517,9 +568,65 @@ mod tests {
                 SrtpProtectionProfile::Srtp_Aead_Aes_128_Gcm,
                 SrtpProtectionProfile::Srtp_Aes128_Cm_Hmac_Sha1_80,
             ])?
-            .prepare_transport(RTCIceRole::Controlling, remote_params())
+            .prepare_transport(
+                RTCIceRole::Controlling,
+                remote_params(),
+                DtlsClientStart::OnSelectedPair,
+            )
             .is_ok()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn dtls_retransmit_settings_propagate_to_handshake_config() -> Result<()> {
+        let default_cfg = transport(vec![]).prepare_transport(
+            RTCIceRole::Controlling,
+            remote_params(),
+            DtlsClientStart::OnSelectedPair,
+        )?;
+        assert_eq!(
+            default_cfg.retransmit_interval(),
+            std::time::Duration::from_secs(1)
+        );
+        assert_eq!(default_cfg.maximum_retransmit_number(), 7);
+
+        let mut custom = transport(vec![]);
+        custom.dtls_flight_interval = Some(std::time::Duration::from_millis(250));
+        custom.dtls_maximum_retransmit_number = Some(15);
+        let custom_cfg = custom.prepare_transport(
+            RTCIceRole::Controlling,
+            remote_params(),
+            DtlsClientStart::OnSelectedPair,
+        )?;
+        assert_eq!(
+            custom_cfg.retransmit_interval(),
+            std::time::Duration::from_millis(250)
+        );
+        assert_eq!(custom_cfg.maximum_retransmit_number(), 15);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_flight_interval_does_not_start_the_transport() -> Result<()> {
+        let mut dtls = transport(vec![]);
+        dtls.dtls_flight_interval = Some(std::time::Duration::MAX);
+        assert!(
+            dtls.prepare_transport(
+                RTCIceRole::Controlling,
+                remote_params(),
+                DtlsClientStart::OnSelectedPair
+            )
+            .is_err()
+        );
+        assert_eq!(dtls.state(), RTCDtlsTransportState::New);
+        dtls.dtls_flight_interval = Some(std::time::Duration::ZERO);
+        let cfg = dtls.prepare_transport(
+            RTCIceRole::Controlling,
+            remote_params(),
+            DtlsClientStart::OnSelectedPair,
+        )?;
+        assert_eq!(cfg.retransmit_interval(), std::time::Duration::from_secs(1));
         Ok(())
     }
 }

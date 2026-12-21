@@ -60,7 +60,12 @@ impl RustlsVerifierAdapter {
     #[cfg(feature = "crypto-ring")]
     #[must_use]
     pub fn ring() -> Self {
-        Self::new(Arc::new(rustls::crypto::ring::default_provider()))
+        // rustls 0.23.48 deprecates ring's provider for its lack of post-quantum key exchange. This
+        // adapter uses only its signature verification algorithms, to check certificate chains; DTLS's
+        // key exchange isn't rustls's. rustls falls back to it the same way.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        Self::new(Arc::new(provider))
     }
 
     /// Uses rustls's AWS-LC-RS verification backend.
@@ -113,9 +118,11 @@ pub struct ConfigBuilder {
     cipher_suites: Vec<CipherSuiteId>,
     signature_schemes: Vec<SignatureScheme>,
     srtp_protection_profiles: Vec<SrtpProtectionProfile>,
+    srtp_profile_selection: SrtpProfileSelection,
     client_auth: ClientAuthType,
     extended_master_secret: ExtendedMasterSecretType,
     flight_interval: Duration,
+    maximum_retransmit_number: Option<usize>,
     psk: Option<PskCallback>,
     psk_identity_hint: Option<Vec<u8>>,
     insecure_skip_verify: bool,
@@ -138,9 +145,11 @@ impl Default for ConfigBuilder {
             cipher_suites: vec![],
             signature_schemes: vec![],
             srtp_protection_profiles: vec![],
+            srtp_profile_selection: SrtpProfileSelection::default(),
             client_auth: ClientAuthType::default(),
             extended_master_secret: ExtendedMasterSecretType::default(),
             flight_interval: Duration::default(),
+            maximum_retransmit_number: None,
             psk: None,
             psk_identity_hint: None,
             insecure_skip_verify: false,
@@ -199,6 +208,20 @@ impl ConfigBuilder {
         self
     }
 
+    /// srtp_profile_selection declares whose preference order wins when the
+    /// server intersects the client's `use_srtp` offer with the configured
+    /// profiles. The default is [`SrtpProfileSelection::ClientPreference`]
+    /// (historical behavior); [`SrtpProfileSelection::ServerPreference`]
+    /// makes the server pick by its own configured order.
+    /// Only affects the server; a client accepts the single profile the server selects.
+    pub fn with_srtp_profile_selection(
+        mut self,
+        srtp_profile_selection: SrtpProfileSelection,
+    ) -> Self {
+        self.srtp_profile_selection = srtp_profile_selection;
+        self
+    }
+
     /// client_auth determines the server's policy for
     /// TLS Client Authentication. The default is NoClientCert.
     pub fn with_client_auth(mut self, client_auth: ClientAuthType) -> Self {
@@ -216,10 +239,22 @@ impl ConfigBuilder {
         self
     }
 
-    /// flight_interval controls how often we send outbound handshake messages
-    /// defaults to time.Second
+    /// Sets the initial handshake retransmission timeout. Each retry doubles the
+    /// timeout up to 60 seconds, or the initial value if higher. A loss-free
+    /// exchange restores the initial timeout (RFC 6347 §4.2.4.1).
+    /// Defaults to one second. Building fails if the interval exceeds `u64::MAX` nanoseconds.
     pub fn with_flight_interval(mut self, flight_interval: Duration) -> Self {
         self.flight_interval = flight_interval;
+        self
+    }
+
+    /// maximum_retransmit_number controls how many times a handshake flight may be
+    /// retransmitted before the handshake fails.
+    /// Defaults to `DEFAULT_MAXIMUM_RETRANSMIT_NUMBER` (7) when unset.
+    /// Passing `0` fails the pending handshake on its first retransmit timeout.
+    /// This does not disable required final-flight replies after completion (RFC 6347 §4.2.4).
+    pub fn with_maximum_retransmit_number(mut self, maximum_retransmit_number: usize) -> Self {
+        self.maximum_retransmit_number = Some(maximum_retransmit_number);
         self
     }
 
@@ -367,6 +402,24 @@ pub enum ExtendedMasterSecretType {
     Disable = 2,
 }
 
+/// SrtpProfileSelection declares whose preference order wins when the server
+/// intersects the client's `use_srtp` offer with the server's configured
+/// protection profiles. Only affects the server; a client accepts the single
+/// profile the server selects.
+///
+/// [RFC 5764, §4.1.1] requires only that the server select a single profile
+/// the client offered; the selection policy within the offered set is the
+/// server's. The historical pion/webrtc-rs behavior iterates the client's
+/// list first.
+#[derive(Debug, Default, PartialEq, Eq, Copy, Clone)]
+pub enum SrtpProfileSelection {
+    /// The client's `use_srtp` offer order wins (historical behavior).
+    #[default]
+    ClientPreference,
+    /// The server's configured profile order wins.
+    ServerPreference,
+}
+
 impl ConfigBuilder {
     fn offered_cipher_suites(&self, is_client: bool) -> Result<Vec<Box<dyn CipherSuite>>> {
         // a client offers one family or the other, while a server can only offer them if
@@ -396,6 +449,14 @@ impl ConfigBuilder {
 
         if self.psk_identity_hint.is_some() && self.psk.is_none() {
             return Err(Error::ErrIdentityNoPsk);
+        }
+
+        // Keep the interval representable on nanosecond clocks without reading
+        // a system clock. The caller supplies the actual Instant at run time.
+        if self.flight_interval > Duration::from_nanos(u64::MAX) {
+            return Err(Error::Other(
+                "DTLS flight interval exceeds u64::MAX nanoseconds".into(),
+            ));
         }
 
         self.offered_cipher_suites(is_client)?;
@@ -512,7 +573,9 @@ impl ConfigBuilder {
         // That is exactly what a loaded CI machine produces: under `-Cinstrument-coverage` on a
         // two-vCPU runner, a round trip between two in-process peers can easily exceed the 1 s
         // interval, and the connection dies with the misleading `ErrInvalidFsmTransition`.
-        let maximum_retransmit_number = DEFAULT_MAXIMUM_RETRANSMIT_NUMBER;
+        let maximum_retransmit_number = self
+            .maximum_retransmit_number
+            .unwrap_or(DEFAULT_MAXIMUM_RETRANSMIT_NUMBER);
 
         let replay_protection_window = if self.replay_protection_window == 0 {
             DEFAULT_REPLAY_PROTECTION_WINDOW
@@ -580,6 +643,7 @@ impl ConfigBuilder {
             local_signature_schemes,
             extended_master_secret: self.extended_master_secret,
             local_srtp_protection_profiles: self.srtp_protection_profiles,
+            srtp_profile_selection: self.srtp_profile_selection,
             server_name,
             client_auth: self.client_auth,
             local_certificates: self.certificates,
@@ -639,6 +703,7 @@ pub struct HandshakeConfig {
     pub(crate) local_signature_schemes: Vec<SignatureHashAlgorithm>, // Available signature schemes
     pub(crate) extended_master_secret: ExtendedMasterSecretType, // Policy for the Extended Master Support extension
     pub(crate) local_srtp_protection_profiles: Vec<SrtpProtectionProfile>, // Available SRTPProtectionProfiles, if empty no SRTP support
+    pub(crate) srtp_profile_selection: SrtpProfileSelection, // Whose order wins when intersecting the client's use_srtp offer
     pub(crate) server_name: String,
     pub(crate) client_auth: ClientAuthType, // If we are a client should we request a client certificate
     pub(crate) local_certificates: Vec<Certificate>,
@@ -696,6 +761,7 @@ impl HandshakeConfig {
             local_signature_schemes: vec![],
             extended_master_secret: ExtendedMasterSecretType::Disable,
             local_srtp_protection_profiles: vec![],
+            srtp_profile_selection: SrtpProfileSelection::default(),
             server_name: String::new(),
             client_auth: ClientAuthType::NoClientCert,
             local_certificates: vec![],
@@ -718,6 +784,16 @@ impl HandshakeConfig {
 
     pub(crate) fn provider(&self) -> &Arc<dyn RTCCryptoProvider> {
         &self.crypto_provider
+    }
+
+    /// Returns the initial handshake timeout before exponential backoff.
+    pub fn retransmit_interval(&self) -> Duration {
+        self.retransmit_interval
+    }
+
+    /// Returns the maximum number of handshake flight retransmissions before failing.
+    pub fn maximum_retransmit_number(&self) -> usize {
+        self.maximum_retransmit_number
     }
 
     pub(crate) fn get_certificate(&self, server_name: &str) -> Result<Certificate> {

@@ -138,6 +138,8 @@ readme = "README.md"
 default = ["crypto-ring"]
 crypto-ring = ["crypto/crypto-ring", "dtls/crypto-ring", "rustls/ring", "rcgen/ring", "ice/crypto-ring", "stun/crypto-ring", "srtp/crypto-ring", "turn/crypto-ring"]
 crypto-aws-lc-rs = ["crypto/crypto-aws-lc-rs", "dtls/crypto-aws-lc-rs", "rustls/aws-lc-rs", "rcgen/aws_lc_rs", "ice/crypto-aws-lc-rs", "stun/crypto-aws-lc-rs", "srtp/crypto-aws-lc-rs", "turn/crypto-aws-lc-rs"]
+turn-tls = ["turn/tls"]
+turn-tls-test-support = ["turn-tls", "turn/tls-test-support"]
 
 [dependencies]
 shared = { workspace = true, default-features = false, features = ["marshal", "replay"] }
@@ -157,6 +159,7 @@ srtp.workspace = true
 stun.workspace = true
 turn.workspace = true
 
+base64.workspace = true
 bytes.workspace = true
 rustc-hash.workspace = true
 log.workspace = true
@@ -188,9 +191,6 @@ ctrlc.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 serde_json.workspace = true
-
-# integration test with old webrtc crate
-webrtc = "0.14.0"
 
 [[example]]
 name = "broadcast"
@@ -376,3 +376,11 @@ bench = false
 name = "perfect-negotiation"
 path = "examples/perfect-negotiation/perfect-negotiation.rs"
 bench = false
+
+[[test]]
+name = "chrome_integration"
+path = "tests-chrome/main.rs"
+
+[[test]]
+name = "chrome_examples"
+path = "tests-chrome/examples/main.rs"

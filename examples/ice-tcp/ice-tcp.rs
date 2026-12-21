@@ -41,8 +41,6 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
 const DEFAULT_TIMEOUT_DURATION: Duration = Duration::from_secs(86400);
-const TCP_PORT: u16 = 8443;
-const HTTP_PORT: u16 = 8080;
 
 #[derive(Parser)]
 #[command(name = "ice-tcp")]
@@ -52,6 +50,12 @@ const HTTP_PORT: u16 = 8080;
 struct Cli {
     #[arg(short, long)]
     debug: bool,
+    /// Address of the passive ICE-TCP listener.
+    #[arg(long, default_value_t = format!("0.0.0.0:8443"))]
+    tcp_addr: String,
+    /// Address of the HTTP server for the demo page and signaling.
+    #[arg(long, default_value_t = format!("0.0.0.0:8080"))]
+    http_addr: String,
 }
 
 static INDEX: &str = "examples/ice-tcp/index.html";
@@ -89,21 +93,25 @@ async fn main() -> Result<()> {
     let (signaling_tx, signaling_rx) = mpsc::channel::<SignalingMessage>(10);
 
     // Start TCP listener for ICE connections
-    let tcp_listener = TcpListener::bind(format!("0.0.0.0:{}", TCP_PORT)).await?;
-    println!("Listening for ICE TCP at 0.0.0.0:{}", TCP_PORT);
+    let tcp_listener = TcpListener::bind(&cli.tcp_addr).await?;
+    println!("Listening for ICE TCP at {}", tcp_listener.local_addr()?);
 
     // Start HTTP server
     let signaling_tx_clone = signaling_tx.clone();
-    tokio::spawn(run_http_server(signaling_tx_clone));
+    let http_addr = SocketAddr::from_str(&cli.http_addr)?;
+    tokio::spawn(run_http_server(signaling_tx_clone, http_addr));
 
-    println!("Open http://localhost:{} to access this demo", HTTP_PORT);
+    println!(
+        "Open http://localhost:{} to access this demo",
+        http_addr.port()
+    );
     println!("Press ctrl-c to stop");
 
     // Run main event loop
     run_main_loop(signaling_rx, tcp_listener).await
 }
 
-async fn run_http_server(signaling_tx: mpsc::Sender<SignalingMessage>) {
+async fn run_http_server(signaling_tx: mpsc::Sender<SignalingMessage>, addr: SocketAddr) {
     let signaling_tx = Arc::new(signaling_tx);
 
     let make_svc = make_service_fn(move |_| {
@@ -116,7 +124,6 @@ async fn run_http_server(signaling_tx: mpsc::Sender<SignalingMessage>) {
         }
     });
 
-    let addr = SocketAddr::from_str(&format!("0.0.0.0:{}", HTTP_PORT)).unwrap();
     let server = Server::bind(&addr).serve(make_svc);
 
     if let Err(e) = server.await {

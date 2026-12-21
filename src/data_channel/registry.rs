@@ -101,6 +101,17 @@ impl DataChannelRegistry {
         self.channels.get_mut(&handle)
     }
 
+    /// Removes the channel with `handle`, freeing its stream id if it has one.
+    pub(crate) fn remove(&mut self, handle: &RTCDataChannelId) -> Option<RTCDataChannelInternal> {
+        let data_channel = self.channels.remove(handle)?;
+        if let Some(stream_id) = data_channel.stream_id
+            && self.by_stream.get(&stream_id) == Some(handle)
+        {
+            self.by_stream.remove(&stream_id);
+        }
+        Some(data_channel)
+    }
+
     /// Removes the channel occupying `stream_id`, freeing that id for reuse.
     pub(crate) fn remove_by_stream(
         &mut self,
@@ -153,6 +164,12 @@ impl DataChannelRegistry {
     /// `None` before the association reports one. Channels are served in creation order, so
     /// the assignment is deterministic across runs.
     ///
+    /// An association with `max_channels` streams has the ids `0..max_channels` (RFC 8832 §3;
+    /// 65535 is never one, as no association has more than 65535 streams). Returns the channels
+    /// left without an id once this side's half of them is used up, in creation order: W3C
+    /// §6.1.1.3 closes each of them due to a failure, and `createDataChannel` throws for its
+    /// channel, but neither stops the other channels from being given theirs.
+    ///
     /// Lives here, on the type that owns the id space, because both callers need it: the SCTP
     /// connected procedure in `DataChannelHandler`, which sees only the registry, and
     /// `RTCPeerConnection::create_data_channel` when an association already exists.
@@ -160,7 +177,7 @@ impl DataChannelRegistry {
         &mut self,
         role: RTCDtlsRole,
         max_channels: Option<StreamId>,
-    ) -> Result<()> {
+    ) -> Result<Vec<RTCDataChannelId>> {
         let mut next: StreamId = match role {
             RTCDtlsRole::Client => 0,
             RTCDtlsRole::Server => 1,
@@ -174,21 +191,24 @@ impl DataChannelRegistry {
         // procedure rather than at creation.
         let max = max_channels.unwrap_or(SCTP_MAX_CHANNELS);
 
+        let mut unassigned = Vec::new();
         for handle in self.pending_stream_id_handles() {
             // Skip ids already claimed — by an out-of-band channel the application pinned, or
             // by one the peer opened first. Carrying the cursor across iterations rather than
-            // restarting the scan keeps this a single pass.
-            while next < max.saturating_sub(1) && self.stream_id_in_use(&next) {
-                next += 2;
+            // restarting the scan keeps this a single pass. The cursor saturates past the last
+            // id rather than wrapping around to the first.
+            while next < max && self.stream_id_in_use(&next) {
+                next = next.saturating_add(2);
             }
-            if next >= max.saturating_sub(1) {
-                return Err(Error::ErrMaxDataChannelID);
+            if next >= max {
+                unassigned.push(handle);
+                continue;
             }
             self.assign_stream_id(handle, next);
-            next += 2;
+            next = next.saturating_add(2);
         }
 
-        Ok(())
+        Ok(unassigned)
     }
 
     /// Binds `handle` to `stream_id`. No-op if the handle is unknown.
@@ -221,5 +241,95 @@ impl DataChannelRegistry {
         let mut channels: Vec<_> = self.channels.drain().map(|(_, channel)| channel).collect();
         channels.sort_by_key(|channel| channel.id);
         channels
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_channel::parameters::DataChannelParameters;
+
+    fn channel(negotiated: Option<StreamId>) -> RTCDataChannelInternal {
+        RTCDataChannelInternal::new(DataChannelParameters {
+            label: String::new(),
+            protocol: String::new(),
+            ordered: true,
+            max_packet_life_time: None,
+            max_retransmits: None,
+            negotiated,
+        })
+    }
+
+    fn stream_ids(
+        registry: &DataChannelRegistry,
+        handles: &[RTCDataChannelId],
+    ) -> Vec<Option<StreamId>> {
+        handles
+            .iter()
+            .map(|handle| registry.get(handle).and_then(|dc| dc.stream_id))
+            .collect()
+    }
+
+    /// With four streams the ids are 0 to 3, two for each side; the channel past them is
+    /// returned without one, and does not stop the others from getting theirs.
+    #[test]
+    fn every_id_below_max_channels_is_assigned_and_the_rest_are_returned() {
+        for (role, ids) in [
+            (RTCDtlsRole::Client, [Some(0), Some(2)]),
+            (RTCDtlsRole::Server, [Some(1), Some(3)]),
+        ] {
+            let mut registry = DataChannelRegistry::new();
+            let handles: Vec<_> = (0..3).map(|_| registry.insert(channel(None))).collect();
+            let unassigned = registry.assign_stream_ids(role, Some(4)).unwrap();
+            assert_eq!(unassigned, vec![handles[2]], "{role}");
+            assert_eq!(
+                stream_ids(&registry, &handles),
+                [ids[0], ids[1], None],
+                "{role}"
+            );
+        }
+    }
+
+    /// An id pinned by a negotiated channel is skipped, not counted against the others.
+    #[test]
+    fn an_id_in_use_is_skipped() {
+        let mut registry = DataChannelRegistry::new();
+        let pinned = registry.insert(channel(Some(1)));
+        let handles: Vec<_> = (0..2).map(|_| registry.insert(channel(None))).collect();
+        let unassigned = registry
+            .assign_stream_ids(RTCDtlsRole::Server, Some(6))
+            .unwrap();
+        assert!(unassigned.is_empty());
+        assert_eq!(stream_ids(&registry, &[pinned]), [Some(1)]);
+        assert_eq!(stream_ids(&registry, &handles), [Some(3), Some(5)]);
+    }
+
+    /// The last ids of the full range are usable, and running out there does not wrap around.
+    #[test]
+    fn the_last_ids_of_the_full_range_are_assigned() {
+        for (role, last) in [(RTCDtlsRole::Client, 65534), (RTCDtlsRole::Server, 65533)] {
+            let mut registry = DataChannelRegistry::new();
+            let first_free = last - 2;
+            for stream_id in (role_parity(role)..first_free + 1).step_by(2) {
+                registry.insert(channel(Some(stream_id)));
+            }
+            let handles: Vec<_> = (0..2).map(|_| registry.insert(channel(None))).collect();
+            let unassigned = registry
+                .assign_stream_ids(role, Some(SCTP_MAX_CHANNELS))
+                .unwrap();
+            assert_eq!(unassigned, vec![handles[1]], "{role}");
+            assert_eq!(
+                stream_ids(&registry, &handles),
+                [Some(last), None],
+                "{role}"
+            );
+        }
+    }
+
+    fn role_parity(role: RTCDtlsRole) -> StreamId {
+        match role {
+            RTCDtlsRole::Client => 0,
+            _ => 1,
+        }
     }
 }

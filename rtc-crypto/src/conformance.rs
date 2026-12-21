@@ -400,29 +400,15 @@ pub fn assert_key_exchange(crypto: &dyn RTCCrypto) {
 /// Checks signing, verification, key import/export, and invalid signatures and encodings.
 pub fn assert_signatures(crypto: &dyn RTCCrypto) {
     for scheme in [SignatureScheme::Ed25519, SignatureScheme::EcdsaP256Sha256] {
-        let key = crypto.generate_signing_key(scheme).unwrap();
-        let message = b"rtc-crypto provider conformance";
-        let signature = key.sign(scheme, message).unwrap();
-        crypto
-            .verify_signature(scheme, key.public_key(), message, &signature)
-            .unwrap();
-        assert_eq!(
-            crypto.verify_signature(scheme, key.public_key(), b"changed", &signature),
-            Err(CryptoError::InvalidSignature)
-        );
-
-        let exported = key.to_pkcs8_der().unwrap().unwrap();
-        let imported = crypto
-            .import_signing_key(scheme, exported.as_ref())
-            .unwrap();
-        let imported_signature = imported.sign(scheme, message).unwrap();
-        crypto
-            .verify_signature(scheme, imported.public_key(), message, &imported_signature)
-            .unwrap();
-        assert!(matches!(
-            imported.sign(SignatureScheme::RsaPkcs1Sha256, message),
-            Err(CryptoError::UnsupportedAlgorithm(_))
-        ));
+        assert_signing_key_round_trip(crypto, scheme);
+    }
+    // Optional: providers are not required to hold P-384 signing keys, but one that advertises
+    // them must generate, sign, export and re-import them correctly.
+    let p384 = SignatureScheme::EcdsaP384Sha384;
+    if crypto.supports(CryptoAlgorithm::SigningKeyGeneration(p384))
+        && crypto.supports(CryptoAlgorithm::SigningKeyImport(p384))
+    {
+        assert_signing_key_round_trip(crypto, p384);
     }
 
     assert_eq!(
@@ -439,6 +425,32 @@ pub fn assert_signatures(crypto: &dyn RTCCrypto) {
     );
 
     assert_verification_only_schemes(crypto);
+}
+
+fn assert_signing_key_round_trip(crypto: &dyn RTCCrypto, scheme: SignatureScheme) {
+    let key = crypto.generate_signing_key(scheme).unwrap();
+    let message = b"rtc-crypto provider conformance";
+    let signature = key.sign(scheme, message).unwrap();
+    crypto
+        .verify_signature(scheme, key.public_key(), message, &signature)
+        .unwrap();
+    assert_eq!(
+        crypto.verify_signature(scheme, key.public_key(), b"changed", &signature),
+        Err(CryptoError::InvalidSignature)
+    );
+
+    let exported = key.to_pkcs8_der().unwrap().unwrap();
+    let imported = crypto
+        .import_signing_key(scheme, exported.as_ref())
+        .unwrap();
+    let imported_signature = imported.sign(scheme, message).unwrap();
+    crypto
+        .verify_signature(scheme, imported.public_key(), message, &imported_signature)
+        .unwrap();
+    assert!(matches!(
+        imported.sign(SignatureScheme::RsaPkcs1Sha256, message),
+        Err(CryptoError::UnsupportedAlgorithm(_))
+    ));
 }
 
 fn assert_verification_only_schemes(crypto: &dyn RTCCrypto) {
@@ -482,6 +494,31 @@ fn assert_verification_only_schemes(crypto: &dyn RTCCrypto) {
             &p384_sha256_signature,
         )
         .unwrap();
+
+    // Optional: providers are not required to verify ECDSA P-256 with SHA-384, but one that
+    // advertises it must verify it correctly.
+    let p256_sha384 = SignatureScheme::EcdsaP256Sha384;
+    if crypto.supports(CryptoAlgorithm::Signature(p256_sha384)) {
+        let p256_sha384_public_key = bytes(concat!(
+            "0460e142e0d524e7ff9ef428626cacaab8de898d8aaadfb917708d04baa2c5ea61",
+            "c57e6c2decdcd4674a379b6254675e694c04e755694b0e4e8cb7a04933ffd080"
+        ));
+        let p256_sha384_signature = bytes(concat!(
+            "304402206e25f6d1fca9b86dad25af373d88ace32b5ec9933ea9d8714dd7f22a714d6fc9",
+            "0220083f03f9439ad77f69401fdce2bb7e0e4bf557f5f90e3bce65d143aefa9e4f95"
+        ));
+        crypto
+            .verify_signature(
+                p256_sha384,
+                PublicKey {
+                    encoding: PublicKeyEncoding::EcUncompressedPoint,
+                    bytes: &p256_sha384_public_key,
+                },
+                message,
+                &p256_sha384_signature,
+            )
+            .unwrap();
+    }
 
     let rsa_public_key = bytes(
         "3082010a0282010100b0f8c4868ce9bcd4d11632162c0376bb09dce2facadaa27a6d4ad01b217c0a29e036b1bfd0052254ec3d349383019d8fd2d5c895ac6790bcc6c4dfca7c26bbcf570ee3bdff70826f80e8254776d8e73b431e2bece3d7d515edd23ada88e2c7136ac796685df8a40ed38ce59eaefc2509e1b277a0363938eb8e998a3f9fd6f2ed011b969e48d89d76508904961f8d83756466eff0f1fd5e4621e8ff083fd0d6aa87b31e560c185a1862059ba0fa95f8125ac96bfc7e051c3996587dc1271bb3ebf49303314ee888ccc8441de13a59b0646d9375dfbcbd66c1435398e164bc4672fd63a2eef162a7c1ac7ddb3e9cdb68cfeacff01f036a557477b45172593727f50203010001",
