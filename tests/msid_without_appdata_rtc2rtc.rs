@@ -301,6 +301,19 @@ impl Pair {
         Ok(())
     }
 
+    /// The track id and packet count of an inbound stream's statistics.
+    fn inbound(&mut self, ssrc: u32) -> (String, u64) {
+        let pc = &mut self.answerer.pc;
+        pc.get_stats(Instant::now(), StatsSelector::None)
+            .inbound_rtp_streams()
+            .find(|s| s.received_rtp_stream_stats.rtp_stream_stats.ssrc == ssrc)
+            .map(|s| {
+                let packets = s.received_rtp_stream_stats.packets_received;
+                (s.track_identifier.clone(), packets)
+            })
+            .unwrap_or_default()
+    }
+
     fn inbound_ssrcs(&mut self) -> Vec<u32> {
         let report = self
             .answerer
@@ -422,16 +435,33 @@ async fn a_track_that_loses_its_id_keeps_its_stream() -> Result<()> {
         "stream audio-track" => "stream".to_owned(),
         _ => "stream audio-track".to_owned(),
     })?;
+    let received: Vec<u64> = [1000, 2000].map(|ssrc| pair.inbound(ssrc).1).to_vec();
+    let renamed = pair.inbound(1000).0;
+    assert!(
+        !renamed.is_empty() && !renamed.ends_with("-track"),
+        "{renamed}"
+    );
+    assert_eq!("audio-track", pair.inbound(2000).0);
     let streams = pair.streams.clone();
     let tracks = pair.media_of(&streams, false).await?;
     assert_eq!("audio-track", tracks[1]);
     assert_ne!("audio-track", tracks[0]);
     assert_eq!(4, pair.opened.len(), "{:?}", pair.opened);
+
+    // Statistics name the tracks the streams have now, and go on counting.
+    for ((ssrc, track), received) in [1000, 2000].into_iter().zip(&tracks).zip(received) {
+        let (id, packets) = pair.inbound(ssrc);
+        assert_eq!(track, &id);
+        assert!(
+            received > 0 && packets > received,
+            "{received} to {packets}"
+        );
+    }
     Ok(())
 }
 
-/// A stream whose MID no section has is discarded (RFC 9143 section 9.2). It neither takes over
-/// the only section's track nor, before there is a stream, becomes it.
+/// A stream whose MID no section has is discarded (RFC 9143 section 9.2). It does not
+/// take over the only section's track, even after a renegotiation.
 #[tokio::test]
 async fn an_unknown_mid_does_not_claim_the_only_section() -> Result<()> {
     let mut pair = Pair::connected(VIDEO, bare).await?;

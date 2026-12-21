@@ -1274,6 +1274,14 @@ impl RTCPeerConnection {
 
                 receiver.set_coding_parameters(receive_codings);
                 receiver.set_stream_declared(is_declared);
+
+                // A stream that stays may now be another track's, and stats name the track.
+                let track = receiver.track();
+                for ssrc in track.ssrcs() {
+                    self.pipeline_context
+                        .stats
+                        .set_inbound_track_identifier(ssrc, track.track_id());
+                }
             }
         }
 
