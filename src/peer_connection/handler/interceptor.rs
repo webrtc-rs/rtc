@@ -294,7 +294,7 @@ impl<'a> InterceptorHandler<'a> {
         {
             return;
         }
-        if self.bind_undeclared_ssrc(now, ssrc, payload_type) {
+        if self.bind_undeclared_ssrc(now, ssrc, payload_type, rtp_header) {
             return;
         }
         self.bind_by_rid(now, ssrc, payload_type, rtp_header);
@@ -461,15 +461,24 @@ impl<'a> InterceptorHandler<'a> {
     }
 
     /// The single-media-section shortcut: an SSRC absent from the SDP, resolved by there being
-    /// only one place it could belong to.
+    /// only one place it could belong to. Not if the packet says otherwise: a stream whose MID is
+    /// no section's is discarded (RFC 9143 section 9.2).
     fn bind_undeclared_ssrc(
         &mut self,
         now: Instant,
         ssrc: SSRC,
         payload_type: PayloadType,
+        rtp_header: &rtp::Header,
     ) -> bool {
         if self.rtp_transceivers.len() != 1 {
             // it is multi-media-section case, let's use the mid/rid path
+            return false;
+        }
+        if let Some((mid, _, _)) = self.get_rtp_header_extension_ids(rtp_header)
+            && !mid.is_empty()
+            && self.rtp_transceivers[0].mid().as_deref() != Some(mid.as_str())
+        {
+            debug!("discarding ssrc {ssrc}: no media section has its MID {mid:?}");
             return false;
         }
         self.bind_implicit(now, 0, ssrc, payload_type)
@@ -873,7 +882,8 @@ impl<'a> InterceptorHandler<'a> {
                 });
 
         let mid = if let Some(payload) = rtp_header.get_extension(mid_extension_id as u8) {
-            String::from_utf8(payload.to_vec()).unwrap_or_default()
+            // Lossy, so that a malformed MID is one no section has rather than an absent one.
+            String::from_utf8_lossy(&payload).into_owned()
         } else {
             String::new()
         };

@@ -183,11 +183,18 @@ impl Pair {
     }
 
     fn send(&mut self, stream: Stream, with_mid: bool) -> Result<()> {
-        let pc = &mut self.offerer.pc;
-        let mid = pc
-            .rtp_transceiver(RTCRtpTransceiverId::from(stream.sender))
+        let transceiver = RTCRtpTransceiverId::from(stream.sender);
+        let mid = self
+            .offerer
+            .pc
+            .rtp_transceiver(transceiver)
             .and_then(|t| t.mid().clone())
             .context("mid")?;
+        self.send_with_mid(stream, with_mid.then_some(mid))
+    }
+
+    fn send_with_mid(&mut self, stream: Stream, mid: Option<String>) -> Result<()> {
+        let pc = &mut self.offerer.pc;
         let mut sender = pc.rtp_sender(stream.sender).context("sender")?;
         let parameters = sender.get_parameters().rtp_parameters.clone();
         self.sequence = self.sequence.wrapping_add(1);
@@ -199,7 +206,7 @@ impl Pair {
             ssrc: stream.ssrc,
             ..Default::default()
         };
-        if with_mid {
+        if let Some(mid) = mid {
             let extension = parameters
                 .header_extensions
                 .iter()
@@ -420,5 +427,27 @@ async fn a_track_that_loses_its_id_keeps_its_stream() -> Result<()> {
     assert_eq!("audio-track", tracks[1]);
     assert_ne!("audio-track", tracks[0]);
     assert_eq!(4, pair.opened.len(), "{:?}", pair.opened);
+    Ok(())
+}
+
+/// A stream whose MID no section has is discarded (RFC 9143 section 9.2). It neither takes over
+/// the only section's track nor, before there is a stream, becomes it.
+#[tokio::test]
+async fn an_unknown_mid_does_not_claim_the_only_section() -> Result<()> {
+    let mut pair = Pair::connected(VIDEO, bare).await?;
+    pair.negotiate(bare)?;
+    let tracks = pair.media().await?;
+    let known = pair.streams[0].ssrc;
+    pair.change_ssrc_unannounced(9999)?;
+    for _ in 0..5 {
+        pair.send_with_mid(pair.streams[0], Some("unknown".to_owned()))?;
+        pair.pump().await?;
+    }
+    assert_eq!(1, pair.opened.len(), "{:?}", pair.opened);
+    assert!(pair.received.iter().all(|(_, ssrc)| *ssrc == known));
+
+    // The same stream without a MID, or with the section's, is the section's.
+    let streams = pair.streams.clone();
+    assert_eq!(tracks, pair.media_of(&streams, false).await?);
     Ok(())
 }
