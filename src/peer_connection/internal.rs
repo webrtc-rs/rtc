@@ -1258,9 +1258,14 @@ impl RTCPeerConnection {
     ///
     /// RFC 8830 section 3 has the receiver assign the id of such a track, and section 3.2.2 creates
     /// it only if no track is associated with the media section yet. So a section keeps the id it
-    /// already has across descriptions, including when a later description drops the appdata,
-    /// and a new id is unique among the tracks this peer connection knows. All the tracks a section
-    /// declares without appdata are one track (RFC 8830 section 3), so they share the id.
+    /// already has across descriptions, including when a later description drops the appdata.
+    /// All the tracks a section declares without appdata are one track (RFC 8830 section 3), so
+    /// they share the id.
+    ///
+    /// Two sections never end up with the same id because of this: a new id is unique among the
+    /// tracks this peer connection knows, and an id another section now names explicitly, or keeps
+    /// itself, is not kept. Of two sections that had the same id, as when a sender moved a track
+    /// from one to the other, the one still receiving keeps it.
     fn assign_remote_track_ids(&self, incoming_tracks: &mut [sdp::TrackDetails]) {
         let mut used: HashSet<String> = self
             .rtp_transceivers
@@ -1270,26 +1275,45 @@ impl RTCPeerConnection {
             .chain(incoming_tracks.iter().map(|track| track.track_id.clone()))
             .filter(|track_id| !track_id.is_empty())
             .collect();
+        // Track id -> the section it belongs to in this description.
+        let mut owners: HashMap<String, String> = incoming_tracks
+            .iter()
+            .filter(|track| !track.track_id.is_empty())
+            .map(|track| (track.track_id.clone(), track.mid.clone()))
+            .collect();
         let mut assigned: HashMap<String, String> = HashMap::new();
 
-        for incoming_track in incoming_tracks
-            .iter_mut()
-            .filter(|track| track.track_id.is_empty() && !track.stream_id.is_empty())
-        {
+        let mut unnamed: Vec<(&mut sdp::TrackDetails, Option<&RTCRtpReceiverInternal>)> =
+            incoming_tracks
+                .iter_mut()
+                .filter(|track| track.track_id.is_empty() && !track.stream_id.is_empty())
+                .map(|track| {
+                    let receiver = self
+                        .rtp_transceivers
+                        .iter()
+                        .find(|transceiver| {
+                            transceiver.mid().as_ref() == Some(&track.mid)
+                                && transceiver.kind() == track.kind
+                        })
+                        .and_then(|transceiver| transceiver.receiver().as_ref());
+                    (track, receiver)
+                })
+                .collect();
+        unnamed.sort_by_key(|(_, receiver)| receiver.is_some_and(|r| r.track_muted()));
+
+        for (incoming_track, receiver) in unnamed {
             if let Some(track_id) = assigned.get(&incoming_track.mid) {
                 incoming_track.track_id.clone_from(track_id);
                 continue;
             }
-            let associated = self
-                .rtp_transceivers
-                .iter()
-                .find(|transceiver| {
-                    transceiver.mid().as_ref() == Some(&incoming_track.mid)
-                        && transceiver.kind() == incoming_track.kind
-                })
-                .and_then(|transceiver| transceiver.receiver().as_ref())
+            let associated = receiver
                 .map(|receiver| receiver.track().track_id().clone())
-                .filter(|track_id| !track_id.is_empty());
+                .filter(|track_id| {
+                    !track_id.is_empty()
+                        && owners
+                            .get(track_id)
+                            .is_none_or(|mid| mid == &incoming_track.mid)
+                });
             let track_id = associated.unwrap_or_else(|| {
                 loop {
                     let track_id = math_rand_alpha(16);
@@ -1298,6 +1322,7 @@ impl RTCPeerConnection {
                     }
                 }
             });
+            owners.insert(track_id.clone(), incoming_track.mid.clone());
             assigned.insert(incoming_track.mid.clone(), track_id.clone());
             incoming_track.track_id = track_id;
         }

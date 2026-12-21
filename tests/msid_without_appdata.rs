@@ -74,7 +74,7 @@ fn without_appdata(sdp: &str) -> String {
     })
 }
 
-/// No `a=ssrc` or `a=ssrc-group` lines: streams are identified by MID (RFC 8843 section 9.2).
+/// No `a=ssrc` or `a=ssrc-group` lines: streams are identified by MID (RFC 9143 section 9.2).
 fn without_ssrcs(sdp: &str) -> String {
     rewrite(sdp, |line| {
         (!line.starts_with("a=ssrc:") && !line.starts_with("a=ssrc-group:"))
@@ -261,6 +261,41 @@ fn an_msid_after_the_ssrc_lines_names_their_track() -> Result<()> {
             .iter()
             .map(|(_, stream, track)| (stream.as_str(), track.as_str()))
             .eq([("stream", "cam-a"), ("stream", "cam-b")]),
+        "{tracks:?}"
+    );
+    Ok(())
+}
+
+/// The second section's offer names its track `cam-a`, the id the first section's track had
+/// before its appdata was dropped. The named track has that id and the first gets a new one.
+#[test]
+fn an_id_another_section_names_is_not_kept() -> Result<()> {
+    let (mut offerer, mut answerer) = (offerer()?, peer()?);
+    negotiate(&mut offerer, &mut answerer, str::to_owned)?;
+
+    negotiate(&mut offerer, &mut answerer, |sdp| {
+        without_appdata(sdp)
+            .split_inclusive("\r\n")
+            .scan(0, |sections, line| {
+                *sections += usize::from(line.starts_with("m="));
+                Some(if *sections == 2 && line.starts_with("a=msid:") {
+                    "a=msid:other cam-a\r\n"
+                } else if *sections == 2 && line.contains(" msid:") {
+                    ""
+                } else {
+                    line
+                })
+            })
+            .collect()
+    })?;
+
+    let tracks = remote_tracks(&mut answerer)?;
+    ensure!(
+        tracks[1] == ("1".into(), "other".into(), "cam-a".into()),
+        "{tracks:?}"
+    );
+    ensure!(
+        !tracks[0].2.is_empty() && tracks[0].2 != "cam-a" && tracks[0].1 == "stream",
         "{tracks:?}"
     );
     Ok(())
