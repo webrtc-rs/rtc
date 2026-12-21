@@ -343,7 +343,11 @@ impl Candidate {
             + 256u32.saturating_sub(u32::from(self.component()))
     }
 
-    /// Returns `Option<CandidateRelatedAddress>`.
+    /// Returns the related address and port as signaled.
+    ///
+    /// When the agent keeps a reflexive candidate's base private, as mDNS does, this is the
+    /// RFC 8839 §5.1 placeholder, `0.0.0.0` or `::` with port 9. Use
+    /// [`base_addr`](Self::base_addr) for the address packets are sent from.
     pub fn related_address(&self) -> Option<CandidateRelatedAddress> {
         if self.conceal_related_address {
             // RFC 8839 §5.1 privacy placeholders.

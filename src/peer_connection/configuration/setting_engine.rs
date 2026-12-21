@@ -976,7 +976,10 @@ impl SettingEngineBuilder {
     ///
     /// A local IP without an external one keeps its address. The mapping applies to the
     /// candidates passed to `RTCPeerConnection::add_local_candidate`; the server reflexive
-    /// candidate it adds is announced with its own `OnIceCandidateEvent`.
+    /// candidate it adds is announced with its own `OnIceCandidateEvent`. With `Srflx` type and
+    /// `MulticastDnsMode::QueryAndGather`, a server reflexive candidate whose base is the
+    /// mDNS-hidden host is signaled with `raddr 0.0.0.0 rport 9` (`::` for IPv6), so the private
+    /// IP is not revealed.
     ///
     /// # Examples
     ///
