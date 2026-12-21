@@ -210,6 +210,10 @@ async fn run_main_loop(
     let mut buf = vec![0u8; 2000];
     let mut tcp_decoder = TcpFrameDecoder::new();
 
+    // One listener for the whole loop: a SIGINT that arrives while the loop is busy outside
+    // `select!` is lost by a listener created anew in each `select!`.
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
     loop {
         if let Some(pc) = peer_connection.as_mut() {
             // Poll writes - send packets via TCP with framing
@@ -370,7 +374,7 @@ async fn run_main_loop(
                         }
                     }
                 }
-                _ = tokio::signal::ctrl_c() => {
+                _ = &mut ctrl_c => {
                     println!();
                     break;
                 }
@@ -448,7 +452,7 @@ async fn run_main_loop(
                         tcp_stream = Some(stream);
                     }
                 }
-                _ = tokio::signal::ctrl_c() => {
+                _ = &mut ctrl_c => {
                     println!();
                     break;
                 }

@@ -336,6 +336,10 @@ async fn run_peer_connection(
     println!("Press Ctrl-C to stop");
 
     // Event loop
+    // One listener for the whole loop: a SIGINT that arrives while the loop is busy outside
+    // `select!` is lost by a listener created anew in each `select!`.
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
     'EventLoop: loop {
         while let Some(msg) = peer_connection.poll_write() {
             match socket.send_to(&msg.message, msg.transport.peer_addr).await {
@@ -463,7 +467,7 @@ async fn run_peer_connection(
         tokio::select! {
             biased;
 
-            _ = tokio::signal::ctrl_c() => {
+            _ = &mut ctrl_c => {
                 println!("\nCtrl-C received, shutting down...");
                 break 'EventLoop;
             }

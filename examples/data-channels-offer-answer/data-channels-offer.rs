@@ -238,6 +238,10 @@ async fn main() -> Result<()> {
 
     println!("Press ctrl-c to stop");
 
+    // One listener for the whole loop: a SIGINT that arrives while the loop is busy outside
+    // `select!` is lost by a listener created anew in each `select!`.
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
     'EventLoop: loop {
         // Poll writes
         while let Some(msg) = peer_connection.poll_write() {
@@ -354,7 +358,7 @@ async fn main() -> Result<()> {
             _ = stop_rx.recv() => {
                 break 'EventLoop;
             }
-            _ = tokio::signal::ctrl_c() => {
+            _ = &mut ctrl_c => {
                 println!();
                 break 'EventLoop;
             }
