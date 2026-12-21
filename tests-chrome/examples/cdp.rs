@@ -193,6 +193,7 @@ impl Chrome {
                 }
             }
         });
+        eprintln!("CHROME_STARTED {case}");
         Ok(Self {
             inner: Arc::new(Inner {
                 out,

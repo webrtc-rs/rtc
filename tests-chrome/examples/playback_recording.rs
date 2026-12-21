@@ -288,7 +288,9 @@ async fn play_h26x(case: &str, play: Play, extra: &[&str]) -> Result<()> {
             err.contains("RTPSender created with no codecs"),
             "unexpected failure: {err}"
         );
-        eprintln!("{case}: this Chrome cannot receive HEVC; the example refused");
+        eprintln!(
+            "{case}: CHROME_UNSUPPORTED this Chrome cannot receive HEVC; the example refused"
+        );
         return Ok(());
     }
     let s = local_offer(
@@ -709,7 +711,9 @@ async fn chrome_sends(mime: &str) -> Result<bool> {
 async fn save_h26x(case: &str, hevc: bool, audio: bool, extra: &[&str]) -> Result<()> {
     let mime = if hevc { "video/H265" } else { "video/H264" };
     if !chrome_sends(mime).await? {
-        eprintln!("{case}: this Chrome cannot send {mime}; checking rejection only");
+        eprintln!(
+            "{case}: CHROME_UNSUPPORTED this Chrome cannot send {mime}; checking rejection only"
+        );
         let mut options = extra.to_vec();
         if hevc {
             options.push("--hevc");
@@ -820,7 +824,9 @@ fn obu_types(mut tu: &[u8]) -> Vec<u8> {
 /// sequence header.
 async fn save_av1(case: &str, extra: &[&str]) -> Result<()> {
     if !chrome_sends("video/AV1").await? {
-        eprintln!("{case}: this Chrome cannot send AV1; checking rejection only");
+        eprintln!(
+            "{case}: CHROME_UNSUPPORTED this Chrome cannot send AV1; checking rejection only"
+        );
         return reject_vp8(case, "save-to-disk-av1", extra).await;
     }
     let scratch = Scratch::new()?;
@@ -866,7 +872,7 @@ example_test!(c05_save_av1_client, 60, save_av1("c05c", &["--client"]));
 /// C05 with no path: the default output.ivf in the working directory.
 async fn save_av1_default_path() -> Result<()> {
     if !chrome_sends("video/AV1").await? {
-        eprintln!("c05d: this Chrome cannot send AV1; checking rejection only");
+        eprintln!("c05d: CHROME_UNSUPPORTED this Chrome cannot send AV1; checking rejection only");
         return reject_vp8("c05d", "save-to-disk-av1", &[]).await;
     }
     let mut s = local_offer(
@@ -1748,7 +1754,9 @@ example_test!(
 async fn save_h26x_default_path(case: &str, hevc: bool) -> Result<()> {
     let mime = if hevc { "video/H265" } else { "video/H264" };
     if !chrome_sends(mime).await? {
-        eprintln!("{case}: this Chrome cannot send {mime}; checking rejection only");
+        eprintln!(
+            "{case}: CHROME_UNSUPPORTED this Chrome cannot send {mime}; checking rejection only"
+        );
         return reject_vp8(
             case,
             "save-to-disk-h26x",

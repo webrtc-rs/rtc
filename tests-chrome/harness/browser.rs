@@ -51,6 +51,7 @@ impl Browser {
                 .spawn()
                 .context("starting headless Google Chrome")?,
         );
+        eprintln!("CHROME_STARTED {case}");
         Ok(browser)
     }
 }
