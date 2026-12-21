@@ -184,6 +184,8 @@ pub struct Candidate {
     pub(crate) address: String,
     pub(crate) port: u16,
     pub(crate) related_address: Option<CandidateRelatedAddress>,
+    // Keep the actual base for routing even when mDNS conceals it in signaling.
+    pub(crate) conceal_related_address: bool,
     pub(crate) tcp_type: TcpType,
 
     pub(crate) resolved_addr: SocketAddr,
@@ -216,6 +218,7 @@ impl Default for Candidate {
             address: String::new(),
             port: 0,
             related_address: None,
+            conceal_related_address: false,
             tcp_type: TcpType::default(),
 
             resolved_addr: SocketAddr::new(IpAddr::from([0, 0, 0, 0]), 0),
@@ -340,9 +343,25 @@ impl Candidate {
             + 256u32.saturating_sub(u32::from(self.component()))
     }
 
-    /// Returns `Option<CandidateRelatedAddress>`.
+    /// Returns the related address and port as signaled.
+    ///
+    /// When the agent keeps a reflexive candidate's base private, as mDNS does, this is the
+    /// RFC 8839 §5.1 placeholder, `0.0.0.0` or `::` with port 9. Use
+    /// [`base_addr`](Self::base_addr) for the address packets are sent from.
     pub fn related_address(&self) -> Option<CandidateRelatedAddress> {
-        self.related_address.as_ref().cloned()
+        if self.conceal_related_address {
+            // RFC 8839 §5.1 privacy placeholders.
+            return Some(CandidateRelatedAddress {
+                address: if self.base_addr().is_ipv4() {
+                    "0.0.0.0"
+                } else {
+                    "::"
+                }
+                .into(),
+                port: 9,
+            });
+        }
+        self.related_address.clone()
     }
 
     /// Returns candidate type.
