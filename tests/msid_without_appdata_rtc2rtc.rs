@@ -393,7 +393,7 @@ async fn a_new_ssrc_takes_over_the_track_after_a_renegotiation() -> Result<()> {
 }
 
 /// Without a new offer another SSRC of the section takes over once the current one is silent,
-/// and so can the first one when the sender returns to it.
+/// and so can the first one when the sender returns to it, after a probation.
 #[tokio::test]
 async fn another_ssrc_takes_over_a_silent_stream() -> Result<()> {
     let mut pair = Pair::connected(BOTH, bare).await?;
@@ -479,5 +479,43 @@ async fn an_unknown_mid_does_not_claim_the_only_section() -> Result<()> {
     // The same stream without a MID, or with the section's, is the section's.
     let streams = pair.streams.clone();
     assert_eq!(tracks, pair.media_of(&streams, false).await?);
+    Ok(())
+}
+
+/// Packets of a replaced SSRC that arrive only once its replacement has paused for longer than
+/// the silence timeout are still late ones: the track stays with the replacement.
+#[tokio::test]
+async fn late_packets_do_not_take_over_a_paused_track() -> Result<()> {
+    let mut pair = Pair::connected(BOTH, bare).await?;
+    let old = *pair.streams.last().context("stream")?;
+    let mut delayed = vec![];
+    for _ in 0..10 {
+        pair.send(old, true)?;
+        while let Some(msg) = pair.offerer.pc.poll_write() {
+            // An RTP packet's SSRC, which SRTP leaves in the clear.
+            if msg.message.get(8..12) == Some(&old.ssrc.to_be_bytes()[..]) {
+                delayed.push(msg);
+            }
+        }
+    }
+    assert_eq!(10, delayed.len());
+
+    let new = old.ssrc + 1;
+    pair.change_ssrc(new)?;
+    pair.negotiate(bare)?;
+    let tracks = pair.media().await?;
+    let opened = pair.opened.clone();
+
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    for msg in delayed {
+        let peer_addr = msg.transport.peer_addr;
+        pair.offerer.socket.send_to(&msg.message, peer_addr).await?;
+    }
+    for _ in 0..5 {
+        pair.pump().await?;
+    }
+    assert_eq!(opened, pair.opened);
+    assert_eq!(tracks, pair.media().await?);
+    assert_eq!(opened, pair.opened);
     Ok(())
 }

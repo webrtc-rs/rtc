@@ -20,7 +20,7 @@ use crate::rtp_transceiver::{PayloadType, SSRC};
 use interceptor::Interceptor;
 use shared::error::Result;
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// RTPReceiver allows an application to inspect the receipt of a TrackRemote
 ///
@@ -61,7 +61,27 @@ struct LearnedStream {
     renegotiated: bool,
     /// SSRCs that were replaced, or seen alongside the current one: not new when they show up.
     passed_over: VecDeque<SSRC>,
+    /// The one of those that is sending while the current stream is silent.
+    returning: Option<ReturningStream>,
 }
+
+/// A passed over SSRC on probation: after a pause its packets may just be late ones.
+#[derive(Debug, Clone)]
+struct ReturningStream {
+    ssrc: SSRC,
+    since: Instant,
+    last: Instant,
+    last_sequence_number: u16,
+    packets: usize,
+}
+
+/// A returning SSRC is on probation until it has sent this many packets, each newer than the one
+/// before, as RFC 3550 appendix A.1 has a new source do ...
+const RETURNING_STREAM_PACKETS: usize = 5;
+/// ... over at least this long, so that late packets released in one burst do not count, ...
+const RETURNING_STREAM_DURATION: Duration = Duration::from_millis(200);
+/// ... and without a gap this long, so that neither do single late packets.
+const RETURNING_STREAM_MAX_GAP: Duration = Duration::from_secs(1);
 
 /// How many SSRCs `LearnedStream::passed_over` remembers.
 const MAX_PASSED_OVER_SSRCS: usize = 16;
@@ -306,20 +326,56 @@ impl RTCRtpReceiverInternal {
         }
     }
 
-    /// Whether `ssrc` may replace the learned SSRC. `is_silent` is whether the current stream has
-    /// stopped sending: then any other stream may, and otherwise only one first seen after the
-    /// section was negotiated again. An SSRC turned down is remembered as not new.
-    pub(crate) fn may_replace_learned_ssrc(&mut self, ssrc: SSRC, is_silent: bool) -> bool {
-        if is_silent {
-            return true;
+    /// Whether the packet of `ssrc` lets it replace the learned SSRC. `is_silent` is whether the
+    /// current stream has stopped sending: then any new stream may, and otherwise only one first
+    /// seen after the section was negotiated again. An SSRC turned down is remembered as not new;
+    /// it may only while the current stream is silent, and once it proves to be sending again.
+    pub(crate) fn may_replace_learned_ssrc(
+        &mut self,
+        now: Instant,
+        ssrc: SSRC,
+        sequence_number: u16,
+        is_silent: bool,
+    ) -> bool {
+        if !is_silent {
+            self.learned_stream.returning = None;
         }
         if self.learned_stream.passed_over.contains(&ssrc) {
-            return false;
+            return is_silent && self.has_returned(now, ssrc, sequence_number);
+        }
+        if is_silent {
+            return true;
         }
         if !self.learned_stream.renegotiated {
             self.pass_over(ssrc);
         }
         self.learned_stream.renegotiated
+    }
+
+    /// Counts a packet of a passed over SSRC. Returns whether its probation is over.
+    fn has_returned(&mut self, now: Instant, ssrc: SSRC, sequence_number: u16) -> bool {
+        let returning = &mut self.learned_stream.returning;
+        if let Some(stream) = returning
+            && stream.ssrc == ssrc
+            && now.saturating_duration_since(stream.last) < RETURNING_STREAM_MAX_GAP
+        {
+            let ahead = sequence_number.wrapping_sub(stream.last_sequence_number);
+            if ahead != 0 && ahead < 1 << 15 {
+                stream.last = now;
+                stream.last_sequence_number = sequence_number;
+                stream.packets += 1;
+            }
+            return stream.packets >= RETURNING_STREAM_PACKETS
+                && now.saturating_duration_since(stream.since) >= RETURNING_STREAM_DURATION;
+        }
+        *returning = Some(ReturningStream {
+            ssrc,
+            since: now,
+            last: now,
+            last_sequence_number: sequence_number,
+            packets: 1,
+        });
+        false
     }
 
     /// Makes `ssrc` the learned SSRC, in place of the current one if any.
@@ -328,6 +384,7 @@ impl RTCRtpReceiverInternal {
             self.pass_over(replaced);
         }
         self.learned_stream.passed_over.retain(|s| *s != ssrc);
+        self.learned_stream.returning = None;
         self.learned_stream.from_rtp = true;
         self.learned_stream.renegotiated = false;
         self.set_coding_parameters(vec![RTCRtpCodingParameters {
@@ -792,5 +849,69 @@ mod repair_association_test {
         assert_eq!(None, media.payload_type_fec);
         assert_eq!(None, media.ssrc_rtx);
         assert_eq!(None, media.payload_type_rtx);
+    }
+}
+
+#[cfg(test)]
+mod learned_ssrc_tests {
+    use super::*;
+
+    const RETIRED: SSRC = 1000;
+    const CURRENT: SSRC = 2000;
+
+    /// A receiver whose learned stream was replaced: `RETIRED` by `CURRENT`.
+    fn receiver() -> RTCRtpReceiverInternal {
+        let mut receiver = RTCRtpReceiverInternal::new(RtpCodecKind::Video, vec![]);
+        receiver.learn_ssrc(RETIRED);
+        receiver.set_stream_declared(false);
+        receiver.learn_ssrc(CURRENT);
+        receiver
+    }
+
+    /// Feeds (milliseconds, sequence number) packets of `RETIRED` while `CURRENT` is silent.
+    /// Returns the index of the packet that lets it return.
+    fn returns_at(receiver: &mut RTCRtpReceiverInternal, packets: &[(u64, u16)]) -> Option<usize> {
+        let start = Instant::now();
+        packets.iter().position(|&(ms, sequence_number)| {
+            let now = start + Duration::from_millis(ms);
+            receiver.may_replace_learned_ssrc(now, RETIRED, sequence_number, true)
+        })
+    }
+
+    #[test]
+    fn late_packets_do_not_bring_a_retired_ssrc_back() {
+        // One, a burst, single ones far apart, and duplicates.
+        let burst: Vec<(u64, u16)> = (0..50).map(|i| (u64::from(i), i)).collect();
+        let apart: Vec<(u64, u16)> = (0..10).map(|i| (u64::from(i) * 1000, i)).collect();
+        let same: Vec<(u64, u16)> = (0..50).map(|i| (i * 20, 7)).collect();
+        for packets in [&[(0, 7)][..], &burst, &apart, &same] {
+            assert_eq!(returns_at(&mut receiver(), packets), None, "{packets:?}");
+        }
+    }
+
+    #[test]
+    fn a_retired_ssrc_that_sends_again_returns() {
+        // Every 20 ms, across the sequence number's wrap, also with every other packet lost.
+        for step in [1, 2] {
+            let packets: Vec<(u64, u16)> = (0..20u16)
+                .map(|i| (u64::from(i) * 20, 65_530u16.wrapping_add(i * step)))
+                .collect();
+            assert_eq!(returns_at(&mut receiver(), &packets), Some(10));
+        }
+    }
+
+    #[test]
+    fn a_current_stream_that_resumes_restarts_the_probation() {
+        let mut receiver = receiver();
+        let packets: Vec<(u64, u16)> = (0..10).map(|i| (u64::from(i) * 20, i)).collect();
+        assert_eq!(returns_at(&mut receiver, &packets), None);
+        assert!(!receiver.may_replace_learned_ssrc(Instant::now(), RETIRED, 10, false));
+        assert_eq!(returns_at(&mut receiver, &packets), None);
+    }
+
+    #[test]
+    fn a_new_ssrc_needs_no_probation() {
+        let mut receiver = receiver();
+        assert!(receiver.may_replace_learned_ssrc(Instant::now(), 3000, 1, true));
     }
 }

@@ -481,7 +481,7 @@ impl<'a> InterceptorHandler<'a> {
             debug!("discarding ssrc {ssrc}: no media section has its MID {mid:?}");
             return false;
         }
-        self.bind_implicit(now, 0, ssrc, payload_type)
+        self.bind_implicit(now, 0, ssrc, payload_type, rtp_header.sequence_number)
     }
 
     /// A media section that declares neither SSRC nor RID, identified by the MID header extension
@@ -492,6 +492,7 @@ impl<'a> InterceptorHandler<'a> {
         ssrc: SSRC,
         payload_type: PayloadType,
         mid: &str,
+        sequence_number: u16,
     ) -> bool {
         // Only a section the remote description gave a track: its receiver's track has an id.
         let Some(id) = self.rtp_transceivers.iter().position(|transceiver| {
@@ -503,7 +504,7 @@ impl<'a> InterceptorHandler<'a> {
         }) else {
             return false;
         };
-        self.bind_implicit(now, id, ssrc, payload_type)
+        self.bind_implicit(now, id, ssrc, payload_type, sequence_number)
     }
 
     /// Binds `ssrc` as the stream of transceiver `id`'s receiver when the remote description gave
@@ -519,6 +520,7 @@ impl<'a> InterceptorHandler<'a> {
         id: usize,
         ssrc: SSRC,
         payload_type: PayloadType,
+        sequence_number: u16,
     ) -> bool {
         let Some(receiver) = self
             .rtp_transceivers
@@ -567,7 +569,7 @@ impl<'a> InterceptorHandler<'a> {
         };
 
         if let Some(replaced) = replaced {
-            if !receiver.may_replace_learned_ssrc(ssrc, is_silent) {
+            if !receiver.may_replace_learned_ssrc(now, ssrc, sequence_number, is_silent) {
                 return false;
             }
             debug!("ssrc {ssrc} replaces {replaced} in media section {mid}");
@@ -626,7 +628,7 @@ impl<'a> InterceptorHandler<'a> {
             return false;
         }
         if rid.is_empty() && rrid.is_empty() {
-            return self.bind_by_mid(now, ssrc, payload_type, &mid);
+            return self.bind_by_mid(now, ssrc, payload_type, &mid, rtp_header.sequence_number);
         }
         if !rrid.is_empty() {
             //TODO: Add support of handling repair rtp stream id (rrid) #12
