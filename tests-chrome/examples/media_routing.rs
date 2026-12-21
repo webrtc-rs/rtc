@@ -1414,10 +1414,12 @@ async fn layers(page: &Page) -> Result<Value> {
         const out = {}, back = {};
         for (const x of r.values()) {
             if (x.type === "outbound-rtp" && x.rid)
-                out[x.rid] = {ssrc: x.ssrc, width: x.frameWidth, active: x.active, frames: x.framesEncoded};
+                out[x.rid] = {ssrc: x.ssrc, width: x.frameWidth, active: x.active, frames: x.framesEncoded,
+                              keys: x.keyFramesEncoded, packets: x.packetsSent, limitation: x.qualityLimitationReason};
             if (x.type === "inbound-rtp" && x.kind === "video") {
                 const rid = (window.__streamOf[x.trackIdentifier] || "").replace("webrtc-rs_", "");
-                back[rid] = {width: x.frameWidth, decoded: x.framesDecoded || 0, ssrc: x.ssrc};
+                back[rid] = {width: x.frameWidth, decoded: x.framesDecoded || 0, ssrc: x.ssrc,
+                             keys: x.keyFramesDecoded, packets: x.packetsReceived, lost: x.packetsLost};
             }
         }
         return {out, back};
@@ -1475,12 +1477,18 @@ async fn simulcast() -> Result<()> {
         l["out"]
     );
 
-    // Pause the middle layer; the others keep going; resume it.
+    // Ask for a fresh reference frame when reactivating h. The sender can
+    // otherwise resume with deltas before the next periodic PLI arrives.
     let set_active = |on: bool| {
         format!(
-            "(async () => {{ const s = window.__pcs[0].getSenders().find(s => s.track); \
-             const p = s.getParameters(); p.encodings.find(e => e.rid === 'h').active = {on}; \
-             await s.setParameters(p); return true; }})()"
+            r#"(async () => {{
+                const sender = window.__pcs[0].getSenders().find(s => s.track);
+                const p = sender.getParameters();
+                p.encodings.find(e => e.rid === 'h').active = {on};
+                const encodingOptions = p.encodings.map(e => ({{keyFrame: {on} && e.rid === 'h'}}));
+                await sender.setParameters(p, {{encodingOptions}});
+                return true;
+            }})()"#
         )
     };
     s.page.eval(&set_active(false)).await?;
@@ -1503,17 +1511,31 @@ async fn simulcast() -> Result<()> {
         grew("f"),
         grew("q")
     );
+    // Count only frames decoded after the pause, including any late frames
+    // in the baseline. Verify that Chrome restarted the intended sender too.
+    let encoded = b["out"]["h"]["frames"]
+        .as_u64()
+        .context("missing h framesEncoded")?;
+    let decoded = b["back"]["h"]["decoded"]
+        .as_u64()
+        .context("missing h framesDecoded")?;
     s.page.eval(&set_active(true)).await?;
-    let resumed = a["back"]["h"]["decoded"].as_f64().unwrap_or(0.0) + 15.0;
-    s.page
-        .wait(
-            &format!(
-                "__stats('inbound-rtp').then(s => s.some(x => window.__streamOf[x.trackIdentifier] === 'webrtc-rs_h' && x.framesDecoded > {resumed}))"
-            ),
-            "the resumed layer decoding",
-            15,
-        )
-        .await?;
+    let until = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let current = layers(&s.page).await?;
+        let out = &current["out"]["h"];
+        let back = &current["back"]["h"];
+        if out["frames"].as_u64().is_some_and(|n| n > encoded)
+            && back["decoded"].as_u64().is_some_and(|n| n > decoded + 15)
+        {
+            break;
+        }
+        ensure!(
+            tokio::time::Instant::now() < until,
+            "h did not resume within 15s. Paused {b}, latest {current}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     s.finish(&[]).await
 }
 
