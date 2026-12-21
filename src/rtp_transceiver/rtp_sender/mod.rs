@@ -72,7 +72,7 @@
 //! let mut peer_connection = RTCPeerConnectionBuilder::new().build(Instant::now())?;
 //!
 //! if let Some(mut sender) = peer_connection.rtp_sender(sender_id) {
-//!     // Replace with new track (same kind required)
+//!     // Replace with a new track of the same kind, SSRCs and RIDs
 //!     sender.replace_track(new_track)?;
 //! }
 //! # Ok(())
@@ -334,8 +334,12 @@ impl RTCRtpSender<'_> {
 
     /// Replaces the currently sent track with a new media track.
     ///
-    /// The new track must be of the same media kind (audio, video, etc) as the original.
-    /// Track replacement can be performed without renegotiation.
+    /// The new track must be of the same media kind (audio, video, etc) as the original, and is
+    /// sent on the RTP streams already negotiated, so track replacement is performed without
+    /// renegotiation. Its codings must have the sender's RIDs; each SSRC, RTX SSRC and FEC SSRC
+    /// must be the sender's or left unset, in which case it takes the sender's, as with the SSRCs
+    /// the sender minted for its first track. To stop sending instead, use
+    /// [`RTCPeerConnection::remove_track`].
     ///
     /// # Parameters
     ///
@@ -343,7 +347,45 @@ impl RTCRtpSender<'_> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the track kinds do not match.
+    /// - [`Error::ErrRTPSenderNewTrackHasIncorrectKind`] if the track kinds do not match.
+    /// - [`Error::ErrRTPSenderNewTrackHasIncorrectEnvelope`] if the new track has another number
+    ///   of codings, another RID, or sets an SSRC, RTX or FEC SSRC other than the sender's (W3C
+    ///   `InvalidModificationError`).
+    ///
+    /// # Replacing with no track
+    ///
+    /// A sender always has a track, so W3C `replaceTrack(null)` has no counterpart here. To stop
+    /// sending, remove the sender with [`RTCPeerConnection::remove_track`] instead: it stops the
+    /// sender and changes the transceiver's direction to `recvonly` (or `inactive`), which, unlike
+    /// `replaceTrack(null)`, takes a renegotiation to reach the remote. To send again later,
+    /// [`RTCPeerConnection::add_track`] reuses that transceiver for a track of the same kind,
+    /// again followed by a renegotiation.
+    ///
+    /// ```no_run
+    /// # use std::time::Instant;
+    /// # use rtc::media_stream::MediaStreamTrack;
+    /// # use rtc::peer_connection::RTCPeerConnectionBuilder;
+    /// # use rtc::rtp_transceiver::RTCRtpSenderId;
+    /// # fn example(
+    /// #     sender_id: RTCRtpSenderId,
+    /// #     track: MediaStreamTrack,
+    /// # ) -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut peer_connection = RTCPeerConnectionBuilder::new().build(Instant::now())?;
+    ///
+    /// // Instead of `replaceTrack(null)`: stop sending, then renegotiate.
+    /// peer_connection.remove_track(sender_id)?;
+    /// let offer = peer_connection.create_offer(None)?;
+    /// peer_connection.set_local_description(Instant::now(), offer)?;
+    /// // ... send the offer and apply the answer ...
+    ///
+    /// // To send again, add a track of the same kind and renegotiate.
+    /// let sender_id = peer_connection.add_track(track)?;
+    /// let offer = peer_connection.create_offer(None)?;
+    /// peer_connection.set_local_description(Instant::now(), offer)?;
+    /// # let _ = sender_id;
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// ## Specifications
     ///

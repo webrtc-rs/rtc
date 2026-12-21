@@ -207,6 +207,16 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `RTCRtpSender::replace_track` refuses a track whose RIDs differ from the sender's, or that sets
+  an SSRC, RTX or FEC SSRC other than the sender's, with `ErrRTPSenderNewTrackHasIncorrectEnvelope`
+  ([webrtc#1006](https://github.com/webrtc-rs/webrtc/issues/1006)). Such a track used to be
+  accepted and then sent on RTP streams that were never negotiated or bound to the interceptors.
+  An SSRC the replacement leaves unset takes the sender's, including the RTX and FEC SSRCs the
+  sender minted, so the interceptors and statistics keep following the repair streams.
+  A replacement also keeps the sender's associated media streams and `a=msid`, as in browsers, so
+  a renegotiation after it no longer presents the remote with a second track on the same RTP
+  streams. A sender always has a track: to stop sending, as W3C `replaceTrack(null)` does, use
+  `RTCPeerConnection::remove_track`.
 - `RTCTrackEvent::OnClose` is now emitted
   ([#382](https://github.com/webrtc-rs/rtc/issues/382)). A remote track that opened ends once its
   transceiver stops, through `RTCRtpTransceiver::stop`, a session description that rejects its

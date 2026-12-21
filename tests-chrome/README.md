@@ -4,7 +4,7 @@ Use the [regression runner](examples/README.md#regression-checks) for recorded A
 
 See [Testing the example binaries](examples/README.md) for the separate `chrome_examples` suite.
 
-Each case pairs an rtc peer with a real Google Chrome RTCPeerConnection. Cargo builds one target from [main.rs](main.rs). The 35 browser cases are ignored in ordinary Cargo runs. GitHub Actions runs them serially in **Integration Tests with Headless Chrome** and compares discovery against [cases.txt](cases.txt).
+Each case pairs an rtc peer with a real Google Chrome RTCPeerConnection. Cargo builds one target from [main.rs](main.rs). The 38 browser cases are ignored in ordinary Cargo runs. GitHub Actions runs them serially in **Integration Tests with Headless Chrome** and compares discovery against [cases.txt](cases.txt).
 
 ## Run locally
 
@@ -38,6 +38,7 @@ Check the attempted path and run that binary with `--version`. On other platform
 * Video and audio use a moving canvas, Web Audio, a VP8 keyframe and the checked-in [media fixtures](../examples/test-data). No camera, microphone or external server is needed. Playback checks decoded frames and audio samples. Recording reopens the IVF and Ogg files.
 * RTCP feedback requires a recent Chrome with RTCRtpScriptTransform and sendKeyFrameRequest. The browser requests keyframes on its receiving stream. Simulcast activates each browser RID in turn to avoid bandwidth-dependent starvation. Chrome may decline simultaneous reception. Native tests in the same target check simultaneous RID delivery, exact RTP reflection and selective delivery of injected PLI feedback.
 * Seven transceiver cases exercise stopping before or after negotiation, hold/resume, recycling and BUNDLE tag changes.
+* Three replace_track cases replace rtc's sending track with one in another stream. Chrome keeps decoding on the same track and stream without renegotiation, and after renegotiating, which keeps the msid. Tracks on another SSRC or of another kind are refused and the video continues.
 
 See the [migration ledger](migration.md) for the individual assertions and differences between peers. Run `cargo test -p rtc --test chrome_integration` for the browser-free checks.
 

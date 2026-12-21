@@ -217,6 +217,7 @@ ws.onopen = async () => {
             await channelTest(scenario);
         else if (["before","single","hold","recycle","reverse","tag","tag_reverse"].includes(scenario))
             await stopTest(scenario);
+        else if (scenario.startsWith("replace")) await replaceTest(scenario);
         else await mediaTest(scenario);
         if (failure) throw failure;
         await call("done");

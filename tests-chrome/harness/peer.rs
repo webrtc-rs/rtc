@@ -45,15 +45,20 @@ use std::{
 use tokio::net::UdpSocket;
 
 fn add_track(pc: &mut RTCPeerConnection, video: bool, ssrc: u32) -> Result<()> {
+    pc.add_track(track("stream", &format!("track{ssrc}"), video, ssrc))?;
+    Ok(())
+}
+
+fn track(stream: &str, id: &str, video: bool, ssrc: u32) -> MediaStreamTrack {
     let (kind, mime, clock_rate, channels) = if video {
         (RtpCodecKind::Video, "video/VP8", 90000, 0)
     } else {
         (RtpCodecKind::Audio, "audio/opus", 48000, 2)
     };
-    pc.add_track(MediaStreamTrack::new(
-        "stream".into(),
-        format!("track{ssrc}"),
-        format!("track{ssrc}"),
+    MediaStreamTrack::new(
+        stream.into(),
+        id.into(),
+        id.into(),
         kind,
         vec![RTCRtpEncodingParameters {
             rtp_coding_parameters: RTCRtpCodingParameters {
@@ -68,8 +73,7 @@ fn add_track(pc: &mut RTCPeerConnection, video: bool, ssrc: u32) -> Result<()> {
             },
             ..Default::default()
         }],
-    ))?;
-    Ok(())
+    )
 }
 
 // A single red 64x48 VP8 keyframe with the RTP payload descriptor.
@@ -208,6 +212,9 @@ impl Peer {
             }
             "reports_custom" | "reports_default" | "sender_report" | "feedback" | "reflect_rtc"
             | "reflect_browser" | "exact_echo" => add_track(&mut pc, true, 1001)?,
+            "replace" | "replace_renegotiate" | "replace_refused" => {
+                add_track(&mut pc, true, 1001)?
+            }
             "rtcp_rtc" => {
                 pc.add_transceiver_from_kind(
                     RtpCodecKind::Video,
@@ -365,6 +372,23 @@ impl Peer {
                     Dir::Sendrecv
                 }),
             Command::New => add_track(pc, true, 1003)?,
+            Command::Replace => {
+                // A track in another stream, sent on the same SSRC, on another SSRC, or of
+                // another kind. The reply is the refusal, if any.
+                let (video, ssrc) = match arg.as_str() {
+                    "same" => (true, 1001),
+                    "ssrc" => (true, 1003),
+                    "audio" => (false, 1001),
+                    _ => anyhow::bail!("unknown replacement {arg}"),
+                };
+                let id = pc.get_senders().next().context("no sender to replace")?;
+                let mut sender = pc.rtp_sender(id).context("no sender to replace")?;
+                let replacement = track("other", "camera", video, ssrc);
+                return Ok(match sender.replace_track(replacement) {
+                    Ok(()) => Value::Null,
+                    Err(err) => json!(format!("{err:?}")),
+                });
+            }
             _ => unreachable!(),
         }
         Ok(Value::Null)

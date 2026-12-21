@@ -10,11 +10,11 @@ target_count = 37
 "data-channels-close" = "c3203bfdeb85c3aa8d16b5719953f34e0a336202d800f918d594865b0686c66d"
 "data-channels-create" = "703ff256e8d6525baa004eb17e24c530ee499556ae7610259b7386a502358cf7"
 "data-channels-flow-control" = "5f59bed1b55fad85ed6c0e984e7073bf67deebca376cfa0e77a1bb1402ee18fa"
-"data-channels-offer-answer" = "94c75e26e786420f23860d6432a682685d8f2f4759da96cbf61084aa59533ad8"
+"data-channels-offer-answer" = "354fb5b503acb3b8851761988e4544469921a4f2019d2aad173c294377e4cfd6"
 "data-channels-simple" = "e8ccd43d35e0bb88bd113272a80ba28c8bada054c79ec92c7b7fbd94edb259e4"
-"ice-restart" = "d7e673e36d302f8974539f0dbd045d1c6297bd585ed98fa17359ed02492a080a"
-"ice-tcp" = "3afb183b0c046575b41c8a82c75934ebc9737adc0aba1ef89dc122c68a1b5b38"
-"ice-tcp-active-passive" = "9ed1ae703d4a3af4c4fe0b5334f78f7584780947f3b137e02cac4b9aeef5eba4"
+"ice-restart" = "1882badb3de1a45269f33c7dcf819d69ac5ba2bca64ab682e33903f57ea9ff25"
+"ice-tcp" = "b470af39ee3bf51caafb83515788c2664ed707116ee9f95c9ef87aa7086be91e"
+"ice-tcp-active-passive" = "1bc5eeb8e4094d0cf3b6d4e1f171685e7f1ce4677fd2686129de868b9440c621"
 "insertable-streams" = "04ddfcea0c1309c3392c0054760d65cd8a35d47c83910862892797ac46da9912"
 "mdns-query-and-gather" = "18267f14b5a64201e8b3b1ec33f9cff60d7e515f79b29b8916bbb8f22dc324a2"
 "perfect-negotiation" = "580aa51d33856c8fd88af416c5966f247453231c6939e6dcac2d83eb986c952c"
@@ -24,9 +24,9 @@ target_count = 37
 "play-from-disk-renegotiation" = "d66905c74f628cae72ca325c7d3622dcfbb590e58af91cb16241c64a843b9097"
 "play-from-disk-vpx" = "067c2cb856760b3c90c67bc2d95f394ae5498000cd297e8021e5501323a45109"
 "reflect" = "19d1f7a7e817004b44b9ad73b215a5b51fbd0248cd54276a320d8e5ea65e2791"
-"rtcp-processing" = "97722de9ba669fc6acf927bb134fbfe8c1c7688399f4b130e147aabc52a6c906"
-"rtp-forwarder" = "eec70b07a380858a3811c672ceeff9ebec346e50b66a6329b59e6590e87e4153"
-"rtp-to-webrtc" = "0b07d6a30761343f6614f3a7502f9671468d3d9a4db6b34696b5755909f70b11"
+"rtcp-processing" = "f1e2c65b90d53701e5b80c1be7dfe36bcc6c8b982c441273bccba069a9ade2a9"
+"rtp-forwarder" = "2a9fc4ee6ca2d83ae7856e80d0f200c5db4ab5593856b380b856911e300367a0"
+"rtp-to-webrtc" = "3c809e418575366d17331a6ab0f632c8bdcb06ee2da2f0aa5b8c47dc05b38953"
 "save-to-disk-av1" = "79c2c16db430b9dfa9eff98595056f8b70273f4e353db6efa019d76d37a867a0"
 "save-to-disk-fec" = "97355d2507301e724eaa105aafd4248a0ac8ec83a6273594879f45f2b03e5567"
 "save-to-disk-h26x" = "9405a39629c35b688e17dda26dac2d02876735d15e76a8f8fe97b8006fdd5722"
@@ -37,10 +37,10 @@ target_count = 37
 "stats" = "e2149d3d0c2e48cf4438f23434814d3346c5bf79d50d043a7fbdde94b64f761d"
 "swap-tracks" = "a7286268124bc7f1d223ba8e66d086ce13bd22a8a2cd1e6f9c22ec2f3366a282"
 "test-data" = "7d2d77cc4271336436789e469a9ad15909e5a74999a3f28c58681137fa4d481c"
-"trickle-ice" = "7c871a2ae733217c52f2fe6106c99bd6ac4d62f9e31e26d54b8001750bfb7b4b"
-"trickle-ice-host" = "f6edf9f8bb7f4d11713dedfab79dcace0acaab1b9439597a76bf6503c7720981"
-"trickle-ice-relay" = "00dc99cc1c40350104d22bbb483c60979cf6903d8f8dc75afb5c81621b2daa99"
-"trickle-ice-srflx" = "b81f843816dde0cf3e93ffff045e3cf0a9c8167bbfab076e4a823f36ae984bed"
+"trickle-ice" = "d40517fb20cdb0fd84bc5bdc07e05f1bc419ca84ff0817d8e56e41022cbb01f8"
+"trickle-ice-host" = "aeff5002379c39de674031f828681ee44caadc364017db4579317ca151756603"
+"trickle-ice-relay" = "e3cb721b595520f122fc6a02aadce0e91cb2975c36d122830ebf2dd642d4ce52"
+"trickle-ice-srflx" = "1ace967c47f7f0d97d8c85a95f122b9861397e7a29363083206f66651668cb45"
 
 [gaps.hevc]
 expires = 2027-03-21
@@ -101,6 +101,9 @@ evidence = "scenario assertions in the named integration function"
 "chrome_play_from_disk_vpx::disk_before" = { id = "api/chrome_play_from_disk_vpx/disk_before", capabilities = [], risk = false }
 "chrome_reflect_browser_to_rtc::reflect_browser" = { id = "api/chrome_reflect_browser_to_rtc/reflect_browser", capabilities = [], risk = false }
 "chrome_reflect_rtc_to_browser::reflect_rtc" = { id = "api/chrome_reflect_rtc_to_browser/reflect_rtc", capabilities = [], risk = false }
+"chrome_replace_track::replace" = { id = "api/chrome_replace_track/replace", capabilities = [], risk = false }
+"chrome_replace_track::replace_refused" = { id = "api/chrome_replace_track/replace_refused", capabilities = [], risk = false }
+"chrome_replace_track::replace_renegotiate" = { id = "api/chrome_replace_track/replace_renegotiate", capabilities = [], risk = false }
 "chrome_rtcp_processing::feedback" = { id = "api/chrome_rtcp_processing/feedback", capabilities = [], risk = false }
 "chrome_rtcp_processing::rtcp_browser" = { id = "api/chrome_rtcp_processing/rtcp_browser", capabilities = [], risk = false }
 "chrome_rtcp_processing::rtcp_rtc" = { id = "api/chrome_rtcp_processing/rtcp_rtc", capabilities = [], risk = false }
