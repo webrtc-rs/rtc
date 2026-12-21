@@ -544,13 +544,7 @@ impl Agent {
             }
         }
 
-        if c.candidate_type() == CandidateType::Host
-            && self.mdns_mode == MulticastDnsMode::QueryAndGather
-            && c.network_type == NetworkType::Udp4
-            && self
-                .mdns_local_ip
-                .is_some_and(|local_ip| local_ip == c.addr().ip())
-        {
+        if c.candidate_type() == CandidateType::Host && self.mdns_hides_base(&c) {
             // only one .local mDNS host candidate per IPv4 is supported
             // when registered local ip matches, use mdns_local_name to hide local host ip
             trace!(
@@ -572,8 +566,18 @@ impl Agent {
         Ok(true)
     }
 
+    fn mdns_hides_base(&self, c: &Candidate) -> bool {
+        self.mdns_mode == MulticastDnsMode::QueryAndGather
+            && c.network_type == NetworkType::Udp4
+            && self.mdns_local_ip == Some(c.base_addr().ip())
+    }
+
     /// Records a local candidate and pairs it with every remote one, unless it is a duplicate.
-    fn push_local_candidate(&mut self, c: Candidate) -> bool {
+    fn push_local_candidate(&mut self, mut c: Candidate) -> bool {
+        // Apply this to both mapped and STUN-derived candidates, in either arrival order.
+        if c.candidate_type() == CandidateType::ServerReflexive && self.mdns_hides_base(&c) {
+            c.conceal_related_address = true;
+        }
         for cand in &self.local_candidates {
             if cand.equal(&c) {
                 return false;
@@ -1276,7 +1280,7 @@ impl Agent {
                 }
             } else if c.addr() == addr {
                 return Some(index);
-            } else if let Some(related_address) = c.related_address()
+            } else if let Some(related_address) = &c.related_address
                 && related_address.address == addr.ip().to_string()
                 && related_address.port == addr.port()
             {

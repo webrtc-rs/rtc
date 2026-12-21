@@ -273,3 +273,26 @@ fn mapping_configurations_that_cannot_work_are_refused() {
         }
     }
 }
+
+#[test]
+fn mdns_conceals_mapped_base_in_events_and_sdp() -> Result<()> {
+    let now = Instant::now();
+    let mut pc = peer(
+        now,
+        nat(&["203.0.113.1"], RTCIceCandidateType::Srflx)
+            .with_multicast_dns_mode(rtc::ice::mdns::MulticastDnsMode::QueryAndGather)
+            .with_multicast_dns_local_ip(Some(addr(PRIVATE).ip()))
+            .build(),
+    )?;
+    pc.add_local_candidate(host(PRIVATE)?)?;
+    let candidates = announced(&mut pc);
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates[0].address.ends_with(".local"));
+    assert_eq!(candidates[1].related_address, "0.0.0.0");
+    assert_eq!(candidates[1].related_port, 9);
+    pc.create_data_channel("test", None)?;
+    let sdp = pc.create_offer(None)?.sdp;
+    assert!(sdp.contains("typ srflx raddr 0.0.0.0 rport 9"), "{sdp}");
+    assert!(!sdp.contains("10.0.0.1"), "{sdp}");
+    Ok(())
+}

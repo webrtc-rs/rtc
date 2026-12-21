@@ -4537,3 +4537,24 @@ mod nomination_toward_a_lite_agent {
         Ok(())
     }
 }
+
+#[test]
+fn mapped_srflx_preserves_hidden_base_for_routing() -> Result<()> {
+    let base: SocketAddr = "10.0.0.1:5000".parse().unwrap();
+    let mut a = Agent::new_with_nat_1to1_ips(
+        Instant::now(),
+        Arc::new(AgentConfig {
+            multicast_dns_mode: MulticastDnsMode::QueryAndGather,
+            multicast_dns_local_ip: Some(base.ip()),
+            ..Default::default()
+        }),
+        test_crypto_provider(),
+        &["203.0.113.1".into()],
+        CandidateType::ServerReflexive,
+    )?;
+    a.add_local_candidate(host_candidate("10.0.0.1", 5000)?)?;
+    let mapped = &a.get_local_candidates()[1];
+    assert_eq!(mapped.base_addr(), base);
+    assert!(mapped.marshal().contains("raddr 0.0.0.0 rport 9"));
+    Ok(())
+}
