@@ -183,6 +183,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   type 116 is no longer present. ULPFEC will return to the defaults once receive-side recovery
   is implemented.
 - Upgrade `nix` to the newer version that allow compile `ohos` targets.
+- Upgrade dependencies to their current major lines
+  ([#330](https://github.com/webrtc-rs/rtc/issues/330)): `aes` 0.9, `ctr` 0.10, `ccm` 0.6,
+  `hmac` 0.13, `sha1` and `md-5` 0.11 in `rtc-crypto`; `x509-parser` 0.18, `der-parser` 10 and
+  `pem` 4 in `rtc-dtls` and `rtc`; `bitflags` 2 in `rtc-shared`. None of them appears in a
+  public API. A downstream graph no longer builds a second RustCrypto stack, `pem`, `bitflags`,
+  `thiserror` 1 or `rand_core` 0.6 because of rtc. SRTP AES-CM/HMAC-SHA1 protect and unprotect
+  run 35-49% faster on Apple silicon.
 
 ### Deprecated
 

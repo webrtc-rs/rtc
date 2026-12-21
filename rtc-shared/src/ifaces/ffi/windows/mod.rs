@@ -174,6 +174,9 @@ pub struct IpAdapterDnsSuffix {
 }
 
 bitflags! {
+    // Embedded in `IpAdaptersAddressesVista`, so it must keep the layout of its `ULONG64`.
+    #[repr(transparent)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     struct IfLuid: ULONG64 {
         const Reserved = 0x0000000000FFFFFF;
         const NetLuidIndex = 0x0000FFFFFF000000;
