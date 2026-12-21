@@ -10,11 +10,14 @@ pub const DEFAULT_DECREASE_FACTOR: f64 = 0.85;
 /// Multiplicative growth per second while climbing well below the last known ceiling.
 pub const DEFAULT_INCREASE_FACTOR: f64 = 1.08;
 
-/// The most an increase may take the target to, as a multiple of the received rate.
+/// Where an increase stops when it would cross this multiple of the received rate from below.
 ///
-/// Without it the target keeps climbing while the path delivers no more, and the gap between what
-/// the sender aims for and what arrives turns into queueing. Pion's `rate_controller.go` caps its
-/// increases at 1.5x the received rate in the same way.
+/// Without it the target keeps climbing past what the path delivers, and the gap between what the
+/// sender aims for and what arrives turns into queueing. As in the multiplicative branch of Pion's
+/// `rate_controller.go`, only the step that crosses the bound is clamped: a target already above
+/// it (an app-limited sender, sending less than it may) keeps growing, so such a sender can still
+/// reach the rate it needs to send more. Pion's additive branch instead clamps strictly, which can
+/// lower the target; here an increase never lowers it, in either branch.
 pub const MAX_RECEIVED_RATE_FACTOR: f64 = 1.5;
 
 /// How long to wait between changes, so each one is observed before the next.
@@ -125,10 +128,13 @@ impl RateController {
                     let growth = self.increase_factor.powf(elapsed.as_secs_f64().min(1.0));
                     self.target * growth
                 };
-                // Never above what the path is delivering by more than MAX_RECEIVED_RATE_FACTOR,
-                // and an increase never lowers the target.
+                // A step that would cross MAX_RECEIVED_RATE_FACTOR x received from below stops
+                // there; past it, the target keeps growing.
                 if let Some(received) = received {
-                    next = next.min((received * MAX_RECEIVED_RATE_FACTOR).max(self.target));
+                    let cap = received * MAX_RECEIVED_RATE_FACTOR;
+                    if next > cap && cap > self.target {
+                        next = cap;
+                    }
                 }
                 self.target = next.clamp(self.min, self.max);
                 self.last_change = Some(now);
@@ -253,22 +259,43 @@ mod tests {
         );
     }
 
-    /// An increase stops at 1.5x what is received: a target far above the delivered rate is only
-    /// a queue in the making.
+    /// The step that would cross 1.5x what is received stops at it.
     #[test]
-    fn increases_are_capped_by_the_received_rate() {
+    fn an_increase_crossing_the_received_cap_stops_at_it() {
         let epoch = Instant::now();
-        let mut controller = controller();
+        let mut controller = RateController::new(1_150_000.0, MIN, MAX);
+
+        let before = controller.update(epoch, Usage::Normal, Some(800_000.0));
+        assert!(before < 1_200_000.0, "still below the cap: {before}");
+
+        // A full second's growth (8 %) would take it past 1.5 × 800 kb/s.
+        let target = controller.update(
+            epoch + Duration::from_secs(1),
+            Usage::Normal,
+            Some(800_000.0),
+        );
+        assert!(
+            (target - 1_200_000.0).abs() < 1.0,
+            "expected 1.5 × 800 kb/s, got {target}"
+        );
+    }
+
+    /// A target already above 1.5x what is received keeps increasing: an app-limited sender sends
+    /// less than it may, and must still be able to climb to the rate where it sends more.
+    #[test]
+    fn a_target_above_the_received_cap_keeps_increasing() {
+        let epoch = Instant::now();
+        let mut controller = RateController::new(2_000_000.0, MIN, MAX);
 
         let mut at = epoch;
-        for _ in 0..100 {
+        for _ in 0..10 {
             at += DEFAULT_RATE_CONTROL_INTERVAL;
             controller.update(at, Usage::Normal, Some(800_000.0));
         }
 
         assert!(
-            (controller.target() - 1_200_000.0).abs() < 1.0,
-            "expected 1.5 × 800 kb/s, got {}",
+            controller.target() > 2_000_000.0,
+            "an app-limited sender must not be held in place: {}",
             controller.target()
         );
     }

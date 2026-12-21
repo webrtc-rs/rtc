@@ -208,11 +208,13 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 ### Fixed
 
 - GCC's overuse detector compares the delay trend scaled by the number of readings so far (at most
-  60) with its threshold, as libwebrtc's "modified trend" and Pion's `adaptive_threshold.go` do.
-  Before, the raw per-group gradient (a fraction of a millisecond on a slowly growing queue) was
-  compared with a 12.5 ms threshold, so queues grew for seconds before any backoff. GCC's rate
-  controller also caps an increase at 1.5x the received rate, as Pion's `rate_controller.go` does,
-  so the target no longer climbs while the path delivers no more.
+  60) with its threshold, and skips the first reading, as Pion's `adaptive_threshold.go` does
+  (libwebrtc's "modified trend" is similar). Before, the raw per-group gradient (a fraction of a
+  millisecond on a slowly growing queue) was compared with a 12.5 ms threshold, so queues grew for
+  seconds before any backoff. GCC's rate controller also stops an increase that would cross 1.5x
+  the received rate at that bound, as the multiplicative branch of Pion's `rate_controller.go`
+  does; a target already above it keeps growing, so app-limited senders can still climb, and an
+  increase never lowers the target (Pion's additive branch can).
 - `RTCRtpSender::replace_track` refuses a track whose RIDs differ from the sender's, or that sets
   an SSRC, RTX or FEC SSRC other than the sender's, with `ErrRTPSenderNewTrackHasIncorrectEnvelope`
   ([webrtc#1006](https://github.com/webrtc-rs/webrtc/issues/1006)). Such a track used to be

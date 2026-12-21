@@ -24,9 +24,10 @@ pub const DEFAULT_OVERUSE_TIME: Duration = Duration::from_millis(10);
 /// The most readings the trend is scaled by before it is compared with the threshold.
 ///
 /// The filtered trend is a per-group delay gradient, a fraction of a millisecond on a queue that is
-/// growing slowly, while the threshold starts at 12.5 ms. Like libwebrtc's "modified trend" and
-/// Pion's `adaptive_threshold.go`, the trend is multiplied by the number of readings so far, capped
-/// here, so that a sustained gradient is compared with the threshold on the same scale.
+/// growing slowly, while the threshold starts at 12.5 ms. As in Pion's `adaptive_threshold.go`, the
+/// trend is multiplied by the number of readings so far, capped here, so that a sustained gradient
+/// is compared with the threshold on the same scale. libwebrtc's "modified trend" is similar
+/// (`min(num_of_deltas, 60) * trend * 4` on a regression slope rather than a Kalman estimate).
 pub const MAX_TREND_DELTAS: u32 = 60;
 
 /// Turns a filtered delay trend into a [`Usage`], with hysteresis.
@@ -89,9 +90,17 @@ impl OveruseDetector {
     ///
     /// `estimate_ms` is the kalman-filtered delay gradient; `now` is when it was measured. It is
     /// scaled by the number of readings so far (at most [`MAX_TREND_DELTAS`]) before it is compared
-    /// with the threshold and before the threshold adapts to it.
+    /// with the threshold and before the threshold adapts to it. As in Pion, the first reading is
+    /// neither compared nor used to adapt the threshold: it reads `Normal`.
     pub fn update(&mut self, now: Instant, estimate_ms: f64) -> Usage {
         self.deltas = (self.deltas + 1).min(MAX_TREND_DELTAS);
+        if self.deltas < 2 {
+            self.outside_since = None;
+            self.consecutive = 0;
+            self.previous_estimate_ms = estimate_ms;
+            self.usage = Usage::Normal;
+            return self.usage;
+        }
         let estimate_ms = estimate_ms * f64::from(self.deltas);
         let threshold_ms = self.threshold.value_ms();
 
@@ -213,7 +222,9 @@ mod tests {
         let epoch = Instant::now();
         let mut detector = OveruseDetector::new();
 
-        let usage = detector.update(epoch, -40.0);
+        // The first reading is never compared (as in Pion); the second is.
+        detector.update(epoch, -40.0);
+        let usage = detector.update(epoch + Duration::from_millis(20), -40.0);
         assert_eq!(Usage::Under, usage);
     }
 
