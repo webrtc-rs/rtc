@@ -123,4 +123,16 @@ pub struct AgentConfig {
     /// Controls if self-signed certificates are accepted when connecting to TURN servers via TLS or
     /// DTLS.
     pub insecure_skip_verify: bool,
+
+    /// External IP addresses for 1:1 NAT. Each entry is either `external`, the one external IP
+    /// of its family, or `external/local`, mapping one local IP. The two forms cannot be mixed
+    /// within a family.
+    pub nat_1to1_ips: Vec<String>,
+
+    /// How the agent advertises `nat_1to1_ips`. [`CandidateType::Host`] (the default when
+    /// unspecified) advertises each host candidate at its external IP instead of its local one,
+    /// and cannot be combined with [`MulticastDnsMode::QueryAndGather`].
+    /// [`CandidateType::ServerReflexive`] keeps the host candidate and adds a UDP server
+    /// reflexive candidate at the external IP, based on it.
+    pub nat_1to1_ip_candidate_type: CandidateType,
 }

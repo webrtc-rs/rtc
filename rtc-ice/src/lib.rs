@@ -63,6 +63,7 @@ pub mod agent;
 pub mod attributes;
 /// Candidate types, priorities, and SDP `a=candidate` parsing.
 pub mod candidate;
+mod external_ip_mapper;
 /// mDNS candidate handling, which hides private addresses behind `.local` names.
 pub mod mdns;
 /// UDP/TCP over IPv4/IPv6, as a candidate's transport.

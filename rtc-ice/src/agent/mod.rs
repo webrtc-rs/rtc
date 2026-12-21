@@ -39,7 +39,9 @@ use stun::textattrs::*;
 use stun::xoraddr::*;
 
 use crate::candidate::candidate_peer_reflexive::CandidatePeerReflexiveConfig;
+use crate::candidate::candidate_server_reflexive::CandidateServerReflexiveConfig;
 use crate::candidate::{candidate_pair::*, *};
+use crate::external_ip_mapper::ExternalIpMapper;
 use crate::mdns::{MulticastDnsMode, create_multicast_dns, generate_multicast_dns_name};
 use crate::network_type::NetworkType;
 use crate::rand::*;
@@ -239,6 +241,8 @@ pub struct Agent {
     pub(crate) mdns_local_name: String,
     pub(crate) mdns_local_ip: Option<IpAddr>,
 
+    ext_ip_mapper: Option<ExternalIpMapper>,
+
     pub(crate) candidate_types: Vec<CandidateType>,
     pub(crate) network_types: Vec<NetworkType>,
     pub(crate) urls: Vec<Url>,
@@ -306,6 +310,21 @@ impl Agent {
             && !contains_candidate_type(CandidateType::Relay, &candidate_types)
         {
             return Err(Error::ErrUselessUrlsProvided);
+        }
+
+        let ext_ip_mapper =
+            ExternalIpMapper::new(config.nat_1to1_ip_candidate_type, &config.nat_1to1_ips)?;
+        if let Some(mapper) = &ext_ip_mapper {
+            if mapper.candidate_type == CandidateType::Host {
+                if mdns_mode == MulticastDnsMode::QueryAndGather {
+                    return Err(Error::ErrMulticastDnsWithNat1to1IpMapping);
+                }
+                if !contains_candidate_type(CandidateType::Host, &candidate_types) {
+                    return Err(Error::ErrIneffectiveNat1to1IpMappingHost);
+                }
+            } else if !contains_candidate_type(CandidateType::ServerReflexive, &candidate_types) {
+                return Err(Error::ErrIneffectiveNat1to1IpMappingSrflx);
+            }
         }
 
         let mut agent = Self {
@@ -405,6 +424,8 @@ impl Agent {
             mdns_local_name,
             mdns_local_ip: config.multicast_dns_local_ip,
 
+            ext_ip_mapper,
+
             ufrag_pwd: UfragPwd::default(),
 
             local_candidates: vec![],
@@ -438,6 +459,14 @@ impl Agent {
     }
 
     /// Adds a new local candidate.
+    ///
+    /// With 1:1 NAT IPs configured, a host candidate is advertised at its external IP
+    /// ([`CandidateType::Host`] mapping), or a UDP host candidate is followed by a server
+    /// reflexive candidate at its external IP ([`CandidateType::ServerReflexive`] mapping). Either
+    /// way the candidate keeps its local address as the one it sends from and receives on.
+    ///
+    /// Returns whether any candidate was added; [`get_local_candidates`](Self::get_local_candidates)
+    /// lists them last.
     pub fn add_local_candidate(&mut self, mut c: Candidate) -> Result<bool> {
         // Filter by network type if network_types is configured
         if !self.network_types.is_empty() {
@@ -461,6 +490,40 @@ impl Agent {
             return Ok(false);
         }
 
+        let mut mapped_srflx = None;
+        if c.candidate_type() == CandidateType::Host
+            && let Some(mapper) = &self.ext_ip_mapper
+        {
+            match mapper.find_external_ip(c.addr().ip()) {
+                Some(ext_ip) if mapper.candidate_type == CandidateType::Host => {
+                    trace!("1:1 NAT advertises local ip {} as {}", c.address, ext_ip);
+                    c.address = ext_ip.to_string();
+                }
+                Some(ext_ip) if c.network_type().is_udp() => {
+                    mapped_srflx = Some(
+                        CandidateServerReflexiveConfig {
+                            base_config: CandidateConfig {
+                                network: c.network_type().network_short(),
+                                address: ext_ip.to_string(),
+                                port: c.port(),
+                                component: c.component(),
+                                ..Default::default()
+                            },
+                            rel_addr: c.addr().ip().to_string(),
+                            rel_port: c.port(),
+                            url: None,
+                        }
+                        .new_candidate_server_reflexive()?,
+                    );
+                }
+                Some(_) => {}
+                None => warn!(
+                    "1:1 NAT mapping is enabled but no external IP is found for {}",
+                    c.addr().ip()
+                ),
+            }
+        }
+
         if c.candidate_type() == CandidateType::Host
             && self.mdns_mode == MulticastDnsMode::QueryAndGather
             && c.network_type == NetworkType::Udp4
@@ -477,9 +540,23 @@ impl Agent {
             c.address = self.mdns_local_name.clone();
         }
 
+        if !self.push_local_candidate(c) {
+            return Ok(false);
+        }
+        if let Some(srflx) = mapped_srflx {
+            self.push_local_candidate(srflx);
+        }
+
+        self.request_connectivity_check();
+
+        Ok(true)
+    }
+
+    /// Records a local candidate and pairs it with every remote one, unless it is a duplicate.
+    fn push_local_candidate(&mut self, c: Candidate) -> bool {
         for cand in &self.local_candidates {
             if cand.equal(&c) {
-                return Ok(false);
+                return false;
             }
         }
 
@@ -493,10 +570,7 @@ impl Agent {
                 self.add_pair(local_index, remote_index);
             }
         }
-
-        self.request_connectivity_check();
-
-        Ok(true)
+        true
     }
 
     /// Adds a new remote candidate.

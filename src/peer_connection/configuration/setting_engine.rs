@@ -966,10 +966,17 @@ impl SettingEngineBuilder {
     ///
     /// # Parameters
     ///
-    /// * `ips` - List of external/public IP addresses
+    /// * `ips` - External/public IP addresses. Each entry is either `external`, the one external
+    ///   IP of its address family, used for every local IP of that family, or `external/local`,
+    ///   mapping one local IP. The two forms cannot be mixed within a family.
     /// * `candidate_type` - How to advertise the public IPs:
     ///   - `RTCIceCandidateType::Host`: Replace private IP with public IP (mDNS disabled)
-    ///   - `RTCIceCandidateType::Srflx`: Add public IP as server reflexive candidate
+    ///   - `RTCIceCandidateType::Srflx`: Add public IP as server reflexive candidate, for UDP
+    ///     host candidates
+    ///
+    /// A local IP without an external one keeps its address. The mapping applies to the
+    /// candidates passed to `RTCPeerConnection::add_local_candidate`; the server reflexive
+    /// candidate it adds is announced with its own `OnIceCandidateEvent`.
     ///
     /// # Examples
     ///
@@ -1001,8 +1008,9 @@ impl SettingEngineBuilder {
     ///
     /// - With `Host` type, the private IP is not advertised to the peer
     /// - With `Srflx` type, both private and public IPs are available
-    /// - Cannot use STUN servers when using `Srflx` type
-    /// - Cannot use with mDNS when using `Host` type
+    /// - Building the peer connection fails if a mapping is invalid, if `Host` type is used with
+    ///   `MulticastDnsMode::QueryAndGather`, or if the candidate type it advertises is disabled
+    ///   (for instance `Srflx` with ICE lite, or either with a relay-only transport policy)
     pub fn with_nat_1to1_ips(
         mut self,
         ips: Vec<String>,

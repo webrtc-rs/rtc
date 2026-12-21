@@ -207,6 +207,15 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `SettingEngineBuilder::with_nat_1to1_ips` takes effect again
+  ([webrtc#985](https://github.com/webrtc-rs/webrtc/issues/985)). The IPs were stored but never
+  used, so host candidates kept their private addresses. With `RTCIceCandidateType::Host`, a host
+  candidate is advertised at the external IP mapped to its local one; with
+  `RTCIceCandidateType::Srflx`, a UDP host candidate is followed by a server reflexive candidate
+  at the external IP, related to the host. A local IP without a mapping keeps its address. Each
+  entry is `external` or `external/local`, as in v0.17. An invalid mapping, a host mapping with
+  `MulticastDnsMode::QueryAndGather`, or a mapping whose candidate type is disabled fails
+  peer connection construction.
 - `RTCRtpSender::replace_track` refuses a track whose RIDs differ from the sender's, or that sets
   an SSRC, RTX or FEC SSRC other than the sender's, with `ErrRTPSenderNewTrackHasIncorrectEnvelope`
   ([webrtc#1006](https://github.com/webrtc-rs/webrtc/issues/1006)). Such a track used to be
