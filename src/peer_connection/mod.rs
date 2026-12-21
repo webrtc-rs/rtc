@@ -1807,6 +1807,9 @@ impl RTCPeerConnection {
     /// This has no W3C counterpart: a browser's ICE agent gathers its own candidates, but this
     /// crate performs no I/O, so the application owns the sockets and therefore owns gathering.
     /// Every local candidate the connection is to advertise must be handed to this method.
+    /// Host candidates rejected by the configured IP filter are ignored. Apply
+    /// [the interface and IP filters](SettingEngine::ice_candidate_filters) before
+    /// binding so rejected interfaces never participate in gathering.
     ///
     /// # Signalling the end of gathering
     ///
@@ -2950,6 +2953,82 @@ mod tests {
             restart_with(false),
             "the default keeps them, which is the pre-existing behaviour"
         );
+    }
+
+    #[test]
+    fn ice_filters_preserve_captures_and_defaults() {
+        let settings = SettingEngineBuilder::new().build();
+        assert!(settings.ice_candidate_filters().is_empty());
+        let prefix = String::from("utun");
+        let blocked = "2001:db8::1".parse::<std::net::IpAddr>().unwrap();
+        let settings = SettingEngineBuilder::new()
+            .with_interface_filter(move |name| !name.starts_with(&prefix))
+            .with_ip_filter(move |ip| ip != blocked)
+            .build();
+        let copy = settings.clone();
+        let filters = copy.ice_candidate_filters();
+        assert!(filters.has_interface_filter());
+        assert!(!filters.allows_interface("utun0"));
+        assert!(filters.allows_interface("en0"));
+        assert!(!filters.allows_ip(blocked));
+        assert!(filters.allows_ip("192.0.2.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn ice_filter_rejects_hosts_before_pairing_and_mdns_even_after_restart() {
+        let blocked = "100.64.0.1".parse::<std::net::IpAddr>().unwrap();
+        let settings = SettingEngineBuilder::new()
+            .with_ip_filter(move |ip| ip != blocked)
+            .with_multicast_dns_mode(ice::mdns::MulticastDnsMode::QueryAndGather)
+            .with_multicast_dns_local_ip(Some(blocked))
+            .with_discard_local_candidates_during_ice_restart(true)
+            .build();
+        let mut pc = RTCPeerConnectionBuilder::new()
+            .with_setting_engine(settings)
+            .build(Instant::now())
+            .unwrap();
+        for generation in 0..2 {
+            if generation == 1 {
+                pc.ice_transport_mut()
+                    .generate_restart_credentials(
+                        "newufrag".to_owned(),
+                        "newpasswordlongenough".to_owned(),
+                    )
+                    .unwrap();
+                pc.apply_ice_restart(Instant::now()).unwrap();
+            }
+            pc.add_ice_remote_candidate("1 1 udp 2130706431 100.64.0.1 6000 typ host")
+                .unwrap();
+            let events = pc.pipeline_context.event_outs.len();
+            pc.add_local_candidate(RTCIceCandidateInit {
+                candidate: "candidate:2 1 udp 2130706431 100.64.0.1 5000 typ host".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(pc.pipeline_context.event_outs.len(), events);
+            let agent = &pc.ice_transport().agent;
+            assert!(agent.get_local_candidates().is_empty());
+            assert!(agent.get_candidate_pairs_stats(Instant::now()).is_empty());
+            assert_eq!(agent.get_remote_candidates().len(), 1);
+            for line in [
+                "3 1 udp 2130706431 192.0.2.10 5000 typ host",
+                "4 1 udp 16777215 100.64.0.1 5001 typ relay raddr 192.0.2.10 rport 5000",
+                "5 1 udp 1694498815 100.64.0.1 5002 typ srflx raddr 192.0.2.10 rport 5000",
+            ] {
+                pc.add_local_candidate(RTCIceCandidateInit {
+                    candidate: line.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            }
+            assert_eq!(pc.ice_transport().agent.get_local_candidates().len(), 3);
+            pc.add_local_candidate(RTCIceCandidateInit::default())
+                .unwrap();
+            assert_eq!(
+                pc.ice_transport().gathering_state(),
+                RTCIceGatheringState::Complete
+            );
+        }
     }
 
     #[test]

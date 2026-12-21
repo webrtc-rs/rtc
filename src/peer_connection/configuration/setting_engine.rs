@@ -112,7 +112,6 @@ use crypto::RTCCryptoProvider;
 use dtls::cipher_suite::CipherSuiteId;
 use dtls::config::SrtpProfileSelection;
 use dtls::extension::extension_use_srtp::SrtpProtectionProfile;
-//TODO: use ice::agent::agent_config::{InterfaceFilterFn, IpFilterFn};
 //TODO: use ice::mdns::MulticastDnsMode;
 use ice::network_type::NetworkType;
 //TODO: use ice::udp_network::UDPNetwork;
@@ -215,6 +214,41 @@ impl Default for MulticastDNS {
     }
 }
 
+type InterfaceFilter = dyn Fn(&str) -> bool + Send + Sync;
+type IpFilter = dyn Fn(IpAddr) -> bool + Send + Sync;
+
+/// Local ICE address policy shared by the peer connection and its socket owner.
+///
+/// Apply both predicates before binding a socket or gathering on a shared listener.
+/// An unset predicate accepts every value. Clones share the same predicates.
+#[derive(Clone, Default)]
+pub struct IceCandidateFilters {
+    interface: Option<Arc<InterfaceFilter>>,
+    ip: Option<Arc<IpFilter>>,
+}
+
+impl IceCandidateFilters {
+    /// Whether both predicates are unset.
+    pub fn is_empty(&self) -> bool {
+        self.ip.is_none() && self.interface.is_none()
+    }
+
+    /// Whether the socket owner needs to look up interface names.
+    pub fn has_interface_filter(&self) -> bool {
+        self.interface.is_some()
+    }
+
+    /// Whether the named local network interface is eligible.
+    pub fn allows_interface(&self, name: &str) -> bool {
+        self.interface.as_ref().is_none_or(|filter| filter(name))
+    }
+
+    /// Whether a local IP address is eligible as a base for ICE gathering.
+    pub fn allows_ip(&self, ip: IpAddr) -> bool {
+        self.ip.as_ref().is_none_or(|filter| filter(ip))
+    }
+}
+
 /// ICE candidate gathering and filtering configuration.
 ///
 /// Controls which types of candidates are gathered, NAT mappings,
@@ -226,8 +260,7 @@ pub struct Candidates {
 
     /// Restrict candidate gathering to specific network types (e.g., UDP4, UDP6, TCP4).
     pub ice_network_types: Vec<NetworkType>,
-    //TODO: pub interface_filter: Arc<Option<InterfaceFilterFn>>,
-    //TODO: pub ip_filter: Arc<Option<IpFilterFn>>,
+
     /// External IP addresses for 1:1 NAT mappings (e.g., AWS Elastic IP).
     pub nat_1to1_ips: Vec<String>,
 
@@ -404,6 +437,7 @@ pub struct SettingEngine {
     #[cfg(feature = "turn-tls")]
     pub(crate) turn_tls: Option<turn::tls::TurnTlsConfig>,
     pub(crate) candidates: Candidates,
+    candidate_filters: IceCandidateFilters,
     pub(crate) multicast_dns: MulticastDNS,
     pub(crate) replay_protection: ReplayProtection,
     pub(crate) sdp_media_level_fingerprints: bool,
@@ -449,6 +483,12 @@ pub struct SettingEngine {
 }
 
 impl SettingEngine {
+    /// Local ICE filters for the socket owner. Apply these on every bind, including
+    /// after an ICE restart. A candidate SDP line does not carry an interface name.
+    pub fn ice_candidate_filters(&self) -> &IceCandidateFilters {
+        &self.candidate_filters
+    }
+
     /// The crypto provider configured on this engine, if any.
     ///
     /// `None` means no provider has been set, so building a peer connection will resolve the
@@ -880,24 +920,44 @@ impl SettingEngineBuilder {
         self
     }
 
-    /*todo:
-    /// set_interface_filter sets the filtering functions when gathering ICE candidates
-    /// This can be used to exclude certain network interfaces from ICE. Which may be
-    /// useful if you know a certain interface will never succeed, or if you wish to reduce
-    /// the amount of information you wish to expose to the remote peer
-    pub fn with_interface_filter(mut self, filter: InterfaceFilterFn) -> Self {
-        self.0.candidates.interface_filter = Arc::new(Some(filter));
+    /// Select local interfaces by OS name. Return `true` to use the interface.
+    ///
+    /// The socket owner must apply [the filters](SettingEngine::ice_candidate_filters)
+    /// while enumerating interfaces, before binding. The Sans-I/O core cannot
+    /// recover the interface name from a candidate.
+    pub fn with_interface_filter(
+        mut self,
+        filter: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.0.candidate_filters.interface = Some(Arc::new(filter));
         self
     }
 
-
-    /// set_ip_filter sets the filtering functions when gathering ICE candidates
-    /// This can be used to exclude certain ip from ICE. Which may be
-    /// useful if you know a certain ip will never succeed, or if you wish to reduce
-    /// the amount of information you wish to expose to the remote peer
-    pub fn with_ip_filter(mut self, filter: IpFilterFn) -> Self {
-        self.0.candidates.ip_filter = Arc::new(Some(filter));
-    }*/
+    /// Select local IP addresses for ICE. Return `true` to allow an address.
+    ///
+    /// Both filters must accept the local address. The socket owner evaluates the
+    /// predicates before binding. The core also checks host IPs before registration
+    /// and mDNS masking. Remote, reflexive and relayed addresses are outside this
+    /// policy. Predicates may run more than once and should be fast and consistent.
+    ///
+    /// ```
+    /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+    ///
+    /// let settings = SettingEngineBuilder::new()
+    ///     .with_interface_filter(|name| !name.starts_with("utun"))
+    ///     .with_ip_filter(|ip| !ip.is_loopback())
+    ///     .build();
+    /// let filters = settings.ice_candidate_filters();
+    /// assert!(!filters.allows_interface("utun3"));
+    /// assert!(!filters.allows_ip("::1".parse().unwrap()));
+    /// ```
+    pub fn with_ip_filter(
+        mut self,
+        filter: impl Fn(IpAddr) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.0.candidate_filters.ip = Some(Arc::new(filter));
+        self
+    }
 
     /// Configures 1:1 NAT IP mapping for cloud deployments.
     ///
