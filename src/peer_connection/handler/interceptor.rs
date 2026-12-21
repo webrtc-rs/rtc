@@ -11,7 +11,6 @@ use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     RTCRtpCodec, find_fec_payload_type, find_rtx_payload_type, is_repair_codec,
 };
-use crate::rtp_transceiver::rtp_sender::rtp_coding_parameters::RTCRtpCodingParameters;
 use crate::rtp_transceiver::rtp_sender::rtp_header_extension_capability::RTCRtpHeaderExtensionCapability;
 use crate::rtp_transceiver::{
     PayloadType, RTCRtpReceiverId, SSRC, internal::RTCRtpTransceiverInternal,
@@ -29,7 +28,7 @@ use rtcp::transport_feedbacks::transport_layer_nack::TransportLayerNack;
 use shared::error::{Error, Result};
 use shared::marshal::MarshalSize;
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(crate) struct InterceptorHandlerContext {
@@ -76,6 +75,10 @@ fn receiver_declares_ssrc(transceiver: &RTCRtpTransceiverInternal, ssrc: SSRC) -
 fn repairs_another_stream(codec: &RTCRtpCodec) -> bool {
     is_repair_codec(codec) && !codec.mime_type.to_lowercase().ends_with("/red")
 }
+
+/// How long a stream learned from RTP is without packets before another SSRC of its media section
+/// may take its place although the section was not negotiated again.
+const LEARNED_STREAM_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// InterceptorHandler implements RTCP feedback handling
 pub(crate) struct InterceptorHandler<'a> {
@@ -473,7 +476,7 @@ impl<'a> InterceptorHandler<'a> {
     }
 
     /// A media section that declares neither SSRC nor RID, identified by the MID header extension
-    /// alone (RFC 8843 section 9.2).
+    /// alone (RFC 9143 section 9.2).
     fn bind_by_mid(
         &mut self,
         now: Instant,
@@ -495,9 +498,12 @@ impl<'a> InterceptorHandler<'a> {
     }
 
     /// Binds `ssrc` as the stream of transceiver `id`'s receiver when the remote description gave
-    /// that receiver a track without naming its stream: no SSRC and no RID. Only the first such
-    /// stream binds, and only a media payload type: an RTX or FEC packet repairs a stream rather
-    /// than being one.
+    /// that receiver a track without naming its stream: no SSRC and no RID. Only a media payload
+    /// type binds: an RTX or FEC packet repairs a stream rather than being one.
+    ///
+    /// The section has one stream at a time. If its sender moves to another SSRC, that one takes
+    /// over the track, see `may_replace_learned_ssrc`. The application is told by another
+    /// `OnOpen` of the same track, carrying the new SSRC.
     fn bind_implicit(
         &mut self,
         now: Instant,
@@ -505,16 +511,35 @@ impl<'a> InterceptorHandler<'a> {
         ssrc: SSRC,
         payload_type: PayloadType,
     ) -> bool {
-        let Some(transceiver) = self.rtp_transceivers.get_mut(id) else {
+        let Some(receiver) = self
+            .rtp_transceivers
+            .get(id)
+            .and_then(|transceiver| transceiver.receiver().as_ref())
+        else {
             return false;
         };
-        if let Some(receiver) = transceiver.receiver()
-            && !receiver.track().codings().is_empty()
+        let replaced = if receiver.track().codings().is_empty() {
+            None
+        } else if let Some(learned) = receiver.learned_ssrc()
+            && !self
+                .rtp_transceivers
+                .iter()
+                .any(|transceiver| receiver_declares_ssrc(transceiver, ssrc))
         {
-            // it is rid-based or already bound, let's use the rid path
+            Some(learned)
+        } else {
+            // The SDP declared the section's stream or its layers, or `ssrc` is another's.
             return false;
-        }
+        };
+        let is_silent = replaced.is_some_and(|learned| {
+            self.stats
+                .inbound_rtp_streams
+                .get(&learned)
+                .and_then(|stream| stream.last_packet_received_timestamp)
+                .is_some_and(|last| now.saturating_duration_since(last) >= LEARNED_STREAM_TIMEOUT)
+        });
 
+        let transceiver = &mut self.rtp_transceivers[id];
         // Get kind and mid before borrowing receiver mutably
         let kind = transceiver.kind();
         let mid = transceiver.mid().clone().unwrap_or_default();
@@ -532,13 +557,16 @@ impl<'a> InterceptorHandler<'a> {
             return false;
         };
 
-        let receive_codings = vec![RTCRtpCodingParameters {
-            rid: "".to_string(),
-            ssrc: Some(ssrc),
-            rtx: None,
-            fec: None,
-        }];
-        receiver.set_coding_parameters(receive_codings);
+        if let Some(replaced) = replaced {
+            if !receiver.may_replace_learned_ssrc(ssrc, is_silent) {
+                return false;
+            }
+            debug!("ssrc {ssrc} replaces {replaced} in media section {mid}");
+            receiver.interceptor_remote_streams_op(self.media_engine, self.interceptor, false);
+            receiver.track_mut().clear_codings();
+            self.stats.remove_inbound_rtp_stream(replaced);
+        }
+        receiver.learn_ssrc(ssrc);
 
         let parameters = receiver.get_parameters(self.media_engine);
         // An undeclared SSRC arrived without any `a=ssrc-group` to associate it with, so there is
@@ -1408,7 +1436,7 @@ mod stream_binding_tests {
     use crate::media_stream::track::MediaStreamTrack;
     use crate::peer_connection::configuration::media_engine::MIME_TYPE_RTX;
     use crate::rtp_transceiver::rtp_sender::{
-        RTCRtpCodec, RTCRtpCodecParameters, RTCRtpEncodingParameters,
+        RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
         RTCRtpHeaderExtensionCapability, RTCRtpRtxParameters, RtpCodecKind,
     };
     use crate::rtp_transceiver::{RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
@@ -1443,6 +1471,7 @@ mod stream_binding_tests {
     #[derive(Clone, Default)]
     struct Recorder {
         bound: Arc<Mutex<Vec<StreamInfo>>>,
+        unbound: Arc<Mutex<Vec<u32>>>,
     }
 
     impl Recorder {
@@ -1489,7 +1518,9 @@ mod stream_binding_tests {
         fn bind_remote_stream(&mut self, info: &StreamInfo) {
             self.bound.lock().unwrap().push(info.clone());
         }
-        fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
+        fn unbind_remote_stream(&mut self, info: &StreamInfo) {
+            self.unbound.lock().unwrap().push(info.ssrc);
+        }
     }
 
     /// A receiver for a remote track whose SSRC was declared in the SDP but whose codec is not yet
@@ -1953,7 +1984,7 @@ mod stream_binding_tests {
 
     /// With several media sections and no SSRC or RID declared (rtc#339: `a=msid` without
     /// appdata and no `a=ssrc` lines), the MID header extension alone says which section a stream
-    /// belongs to (RFC 8843 section 9.2). Only the first stream of a section binds.
+    /// belongs to (RFC 9143 section 9.2). Only the first stream of a section binds.
     #[test]
     fn a_stream_declared_by_neither_ssrc_nor_rid_is_bound_by_its_mid() {
         let mut transceivers = vec![
@@ -1988,6 +2019,76 @@ mod stream_binding_tests {
         };
         assert_eq!(ssrcs(0), [2000]);
         assert_eq!(ssrcs(1), [1000]);
+    }
+
+    /// After the section is negotiated again a new SSRC takes over its track: the stream it
+    /// replaces is unbound, and a late packet of that one does not take the track back.
+    #[test]
+    fn a_new_ssrc_replaces_a_learned_one_once_renegotiated() {
+        let mut transceivers = vec![
+            implicit_transceiver("0", "first"),
+            implicit_transceiver("1", "second"),
+        ];
+        let recorder = Recorder::default();
+        let mut interceptor = recorder.clone();
+        let learned = |transceivers: &[RTCRtpTransceiverInternal]| {
+            let receiver = transceivers[0].receiver().as_ref().unwrap();
+            let track: Vec<u32> = receiver.track().ssrcs().collect();
+            assert_eq!(
+                receiver.learned_ssrc().into_iter().collect::<Vec<_>>(),
+                track
+            );
+            track
+        };
+
+        // 2000 is sent alongside 1000 before the renegotiation: it is not its replacement.
+        feed_with_mid(
+            &mut transceivers,
+            &mut interceptor,
+            &[(1000, 96, "0"), (2000, 96, "0")],
+        );
+        assert_eq!(learned(&transceivers), [1000]);
+
+        let receiver = transceivers[0].receiver_mut().as_mut().unwrap();
+        receiver.set_stream_declared(false);
+        let opened = feed_with_mid(
+            &mut transceivers,
+            &mut interceptor,
+            &[
+                (2000, 96, "0"),
+                (1000, 96, "0"),
+                (3000, 96, "0"),
+                (1000, 96, "0"),
+                (3000, 96, "0"),
+            ],
+        );
+        assert_eq!(learned(&transceivers), [3000]);
+        assert_eq!(opened, ["first"]);
+        assert_eq!(recorder.bound_ssrcs(), [1000, 3000]);
+        assert_eq!(*recorder.unbound.lock().unwrap(), [1000]);
+    }
+
+    /// Once a later description declares the learned SSRC, it is no longer replaced.
+    #[test]
+    fn a_learned_ssrc_the_sdp_declares_is_not_replaced() {
+        let mut transceivers = vec![
+            implicit_transceiver("0", "first"),
+            implicit_transceiver("1", "second"),
+        ];
+        let recorder = Recorder::default();
+        let mut interceptor = recorder.clone();
+        feed_with_mid(&mut transceivers, &mut interceptor, &[(1000, 96, "0")]);
+
+        let receiver = transceivers[0].receiver_mut().as_mut().unwrap();
+        receiver.set_stream_declared(true);
+        let opened = feed_with_mid(&mut transceivers, &mut interceptor, &[(3000, 96, "0")]);
+        assert!(opened.is_empty());
+
+        // And it can be again when the description stops declaring it.
+        let receiver = transceivers[0].receiver_mut().as_mut().unwrap();
+        receiver.set_stream_declared(false);
+        let opened = feed_with_mid(&mut transceivers, &mut interceptor, &[(3000, 96, "0")]);
+        assert_eq!(opened, ["first"]);
     }
 
     /// A retransmission is not the stream: an RTX packet arriving first must not take the

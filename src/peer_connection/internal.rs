@@ -1162,12 +1162,14 @@ impl RTCPeerConnection {
                     && transceiver.direction().has_recv()
             }) && let Some(receiver) = transceiver.receiver_mut()
             {
+                let is_declared = incoming_track.ssrc.is_some() || !incoming_track.rids.is_empty();
                 if is_same_remote_track(receiver, &incoming_track) {
                     // Keep SSRCs and codecs learned from RTP; the sender may no longer attach
                     // the MID/RID header extension needed to learn them again.
                     if receiver.track().stream_id() != &incoming_track.stream_id {
                         receiver.track_mut().set_stream_id(incoming_track.stream_id);
                     }
+                    receiver.set_stream_declared(is_declared);
                     continue;
                 }
 
@@ -1238,19 +1240,40 @@ impl RTCPeerConnection {
                     // `find_track_id_by_ssrc`.
                 } else {
                     // Neither an SSRC nor a RID is declared. The stream is learned from its first
-                    // RTP packet: by the MID header extension it carries (RFC 8843 section 9.2),
+                    // RTP packet: by the MID header extension it carries (RFC 9143 section 9.2),
                     // or, with a single media section, by there being nowhere else it could go.
                     // So this is a placeholder providing the stream and track ids until then.
+                    //
+                    // A stream already found for the section stays its stream under the new ids: the
+                    // sender may no longer attach the MID needed to find it again. Its codec is
+                    // left to the next packet, which opens the track and binds it anew.
+                    let mut codings = vec![];
+                    if let [coding] = receiver.get_coding_parameters()
+                        && coding.rid.is_empty()
+                        && coding.ssrc.is_some()
+                    {
+                        receive_codings.push(coding.clone());
+                        codings.push(RTCRtpEncodingParameters {
+                            rtp_coding_parameters: coding.clone(),
+                            ..Default::default()
+                        });
+                        receiver.interceptor_remote_streams_op(
+                            &self.media_engine,
+                            self.interceptor.as_mut(),
+                            false,
+                        );
+                    }
                     receiver.set_track(MediaStreamTrack::new(
                         incoming_track.stream_id,
                         incoming_track.track_id,
                         format!("remote-{}-{}", incoming_track.kind, math_rand_alpha(16)), //TODO:// Label
                         incoming_track.kind,
-                        vec![], // Defer receiver's track's codec until received the first RTP packet with payload_type in endpoint handler
+                        codings, // Defer receiver's track's codec until received the first RTP packet with payload_type in endpoint handler
                     ));
                 }
 
                 receiver.set_coding_parameters(receive_codings);
+                receiver.set_stream_declared(is_declared);
             }
         }
 
