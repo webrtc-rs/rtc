@@ -1430,7 +1430,13 @@ async fn layers(page: &Page) -> Result<Value> {
 
 /// D08 simulcast through its demo page.
 async fn simulcast() -> Result<()> {
-    let init = "window.__streamOf = {}; addEventListener('DOMContentLoaded', () => \
+    // The demo asks for 4K at 60 fps. Three layers of that are more than Chrome's bandwidth
+    // estimate covers on a shared runner, and it then starves a layer (h sent 18 frames in 30 s).
+    // 720p at 30 fps still gives three layers about 2x apart, which is what is checked here.
+    let init = "const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); \
+                navigator.mediaDevices.getUserMedia = c => gum({...c, video: \
+                {width: {ideal: 1280}, height: {ideal: 720}, frameRate: {ideal: 30}}}); \
+                window.__streamOf = {}; addEventListener('DOMContentLoaded', () => \
                 window.__pcs[0].addEventListener('track', e => \
                 window.__streamOf[e.track.id] = e.streams[0] && e.streams[0].id));";
     let s = fiddle_offer("d08", "simulcast", &[], Input::Stdin, init).await?;
