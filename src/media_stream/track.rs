@@ -672,6 +672,11 @@ impl MediaStreamTrack {
         }
     }
 
+    /// Moves the track to another stream. Its identity and what it learned from RTP stay.
+    pub(crate) fn set_stream_id(&mut self, stream_id: MediaStreamId) {
+        self.stream_id = stream_id;
+    }
+
     /// Sets the codec for this track by ssrc (internal use only).
     ///
     /// # Parameters

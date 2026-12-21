@@ -1165,6 +1165,9 @@ impl RTCPeerConnection {
                 if is_same_remote_track(receiver, &incoming_track) {
                     // Keep SSRCs and codecs learned from RTP; the sender may no longer attach
                     // the MID/RID header extension needed to learn them again.
+                    if receiver.track().stream_id() != &incoming_track.stream_id {
+                        receiver.track_mut().set_stream_id(incoming_track.stream_id);
+                    }
                     continue;
                 }
 
@@ -2002,10 +2005,8 @@ fn is_same_remote_track(
     receiver: &RTCRtpReceiverInternal,
     incoming_track: &sdp::TrackDetails,
 ) -> bool {
-    let track = receiver.track();
-    if track.track_id() != &incoming_track.track_id
-        || track.stream_id() != &incoming_track.stream_id
-    {
+    // Not the stream id: a track moved to another stream is still the same track.
+    if receiver.track().track_id() != &incoming_track.track_id {
         return false;
     }
 
