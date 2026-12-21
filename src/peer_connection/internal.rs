@@ -116,15 +116,6 @@ impl RTCPeerConnection {
             multicast_dns_query_timeout: setting_engine.multicast_dns.timeout,
             local_ufrag: setting_engine.candidates.username_fragment.clone(),
             local_pwd: setting_engine.candidates.password.clone(),
-            nat_1to1_ips: setting_engine.candidates.nat_1to1_ips.clone(),
-            nat_1to1_ip_candidate_type: match setting_engine.candidates.nat_1to1_ip_candidate_type {
-                RTCIceCandidateType::Host => ice::candidate::CandidateType::Host,
-                RTCIceCandidateType::Srflx => ice::candidate::CandidateType::ServerReflexive,
-                RTCIceCandidateType::Prflx => ice::candidate::CandidateType::PeerReflexive,
-                RTCIceCandidateType::Relay => ice::candidate::CandidateType::Relay,
-                RTCIceCandidateType::Unspecified => ice::candidate::CandidateType::Unspecified,
-            },
-
             ..Default::default()
         };
 
@@ -145,6 +136,14 @@ impl RTCPeerConnection {
             crypto_provider.clone(),
             ice_transport_id,
             setting_engine.ice_sped,
+            &setting_engine.candidates.nat_1to1_ips,
+            match setting_engine.candidates.nat_1to1_ip_candidate_type {
+                RTCIceCandidateType::Host => ice::candidate::CandidateType::Host,
+                RTCIceCandidateType::Srflx => ice::candidate::CandidateType::ServerReflexive,
+                RTCIceCandidateType::Prflx => ice::candidate::CandidateType::PeerReflexive,
+                RTCIceCandidateType::Relay => ice::candidate::CandidateType::Relay,
+                RTCIceCandidateType::Unspecified => ice::candidate::CandidateType::Unspecified,
+            },
         )?;
 
         // Create the DTLS transport

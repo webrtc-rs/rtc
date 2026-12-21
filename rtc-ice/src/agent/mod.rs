@@ -268,6 +268,27 @@ impl Agent {
         config: Arc<AgentConfig>,
         crypto_provider: Arc<dyn RTCCryptoProvider>,
     ) -> Result<Self> {
+        Self::new_with_nat_1to1_ips(
+            now,
+            config,
+            crypto_provider,
+            &[],
+            CandidateType::Unspecified,
+        )
+    }
+
+    /// Builds an agent with 1:1 NAT mappings without changing the public
+    /// [`AgentConfig`] literal. Each entry is an external IP or an
+    /// `external/local` pair. Do not mix forms within an address family.
+    /// Host (the default) replaces the advertised address. ServerReflexive
+    /// adds a mapped candidate for each eligible UDP base.
+    pub fn new_with_nat_1to1_ips(
+        now: Instant,
+        config: Arc<AgentConfig>,
+        crypto_provider: Arc<dyn RTCCryptoProvider>,
+        ips: &[String],
+        candidate_type: CandidateType,
+    ) -> Result<Self> {
         let tie_breaker = generate_tie_breaker(crypto_provider.random())?;
 
         let mut mdns_local_name = config.multicast_dns_local_name.clone();
@@ -312,8 +333,7 @@ impl Agent {
             return Err(Error::ErrUselessUrlsProvided);
         }
 
-        let ext_ip_mapper =
-            ExternalIpMapper::new(config.nat_1to1_ip_candidate_type, &config.nat_1to1_ips)?;
+        let ext_ip_mapper = ExternalIpMapper::new(candidate_type, ips)?;
         if let Some(mapper) = &ext_ip_mapper {
             if mapper.candidate_type == CandidateType::Host {
                 if mdns_mode == MulticastDnsMode::QueryAndGather {

@@ -49,8 +49,16 @@ impl IceTransport {
         crypto_provider: Arc<dyn RTCCryptoProvider>,
         id: RTCTransportId,
         sped: IceSpedMode,
+        ips: &[String],
+        candidate_type: ice::candidate::CandidateType,
     ) -> Result<Self> {
-        let agent = Agent::new(now, Arc::new(agent_config), crypto_provider)?;
+        let agent = Agent::new_with_nat_1to1_ips(
+            now,
+            Arc::new(agent_config),
+            crypto_provider,
+            ips,
+            candidate_type,
+        )?;
 
         Ok(IceTransport {
             agent,
@@ -280,6 +288,8 @@ mod tests {
             crypto_provider,
             test_transport_id(TransportKind::Ice),
             IceSpedMode::Disabled,
+            &[],
+            ice::candidate::CandidateType::Unspecified,
         )
         .expect("ice transport")
     }
