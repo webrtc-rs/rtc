@@ -21,6 +21,14 @@ pub enum Usage {
 /// a path that is fine.
 pub const DEFAULT_OVERUSE_TIME: Duration = Duration::from_millis(10);
 
+/// The most readings the trend is scaled by before it is compared with the threshold.
+///
+/// The filtered trend is a per-group delay gradient, a fraction of a millisecond on a queue that is
+/// growing slowly, while the threshold starts at 12.5 ms. Like libwebrtc's "modified trend" and
+/// Pion's `adaptive_threshold.go`, the trend is multiplied by the number of readings so far, capped
+/// here, so that a sustained gradient is compared with the threshold on the same scale.
+pub const MAX_TREND_DELTAS: u32 = 60;
+
 /// Turns a filtered delay trend into a [`Usage`], with hysteresis.
 ///
 /// # Why the debounce
@@ -40,8 +48,10 @@ pub struct OveruseDetector {
     outside_since: Option<Instant>,
     /// Consecutive readings outside, so a lone sample cannot trigger.
     consecutive: u32,
-    /// The previous estimate, to tell a growing queue from one that has stopped growing.
+    /// The previous (scaled) estimate, to tell a growing queue from one that has stopped growing.
     previous_estimate_ms: f64,
+    /// Readings so far, up to [`MAX_TREND_DELTAS`]: what the trend is scaled by.
+    deltas: u32,
     usage: Usage,
 }
 
@@ -53,6 +63,7 @@ impl Default for OveruseDetector {
             outside_since: None,
             consecutive: 0,
             previous_estimate_ms: 0.0,
+            deltas: 0,
             usage: Usage::Normal,
         }
     }
@@ -76,8 +87,12 @@ impl OveruseDetector {
 
     /// Fold in one filtered trend reading and return the resulting usage.
     ///
-    /// `estimate_ms` is the kalman-filtered delay gradient; `now` is when it was measured.
+    /// `estimate_ms` is the kalman-filtered delay gradient; `now` is when it was measured. It is
+    /// scaled by the number of readings so far (at most [`MAX_TREND_DELTAS`]) before it is compared
+    /// with the threshold and before the threshold adapts to it.
     pub fn update(&mut self, now: Instant, estimate_ms: f64) -> Usage {
+        self.deltas = (self.deltas + 1).min(MAX_TREND_DELTAS);
+        let estimate_ms = estimate_ms * f64::from(self.deltas);
         let threshold_ms = self.threshold.value_ms();
 
         self.usage = if estimate_ms > threshold_ms {
@@ -119,14 +134,15 @@ impl OveruseDetector {
 mod tests {
     use super::*;
 
-    /// A trend inside the threshold is not congestion, however long it goes on.
+    /// Jitter around a zero trend is not congestion, however long it goes on.
     #[test]
     fn a_quiet_path_reads_normal() {
         let epoch = Instant::now();
         let mut detector = OveruseDetector::new();
 
         for step in 0..100u64 {
-            let usage = detector.update(epoch + Duration::from_millis(step * 20), 1.0);
+            let jitter = if step % 2 == 0 { 0.1 } else { -0.1 };
+            let usage = detector.update(epoch + Duration::from_millis(step * 20), jitter);
             assert_eq!(Usage::Normal, usage, "at step {step}");
         }
     }
@@ -201,10 +217,10 @@ mod tests {
         assert_eq!(Usage::Under, usage);
     }
 
-    /// A queue that grew and then *stopped* growing is not still overusing — the trend is high but
-    /// flat, which means the backlog is steady rather than increasing.
+    /// A queue that grew and then *stopped* growing is not still overusing: the delay gradient
+    /// drops to zero, which means the backlog is steady rather than increasing.
     #[test]
-    fn a_high_but_flat_trend_does_not_re_declare_overuse() {
+    fn a_queue_that_stops_growing_returns_to_normal() {
         let epoch = Instant::now();
         let mut detector = OveruseDetector::new();
 
@@ -216,16 +232,34 @@ mod tests {
         }
         assert_eq!(Usage::Over, detector.usage());
 
-        // Now flat, and back inside the threshold as it adapts upward.
-        for step in 0..200u64 {
+        // Now flat: no more delay added from one group to the next.
+        for _ in 0..200u64 {
             at += Duration::from_millis(20);
-            detector.update(at, 1.0);
-            let _ = step;
+            detector.update(at, 0.0);
         }
         assert_eq!(
             Usage::Normal,
             detector.usage(),
             "a settled path must return to normal"
+        );
+    }
+
+    /// A small but sustained delay gradient is a queue that keeps growing. Each reading is far
+    /// below the 12.5 ms threshold on its own; scaled by the number of readings, it is declared.
+    #[test]
+    fn a_small_sustained_gradient_is_overuse() {
+        let epoch = Instant::now();
+        let mut detector = OveruseDetector::new();
+
+        let mut usage = Usage::Normal;
+        for step in 0..30u64 {
+            usage = detector.update(epoch + Duration::from_millis(step * 20), 0.5);
+        }
+
+        assert_eq!(
+            Usage::Over,
+            usage,
+            "0.5 ms more delay per group, sustained, is congestion"
         );
     }
 }

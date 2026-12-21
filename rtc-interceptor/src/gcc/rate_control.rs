@@ -10,6 +10,13 @@ pub const DEFAULT_DECREASE_FACTOR: f64 = 0.85;
 /// Multiplicative growth per second while climbing well below the last known ceiling.
 pub const DEFAULT_INCREASE_FACTOR: f64 = 1.08;
 
+/// The most an increase may take the target to, as a multiple of the received rate.
+///
+/// Without it the target keeps climbing while the path delivers no more, and the gap between what
+/// the sender aims for and what arrives turns into queueing. Pion's `rate_controller.go` caps its
+/// increases at 1.5x the received rate in the same way.
+pub const MAX_RECEIVED_RATE_FACTOR: f64 = 1.5;
+
 /// How long to wait between changes, so each one is observed before the next.
 pub const DEFAULT_RATE_CONTROL_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -110,14 +117,20 @@ impl RateController {
                     .last_decrease_rate
                     .is_some_and(|ceiling| self.target > ceiling * 0.85);
 
-                self.target = if near_the_ceiling {
+                let mut next = if near_the_ceiling {
                     // Additive: one MTU per round trip, so the last known ceiling is approached
                     // rather than blown through.
-                    (self.target + 12_000.0).clamp(self.min, self.max)
+                    self.target + 12_000.0
                 } else {
                     let growth = self.increase_factor.powf(elapsed.as_secs_f64().min(1.0));
-                    (self.target * growth).clamp(self.min, self.max)
+                    self.target * growth
                 };
+                // Never above what the path is delivering by more than MAX_RECEIVED_RATE_FACTOR,
+                // and an increase never lowers the target.
+                if let Some(received) = received {
+                    next = next.min((received * MAX_RECEIVED_RATE_FACTOR).max(self.target));
+                }
+                self.target = next.clamp(self.min, self.max);
                 self.last_change = Some(now);
             }
         }
@@ -236,6 +249,26 @@ mod tests {
         assert!(
             controller.target() >= MIN,
             "floor breached: {}",
+            controller.target()
+        );
+    }
+
+    /// An increase stops at 1.5x what is received: a target far above the delivered rate is only
+    /// a queue in the making.
+    #[test]
+    fn increases_are_capped_by_the_received_rate() {
+        let epoch = Instant::now();
+        let mut controller = controller();
+
+        let mut at = epoch;
+        for _ in 0..100 {
+            at += DEFAULT_RATE_CONTROL_INTERVAL;
+            controller.update(at, Usage::Normal, Some(800_000.0));
+        }
+
+        assert!(
+            (controller.target() - 1_200_000.0).abs() < 1.0,
+            "expected 1.5 × 800 kb/s, got {}",
             controller.target()
         );
     }
