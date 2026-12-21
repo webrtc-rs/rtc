@@ -382,6 +382,8 @@
 //! - ✅ **Trickle ICE** - Progressive candidate gathering
 //! - ✅ **ICE Restart** - Connection recovery
 //! - ✅ **Simulcast & SVC** - Scalable video coding
+//! - ✅ **TURN over TLS** - `turns:` configuration and a Sans-I/O TLS session for an I/O layer,
+//!   behind the `turn-tls` feature (off by default)
 //!
 //! ## Working Examples
 //!

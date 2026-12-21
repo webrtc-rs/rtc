@@ -57,7 +57,7 @@ cargo run --example broadcast
 * Press `Start Session`
 * The connection state will be printed in the terminal and under `logs` in the browser.
 
-You can change the listening port using `-port 8011`
+You can change the listening port using `--port 8011`
 
 You can `Join the broadcast` as many times as you want. The `broadcast` application is relaying all traffic, so your
 browser only has to upload once.

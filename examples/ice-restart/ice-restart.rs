@@ -38,6 +38,9 @@ const DEFAULT_TIMEOUT_DURATION: Duration = Duration::from_secs(86400);
 struct Cli {
     #[arg(short, long)]
     debug: bool,
+    /// HTTP address serving the demo page and signaling.
+    #[arg(long, default_value_t = format!("0.0.0.0:8080"))]
+    addr: String,
 }
 
 static INDEX: &str = "examples/ice-restart/index.html";
@@ -191,9 +194,9 @@ async fn main() -> Result<()> {
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<Command>(100);
 
     // Start HTTP server
-    println!("Open http://localhost:8080 to access this demo");
+    let addr = SocketAddr::from_str(&cli.addr)?;
+    println!("Open http://localhost:{} to access this demo", addr.port());
     let http_server = tokio::spawn(async move {
-        let addr = SocketAddr::from_str("0.0.0.0:8080").unwrap();
         let make_svc = make_service_fn(move |_| {
             let cmd_tx = cmd_tx.clone();
             async move {

@@ -173,8 +173,10 @@ pub use ice::parameters::RTCIceParameters;
 pub use ice::protocol::RTCIceProtocol;
 pub use ice::role::RTCIceRole;
 pub use ice::server::RTCIceServer;
+pub use ice::sped::{RTCIceSpedOutcome, RTCIceSpedUnusedReason};
 pub use ice::state::RTCIceTransportState;
 
+pub use sctp::snap::{RTCSctpSnapNotNegotiatedReason, RTCSctpSnapOutcome};
 pub use sctp::state::RTCSctpTransportState;
 
 use crate::peer_connection::RTCPeerConnection;
@@ -370,6 +372,15 @@ impl<'a> RTCDtlsTransport<'a> {
             .dtls_transport()
             .get_remote_certificates()
     }
+
+    /// Whether the DTLS handshake rode in ICE connectivity checks. See
+    /// [`IceSpedMode`](crate::peer_connection::configuration::setting_engine::IceSpedMode).
+    pub fn ice_sped_outcome(&self) -> RTCIceSpedOutcome {
+        let ice_transport = self.peer_connection.ice_transport();
+        ice_transport
+            .sped
+            .outcome(ice_transport.agent.sped_status())
+    }
 }
 
 /// Provides access to information about the SCTP transport that carries data channels.
@@ -419,6 +430,13 @@ impl<'a> RTCSctpTransport<'a> {
     /// smaller of the negotiated inbound and outbound stream counts.
     pub fn max_channels(&self) -> Option<u16> {
         self.peer_connection.sctp_transport().max_channels()
+    }
+
+    /// Whether the SCTP handshake was skipped because both peers exchanged their INIT
+    /// chunks in SDP. See
+    /// [`SctpSnapMode`](crate::peer_connection::configuration::setting_engine::SctpSnapMode).
+    pub fn snap_outcome(&self) -> RTCSctpSnapOutcome {
+        self.peer_connection.sctp_transport().snap.outcome()
     }
 }
 

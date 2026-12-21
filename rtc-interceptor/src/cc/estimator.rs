@@ -20,7 +20,7 @@ use std::time::Instant;
 /// to do with the algorithm, reimplemented per algorithm.
 ///
 /// Here [`PacketReport`] is already resolved by [`History`](crate::History): departure joined with
-/// arrival, per packet, in send order. What is left is a function from acknowledgements to a number,
+/// arrival, per packet, in send order within each batch. What is left is a function from acknowledgements to a number,
 /// which is what a congestion control algorithm actually is.
 ///
 /// # Clocks
@@ -30,6 +30,10 @@ use std::time::Instant;
 /// happens.
 pub trait BandwidthEstimator: Send + Sync {
     /// Packets whose fate the remote has now reported, in send order.
+    ///
+    /// The order holds within one call, not across calls: RFC 8888 feedback for a stream can come
+    /// in a later feedback packet than another stream's, so a later call can carry a packet that
+    /// left before one an earlier call carried.
     ///
     /// Each report carries the instant it *left* this endpoint — the pacer's release instant, not
     /// the instant the application enqueued it — the instant it arrived on the receiver's clock,

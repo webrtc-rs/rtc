@@ -17,6 +17,7 @@ use crate::rtp_transceiver::{
 use crate::statistics::accumulator::RTCStatsAccumulator;
 use interceptor::{Attribute, Interceptor, Packet, TaggedPacket};
 use log::{debug, trace};
+use rtcp::goodbye::Goodbye;
 use rtcp::header::{FORMAT_CCFB, PacketType};
 use rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
 use rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
@@ -36,6 +37,27 @@ pub(crate) struct InterceptorHandlerContext {
     pub(crate) read_outs: VecDeque<TaggedRTCMessageInternal>,
     pub(crate) write_outs: VecDeque<TaggedRTCMessageInternal>,
     pub(crate) event_outs: VecDeque<TaggedRTCEventInternal>,
+    /// Whether any receiver's track is muted, so media only looks for a track to unmute while
+    /// one is.
+    pub(crate) has_muted_tracks: bool,
+}
+
+impl InterceptorHandlerContext {
+    /// Queues a track event behind the `OnOpen` events already raised, so the application never
+    /// hears of a track muting or ending before it hears that it opened.
+    pub(crate) fn queue_track_event(&mut self, now: Instant, event: RTCTrackEvent) {
+        self.event_outs.push_back(TaggedRTCEventInternal {
+            now,
+            event: RTCEventInternal::RTCPeerConnectionEvent(RTCPeerConnectionEvent::OnTrack(event)),
+        });
+    }
+
+    /// Recomputes [`Self::has_muted_tracks`] after a track muted, unmuted or ended.
+    pub(crate) fn refresh_muted_tracks(&mut self, transceivers: &[RTCRtpTransceiverInternal]) {
+        self.has_muted_tracks = transceivers
+            .iter()
+            .any(|t| t.receiver().as_ref().is_some_and(|r| r.track_muted()));
+    }
 }
 
 fn receiver_declares_ssrc(transceiver: &RTCRtpTransceiverInternal, ssrc: SSRC) -> bool {
@@ -672,6 +694,13 @@ impl<'a> InterceptorHandler<'a> {
         ssrc: SSRC,
         rid: Option<String>,
     ) {
+        if let Some(receiver) = self
+            .rtp_transceivers
+            .get_mut(receiver_id)
+            .and_then(|t| t.receiver_mut().as_mut())
+        {
+            receiver.track_opened();
+        }
         self.ctx.event_outs.push_back(TaggedRTCEventInternal {
             now,
             event: RTCEventInternal::RTCPeerConnectionEvent(RTCPeerConnectionEvent::OnTrack(
@@ -684,6 +713,59 @@ impl<'a> InterceptorHandler<'a> {
                 }),
             )),
         });
+    }
+
+    /// Unmutes the track `ssrc` belongs to if it is muted and its transceiver can receive
+    /// (W3C webrtc-pc: media on a muted, not ended track whose transceiver is `[[Receptive]]`).
+    fn unmute_on_media(&mut self, now: Instant, ssrc: SSRC) {
+        let Some(id) =
+            self.ctx
+                .ssrc_owners
+                .find(ssrc, self.rtp_transceivers, receiver_declares_ssrc)
+        else {
+            return;
+        };
+        let transceiver = &mut self.rtp_transceivers[id];
+        if !transceiver.receptive() {
+            return;
+        }
+        if let Some(track_id) = transceiver
+            .receiver_mut()
+            .as_mut()
+            .and_then(|r| r.unmute_track())
+        {
+            self.ctx
+                .queue_track_event(now, RTCTrackEvent::OnUnmute(track_id));
+            self.ctx.refresh_muted_tracks(self.rtp_transceivers);
+        }
+    }
+
+    /// Mutes the track of each SSRC an RTCP BYE names (W3C webrtc-pc: an SSRC removed by a BYE
+    /// mutes the corresponding track).
+    fn mute_on_bye(&mut self, now: Instant, rtcp_packets: &[Box<dyn rtcp::Packet>]) {
+        for packet in rtcp_packets {
+            let Some(bye) = packet.as_any().downcast_ref::<Goodbye>() else {
+                continue;
+            };
+            for &ssrc in &bye.sources {
+                let Some(id) =
+                    self.ctx
+                        .ssrc_owners
+                        .find(ssrc, self.rtp_transceivers, receiver_declares_ssrc)
+                else {
+                    continue;
+                };
+                if let Some(track_id) = self.rtp_transceivers[id]
+                    .receiver_mut()
+                    .as_mut()
+                    .and_then(|r| r.mute_track())
+                {
+                    self.ctx
+                        .queue_track_event(now, RTCTrackEvent::OnMute(track_id));
+                    self.ctx.has_muted_tracks = true;
+                }
+            }
+        }
     }
 
     fn get_rtp_header_extension_ids(
@@ -768,6 +850,9 @@ impl<'a>
                     self.ensure_remote_stream_bound(msg.now, &rtp_packet.header);
 
                     let ssrc = rtp_packet.header.ssrc;
+                    if self.ctx.has_muted_tracks {
+                        self.unmute_on_media(msg.now, ssrc);
+                    }
                     let payload_bytes = rtp_packet.payload.len();
                     // Reached only now that the accumulator exists: `ensure_remote_stream_bound` creates it, and until
                     // this ran here these two silently dropped the first packet of every stream.
@@ -782,6 +867,7 @@ impl<'a>
                     // `poll_read` never sees most incoming SR/RR/NACK/PLI/FIR/CCFB. This is the
                     // read-side counterpart of `process_write_rtcp_for_stats` in `poll_write`.
                     self.process_read_rtcp_for_stats(rtcp_packets, msg.now);
+                    self.mute_on_bye(msg.now, rtcp_packets);
                 }
                 _ => {}
             }

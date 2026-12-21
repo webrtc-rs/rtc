@@ -4,11 +4,10 @@ use crate::peer_connection::message::internal::{
     DTLSMessage, RTCMessageInternal, TaggedRTCMessageInternal,
 };
 use crate::peer_connection::transport::dtls::DtlsTransport;
-use crate::peer_connection::transport::dtls::role::RTCDtlsRole;
 use crate::peer_connection::transport::dtls::state::RTCDtlsTransportState;
 use crate::statistics::accumulator::{CertificateStatsAccumulator, RTCStatsAccumulator};
 use crypto::RTCCryptoProvider;
-use dtls::endpoint::EndpointEvent;
+use dtls::endpoint::{Endpoint, EndpointEvent};
 use dtls::extension::extension_use_srtp::SrtpProtectionProfile;
 use dtls::state::State;
 use log::{debug, warn};
@@ -22,6 +21,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub(crate) struct DtlsHandlerContext {
+    pub(crate) bundle_tag_rejected: Option<Instant>,
+    pub(crate) peer_closed: Option<Instant>,
     pub(crate) dtls_transport: DtlsTransport,
 
     pub(crate) read_outs: VecDeque<TaggedRTCMessageInternal>,
@@ -37,6 +38,8 @@ impl DtlsHandlerContext {
     pub(crate) fn new(dtls_transport: DtlsTransport) -> Self {
         Self {
             dtls_transport,
+            bundle_tag_rejected: None,
+            peer_closed: None,
             read_outs: VecDeque::new(),
             write_outs: VecDeque::new(),
             event_outs: VecDeque::new(),
@@ -74,14 +77,32 @@ impl<'a> DtlsHandler<'a> {
             return Ok(());
         };
         dtls_endpoint.close(now)?;
-        while let Some(transmit) = dtls_endpoint.poll_transmit() {
-            self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
+        Self::drain_transmits(dtls_endpoint, &mut self.ctx.write_outs);
+        Ok(())
+    }
+
+    pub(super) fn start_client(&mut self, now: Instant) -> Result<()> {
+        let transport = &mut self.ctx.dtls_transport;
+        if let Some(config) = transport.dtls_handshake_config.take() {
+            let endpoint = transport
+                .dtls_endpoint
+                .as_mut()
+                .ok_or(Error::ErrDtlsTransportNotStarted)?;
+            // ICE addresses tunneled DTLS datagrams on the selected pair.
+            endpoint.connect(now, TransportContext::default().peer_addr, config, None)?;
+            Self::drain_transmits(endpoint, &mut self.ctx.write_outs);
+        }
+        Ok(())
+    }
+
+    fn drain_transmits(endpoint: &mut Endpoint, writes: &mut VecDeque<TaggedRTCMessageInternal>) {
+        while let Some(transmit) = endpoint.poll_transmit() {
+            writes.push_back(TaggedRTCMessageInternal {
                 now: transmit.now,
                 transport: transmit.transport,
                 message: RTCMessageInternal::Dtls(DTLSMessage::Raw(transmit.message)),
             });
         }
-        Ok(())
     }
 
     pub(crate) fn new(ctx: &'a mut DtlsHandlerContext, stats: &'a mut RTCStatsAccumulator) -> Self {
@@ -228,12 +249,16 @@ impl<'a>
                 .as_mut()
                 .ok_or(Error::ErrDtlsTransportNotStarted)?;
 
-            for message in dtls_endpoint.read(
+            let result = dtls_endpoint.read(
                 msg.now,
                 msg.transport.peer_addr,
                 msg.transport.ecn,
                 dtls_message,
-            )? {
+            );
+            // A read can emit an alert even when it returns an error.
+            Self::drain_transmits(dtls_endpoint, &mut self.ctx.write_outs);
+
+            for message in result? {
                 match message {
                     EndpointEvent::HandshakeComplete => {
                         if let Some(state) =
@@ -276,14 +301,6 @@ impl<'a>
                 }
             }
 
-            while let Some(transmit) = dtls_endpoint.poll_transmit() {
-                self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
-                    now: transmit.now,
-                    transport: transmit.transport,
-                    message: RTCMessageInternal::Dtls(DTLSMessage::Raw(transmit.message)),
-                });
-            }
-
             if let Some((local_srtp_context, remote_srtp_context)) = srtp_contexts {
                 self.ctx
                     .dtls_transport
@@ -320,6 +337,7 @@ impl<'a>
             // The SCTP association and every data channel run over this transport, so they end
             // with it (rtc#255).
             if peer_closed {
+                self.ctx.peer_closed = Some(msg.now);
                 self.ctx
                     .dtls_transport
                     .state_change(RTCDtlsTransportState::Closed);
@@ -352,13 +370,7 @@ impl<'a>
                 .ok_or(Error::ErrDtlsTransportNotStarted)?;
 
             dtls_endpoint.write(msg.now, msg.transport.peer_addr, &dtls_message)?;
-            while let Some(transmit) = dtls_endpoint.poll_transmit() {
-                self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
-                    now: transmit.now,
-                    transport: transmit.transport,
-                    message: RTCMessageInternal::Dtls(DTLSMessage::Raw(transmit.message)),
-                });
-            }
+            Self::drain_transmits(dtls_endpoint, &mut self.ctx.write_outs);
         } else {
             // Bypass
             debug!("Bypass dtls write {:?}", msg.transport.peer_addr);
@@ -377,30 +389,7 @@ impl<'a>
     }
 
     fn handle_event(&mut self, evt: TaggedRTCEventInternal) -> Result<()> {
-        let now = evt.now;
-        if let RTCEventInternal::ICESelectedCandidatePairChange = evt.event {
-            if self.ctx.dtls_transport.dtls_role == RTCDtlsRole::Client {
-                // dtls_endpoint only connect once when acts as DTLSRole::Client
-                if let Some(dtls_handshake_config) =
-                    self.ctx.dtls_transport.dtls_handshake_config.take()
-                {
-                    let dtls_endpoint = self
-                        .ctx
-                        .dtls_transport
-                        .dtls_endpoint
-                        .as_mut()
-                        .ok_or(Error::ErrDtlsTransportNotStarted)?;
-                    dtls_endpoint.connect(
-                        now,
-                        TransportContext::default().peer_addr, // always use default for transport to make DTLS tunneled
-                        dtls_handshake_config,
-                        None,
-                    )?;
-                };
-            }
-        } else {
-            self.ctx.event_outs.push_back(evt);
-        }
+        self.ctx.event_outs.push_back(evt);
         Ok(())
     }
 
@@ -417,13 +406,7 @@ impl<'a>
         for remote in remotes {
             dtls_endpoint.handle_timeout(remote, now)?;
         }
-        while let Some(transmit) = dtls_endpoint.poll_transmit() {
-            self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
-                now: transmit.now,
-                transport: transmit.transport,
-                message: RTCMessageInternal::Dtls(DTLSMessage::Raw(transmit.message)),
-            });
-        }
+        Self::drain_transmits(dtls_endpoint, &mut self.ctx.write_outs);
 
         Ok(())
     }
@@ -548,7 +531,10 @@ mod tests {
                 certificates: vec![],
                 answering_dtls_role: Default::default(),
                 srtp_protection_profiles: vec![],
+                srtp_profile_selection: Default::default(),
                 dtls_cipher_suites: vec![],
+                dtls_flight_interval: None,
+                dtls_maximum_retransmit_number: None,
                 allow_insecure_verification_algorithm: false,
                 disable_certificate_fingerprint_verification: false,
                 replay_protection: Default::default(),
@@ -577,7 +563,10 @@ mod tests {
                 certificates: vec![],
                 answering_dtls_role: Default::default(),
                 srtp_protection_profiles: vec![],
+                srtp_profile_selection: Default::default(),
                 dtls_cipher_suites: vec![],
+                dtls_flight_interval: None,
+                dtls_maximum_retransmit_number: None,
                 allow_insecure_verification_algorithm: false,
                 disable_certificate_fingerprint_verification: false,
                 replay_protection: Default::default(),

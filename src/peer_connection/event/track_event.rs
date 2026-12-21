@@ -187,8 +187,22 @@ pub enum RTCTrackEvent {
 
     /// Track has closed.
     ///
-    /// The track is no longer usable and resources should be cleaned up.
+    /// The track is no longer usable and resources should be cleaned up. It ends when its
+    /// transceiver stops: through [`RTCRtpTransceiver::stop`](crate::rtp_transceiver::RTCRtpTransceiver::stop),
+    /// a session description that rejects its media section, or closing the peer connection
+    /// (W3C webrtc-pc, "stop sending and receiving").
     OnClose(MediaStreamTrackId),
+
+    /// Track is muted: the remote peer stopped sending on it, but may resume.
+    ///
+    /// Fired when a session description stops this side receiving on the track's transceiver
+    /// (W3C webrtc-pc, "process the removal of a remote track"), as when the remote peer sets the
+    /// media section to `sendonly` from its side or `inactive`, or when an RTCP BYE arrives for
+    /// one of its SSRCs. The track is not ended, and a later description can resume it.
+    OnMute(MediaStreamTrackId),
+
+    /// Track is unmuted: media arrived again on a muted track whose transceiver can receive.
+    OnUnmute(MediaStreamTrackId),
 }
 
 impl Default for RTCTrackEvent {

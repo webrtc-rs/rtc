@@ -278,6 +278,28 @@ impl Wfq {
         self.heads.first().map(|&(_, stream)| stream)
     }
 
+    // Skipping an expired message releases its stream selection. Compare
+    // the first eligible finish tag on each stream, breaking ties by ID.
+    fn peek_eligible(
+        &self,
+        eligible: impl Fn(&ChunkPayloadData) -> bool,
+    ) -> Option<&ChunkPayloadData> {
+        self.heads
+            .iter()
+            .filter_map(|&(_, stream)| {
+                self.streams
+                    .get(&stream)?
+                    .entries
+                    .iter()
+                    .find_map(|(tag, message)| {
+                        let chunk = message.peek()?;
+                        eligible(chunk).then_some(((*tag, stream), chunk))
+                    })
+            })
+            .min_by_key(|(key, _)| *key)
+            .map(|(_, chunk)| chunk)
+    }
+
     fn queue_mut(&mut self, stream: u16) -> Option<&mut VecDeque<(u128, QueuedMessage)>> {
         self.streams.get_mut(&stream).map(|s| &mut s.entries)
     }
@@ -495,6 +517,25 @@ impl PendingQueue {
         } else {
             self.front_queue().front()?.peek()
         }
+    }
+
+    /// Look past expired messages without releasing payloads during SACK processing.
+    pub(crate) fn peek_eligible(
+        &self,
+        eligible: impl Fn(&ChunkPayloadData) -> bool,
+    ) -> Option<&ChunkPayloadData> {
+        let head = self.peek()?;
+        if eligible(head) {
+            return Some(head);
+        }
+        if let Some(wfq) = &self.wfq {
+            return wfq.peek_eligible(eligible);
+        }
+        self.unordered_queue
+            .iter()
+            .chain(&self.ordered_queue)
+            .filter_map(QueuedMessage::peek)
+            .find(|chunk| eligible(chunk))
     }
 
     /// A reset waits only for its own stream's preceding DATA. Readiness is

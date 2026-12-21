@@ -54,6 +54,12 @@ struct Cli {
     log_level: String,
     #[arg(short, long, default_value_t = format!(""))]
     output_log_file: String,
+    /// HTTP address serving the demo page.
+    #[arg(long, default_value_t = format!("0.0.0.0:8080"))]
+    http_addr: String,
+    /// WebSocket signaling address. The page takes a non-default port as `?wsPort=`.
+    #[arg(long, default_value_t = format!("0.0.0.0:8081"))]
+    ws_addr: String,
     #[arg(long, default_value_t = format!("127.0.0.1"))]
     turn_host: String,
     #[arg(long, default_value_t = 3478)]
@@ -108,17 +114,36 @@ async fn main() -> Result<()> {
     }
 
     // Start HTTP server in background
-    tokio::spawn(run_http_server());
+    let http_addr = SocketAddr::from_str(&cli.http_addr)?;
+    let ws_addr = SocketAddr::from_str(&cli.ws_addr)?;
+    tokio::spawn(run_http_server(http_addr));
 
-    println!("Open http://localhost:8080 to access this demo");
+    if ws_addr.port() == 8081 {
+        println!(
+            "Open http://localhost:{} to access this demo",
+            http_addr.port()
+        );
+    } else {
+        println!(
+            "Open http://localhost:{}/?wsPort={} to access this demo",
+            http_addr.port(),
+            ws_addr.port()
+        );
+    }
     println!("Press ctrl-c to stop");
 
     // Run the main event loop with WebSocket handling
-    run_main_loop(cli.turn_host, cli.turn_port, cli.turn_user, cli.turn_realm).await
+    run_main_loop(
+        ws_addr,
+        cli.turn_host,
+        cli.turn_port,
+        cli.turn_user,
+        cli.turn_realm,
+    )
+    .await
 }
 
-async fn run_http_server() {
-    let addr = SocketAddr::from_str("0.0.0.0:8080").unwrap();
+async fn run_http_server(addr: SocketAddr) {
     let make_svc = make_service_fn(|_| async {
         Ok::<_, hyper::Error>(service_fn(|req| async move {
             match (req.method(), req.uri().path()) {
@@ -151,14 +176,18 @@ async fn run_http_server() {
 }
 
 async fn run_main_loop(
+    ws_addr: SocketAddr,
     turn_host: String,
     turn_port: u16,
     turn_user: String,
     turn_realm: String,
 ) -> Result<()> {
     // WebSocket server listener (separate port for WebSocket)
-    let ws_listener = TcpListener::bind("0.0.0.0:8081").await?;
-    println!("WebSocket server listening on ws://localhost:8081");
+    let ws_listener = TcpListener::bind(ws_addr).await?;
+    println!(
+        "WebSocket server listening on ws://localhost:{}",
+        ws_addr.port()
+    );
 
     let udp_socket = UdpSocket::bind("0.0.0.0:0").await?;
     let local_addr = udp_socket.local_addr()?;
@@ -200,7 +229,8 @@ async fn run_main_loop(
     let mut relay_candidate_added = false;
     let mut pending_permissions: std::collections::HashMap<TransactionId, SocketAddr> =
         std::collections::HashMap::new();
-    let mut granted_permissions: std::collections::HashSet<SocketAddr> =
+    // TURN permissions cover an IP address, whatever the port (RFC 8656 section 9).
+    let mut granted_permissions: std::collections::HashSet<std::net::IpAddr> =
         std::collections::HashSet::new();
 
     // State for the main loop
@@ -208,6 +238,8 @@ async fn run_main_loop(
     let mut data_channel_id: Option<RTCDataChannelId> = None;
     let mut last_send = Instant::now();
     let mut ws_stream: Option<WebSocketStream<TcpStream>> = None;
+    // A new offer on the open socket replaces the peer connection.
+    let mut pending_offer: Option<String> = None;
     let mut buf = vec![0; 2000];
 
     loop {
@@ -277,7 +309,7 @@ async fn run_main_loop(
                     if pending_permissions.remove(&tid).is_some() =>
                 {
                     println!("CreatePermission for peer addr {} is granted", peer_addr);
-                    granted_permissions.insert(peer_addr);
+                    granted_permissions.insert(peer_addr.ip());
                 }
                 Event::CreatePermissionError(_, err) => {
                     error!("CreatePermission error: {}", err);
@@ -310,7 +342,7 @@ async fn run_main_loop(
             while let Some(msg) = pc.poll_write() {
                 if let Some(relay) = relay_addr {
                     // Check if we have permission for this peer
-                    if granted_permissions.contains(&msg.transport.peer_addr) {
+                    if granted_permissions.contains(&msg.transport.peer_addr.ip()) {
                         // Send through TURN relay
                         if let Err(err) = turn_client.relay(relay)?.send_to(
                             msg.now,
@@ -465,8 +497,8 @@ async fn run_main_loop(
                                         // Extract peer address from candidate
                                         if let Some(addr) = extract_address_from_candidate(&candidate.candidate) {
                                             // Check if we've already requested/granted permission for this address
-                                            if !granted_permissions.contains(&addr) &&
-                                               !pending_permissions.values().any(|&v| v == addr) {
+                                            if !granted_permissions.contains(&addr.ip()) &&
+                                               !pending_permissions.values().any(|v| v.ip() == addr.ip()) {
                                                 println!("Extracted new remote peer address: {}", addr);
 
                                                 // Create permission if relay is allocated
@@ -486,7 +518,12 @@ async fn run_main_loop(
                                         }
                                     }
                                     WsMessage::Offer(_) => {
-                                        error!("Received offer while already connected");
+                                        println!("Received a new offer, replacing the peer connection");
+                                        if let Some(mut old) = peer_connection.take() {
+                                            let _ = old.close(Instant::now());
+                                        }
+                                        data_channel_id = None;
+                                        pending_offer = Some(text.to_string());
                                     }
                                 }
                             }
@@ -566,6 +603,9 @@ async fn run_main_loop(
                 }
                 // Handle WebSocket messages (waiting for offer)
                 msg = async {
+                    if let Some(text) = pending_offer.take() {
+                        return Some(Ok(Message::Text(text.into())));
+                    }
                     if let Some(ref mut ws) = ws_stream {
                         ws.next().await
                     } else {
@@ -578,6 +618,8 @@ async fn run_main_loop(
                                 match ws_msg {
                                     WsMessage::Offer(offer) => {
                                         println!("Received offer, creating peer connection");
+                                        // Candidates belong to one peer connection; a new one needs them again.
+                                        relay_candidate_added = false;
 
                                         let setting_engine = SettingEngineBuilder::new()
                                             .with_answering_dtls_role(RTCDtlsRole::Server)

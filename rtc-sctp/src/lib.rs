@@ -60,7 +60,7 @@ pub use crate::association::{
     Association, AssociationError, Event,
     stats::AssociationStats,
     stream::{ReliabilityType, Stream, StreamEvent, StreamId, StreamState},
-    timer::TimerConfig,
+    timer::{RtoConfig, TimerConfig},
 };
 
 pub(crate) mod chunk;
@@ -79,6 +79,9 @@ mod endpoint;
 pub use crate::endpoint::{AssociationHandle, ConnectError, DatagramEvent, Endpoint};
 
 mod packet;
+
+mod snap;
+pub use crate::snap::{LocalInit, RemoteInit};
 
 mod shared;
 pub use crate::shared::{AssociationEvent, AssociationId, EndpointEvent};

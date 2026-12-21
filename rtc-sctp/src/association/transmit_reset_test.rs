@@ -1,6 +1,6 @@
 use super::*;
 
-fn reset_requests(packets: &[Bytes]) -> Vec<ParamOutgoingResetRequest> {
+pub(super) fn reset_requests(packets: &[Bytes]) -> Vec<ParamOutgoingResetRequest> {
     packets
         .iter()
         .flat_map(|raw| Packet::unmarshal(raw).unwrap().chunks)
@@ -14,7 +14,7 @@ fn reset_requests(packets: &[Bytes]) -> Vec<ParamOutgoingResetRequest> {
         .collect()
 }
 
-fn receive_reset_response(
+pub(super) fn receive_reset_response(
     a: &mut Association,
     now: Instant,
     request: &ParamOutgoingResetRequest,
@@ -33,7 +33,7 @@ fn receive_reset_response(
     Ok(())
 }
 
-fn reset_config(request: &ParamOutgoingResetRequest) -> ChunkReconfig {
+pub(super) fn reset_config(request: &ParamOutgoingResetRequest) -> ChunkReconfig {
     ChunkReconfig {
         param_a: Some(Box::new(request.clone())),
         ..Default::default()
@@ -658,7 +658,7 @@ fn test_incoming_reset_without_peer_advertisement_gets_response_only() -> Result
     Ok(())
 }
 
-fn reconfig_results(packets: &[Packet]) -> Vec<ReconfigResult> {
+pub(super) fn reconfig_results(packets: &[Packet]) -> Vec<ReconfigResult> {
     packets
         .iter()
         .flat_map(|p| &p.chunks)
@@ -903,12 +903,30 @@ fn test_lost_result_after_implicit_ack_is_retried_without_resetting_reused_sid()
         receiver.stream(1).is_ok(),
         "a result query must not reset a reused stream"
     );
-    let sent = transmitted_data(&sender.gather_outbound(at).0);
+    let packets = sender.gather_outbound(at).0;
+    let mut sent = transmitted_data(&packets);
+    // The peer's request also reset stream 2, which this side never opened. Its reciprocal
+    // reset starts first, and the DATA follows in the next pass.
+    assert_eq!(
+        vec![vec![2]],
+        reset_requests(&packets)
+            .into_iter()
+            .map(|r| r.stream_identifiers)
+            .collect::<Vec<_>>()
+    );
+    sent.extend(transmitted_data(&sender.gather_outbound(at).0));
     assert_eq!(1, sent.len());
     assert_eq!(0, sent[0].stream_sequence_number);
     receiver.handle_data(&sent[0])?;
     assert!(receiver.stream(1)?.read_sctp()?.is_some());
-    assert!(sender.outgoing_reset.is_none());
+    // Only the reciprocal reset of stream 2 is left outstanding.
+    assert_eq!(
+        Some(vec![2]),
+        sender
+            .outgoing_reset
+            .as_ref()
+            .map(|reset| reset.request.stream_identifiers.clone())
+    );
     Ok(())
 }
 
@@ -1102,6 +1120,86 @@ fn test_duplicate_reset_with_changed_payload_never_reexecutes() -> Result<()> {
     Ok(())
 }
 
+/// A peer with two requests in flight (pion, rtc 0.21.1) drops a request on any
+/// response, so refusing the second because the first was lost lost it for good,
+/// and every request after it (rtc#349). It is held until the first arrives.
+#[test]
+fn test_request_ahead_of_a_lost_one_is_held_until_the_gap_fills() -> Result<()> {
+    for first in [10u32, u32::MAX] {
+        let mut a = timed_test_association();
+        let now = Instant::now();
+        let ppi = PayloadProtocolIdentifier::Binary;
+        let request = |sequence: u32, streams: Vec<u16>| ParamOutgoingResetRequest {
+            reconfig_request_sequence_number: sequence,
+            sender_last_tsn: 0,
+            stream_identifiers: streams,
+            ..Default::default()
+        };
+        a.peer_last_tsn = 0;
+        a.peer_last_rsn = first.wrapping_sub(1);
+        a.open_stream(1, ppi)?;
+        a.open_stream(2, ppi)?;
+        let lost = request(first, vec![1]);
+        let second = request(first.wrapping_add(1), vec![2]);
+
+        // The first request is lost: the second arrives alone, and again when
+        // the peer retransmits it. Neither is answered, and nothing is reset.
+        for _ in 0..2 {
+            let reply = a.handle_reconfig(now, &reset_config(&second))?;
+            assert!(reconfig_results(&reply).is_empty(), "{first}: {reply:?}");
+            assert!(a.stream(2).is_ok());
+        }
+        // A different request under the same number is still refused.
+        assert_eq!(
+            vec![ReconfigResult::ErrorBadSequenceNumber],
+            reconfig_results(
+                &a.handle_reconfig(now, &reset_config(&request(first.wrapping_add(1), vec![1])))?
+            )
+        );
+
+        // The retransmitted first request completes both, in order.
+        let reply = a.handle_reconfig(now, &reset_config(&lost))?;
+        assert_eq!(
+            vec![
+                ReconfigResult::SuccessPerformed,
+                ReconfigResult::SuccessPerformed
+            ],
+            reconfig_results(&reply)
+        );
+        assert!(a.stream(1).is_err() && a.stream(2).is_err());
+        assert_eq!(first.wrapping_add(1), a.peer_last_rsn);
+        assert!(a.early_resets.is_empty());
+
+        // Both are replays now, and the next request is accepted.
+        a.open_stream(2, ppi)?;
+        assert_eq!(
+            vec![ReconfigResult::SuccessPerformed],
+            reconfig_results(&a.handle_reconfig(now, &reset_config(&second))?)
+        );
+        assert!(
+            a.stream(2).is_ok(),
+            "a replay must not reset the reused SID"
+        );
+        assert_eq!(
+            vec![ReconfigResult::SuccessPerformed],
+            reconfig_results(
+                &a.handle_reconfig(now, &reset_config(&request(first.wrapping_add(2), vec![2])))?
+            )
+        );
+
+        // Too far ahead is still refused, and holds nothing.
+        let far = first
+            .wrapping_add(3)
+            .wrapping_add(reset::MAX_EARLY_RESETS + 1);
+        assert_eq!(
+            vec![ReconfigResult::ErrorBadSequenceNumber],
+            reconfig_results(&a.handle_reconfig(now, &reset_config(&request(far, vec![1])))?)
+        );
+        assert!(a.early_resets.is_empty());
+    }
+    Ok(())
+}
+
 fn responses(packets: &[Bytes]) -> Vec<ReconfigResult> {
     let packets: Vec<Packet> = packets
         .iter()
@@ -1208,6 +1306,56 @@ fn test_reciprocal_reset_after_local_close_is_not_answered_again() -> Result<()>
 }
 
 #[test]
+fn test_stream_opened_again_while_its_last_reset_awaits_a_result_is_reset_again() -> Result<()> {
+    let mut a = timed_test_association();
+    let now = Instant::now();
+    let ppi = PayloadProtocolIdentifier::Binary;
+    a.open_stream(0, ppi)?;
+    let peer_reset = |a: &mut Association| -> Result<Vec<u16>> {
+        let request = ParamOutgoingResetRequest {
+            reconfig_request_sequence_number: a.expected_reset_sequence(),
+            reconfig_response_sequence_number: a.my_next_rsn.wrapping_sub(1),
+            sender_last_tsn: a.peer_last_tsn,
+            stream_identifiers: vec![0],
+        };
+        let reply = a.handle_reconfig(now, &reset_config(&request))?;
+        assert_eq!(
+            vec![ReconfigResult::SuccessPerformed],
+            reconfig_results(&reply)
+        );
+        let mut lost = vec![];
+        while let Some(event) = a.poll() {
+            if let Event::AssociationLost { id, .. } = event {
+                lost.push(id);
+            }
+        }
+        Ok(lost)
+    };
+    // The peer closes the stream; the reciprocal reset goes out.
+    assert_eq!(vec![0], peer_reset(&mut a)?);
+    let first = reset_requests(&a.gather_outbound(now).0);
+    assert_eq!(1, first.len());
+    // The peer performs it and opens the id again before its result arrives here. What this
+    // side writes on the new stream waits for that result.
+    a.open_stream(0, ppi)?
+        .write_sctp(now, &Bytes::from_static(b"new stream"), ppi)?;
+    assert!(transmitted_data(&a.gather_outbound(now).0).is_empty());
+    // The peer closes the new stream as well, then the first result arrives.
+    assert_eq!(vec![0], peer_reset(&mut a)?);
+    receive_reset_response(&mut a, now, &first[0], ReconfigResult::SuccessPerformed)?;
+    // The new stream's outgoing direction is reset after its data, or the peer's close of it
+    // would wait for good.
+    let packets = a.gather_outbound(now).0;
+    let data = transmitted_data(&packets);
+    let requests = reset_requests(&packets);
+    assert_eq!(1, data.len());
+    assert_eq!(1, requests.len());
+    assert_eq!(vec![0], requests[0].stream_identifiers);
+    assert!(sna32lte(data[0].tsn, requests[0].sender_last_tsn));
+    Ok(())
+}
+
+#[test]
 fn test_deferred_reset_answers_only_requests_and_completion() -> Result<()> {
     let mut a = timed_test_association();
     let now = Instant::now();
@@ -1300,5 +1448,106 @@ fn test_acknowledged_data_keeps_unanswered_reset_from_closing_association() -> R
     }
     assert_eq!(5, expirations);
     assert!(a.is_closed());
+    Ok(())
+}
+
+#[test]
+fn test_reset_of_an_unopened_stream_is_answered_and_reported() -> Result<()> {
+    for peer_supports_reconfig in [true, false] {
+        let mut a = timed_test_association();
+        let now = Instant::now();
+        a.peer_supports_reconfig = peer_supports_reconfig;
+        a.my_max_num_inbound_streams = 4;
+        a.my_max_num_outbound_streams = 4;
+        // Stream 3 was never opened here, as a negotiated channel the peer closes as it
+        // opens; stream 4 is outside the agreed streams.
+        let request = ParamOutgoingResetRequest {
+            reconfig_request_sequence_number: a.expected_reset_sequence(),
+            reconfig_response_sequence_number: a.my_next_rsn.wrapping_sub(1),
+            sender_last_tsn: a.peer_last_tsn,
+            stream_identifiers: vec![3, 4],
+        };
+        let reply = a.handle_reconfig(now, &reset_config(&request))?;
+        assert_eq!(
+            vec![ReconfigResult::SuccessPerformed],
+            reconfig_results(&reply)
+        );
+        let mut lost = vec![];
+        while let Some(event) = a.poll() {
+            if let Event::AssociationLost { id, reason } = event {
+                assert_eq!(AssociationError::Reset, reason);
+                lost.push(id);
+            }
+        }
+        assert_eq!(vec![3], lost, "the agreed stream is reported once");
+        assert!(!a.streams.contains_key(&3), "reporting it opens nothing");
+        let reciprocal: Vec<_> = reset_requests(&a.gather_outbound(now).0)
+            .into_iter()
+            .map(|r| r.stream_identifiers)
+            .collect();
+        if peer_supports_reconfig {
+            // RFC 8831 6.7, or the peer's close would wait for good.
+            assert_eq!(vec![vec![3]], reciprocal);
+        } else {
+            assert!(reciprocal.is_empty());
+            assert!(!a.pending_queue.is_resetting(3));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_each_peer_reset_of_a_stream_gone_here_is_answered() -> Result<()> {
+    let mut a = timed_test_association();
+    let now = Instant::now();
+    let ppi = PayloadProtocolIdentifier::Binary;
+    a.open_stream(1, ppi)?;
+    let reset = |a: &mut Association, streams: Vec<u16>| -> Result<Vec<u16>> {
+        let request = ParamOutgoingResetRequest {
+            reconfig_request_sequence_number: a.expected_reset_sequence(),
+            reconfig_response_sequence_number: a.my_next_rsn.wrapping_sub(1),
+            sender_last_tsn: a.peer_last_tsn,
+            stream_identifiers: streams,
+        };
+        let reply = a.handle_reconfig(now, &reset_config(&request))?;
+        assert_eq!(
+            vec![ReconfigResult::SuccessPerformed],
+            reconfig_results(&reply)
+        );
+        let mut lost = vec![];
+        while let Some(event) = a.poll() {
+            if let Event::AssociationLost { id, .. } = event {
+                lost.push(id);
+            }
+        }
+        Ok(lost)
+    };
+    let sent = |a: &mut Association| -> Vec<ParamOutgoingResetRequest> {
+        reset_requests(&a.gather_outbound(now).0)
+    };
+    let streams = |requests: &[ParamOutgoingResetRequest]| -> Vec<Vec<u16>> {
+        requests
+            .iter()
+            .map(|r| r.stream_identifiers.clone())
+            .collect()
+    };
+    // An open stream and an unopened one, the latter listed twice: each is reset once.
+    assert_eq!(vec![1, 3], reset(&mut a, vec![1, 3, 3])?);
+    let reciprocal = sent(&mut a);
+    assert_eq!(vec![vec![1, 3]], streams(&reciprocal));
+    // Neither has a stream here now. A reset of them before the result arrives is answered and
+    // reported again: it can be a close of the ids the peer made again, and cannot be told from
+    // the one rtc 0.21.1 and earlier send in reply to the reciprocal reset.
+    assert_eq!(vec![1, 3], reset(&mut a, vec![1, 3])?);
+    receive_reset_response(
+        &mut a,
+        now,
+        &reciprocal[0],
+        ReconfigResult::SuccessPerformed,
+    )?;
+    let again = sent(&mut a);
+    assert_eq!(vec![vec![1, 3]], streams(&again));
+    receive_reset_response(&mut a, now, &again[0], ReconfigResult::SuccessPerformed)?;
+    assert!(sent(&mut a).is_empty());
     Ok(())
 }

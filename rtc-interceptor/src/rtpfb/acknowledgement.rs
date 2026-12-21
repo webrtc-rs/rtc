@@ -57,8 +57,8 @@ impl Acknowledgement {
 pub struct PacketReport {
     /// SSRC of the stream the packet belongs to.
     pub ssrc: u32,
-    /// Monotonic identifier assigned when the packet was recorded, so reports stay in send order
-    /// however the sequence numbers wrap.
+    /// Monotonic identifier assigned when the packet was recorded, so the reports of one batch
+    /// come out in send order however the sequence numbers wrap.
     pub id: u64,
     /// The RTP sequence number the packet carried.
     pub rtp_sequence_number: u16,

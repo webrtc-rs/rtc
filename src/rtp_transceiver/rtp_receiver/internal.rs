@@ -1,3 +1,4 @@
+use crate::media_stream::MediaStreamTrackId;
 use crate::media_stream::track::MediaStreamTrack;
 use crate::peer_connection::configuration::interceptor_registry::create_stream_info;
 use crate::peer_connection::configuration::media_engine::MediaEngine;
@@ -41,6 +42,19 @@ pub(crate) struct RTCRtpReceiverInternal {
     receive_codecs: Vec<RTCRtpCodecParameters>,
 
     last_returned_parameters: Option<RTCRtpReceiveParameters>,
+
+    remote_track: RemoteTrackState,
+}
+
+/// Where the receiver's track is in its life, as the application has been told it.
+///
+/// Only a track the application has seen open is muted, unmuted or ended, since `OnOpen` is what
+/// introduces a track to the application.
+#[derive(Default, Debug, Clone, Copy)]
+struct RemoteTrackState {
+    opened: bool,
+    muted: bool,
+    ended: bool,
 }
 
 impl RTCRtpReceiverInternal {
@@ -55,6 +69,7 @@ impl RTCRtpReceiverInternal {
 
             receive_codecs: vec![],
             last_returned_parameters: None,
+            remote_track: RemoteTrackState::default(),
         }
     }
 
@@ -68,6 +83,46 @@ impl RTCRtpReceiverInternal {
 
     pub(crate) fn track_mut(&mut self) -> &mut MediaStreamTrack {
         &mut self.track
+    }
+
+    /// Records that the application was told the track opened.
+    pub(crate) fn track_opened(&mut self) {
+        self.remote_track.opened = true;
+    }
+
+    /// Ends the track (W3C webrtc-pc, "stop sending and receiving"), returning its id if the
+    /// application should be told. A track ends once.
+    pub(crate) fn end_track(&mut self) -> Option<MediaStreamTrackId> {
+        let state = &mut self.remote_track;
+        let notify = state.opened && !state.ended;
+        state.ended = true;
+        notify.then(|| self.track.track_id().clone())
+    }
+
+    /// Mutes a live track (W3C webrtc-pc, "process the removal of a remote track", and an RTCP
+    /// BYE), returning its id if it was not muted already.
+    pub(crate) fn mute_track(&mut self) -> Option<MediaStreamTrackId> {
+        let state = &mut self.remote_track;
+        if !state.opened || state.ended || state.muted {
+            return None;
+        }
+        state.muted = true;
+        Some(self.track.track_id().clone())
+    }
+
+    /// Unmutes a muted, live track, returning its id if it was muted.
+    pub(crate) fn unmute_track(&mut self) -> Option<MediaStreamTrackId> {
+        let state = &mut self.remote_track;
+        if !state.muted || state.ended {
+            return None;
+        }
+        state.muted = false;
+        Some(self.track.track_id().clone())
+    }
+
+    /// Whether the track is muted and not ended.
+    pub(crate) fn track_muted(&self) -> bool {
+        self.remote_track.muted && !self.remote_track.ended
     }
 
     pub(crate) fn get_capabilities(

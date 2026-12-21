@@ -7,6 +7,14 @@ use sctp::{PayloadProtocolIdentifier, ReliabilityType, StreamId};
 use shared::error::{Error, Result};
 use std::time::Instant;
 
+/// The most a channel holds while it waits for its DATA_CHANNEL_ACK. A peer can send user messages
+/// before acknowledging the channel, and what they hold is outside the SCTP receive window, so the
+/// window would reopen and let it send without end.
+pub(crate) const MAX_HELD_CHARGE: usize = 1 << 20;
+
+/// What a held message counts at least, so that many small messages are bounded too.
+pub(crate) const MIN_HELD_MESSAGE_CHARGE: usize = 256;
+
 #[derive(Clone)]
 pub(crate) struct RTCDataChannelInternal {
     /// Connection-local handle. Assigned by `DataChannelRegistry::insert`, stable for the
@@ -49,6 +57,10 @@ pub(crate) struct RTCDataChannelInternal {
     /// emitted. Prevents `SCTPStreamClosed` from emitting/counting a second close.
     pub(crate) close_emitted: bool,
 
+    /// What the channel holds for the application while it waits for its DATA_CHANNEL_ACK,
+    /// charged at least [`MIN_HELD_MESSAGE_CHARGE`] a message.
+    pub(crate) held_charge: usize,
+
     pub(crate) data_channel: Option<::datachannel::data_channel::DataChannel>,
 }
 
@@ -69,6 +81,7 @@ impl Default for RTCDataChannelInternal {
             outstanding_bytes: 0,
             handshake_deadline: None,
             close_emitted: false,
+            held_charge: 0,
             data_channel: None,
         }
     }
@@ -99,6 +112,7 @@ impl RTCDataChannelInternal {
             outstanding_bytes: 0,
             handshake_deadline: None,
             close_emitted: false,
+            held_charge: 0,
             data_channel: None,
         }
     }

@@ -27,6 +27,7 @@ use crate::peer_connection::message::{
 };
 use crate::peer_connection::state::peer_connection_state::RTCPeerConnectionState;
 use crate::peer_connection::state::signaling_state::RTCSignalingState;
+use crate::peer_connection::transport::ice::sped;
 use crate::statistics::accumulator::RTCStatsAccumulator;
 use ::interceptor::Packet;
 use log::warn;
@@ -130,6 +131,18 @@ pub(crate) struct PipelineContext {
 
     // Statistics accumulator
     pub(crate) stats: RTCStatsAccumulator,
+
+    /// The newest instant the pipeline has been given, through a datagram, a write or a timeout.
+    ///
+    /// For work that a call without a time of its own triggers, such as starting the DTLS client
+    /// from `poll_write` or `RTCRtpTransceiver::stop`. `close` is given its time.
+    pub(crate) now: Instant,
+}
+
+impl PipelineContext {
+    fn observe(&mut self, now: Instant) {
+        self.now = self.now.max(now);
+    }
 }
 
 impl RTCPeerConnection {
@@ -244,7 +257,7 @@ impl RTCPeerConnection {
 
     /// Runs every handler's pending writes down the pipeline into `write_outs`, where
     /// [`poll_write`](sansio::Protocol::poll_write) hands them out.
-    fn flush_writes(&mut self) {
+    pub(crate) fn flush_writes(&mut self) {
         use sansio::Protocol;
 
         let mut intermediate_wouts = VecDeque::new();
@@ -270,6 +283,26 @@ impl RTCPeerConnection {
                 });
             }
         }
+    }
+
+    /// The answer fixes the DTLS role and fingerprint. Deliver authenticated
+    /// packets saved during signaling without waiting for another datagram.
+    pub(super) fn resume_early_checks(&mut self, now: Instant) {
+        let ice = &mut self.pipeline_context.ice_handler_context;
+        if !ice.ice_transport.agent.finish_sped_offer(now) {
+            return;
+        }
+        sped::take_agent_events(
+            &mut ice.ice_transport,
+            &mut ice.read_outs,
+            &mut ice.agent_events,
+        );
+        self.pump_reads(None);
+        sped::carry_handshake(
+            now,
+            &mut self.pipeline_context.ice_handler_context,
+            &mut self.pipeline_context.dtls_handler_context.dtls_transport,
+        );
     }
 
     fn pump_reads(&mut self, msg: Option<TaggedRTCMessageInternal>) {
@@ -404,12 +437,27 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
     type Time = Instant;
 
     fn handle_read(&mut self, msg: TaggedBytesMut) -> Result<(), Self::Error> {
+        self.pipeline_context.observe(msg.now);
+        if self
+            .pipeline_context
+            .dtls_handler_context
+            .peer_closed
+            .is_some()
+        {
+            self.resume_bundle_transport(&msg)?;
+        }
         let msg = TaggedRTCMessageInternal {
             now: msg.now,
             transport: msg.transport,
             message: RTCMessageInternal::Raw(msg.message),
         };
+        let now = msg.now;
         self.pump_reads(Some(msg));
+        sped::carry_handshake(
+            now,
+            &mut self.pipeline_context.ice_handler_context,
+            &mut self.pipeline_context.dtls_handler_context.dtls_transport,
+        );
         Ok(())
     }
 
@@ -434,6 +482,7 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
 
     fn handle_write(&mut self, msg: TaggedRTCMessage) -> Result<(), Self::Error> {
         let now = msg.now;
+        self.pipeline_context.observe(now);
         let rtc_message_internal = match msg.message {
             RTCMessage::DataChannelMessage(data_channel_id, data_channel_message) => {
                 RTCMessageInternal::Dtls(DTLSMessage::DataChannel(ApplicationMessage {
@@ -459,6 +508,39 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
     }
 
     fn poll_write(&mut self) -> Option<Self::Wout> {
+        // Keep Binding responses in the agent until the caller takes them.
+        // Internal flushes, including data channel close, can precede a restart.
+        if let Some(packet) = self.ice_transport_mut().agent.poll_write() {
+            self.pipeline_context
+                .stats
+                .transport
+                .on_packet_sent(packet.message.len());
+            return Some(packet);
+        }
+
+        // A caller may drain writes before events. Start direct DTLS only
+        // after handing the nomination response to the caller. SPED consumes
+        // the client config earlier when it carries the handshake itself.
+        if self
+            .pipeline_context
+            .dtls_handler_context
+            .dtls_transport
+            .dtls_handshake_config
+            .is_some()
+            && self
+                .ice_transport()
+                .agent
+                .get_selected_candidate_pair()
+                .is_some()
+        {
+            // Install pair statistics before the first DTLS write. Application
+            // events stay queued until the driver polls them.
+            self.get_ice_handler().drain_agent_events();
+            let now = self.pipeline_context.now;
+            if let Err(err) = self.get_dtls_handler().start_client(now) {
+                warn!("DTLS client failed to start: {err}");
+            }
+        }
         self.flush_writes();
         self.pipeline_context.write_outs.pop_front()
     }
@@ -491,6 +573,7 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
     }
 
     fn handle_timeout(&mut self, now: Instant) -> Result<(), Self::Error> {
+        self.pipeline_context.observe(now);
         for_each_handler!(forward: process_handler!(self, handler, {
             handler.handle_timeout(now)?;
         }));
@@ -515,6 +598,13 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
 
         // https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-close (step #3)
         self.signaling_state = RTCSignalingState::Closed;
+
+        // Step #4 stops every transceiver, which ends each remote track with an event (W3C
+        // webrtc-pc, "stop sending and receiving"). Queued before the handlers close, behind any
+        // `OnOpen` not yet polled.
+        for index in 0..self.rtp_transceivers.len() {
+            self.end_remote_track(now, index);
+        }
 
         // Tell the peer before tearing anything down, so it can close at once instead of waiting
         // for its ICE consent checks to time out (rtc#255). During this flush the SCTP handler

@@ -15,7 +15,7 @@ fn pending_reset_waits_for_the_fragment_tail() -> Result<()> {
             ppi,
         )?;
         a.send_reset_request(now, 1)?;
-        a.cwnd = fragment_size;
+        a.cwnd = fragment_size + DATA_CHUNK_HEADER_SIZE;
         let (head, resets) = a.pop_pending_data_chunks_to_send(now);
         assert_eq!(1, head.len());
         assert!(resets.is_empty());
@@ -236,7 +236,7 @@ fn reset_follows_expired_pending_tail_after_partial_ack() -> Result<()> {
             stream.set_reliability_params(unordered, ReliabilityType::Timed, 100)?;
             stream.write_sctp(now, &Bytes::from(vec![9; bytes]), ppi)?;
             stream.close(now)?;
-            sender.cwnd = fragment_size * 2;
+            sender.cwnd = (fragment_size + DATA_CHUNK_HEADER_SIZE) * 2;
             let initial = sender.gather_outbound(now).0;
             assert_eq!(2, transmitted_data(&initial).len());
             assert!(sender.outgoing_reset.is_none());

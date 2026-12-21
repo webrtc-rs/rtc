@@ -1,21 +1,24 @@
 use super::*;
-use crate::peer_connection::event::{RTCPeerConnectionEvent, RTCPeerConnectionIceEvent};
+use crate::peer_connection::event::{
+    RTCPeerConnectionEvent, RTCPeerConnectionIceEvent, RTCTrackEvent,
+};
 use crate::peer_connection::handler::datachannel::DataChannelHandlerContext;
 use crate::peer_connection::handler::demuxer::DemuxerHandlerContext;
 use crate::peer_connection::handler::endpoint::EndpointHandlerContext;
 use crate::peer_connection::handler::interceptor::InterceptorHandlerContext;
 use crate::peer_connection::handler::srtp::SrtpHandlerContext;
 use crate::peer_connection::sdp::{
-    MediaSection, PopulateSdpParams, add_candidates_to_media_descriptions, get_by_mid,
-    get_peer_direction, get_rids, have_data_channel, is_ext_map_allow_mixed_set,
+    DescriptionRole, MediaSection, PopulateSdpParams, add_candidates_to_media_descriptions,
+    get_by_mid, get_peer_direction, get_rids, have_data_channel, is_ext_map_allow_mixed_set,
     rtp_extensions_from_media_description, track_details_from_sdp,
 };
 use crate::peer_connection::state::signaling_state::check_next_signaling_state;
+use crate::peer_connection::transport::dtls::client_start::DtlsClientStart;
 use crate::peer_connection::transport::dtls::state::RTCDtlsTransportState;
 use crate::peer_connection::transport::ice::candidate::{
     RTCIceCandidate, rtc_ice_candidates_from_ice_candidates,
 };
-use crate::peer_connection::transport::ice::candidate_type::RTCIceCandidateType;
+use crate::peer_connection::transport::ice::sped;
 use crate::peer_connection::transport::{RTCTransportId, TransportKind};
 use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
 use crate::rtp_transceiver::rtp_sender::RTCRtpCodec;
@@ -24,12 +27,22 @@ use crate::rtp_transceiver::rtp_sender::rtp_coding_parameters::{
 };
 use crate::rtp_transceiver::rtp_sender::rtp_encoding_parameters::RTCRtpEncodingParameters;
 use crate::rtp_transceiver::{PayloadType, RTCRtpTransceiverDirection, RTCRtpTransceiverId};
-use crate::statistics::accumulator::IceCandidateAccumulator;
 use ::sdp::description::session::*;
 use ::sdp::util::ConnectionRole;
 use rand::RngExt;
 use std::collections::HashSet;
 use std::collections::VecDeque;
+
+// Recycling a rejected slot gives it a fresh MID, which may equal the
+// section count normally used for the application section.
+fn application_mid(sections: &[MediaSection]) -> String {
+    let mut mid = sections.len();
+    let used: HashSet<_> = sections.iter().map(|s| s.mid.as_str()).collect();
+    while used.contains(mid.to_string().as_str()) {
+        mid += 1;
+    }
+    mid.to_string()
+}
 
 impl RTCPeerConnection {
     pub(super) fn new(
@@ -118,8 +131,13 @@ impl RTCPeerConnection {
         let sctp_transport_id = RTCTransportId::new(transport_id_nonce, TransportKind::Sctp);
 
         // Create the ICE transport
-        let ice_transport =
-            IceTransport::new(now, agent_config, crypto_provider.clone(), ice_transport_id)?;
+        let ice_transport = IceTransport::new(
+            now,
+            agent_config,
+            crypto_provider.clone(),
+            ice_transport_id,
+            setting_engine.ice_sped,
+        )?;
 
         // Create the DTLS transport
         let certificates = std::mem::take(&mut configuration.certificates);
@@ -129,7 +147,10 @@ impl RTCPeerConnection {
             certificates,
             answering_dtls_role: setting_engine.answering_dtls_role,
             srtp_protection_profiles: setting_engine.srtp_protection_profiles.clone(),
+            srtp_profile_selection: setting_engine.srtp_profile_selection,
             dtls_cipher_suites: setting_engine.dtls_cipher_suites.clone(),
+            dtls_flight_interval: setting_engine.dtls_flight_interval,
+            dtls_maximum_retransmit_number: setting_engine.dtls_maximum_retransmit_number,
             allow_insecure_verification_algorithm: setting_engine
                 .allow_insecure_verification_algorithm,
             disable_certificate_fingerprint_verification: setting_engine
@@ -146,7 +167,11 @@ impl RTCPeerConnection {
             sctp_transport_id,
             dtls_transport_id,
         )
-        .with_weighted_fair_queueing(setting_engine.sctp_weighted_fair_queueing);
+        .with_weighted_fair_queueing(setting_engine.sctp_weighted_fair_queueing)
+        .with_rack_tlp(setting_engine.sctp_rack_tlp)
+        .with_rto(setting_engine.sctp_rto)
+        .with_max_inbound_streams(setting_engine.sctp_max_inbound_streams)
+        .with_snap(setting_engine.sctp_snap);
 
         // Create Pipeline Context
         let ice_handler_context = IceHandlerContext::new(ice_transport);
@@ -170,6 +195,7 @@ impl RTCPeerConnection {
             write_outs: VecDeque::new(),
             event_outs: VecDeque::new(),
             stats: RTCStatsAccumulator::default(),
+            now,
         };
 
         Ok(Self {
@@ -188,6 +214,7 @@ impl RTCPeerConnection {
             can_trickle_ice_candidates: None,
             pipeline_context,
             data_channels: DataChannelRegistry::new(),
+            data_channel_created: false,
             rtp_transceivers: Vec::new(),
             greater_mid: -1,
             sdp_origin: Origin::default(),
@@ -210,6 +237,21 @@ impl RTCPeerConnection {
         let mut media_sections = vec![];
 
         for (i, t) in self.rtp_transceivers.iter_mut().enumerate() {
+            if t.stopped() {
+                // A previous create_offer can have allocated a MID without the
+                // offer ever being applied. Only an applied slot needs rejecting.
+                if let Some(mid) = t.mid()
+                    && let Some(desc) = &self.pending_local_description
+                    && let Some(media) = get_by_mid(mid, desc)
+                {
+                    media_sections.push(MediaSection {
+                        mid: mid.clone(),
+                        rejected: Some(media.media_name.clone()),
+                        ..Default::default()
+                    });
+                }
+                continue;
+            }
             if let Some(sender) = t.sender_mut() {
                 sender.set_negotiated();
             }
@@ -223,9 +265,9 @@ impl RTCPeerConnection {
             }
         }
 
-        if !self.data_channels.is_empty() {
+        if self.data_channel_created || !self.data_channels.is_empty() {
             media_sections.push(MediaSection {
-                mid: format!("{}", media_sections.len()),
+                mid: application_mid(&media_sections),
                 transceiver_index: usize::MAX,
                 data: true,
                 ..Default::default()
@@ -238,6 +280,10 @@ impl RTCPeerConnection {
             return Err(Error::ErrNonCertificate);
         };
 
+        let sctp_init = self
+            .sctp_transport()
+            .snap
+            .local_sctp_init(DescriptionRole::Offer);
         let params = PopulateSdpParams {
             media_description_fingerprint: self.setting_engine.sdp_media_level_fingerprints,
             is_ice_lite: self.setting_engine.candidates.ice_lite,
@@ -246,10 +292,12 @@ impl RTCPeerConnection {
             ice_gathering_state: self.ice_transport().ice_gathering_state,
             match_bundle_group: None,
             sctp_max_message_size: self.setting_engine.sctp_max_message_size.as_usize(),
+            sctp_init,
             ignore_rid_pause_for_recv: false,
             write_ssrc_attributes_for_simulcast: self
                 .setting_engine
                 .write_ssrc_attributes_for_simulcast,
+            role: DescriptionRole::Offer,
         };
         RTCPeerConnection::populate_sdp(
             d,
@@ -267,7 +315,7 @@ impl RTCPeerConnection {
     /// this is used everytime we have a remote_description
     pub(super) fn generate_matched_sdp(
         &mut self,
-        include_unmatched: bool,
+        role: DescriptionRole,
         connection_role: ConnectionRole,
         ignore_rid_pause_for_recv: bool,
     ) -> Result<SessionDescription> {
@@ -288,6 +336,7 @@ impl RTCPeerConnection {
             .and_then(|r| r.parsed.as_ref())
             .map(|parsed| parsed.media_descriptions.clone());
 
+        let mut reusable = VecDeque::new();
         if let Some(media_descriptions) = media_descriptions {
             for media in &media_descriptions {
                 if let Some(mid_value) = get_mid_value(media) {
@@ -306,6 +355,35 @@ impl RTCPeerConnection {
                         continue;
                     }
 
+                    let index = RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers);
+                    // RFC 3264 §6 requires a corresponding answer section even if the
+                    // rejected offer has neither a direction nor a local transceiver.
+                    if media.is_rejected()
+                        || index.is_some_and(|i| {
+                            let t = &self.rtp_transceivers[i];
+                            t.stopped() && (role == DescriptionRole::Offer || !t.stopping())
+                        })
+                    {
+                        // Only a previously rejected slot can be recycled. A new
+                        // local stop must be signaled to the peer first (RFC 9429 §5.2.2).
+                        if role == DescriptionRole::Offer
+                            && (media.is_rejected()
+                                || self
+                                    .current_local_description
+                                    .as_ref()
+                                    .and_then(|d| get_by_mid(mid_value, d))
+                                    .is_some_and(MediaDescriptionExt::is_rejected))
+                        {
+                            reusable.push_back(media_sections.len());
+                        }
+                        media_sections.push(MediaSection {
+                            mid: mid_value.to_owned(),
+                            rejected: Some(media.media_name.clone()),
+                            ..Default::default()
+                        });
+                        continue;
+                    }
+
                     let kind = RtpCodecKind::from(media.media_name.media.as_str());
                     let direction = get_peer_direction(media);
                     if kind == RtpCodecKind::Unspecified
@@ -314,9 +392,7 @@ impl RTCPeerConnection {
                         continue;
                     }
 
-                    if let Some(i) =
-                        RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers)
-                    {
+                    if let Some(i) = index {
                         if let Some(sender) = self.rtp_transceivers[i].sender_mut() {
                             sender.set_negotiated();
                         }
@@ -325,6 +401,7 @@ impl RTCPeerConnection {
                         media_sections.push(MediaSection {
                             mid: mid_value.to_owned(),
                             transceiver_index: i,
+                            offered_direction: direction,
                             match_extensions: extensions,
                             rid_map: get_rids(media),
                             ..Default::default()
@@ -337,13 +414,13 @@ impl RTCPeerConnection {
         }
 
         // If we are offering also include unmatched local transceivers
-        let match_bundle_group = if include_unmatched {
+        let match_bundle_group = if role == DescriptionRole::Offer {
             let already_matched: HashSet<String> =
                 media_sections.iter().map(|s| s.mid.clone()).collect();
 
             for (i, t) in self.rtp_transceivers.iter_mut().enumerate() {
                 if let Some(mid) = t.mid().clone() {
-                    if already_matched.contains(&mid) {
+                    if t.stopped() || already_matched.contains(&mid) {
                         continue;
                     }
 
@@ -351,17 +428,24 @@ impl RTCPeerConnection {
                         sender.set_negotiated();
                     }
 
-                    media_sections.push(MediaSection {
+                    let section = MediaSection {
                         mid,
                         transceiver_index: i,
                         ..Default::default()
-                    });
+                    };
+                    if let Some(slot) = reusable.pop_front() {
+                        media_sections[slot] = section;
+                    } else {
+                        media_sections.push(section);
+                    }
                 }
             }
 
-            if !self.data_channels.is_empty() && !already_have_application_media_section {
+            if (self.data_channel_created || !self.data_channels.is_empty())
+                && !already_have_application_media_section
+            {
                 media_sections.push(MediaSection {
-                    mid: format!("{}", media_sections.len()),
+                    mid: application_mid(&media_sections),
                     transceiver_index: usize::MAX,
                     data: true,
                     ..Default::default()
@@ -383,6 +467,7 @@ impl RTCPeerConnection {
             return Err(Error::ErrNonCertificate);
         };
 
+        let sctp_init = self.sctp_transport().snap.local_sctp_init(role);
         let params = PopulateSdpParams {
             media_description_fingerprint: self.setting_engine.sdp_media_level_fingerprints,
             is_ice_lite: self.setting_engine.candidates.ice_lite,
@@ -391,10 +476,12 @@ impl RTCPeerConnection {
             ice_gathering_state: self.ice_transport().ice_gathering_state,
             match_bundle_group,
             sctp_max_message_size: self.setting_engine.sctp_max_message_size.as_usize(),
+            sctp_init,
             ignore_rid_pause_for_recv,
             write_ssrc_attributes_for_simulcast: self
                 .setting_engine
                 .write_ssrc_attributes_for_simulcast,
+            role,
         };
         RTCPeerConnection::populate_sdp(
             d,
@@ -426,8 +513,12 @@ impl RTCPeerConnection {
                 Err(_) => return Some(sd.clone()),
             };
 
-            if !parsed.media_descriptions.is_empty() {
-                let mut m = parsed.media_descriptions.remove(0);
+            if let Some(index) = parsed
+                .media_descriptions
+                .iter()
+                .position(|m| m.media_name.port.value != 0)
+            {
+                let mut m = parsed.media_descriptions.remove(index);
                 m = match add_candidates_to_media_descriptions(
                     &candidates,
                     m,
@@ -436,7 +527,7 @@ impl RTCPeerConnection {
                     Ok(m) => m,
                     Err(_) => return Some(sd.clone()),
                 };
-                parsed.media_descriptions.insert(0, m);
+                parsed.media_descriptions.insert(index, m);
             }
 
             Some(RTCSessionDescription {
@@ -452,12 +543,38 @@ impl RTCPeerConnection {
     // 4.4.1.6 Set the SessionDescription
     pub(super) fn set_description(
         &mut self,
+        now: Instant,
         sd: &RTCSessionDescription,
         op: StateChangeOp,
     ) -> Result<()> {
         if sd.sdp_type == RTCSdpType::Unspecified {
             return Err(Error::ErrPeerConnSDPTypeInvalidValue);
         }
+
+        fn bundle_tag(desc: &RTCSessionDescription) -> Option<&str> {
+            let mut group = desc
+                .parsed
+                .as_ref()?
+                .attribute(ATTR_KEY_GROUP)?
+                .split_whitespace();
+            if group.next()? != "BUNDLE" {
+                return None;
+            }
+            group.next()
+        }
+
+        // Compare final answers. A pending offer can still be rolled back.
+        let tag_rejected = sd.sdp_type == RTCSdpType::Answer
+            && self
+                .current_local_description
+                .iter()
+                .chain(&self.current_remote_description)
+                .find(|d| d.sdp_type == RTCSdpType::Answer)
+                .and_then(bundle_tag)
+                .zip(bundle_tag(sd))
+                .is_some_and(|(old, new)| {
+                    old != new && get_by_mid(old, sd).is_some_and(MediaDescriptionExt::is_rejected)
+                });
 
         let next_state = {
             let cur = self.signaling_state;
@@ -615,6 +732,32 @@ impl RTCPeerConnection {
 
         match next_state {
             Ok(next_state) => {
+                // Apply rejection before checking negotiation-needed, including for a
+                // directionless section. Retire the handle only on a final answer.
+                if (op == StateChangeOp::SetRemote || sd.sdp_type == RTCSdpType::Answer)
+                    && let Some(parsed) = &sd.parsed
+                {
+                    for media in &parsed.media_descriptions {
+                        if media.is_rejected()
+                            && !media.is_webrtc_datachannel()
+                            && let Some(mid) = get_mid_value(media)
+                            && let Some(index) = Self::find_by_mid(mid, &self.rtp_transceivers)
+                        {
+                            let t = &mut self.rtp_transceivers[index];
+                            t.stop(&self.media_engine, &mut self.interceptor)?;
+                            if sd.sdp_type == RTCSdpType::Answer {
+                                t.retire();
+                            }
+                            self.end_remote_track(now, index);
+                        }
+                    }
+                }
+                self.process_remote_track_directions(now, sd, op);
+                if tag_rejected {
+                    self.pipeline_context
+                        .dtls_handler_context
+                        .bundle_tag_rejected = Some(now);
+                }
                 self.signaling_state = next_state;
                 let reached_stable = self.signaling_state == RTCSignalingState::Stable;
                 if reached_stable {
@@ -647,6 +790,79 @@ impl RTCPeerConnection {
         self.pipeline_context.event_outs.push_back(
             RTCPeerConnectionEvent::OnSignalingStateChangeEvent(new_state),
         );
+    }
+
+    // Chrome can close the old DTLS association and move to a new port on
+    // BUNDLE tag rejection. The close_notify and final answer may arrive in
+    // either order. Never tear down a live association just because the tag moved.
+    pub(super) fn resume_bundle_transport(&mut self, msg: &shared::TaggedBytesMut) -> Result<()> {
+        use ::dtls::content::ContentType;
+        use ::dtls::handshake::{HandshakeType, handshake_header::HandshakeHeader};
+        use ::dtls::record_layer::record_layer_header::RecordLayerHeader;
+        let now = msg.now;
+        let dtls = &mut self.pipeline_context.dtls_handler_context;
+        let recent =
+            |t: Instant| now.saturating_duration_since(t) < std::time::Duration::from_secs(30);
+        if !dtls.bundle_tag_rejected.is_some_and(recent)
+            || !dtls.peer_closed.is_some_and(recent)
+            || dtls.close_requested.is_some()
+            || dtls.dtls_transport.state != RTCDtlsTransportState::Closed
+            || dtls.dtls_transport.role() != RTCDtlsRole::Server
+            || dtls
+                .dtls_transport
+                .disable_certificate_fingerprint_verification
+            || self.peer_connection_state == RTCPeerConnectionState::Closed
+        {
+            return Ok(());
+        }
+        // A normal peer close must remain terminal. Require a new ClientHello
+        // on a path already authenticated by ICE before touching the checklist.
+        let mut body = &msg.message[..];
+        let Ok(header) = RecordLayerHeader::unmarshal(&mut body) else {
+            return Ok(());
+        };
+        let ice = &mut self.pipeline_context.ice_handler_context;
+        let agent = &mut ice.ice_transport.agent;
+        let addr = msg.transport.peer_addr;
+        if header.epoch != 0
+            || header.content_type != ContentType::Handshake
+            || usize::from(header.content_len) > body.len()
+            || usize::from(header.content_len) < HandshakeHeader::default().size()
+            || body.first() != Some(&(HandshakeType::ClientHello as u8))
+            || !agent.is_authenticated_remote(addr)
+            || agent.has_pending_restart()
+        {
+            return Ok(());
+        }
+        if agent
+            .get_selected_candidate_pair()
+            .is_some_and(|(_, remote)| remote.addr() != addr)
+        {
+            let Some(remote) = agent.get_remote_credentials().cloned() else {
+                return Ok(());
+            };
+            let Some(candidate) = agent
+                .get_remote_candidates()
+                .iter()
+                .find(|c| c.addr() == addr)
+                .cloned()
+            else {
+                return Ok(());
+            };
+            // Check and nominate the new transport with the negotiated credentials.
+            // Sending the server flight on the retired pair would strand the peer.
+            agent.apply_restart(now, true)?;
+            ice.held_writes.clear();
+            agent.add_remote_candidate(candidate)?;
+            agent.start_connectivity_checks(now, agent.role(), remote.ufrag, remote.pwd)?;
+        }
+        // Endpoint removed the old connection on close_notify and retains
+        // the server config, including the negotiated fingerprint check.
+        dtls.bundle_tag_rejected = None;
+        dtls.peer_closed = None;
+        dtls.dtls_transport
+            .state_change(RTCDtlsTransportState::Connecting);
+        Ok(())
     }
 
     pub(crate) fn ice_transport(&self) -> &IceTransport {
@@ -700,6 +916,89 @@ impl RTCPeerConnection {
     ///
     /// The effect is identical regardless of whether the rollback was applied via
     /// `set_local_description` or `set_remote_description`, as the spec requires.
+    /// Ends the remote track of the transceiver at `index`, telling the application if it saw
+    /// the track open (W3C webrtc-pc, "stop sending and receiving": the receiver's track is
+    /// ended, which fires an event).
+    pub(crate) fn end_remote_track(&mut self, now: Instant, index: usize) {
+        let Some(track_id) = self.rtp_transceivers[index]
+            .receiver_mut()
+            .as_mut()
+            .and_then(|receiver| receiver.end_track())
+        else {
+            return;
+        };
+        let ctx = &mut self.pipeline_context.interceptor_handler_context;
+        ctx.queue_track_event(now, RTCTrackEvent::OnClose(track_id));
+        ctx.refresh_muted_tracks(&self.rtp_transceivers);
+    }
+
+    /// Applies the direction each media section of an applied description gives its transceiver
+    /// to that transceiver's remote track (W3C webrtc-pc, "set the RTCSessionDescription" and
+    /// "process remote tracks").
+    ///
+    /// A local description sets `[[Receptive]]` from its direction; a remote one clears it when
+    /// this side may no longer receive. Either way, an answer or any remote description that
+    /// moves the transceiver from receiving to not receiving mutes the track ("process the removal
+    /// of a remote track"), and records the direction as `[[FiredDirection]]`. A rejected section
+    /// is left to the rejection above, which ends the track instead.
+    fn process_remote_track_directions(
+        &mut self,
+        now: Instant,
+        sd: &RTCSessionDescription,
+        op: StateChangeOp,
+    ) {
+        if sd.sdp_type == RTCSdpType::Rollback {
+            return;
+        }
+        let Some(parsed) = &sd.parsed else {
+            return;
+        };
+        let remote = op == StateChangeOp::SetRemote;
+        let mut muted = false;
+        for media in &parsed.media_descriptions {
+            if media.is_webrtc_datachannel() || media.is_rejected() {
+                continue;
+            }
+            let Some(index) =
+                get_mid_value(media).and_then(|mid| Self::find_by_mid(mid, &self.rtp_transceivers))
+            else {
+                continue;
+            };
+            let t = &mut self.rtp_transceivers[index];
+            if t.stopped() {
+                continue;
+            }
+            // No direction attribute means sendrecv (RFC 8866, Section 6.7).
+            let direction = match get_peer_direction(media) {
+                RTCRtpTransceiverDirection::Unspecified => RTCRtpTransceiverDirection::Sendrecv,
+                direction if remote => direction.reverse(),
+                direction => direction,
+            };
+            if !remote {
+                t.set_receptive(direction.has_recv());
+            } else if !direction.has_recv() {
+                t.set_receptive(false);
+            }
+            if remote || matches!(sd.sdp_type, RTCSdpType::Answer | RTCSdpType::Pranswer) {
+                if !direction.has_recv()
+                    && t.fired_direction().has_recv()
+                    && let Some(track_id) = t.receiver_mut().as_mut().and_then(|r| r.mute_track())
+                {
+                    self.pipeline_context
+                        .interceptor_handler_context
+                        .queue_track_event(now, RTCTrackEvent::OnMute(track_id));
+                    muted = true;
+                }
+                self.rtp_transceivers[index].set_fired_direction(direction);
+            }
+        }
+        if muted {
+            self.pipeline_context
+                .interceptor_handler_context
+                .has_muted_tracks = true;
+        }
+    }
+
     pub(super) fn rollback_transceivers(&mut self) -> Result<()> {
         // Mids that were associated by the last stable offer/answer exchange. A transceiver
         // whose mid appears here was not associated by the rolled-back description and must be
@@ -776,6 +1075,9 @@ impl RTCPeerConnection {
         )> = Vec::new();
 
         for (transceiver_id, transceiver) in self.rtp_transceivers.iter_mut().enumerate() {
+            if transceiver.stopped() {
+                continue;
+            }
             // Get kind and mid before mutable borrow of sender
             let kind = transceiver.kind();
             let mid = transceiver.mid().clone().unwrap_or_default();
@@ -998,14 +1300,8 @@ impl RTCPeerConnection {
         );
     }
 
-    /// Called by the public `RTCRtpTransceiver::set_direction` when a transceiver's preferred
-    /// direction actually changes, to update the connection's negotiation-needed flag.
-    ///
-    /// This is a narrow, purpose-specific entry point so the general-purpose
-    /// [`Self::trigger_negotiation_needed`] can stay `pub(super)`.
-    ///
-    /// See <https://www.w3.org/TR/webrtc/#dom-rtcrtptransceiver-direction>.
-    pub(crate) fn on_transceiver_direction_changed(&mut self) {
+    /// A public direction change or stop updates the negotiation-needed flag.
+    pub(crate) fn on_transceiver_changed(&mut self) {
         self.trigger_negotiation_needed();
     }
 
@@ -1098,14 +1394,17 @@ impl RTCPeerConnection {
 
             for transceiver in &self.rtp_transceivers {
                 // https://www.w3.org/TR/webrtc/#dfn-update-the-negotiation-needed-flag
-                // Step 5.1
-                // if t.stopping && !t.stopped {
-                // 	return true
-                // }
                 let m = transceiver
                     .mid()
                     .as_ref()
                     .and_then(|mid| get_by_mid(mid.as_str(), local_desc));
+                if transceiver.stopped() {
+                    // A local stop needs an offer only while its section is live.
+                    if transceiver.stopping() && m.is_some_and(|media| !media.is_rejected()) {
+                        return true;
+                    }
+                    continue;
+                }
                 // Step 5.2
                 if m.is_none() {
                     return true;
@@ -1151,11 +1450,25 @@ impl RTCPeerConnection {
                                 }
                             }
                         }
-                        RTCSdpType::Answer
-                            if m.attribute(transceiver.direction().to_string().as_str())
-                                .is_none() =>
-                        {
-                            return true;
+                        RTCSdpType::Answer => {
+                            let Some(remote_desc) = &self.current_remote_description else {
+                                return true;
+                            };
+                            let Some(remote_media) = transceiver
+                                .mid()
+                                .as_ref()
+                                .and_then(|mid| get_by_mid(mid.as_str(), remote_desc))
+                            else {
+                                return true;
+                            };
+                            let offered = get_peer_direction(remote_media);
+                            if offered != RTCRtpTransceiverDirection::Unspecified {
+                                let negotiated =
+                                    transceiver.direction().intersect(offered.reverse());
+                                if get_peer_direction(m) != negotiated {
+                                    return true;
+                                }
+                            }
                         }
                         _ => {}
                     };
@@ -1281,8 +1594,24 @@ impl RTCPeerConnection {
             .setting_engine
             .candidates
             .discard_local_candidates_during_ice_restart;
-        self.ice_transport_mut()
-            .apply_restart(now, keep_local_candidates)
+        let ice = &mut self.pipeline_context.ice_handler_context;
+        ice.ice_transport
+            .apply_restart(now, keep_local_candidates)?;
+        // W3C webrtc-stats: a restart deletes the old generation's pairs, except the current
+        // one until a new pair carries the transport, and the candidates no longer in use.
+        let (live_local, live_remote) =
+            RTCStatsAccumulator::live_candidate_ids(&ice.ice_transport.agent);
+        let (local_ufrag, _) = ice.ice_transport.get_local_user_credentials();
+        self.pipeline_context.stats.on_ice_restart(
+            ice.selected_pair_key.as_deref(),
+            &live_local,
+            &live_remote,
+            local_ufrag,
+        );
+        // Only an applied restart invalidates writes parked for the old pair.
+        // Staging a new offer must leave the current generation untouched.
+        ice.held_writes.clear();
+        Ok(())
     }
 
     pub(super) fn start_transports(
@@ -1295,78 +1624,53 @@ impl RTCPeerConnection {
         // Update ICE role (may change after ICE restart if peer roles swap)
         self.pipeline_context.stats.transport.ice_role = local_ice_role;
 
+        // SPED starts on the agent before any check is built.
+        let client_start = sped::start(now, self.ice_transport_mut());
+
         // Start the ice transport
         self.ice_transport_mut()
             .start(now, local_ice_role, remote_ice_parameters)?;
 
         // Start the dtls transport
         self.dtls_transport_mut()
-            .start(local_ice_role, remote_dtls_parameters)?;
+            .start(local_ice_role, remote_dtls_parameters, client_start)?;
+        match client_start {
+            DtlsClientStart::WithIce => sped::start_handshake_with_ice(
+                now,
+                &mut self.pipeline_context.ice_handler_context,
+                &mut self.pipeline_context.dtls_handler_context.dtls_transport,
+            )?,
+            DtlsClientStart::OnSelectedPair => {}
+        }
 
         self.update_connection_state(false);
 
         Ok(())
     }
 
-    /// Converts an RTCIceCandidate to an IceCandidateAccumulator for stats collection.
-    ///
-    /// # Parameters
-    ///
-    /// * `candidate` - The ICE candidate to convert.
-    /// * `username_fragment` - The ICE username fragment.
-    /// * `url` - Optional STUN/TURN server URL. Per W3C spec, this should only be
-    ///   provided for local candidates of type "srflx" or "relay".
-    pub(super) fn candidate_to_accumulator(
-        &self,
-        candidate: &RTCIceCandidate,
-        username_fragment: &str,
-        url: Option<&str>,
-    ) -> IceCandidateAccumulator {
-        // Per W3C spec, URL is only valid for local srflx/relay candidates
-        let url_for_stats = match candidate.typ {
-            RTCIceCandidateType::Srflx | RTCIceCandidateType::Relay => {
-                url.map(|s| s.to_string()).unwrap_or_default()
-            }
-            _ => String::new(),
-        };
-
-        IceCandidateAccumulator {
-            transport_id: self.pipeline_context.stats.transport.transport_id.clone(),
-            address: if candidate.address.is_empty() {
-                None
-            } else {
-                Some(candidate.address.clone())
-            },
-            port: candidate.port,
-            protocol: candidate.protocol.to_string(),
-            candidate_type: candidate.typ,
-            priority: (candidate.priority >> 16) as u16, // Take high 16 bits for stats priority
-            url: url_for_stats,
-            relay_protocol: candidate.relay_protocol,
-            foundation: candidate.foundation.clone(),
-            related_address: candidate.related_address.clone(),
-            related_port: candidate.related_port,
-            username_fragment: username_fragment.to_string(),
-            tcp_type: candidate.tcp_type,
-        }
-    }
-
     pub(super) fn add_ice_remote_candidate(&mut self, candidate_value: &str) -> Result<()> {
         let candidate: Candidate = unmarshal_candidate(candidate_value)?;
-
-        let rtc_candidate: RTCIceCandidate = (&candidate).into();
-        if !self.ice_transport_mut().add_remote_candidate(candidate)? {
-            return Ok(());
-        }
-
-        // Register remote candidate with stats accumulator
-        // Per W3C spec, URL must NOT be present for remote candidates
-        let candidate_id = format!("RTCRemoteIceCandidate_{}", rtc_candidate.id);
         let (ufrag, _) = self.ice_transport().get_remote_user_credentials();
-        let accumulator = self.candidate_to_accumulator(&rtc_candidate, ufrag, None);
-        self.stats_mut()
-            .register_remote_candidate(candidate_id, accumulator);
+        let ufrag = ufrag.to_owned();
+        self.add_remote_candidate_to_agent(candidate, &ufrag)?;
         Ok(())
+    }
+
+    /// Adds a remote candidate to the ICE agent and, if the agent took it, registers its stats
+    /// with `username_fragment`. Returns whether the agent took it.
+    pub(super) fn add_remote_candidate_to_agent(
+        &mut self,
+        candidate: Candidate,
+        username_fragment: &str,
+    ) -> Result<bool> {
+        let rtc_candidate = RTCIceCandidate::from(&candidate);
+        let added = self.ice_transport_mut().add_remote_candidate(candidate)?;
+        if added {
+            self.pipeline_context
+                .stats
+                .register_remote_candidate(&rtc_candidate, username_fragment);
+        }
+        Ok(added)
     }
 
     pub(super) fn add_ice_local_candidate(
@@ -1374,7 +1678,21 @@ impl RTCPeerConnection {
         candidate_value: &str,
         url: Option<&str>,
     ) -> Result<()> {
-        let candidate: Candidate = unmarshal_candidate(candidate_value)?;
+        let mut candidate: Candidate = unmarshal_candidate(candidate_value)?;
+        if candidate.candidate_type() == ice::candidate::CandidateType::Host
+            && !self
+                .setting_engine
+                .ice_candidate_filters()
+                .allows_ip(candidate.addr().ip())
+        {
+            return Ok(());
+        }
+        let url = match candidate.candidate_type() {
+            ice::candidate::CandidateType::ServerReflexive
+            | ice::candidate::CandidateType::Relay => url,
+            _ => None,
+        };
+        candidate.set_url(url.map(str::to_owned));
         if !self.ice_transport_mut().add_local_candidate(candidate)? {
             return Ok(());
         }
@@ -1387,12 +1705,14 @@ impl RTCPeerConnection {
             .map(RTCIceCandidate::from)
             .ok_or_else(|| Error::Other("local candidate missing after registration".to_owned()))?;
 
-        // Register local candidate with stats accumulator
-        let candidate_id = format!("RTCLocalIceCandidate_{}", rtc_candidate.id);
-        let (ufrag, _) = self.ice_transport().get_local_user_credentials();
-        let accumulator = self.candidate_to_accumulator(&rtc_candidate, ufrag, url);
-        self.stats_mut()
-            .register_local_candidate(candidate_id, accumulator);
+        let (ufrag, _) = self
+            .pipeline_context
+            .ice_handler_context
+            .ice_transport
+            .get_local_user_credentials();
+        self.pipeline_context
+            .stats
+            .register_local_candidate(&rtc_candidate, ufrag, url);
 
         // Emit OnIceCandidateEvent
         self.pipeline_context
@@ -1407,42 +1727,33 @@ impl RTCPeerConnection {
         Ok(())
     }
 
-    /// Update STUN transaction stats from the ICE agent to the stats accumulator.
+    /// Updates the candidate pair stats from the ICE agent, for every pair it holds.
     ///
-    /// This is called automatically by `get_stats()` to ensure ICE candidate pair
-    /// statistics (RTT, requests/responses sent/received) are up to date.
+    /// Called by `get_stats()`. W3C webrtc-stats reports each candidate pair of the transport,
+    /// not only the selected one; state, nomination, connectivity checks and round-trip times
+    /// come from the agent. A pair's remote candidate the agent learned from a connectivity
+    /// check (peer-reflexive) is registered here, so the pair's `remote_candidate_id` resolves.
     pub(super) fn update_ice_agent_stats(&mut self, now: Instant) {
-        if let Some((local, remote)) = self
-            .pipeline_context
-            .ice_handler_context
-            .ice_transport
-            .agent
-            .get_selected_candidate_pair()
-        {
-            let pair_id = format!("RTCIceCandidatePair_{}_{}", local.id(), remote.id());
-
-            // Get candidate pair stats from the ice agent
-            for cp_stats in self
-                .pipeline_context
-                .ice_handler_context
-                .ice_transport
-                .agent
-                .get_candidate_pairs_stats(now)
+        let ice_transport = &self.pipeline_context.ice_handler_context.ice_transport;
+        let agent = &ice_transport.agent;
+        let (remote_ufrag, _) = ice_transport.get_remote_user_credentials();
+        let stats = &mut self.pipeline_context.stats;
+        for cp_stats in agent.get_candidate_pairs_stats(now) {
+            if let Some(remote) = agent
+                .get_remote_candidates()
+                .iter()
+                .find(|c| c.id() == cp_stats.remote_candidate_id)
             {
-                let ice_pair_id = format!(
-                    "RTCIceCandidatePair_{}_{}",
-                    cp_stats.local_candidate_id, cp_stats.remote_candidate_id
+                stats.register_learned_remote_candidate(
+                    &RTCIceCandidate::from(remote),
+                    remote_ufrag,
                 );
-                if ice_pair_id == pair_id {
-                    // Sync STUN stats from ice agent to RTC accumulator
-                    self.pipeline_context.stats.update_ice_agent_stats(
-                        local.id(),
-                        remote.id(),
-                        &cp_stats,
-                    );
-                    break;
-                }
             }
+            stats.update_ice_agent_stats(
+                &cp_stats.local_candidate_id,
+                &cp_stats.remote_candidate_id,
+                &cp_stats,
+            );
         }
     }
 

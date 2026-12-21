@@ -1,6 +1,6 @@
 use log::{debug, warn};
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::ops::Add;
 use std::time::{Duration, Instant};
 use stun::attributes::*;
@@ -22,7 +22,17 @@ const PERM_REFRESH_INTERVAL: Duration = Duration::from_secs(120);
 // https://datatracker.ietf.org/doc/html/rfc8656#name-permissions-2
 // The Permission Lifetime MUST be 300 seconds (= 5 minutes).
 const PERM_LIFETIME: Duration = Duration::from_secs(300);
-const MAX_RETRY_ATTEMPTS: u16 = 3;
+/// How many times in a row a request may be rejected with 438 (Stale Nonce) before the client
+/// stops retrying it. Each rejection carries a fresh nonce, so a well-behaved server accepts the
+/// first retry; the bound only stops a server that keeps rejecting from looping the client.
+pub(super) const MAX_RETRY_ATTEMPTS: u16 = 3;
+/// How soon a refresh that got no answer is tried again.
+///
+/// The refresh timers move a full interval ahead when a refresh is sent, not when it is
+/// answered. Waiting that interval after a lost refresh leaves little or no margin: at the
+/// default allocation interval of half the lifetime, the next attempt lands on the moment the
+/// server expires the allocation.
+const REFRESH_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 /// Smallest step the allocation-refresh timer may advance by.
 ///
 /// The timer advances by a fixed cadence from its own previous value, which keeps the refresh
@@ -45,11 +55,18 @@ fn allocation_refresh_interval(lifetime: Duration, interval_cap: Option<Duration
 // RelayState is a set of params use by Relay
 pub(crate) struct RelayState {
     pub(crate) relayed_addr: RelayedAddr,
+    /// The long-term credential key the allocation's requests are signed with; empty for an
+    /// allocation the server granted without authentication (RFC 8656 §7.2), whose requests
+    /// carry no USERNAME, REALM, NONCE or MESSAGE-INTEGRITY.
     pub(crate) long_term_integrity_key: Vec<u8>,
     pub(crate) nonce: Nonce,
     pub(crate) lifetime: Duration,
     allocation_refresh_interval_cap: Option<Duration>,
-    perm_map: HashMap<SocketAddr, Permission>,
+    // Keyed by peer IP: a permission covers the IP address only and ignores the port
+    // (RFC 8656 §9).
+    perm_map: HashMap<IpAddr, Permission>,
+    // A pending request is not a grant. Keep the caller's id across 438 retries.
+    pending_permissions: HashMap<IpAddr, TransactionId>,
     refresh_alloc_timer: Instant,
     refresh_perms_timer: Instant,
 }
@@ -72,6 +89,7 @@ impl RelayState {
             lifetime,
             allocation_refresh_interval_cap,
             perm_map: HashMap::new(),
+            pending_permissions: HashMap::new(),
             refresh_alloc_timer: now.add(allocation_refresh_interval(
                 lifetime,
                 allocation_refresh_interval_cap,
@@ -80,14 +98,49 @@ impl RelayState {
         }
     }
 
+    fn permitted(&self, peer: SocketAddr, now: Instant) -> bool {
+        self.perm_map
+            .get(&peer.ip())
+            .is_some_and(|p| now < p.expires)
+    }
+
+    fn grant(&mut self, peer: SocketAddr, now: Instant) {
+        self.perm_map
+            .entry(peer.ip())
+            .and_modify(|p| p.expires = now + PERM_LIFETIME)
+            .or_insert(Permission {
+                addr: peer,
+                expires: now + PERM_LIFETIME,
+            });
+    }
+
+    pub(super) fn clear_pending(&mut self, peer: SocketAddr, id: TransactionId) -> bool {
+        if self.pending_permissions.get(&peer.ip()) == Some(&id) {
+            self.pending_permissions.remove(&peer.ip());
+            return true;
+        }
+        false
+    }
+
+    /// Whether the allocation's requests carry long-term credentials.
+    pub(super) fn is_authenticated(&self) -> bool {
+        !self.long_term_integrity_key.is_empty()
+    }
+
+    /// The key a response to one of the allocation's requests is checked with, if it has one.
+    pub(super) fn integrity_key(&self) -> Option<Vec<u8>> {
+        self.is_authenticated()
+            .then(|| self.long_term_integrity_key.clone())
+    }
+
     pub(super) fn set_nonce_from_msg(&mut self, msg: &Message) {
         // Update nonce
         match Nonce::get_from_as(msg, ATTR_NONCE) {
             Ok(nonce) => {
                 self.nonce = nonce;
-                debug!("refresh allocation: 438, got new nonce.");
+                debug!("{}: 438 (Stale Nonce), got a new nonce", msg.typ);
             }
-            Err(_) => warn!("refresh allocation: 438 but no nonce."),
+            Err(_) => warn!("{}: 438 (Stale Nonce) without a nonce", msg.typ),
         }
     }
 }
@@ -106,7 +159,12 @@ impl Relay<'_> {
     ///
     /// The relay silently drops data for peers with no permission, and permissions expire after
     /// five minutes unless refreshed. Returns the transaction id to match against the resulting
-    /// [`Event`], or `None` if a permission is already in place.
+    /// [`Event`], or `None` if a permission is already granted or pending for this IP.
+    /// A pending request reports one result under its original id and address.
+    /// Wait for success before sending to a new peer.
+    ///
+    /// A permission covers every port of `peer_addr`'s IP address (RFC 8656 §9), so once one is
+    /// granted, other ports on the same IP need no further request.
     ///
     /// # Errors
     ///
@@ -116,24 +174,18 @@ impl Relay<'_> {
         now: Instant,
         peer_addr: SocketAddr,
     ) -> Result<Option<TransactionId>> {
-        if let Some(relay) = self.client.relays.get_mut(&self.relayed_addr) {
-            relay
-                .perm_map
-                .entry(peer_addr)
-                .or_insert_with(Permission::default);
-            if let Some(perm) = relay.perm_map.get(&peer_addr)
-                && perm.state() == PermState::Idle
-            {
-                return Ok(Some(self.create_permissions(
-                    now,
-                    &[peer_addr],
-                    Some(peer_addr),
-                )?));
-            }
-            Ok(None)
-        } else {
-            Err(Error::ErrConnClosed)
+        let relay = self
+            .client
+            .relays
+            .get(&self.relayed_addr)
+            .ok_or(Error::ErrConnClosed)?;
+        if relay.permitted(peer_addr, now)
+            || relay.pending_permissions.contains_key(&peer_addr.ip())
+        {
+            return Ok(None);
         }
+        self.create_permissions(now, PermissionRequest::Create(peer_addr), None)
+            .map(Some)
     }
 
     pub(crate) fn poll_timeout(&self) -> Option<Instant> {
@@ -186,30 +238,27 @@ impl Relay<'_> {
 
     /// Sends `p` to `peer_addr` through the relay.
     ///
-    /// Uses ChannelData framing if a channel is bound for that peer, otherwise a Data indication.
+    /// Uses ChannelData framing if a channel is bound for that peer, otherwise a Send indication.
     ///
     /// # Errors
     ///
-    /// Fails if the allocation is gone, or if no permission exists for `peer_addr`.
+    /// Fails if the allocation is gone or the peer IP has no active permission.
     pub fn send_to(&mut self, now: Instant, p: &[u8], peer_addr: SocketAddr) -> Result<()> {
-        // check if we have a permission for the destination IP addr
-        let result = if let Some(relay) = self.client.relays.get_mut(&self.relayed_addr) {
-            if let Some(perm) = relay.perm_map.get_mut(&peer_addr) {
-                if perm.state() != PermState::Permitted {
-                    Err(Error::ErrNoPermission)
-                } else {
-                    Ok((relay.long_term_integrity_key.clone(), relay.nonce.clone()))
-                }
-            } else {
-                Err(Error::ErrNoPermission)
-            }
-        } else {
-            Err(Error::ErrConnClosed)
-        };
-
-        let (long_term_integrity_key, nonce) = result?;
-
-        self.send(now, p, peer_addr, long_term_integrity_key, nonce)
+        let relay = self
+            .client
+            .relays
+            .get(&self.relayed_addr)
+            .ok_or(Error::ErrConnClosed)?;
+        if !relay.permitted(peer_addr, now) {
+            return Err(Error::ErrNoPermission);
+        }
+        self.send(
+            now,
+            p,
+            peer_addr,
+            relay.long_term_integrity_key.clone(),
+            relay.nonce.clone(),
+        )
     }
 
     fn send(
@@ -251,6 +300,7 @@ impl Relay<'_> {
                         bind_number,
                         nonce,
                         long_term_integrity_key,
+                        None,
                     )?;
                 }
 
@@ -288,6 +338,7 @@ impl Relay<'_> {
                     bind_number,
                     nonce,
                     long_term_integrity_key,
+                    None,
                 )?;
             }
 
@@ -312,9 +363,10 @@ impl Relay<'_> {
     fn create_permissions(
         &mut self,
         now: Instant,
-        peer_addrs: &[SocketAddr],
-        peer_addr_opt: Option<SocketAddr>,
+        request: PermissionRequest,
+        retry: Option<StaleNonceRetry>,
     ) -> Result<TransactionId> {
+        let server = self.client.turn_server_addr()?;
         let (username, realm) = (self.client.username(), self.client.realm());
         if let Some(relay) = self.client.relays.get_mut(&self.relayed_addr) {
             let msg = {
@@ -323,20 +375,22 @@ impl Relay<'_> {
                     Box::new(MessageType::new(METHOD_CREATE_PERMISSION, CLASS_REQUEST)),
                 ];
 
-                for addr in peer_addrs {
+                for addr in request.peers() {
                     setters.push(Box::new(proto::peeraddr::PeerAddress {
                         ip: addr.ip(),
                         port: addr.port(),
                     }));
                 }
 
-                setters.push(Box::new(username));
-                setters.push(Box::new(realm));
-                setters.push(Box::new(relay.nonce.clone()));
-                setters.push(Box::new(MessageIntegrity::new_raw_integrity_with_provider(
-                    relay.long_term_integrity_key.clone(),
-                    self.client.crypto_provider.crypto(),
-                )));
+                if relay.is_authenticated() {
+                    setters.push(Box::new(username));
+                    setters.push(Box::new(realm));
+                    setters.push(Box::new(relay.nonce.clone()));
+                    setters.push(Box::new(MessageIntegrity::new_raw_integrity_with_provider(
+                        relay.long_term_integrity_key.clone(),
+                        self.client.crypto_provider.crypto(),
+                    )));
+                }
                 setters.push(Box::new(FINGERPRINT));
 
                 let mut msg = Message::new();
@@ -344,13 +398,17 @@ impl Relay<'_> {
                 msg
             };
 
-            let integrity_key = relay.long_term_integrity_key.clone();
+            let retry = retry.unwrap_or_else(|| StaleNonceRetry::first(msg.transaction_id));
+            let integrity_key = relay.integrity_key();
+            if let PermissionRequest::Create(peer) = &request {
+                relay.pending_permissions.insert(peer.ip(), retry.first_id);
+            }
             Ok(self.client.perform_transaction(
                 now,
                 &msg,
-                self.client.turn_server_addr()?,
-                TransactionType::CreatePermissionRequest(self.relayed_addr, peer_addr_opt),
-                Some(integrity_key),
+                server,
+                TransactionType::CreatePermissionRequest(self.relayed_addr, request, retry),
+                integrity_key,
             ))
         } else {
             Err(Error::ErrConnClosed)
@@ -359,70 +417,96 @@ impl Relay<'_> {
 
     pub(super) fn handle_create_permission_response(
         &mut self,
+        now: Instant,
         res: Message,
-        peer_addr_opt: Option<SocketAddr>,
+        request: PermissionRequest,
+        retry: StaleNonceRetry,
     ) -> Result<()> {
-        if let Some(relay) = self.client.relays.get_mut(&self.relayed_addr) {
-            if res.typ.class == CLASS_ERROR_RESPONSE {
-                let mut code = ErrorCodeAttribute::default();
-                let result = code.get_from(&res);
-                let err = if result.is_err() {
-                    Error::Other(format!("{}", res.typ))
-                } else if code.code == CODE_STALE_NONCE {
-                    relay.set_nonce_from_msg(&res);
-                    Error::ErrTryAgain
-                } else {
-                    Error::Other(format!("{} (error {})", res.typ, code))
-                };
-                if let Some(peer_addr) = peer_addr_opt {
-                    self.client
-                        .events
-                        .push_back(Event::CreatePermissionError(res.transaction_id, err));
-                    relay.perm_map.remove(&peer_addr);
-                }
-            } else if let Some(peer_addr) = peer_addr_opt
-                && let Some(perm) = relay.perm_map.get_mut(&peer_addr)
-            {
-                perm.set_state(PermState::Permitted);
+        let Some(relay) = self.client.relays.get_mut(&self.relayed_addr) else {
+            return Err(Error::ErrConnClosed);
+        };
+
+        // A 438 retry registers the same caller id once the new request is encoded.
+        if let PermissionRequest::Create(peer) = &request
+            && !relay.clear_pending(*peer, retry.first_id)
+        {
+            return Ok(());
+        }
+        if res.typ.class != CLASS_ERROR_RESPONSE {
+            for &peer in request.peers() {
+                relay.grant(peer, now);
+            }
+            if let PermissionRequest::Create(peer) = request {
                 self.client
                     .events
-                    .push_back(Event::CreatePermissionResponse(
-                        res.transaction_id,
-                        peer_addr,
-                    ));
+                    .push_back(Event::CreatePermissionResponse(retry.first_id, peer));
             }
-
-            Ok(())
-        } else {
-            Err(Error::ErrConnClosed)
+            return Ok(());
         }
+
+        let mut code = ErrorCodeAttribute::default();
+        let err = if code.get_from(&res).is_err() {
+            Error::Other(format!("{}", res.typ))
+        } else if code.code == CODE_STALE_NONCE {
+            relay.set_nonce_from_msg(&res);
+            if retry.rejections < MAX_RETRY_ATTEMPTS {
+                self.create_permissions(now, request, Some(retry.rejected()))?;
+                return Ok(());
+            }
+            Error::ErrTryAgain
+        } else {
+            Error::Other(format!("{} (error {})", res.typ, code))
+        };
+
+        match request {
+            PermissionRequest::Create(_) => self
+                .client
+                .events
+                .push_back(Event::CreatePermissionError(retry.first_id, err)),
+            PermissionRequest::Refresh(_) => warn!("refreshing permissions failed: {err}"),
+        }
+        Ok(())
     }
 
     pub(super) fn refresh_allocation(&mut self, now: Instant, lifetime: Duration) -> Result<()> {
+        self.send_refresh(now, lifetime, None)
+    }
+
+    fn send_refresh(
+        &mut self,
+        now: Instant,
+        lifetime: Duration,
+        retry: Option<StaleNonceRetry>,
+    ) -> Result<()> {
         let (username, realm) = (self.client.username(), self.client.realm());
         if let Some(relay) = self.client.relays.get_mut(&self.relayed_addr) {
-            let mut msg = Message::new();
-            msg.build(&[
+            let mut setters: Vec<Box<dyn Setter + '_>> = vec![
                 Box::new(TransactionId::new()),
                 Box::new(MessageType::new(METHOD_REFRESH, CLASS_REQUEST)),
                 Box::new(proto::lifetime::Lifetime(lifetime)),
-                Box::new(username),
-                Box::new(realm),
-                Box::new(relay.nonce.clone()),
-                Box::new(MessageIntegrity::new_raw_integrity_with_provider(
+            ];
+            if relay.is_authenticated() {
+                setters.push(Box::new(username));
+                setters.push(Box::new(realm));
+                setters.push(Box::new(relay.nonce.clone()));
+                setters.push(Box::new(MessageIntegrity::new_raw_integrity_with_provider(
                     relay.long_term_integrity_key.clone(),
                     self.client.crypto_provider.crypto(),
-                )),
-                Box::new(FINGERPRINT),
-            ])?;
+                )));
+            }
+            setters.push(Box::new(FINGERPRINT));
+            let mut msg = Message::new();
+            msg.build(&setters)?;
+            drop(setters);
 
-            let integrity_key = relay.long_term_integrity_key.clone();
+            let retry = retry.unwrap_or_else(|| StaleNonceRetry::first(msg.transaction_id));
+            let integrity_key = relay.integrity_key();
             let _ = self.client.perform_transaction(
                 now,
                 &msg,
                 self.client.turn_server_addr()?,
-                TransactionType::RefreshRequest(self.relayed_addr),
-                Some(integrity_key),
+                TransactionType::RefreshRequest(self.relayed_addr, lifetime, retry),
+                integrity_key,
             );
 
             Ok(())
@@ -435,8 +519,11 @@ impl Relay<'_> {
         &mut self,
         now: Instant,
         res: Message,
+        lifetime: Duration,
+        retry: StaleNonceRetry,
     ) -> Result<()> {
         let mut released = false;
+        let mut send_again = false;
         let result = if let Some(relay) = self.client.relays.get_mut(&self.relayed_addr) {
             if res.typ.class == CLASS_ERROR_RESPONSE {
                 let mut code = ErrorCodeAttribute::default();
@@ -445,7 +532,15 @@ impl Relay<'_> {
                     Err(Error::Other(format!("{}", res.typ)))
                 } else if code.code == CODE_STALE_NONCE {
                     relay.set_nonce_from_msg(&res);
-                    //Error::ErrTryAgain
+                    // The refresh has to be sent again now (RFC 8489 §9.2.5): the next one is
+                    // only due half a lifetime away, which is when the allocation expires.
+                    send_again = retry.rejections < MAX_RETRY_ATTEMPTS;
+                    if !send_again {
+                        warn!(
+                            "refresh allocation: rejected with 438 (Stale Nonce) {} times in a row",
+                            retry.rejections + 1
+                        );
+                    }
                     Ok(())
                 } else {
                     Err(Error::Other(format!("{} (error {})", res.typ, code)))
@@ -478,25 +573,31 @@ impl Relay<'_> {
             self.client.relays.remove(&self.relayed_addr);
             debug!("allocation released; relay {} dropped", self.relayed_addr);
         }
+        if send_again {
+            // With the lifetime the request asked for: a `close()` must stay a close.
+            self.send_refresh(now, lifetime, Some(retry.rejected()))?;
+        }
 
         result
     }
 
     pub(super) fn refresh_permissions(&mut self, now: Instant) -> Result<()> {
         if let Some(relay) = self.client.relays.get_mut(&self.relayed_addr) {
-            #[allow(clippy::map_clone)]
-            let addrs: Vec<SocketAddr> = relay.perm_map.keys().map(|addr| *addr).collect();
+            // One XOR-PEER-ADDRESS per permitted IP.
+            relay.perm_map.retain(|_, p| now < p.expires);
+            let addrs: Vec<SocketAddr> = relay.perm_map.values().map(|p| p.addr).collect();
             if addrs.is_empty() {
                 debug!("no permission to refresh");
                 return Ok(());
             }
-            let _ = self.create_permissions(now, &addrs, None)?;
+            let _ = self.create_permissions(now, PermissionRequest::Refresh(addrs), None)?;
             Ok(())
         } else {
             Err(Error::ErrConnClosed)
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn channel_bind(
         &mut self,
         now: Instant,
@@ -505,9 +606,10 @@ impl Relay<'_> {
         bind_number: u16,
         nonce: Nonce,
         long_term_integrity_key: Vec<u8>,
+        retry: Option<StaleNonceRetry>,
     ) -> Result<()> {
         let (msg, turn_server_addr) = {
-            let setters: Vec<Box<dyn Setter + '_>> = vec![
+            let mut setters: Vec<Box<dyn Setter + '_>> = vec![
                 Box::new(TransactionId::new()),
                 Box::new(MessageType::new(METHOD_CHANNEL_BIND, CLASS_REQUEST)),
                 Box::new(proto::peeraddr::PeerAddress {
@@ -515,17 +617,19 @@ impl Relay<'_> {
                     port: bind_addr.port(),
                 }),
                 Box::new(proto::channum::ChannelNumber(bind_number)),
-                Box::new(self.client.username()),
-                Box::new(self.client.realm()),
-                Box::new(nonce),
+            ];
+            if !long_term_integrity_key.is_empty() {
+                setters.push(Box::new(self.client.username()));
+                setters.push(Box::new(self.client.realm()));
+                setters.push(Box::new(nonce));
                 // Built here rather than by the caller: it borrows `crypto_provider`, and that
                 // borrow must end with `setters` so the `&mut self` transaction below is free.
-                Box::new(MessageIntegrity::new_raw_integrity_with_provider(
+                setters.push(Box::new(MessageIntegrity::new_raw_integrity_with_provider(
                     long_term_integrity_key.clone(),
                     self.client.crypto_provider.crypto(),
-                )),
-                Box::new(FINGERPRINT),
-            ];
+                )));
+            }
+            setters.push(Box::new(FINGERPRINT));
 
             let mut msg = Message::new();
             msg.build(&setters)?;
@@ -534,12 +638,13 @@ impl Relay<'_> {
         };
 
         debug!("UDPConn.bind call PerformTransaction 1");
+        let retry = retry.unwrap_or_else(|| StaleNonceRetry::first(msg.transaction_id));
         let _ = self.client.perform_transaction(
             now,
             &msg,
             turn_server_addr,
-            TransactionType::ChannelBindRequest(relayed_addr, bind_addr),
-            Some(long_term_integrity_key),
+            TransactionType::ChannelBindRequest(relayed_addr, bind_addr, retry),
+            (!long_term_integrity_key.is_empty()).then_some(long_term_integrity_key),
         );
 
         Ok(())
@@ -550,6 +655,7 @@ impl Relay<'_> {
         now: Instant,
         res: Message,
         bind_addr: SocketAddr,
+        retry: StaleNonceRetry,
     ) -> Result<()> {
         if let Some(relay) = self.client.relays.get_mut(&self.relayed_addr) {
             let result = if res.typ.class == CLASS_ERROR_RESPONSE {
@@ -559,7 +665,15 @@ impl Relay<'_> {
                     Err(Error::Other(format!("{}", res.typ)))
                 } else if code.code == CODE_STALE_NONCE {
                     relay.set_nonce_from_msg(&res);
-                    Err(Error::ErrTryAgain)
+                    let (nonce, long_term_integrity_key) =
+                        (relay.nonce.clone(), relay.long_term_integrity_key.clone());
+                    return self.handle_channel_bind_stale_nonce(
+                        now,
+                        bind_addr,
+                        nonce,
+                        long_term_integrity_key,
+                        retry,
+                    );
                 } else {
                     Err(Error::Other(format!("{} (error {})", res.typ, code)))
                 }
@@ -579,6 +693,8 @@ impl Relay<'_> {
                 // keep going...
                 warn!("bind() failed: {}", err);
             } else if let Some(b) = self.client.binding_mgr.get_by_addr(&bind_addr) {
+                // ChannelBind also installs or refreshes the IP permission (RFC 8656 §12.3).
+                relay.grant(bind_addr, now);
                 b.set_refreshed_at(now);
                 b.set_state(BindingState::Ready);
                 debug!("channel binding successful: {}", bind_addr);
@@ -586,6 +702,97 @@ impl Relay<'_> {
             Ok(())
         } else {
             Err(Error::ErrConnClosed)
+        }
+    }
+
+    /// A ChannelBind rejected with 438 (Stale Nonce) is sent again with the new nonce and the
+    /// same channel number.
+    ///
+    /// A 438 only says the nonce was stale; the server may hold the binding all the same. It
+    /// does when this is a refresh of a binding that already exists, and it can when an earlier
+    /// transmission of the same request got through, for example a retransmission that crossed
+    /// the nonce change. Dropping the binding made the next packet to the peer bind it to a new
+    /// number, which RFC 8656 §12.2 has the server refuse with 400 while the peer is bound to
+    /// the old one: for the rest of that binding's life the peer could not be bound, and the
+    /// server's ChannelData on the old number found no binding here.
+    fn handle_channel_bind_stale_nonce(
+        &mut self,
+        now: Instant,
+        bind_addr: SocketAddr,
+        nonce: Nonce,
+        long_term_integrity_key: Vec<u8>,
+        retry: StaleNonceRetry,
+    ) -> Result<()> {
+        let Some(bind_number) = self
+            .client
+            .binding_mgr
+            .get_by_addr(&bind_addr)
+            .map(|b| b.number)
+        else {
+            return Ok(());
+        };
+
+        if retry.rejections < MAX_RETRY_ATTEMPTS {
+            self.channel_bind(
+                now,
+                self.relayed_addr,
+                bind_addr,
+                bind_number,
+                nonce,
+                long_term_integrity_key,
+                Some(retry.rejected()),
+            )?;
+        } else if let Some(b) = self.client.binding_mgr.get_by_addr(&bind_addr) {
+            // Still the same number, bound again by the next packet sent to the peer.
+            b.set_state(BindingState::Idle);
+            warn!(
+                "bind() for {bind_addr}: rejected with 438 (Stale Nonce) {} times in a row",
+                retry.rejections + 1
+            );
+        }
+        Ok(())
+    }
+
+    /// Puts a binding whose ChannelBind went unanswered back where it was before the request,
+    /// with its channel number: a first bind back to `Idle`, a refresh back to `Ready`. Either
+    /// way the next send binds again.
+    pub(super) fn rewind_binding(&mut self, bind_addr: SocketAddr) {
+        if let Some(b) = self.client.binding_mgr.get_by_addr(&bind_addr) {
+            match b.state() {
+                BindingState::Request => b.set_state(BindingState::Idle),
+                BindingState::Refresh => b.set_state(BindingState::Ready),
+                _ => {}
+            }
+        }
+    }
+
+    /// Reports a keep-alive Refresh that got no answer, and tries again soon rather than a full
+    /// interval later.
+    pub(super) fn handle_refresh_allocation_timeout(&mut self, now: Instant, id: TransactionId) {
+        if let Some(relay) = self.client.relays.get_mut(&self.relayed_addr) {
+            relay.refresh_alloc_timer = relay
+                .refresh_alloc_timer
+                .min(now.add(REFRESH_RETRY_INTERVAL));
+            self.client.events.push_back(Event::RefreshAllocationError(
+                id,
+                self.relayed_addr,
+                Error::ErrTimeout,
+            ));
+        }
+    }
+
+    /// Reports a timer-driven permission refresh that got no answer, and tries again soon rather
+    /// than a full interval later.
+    pub(super) fn handle_refresh_permissions_timeout(&mut self, now: Instant, id: TransactionId) {
+        if let Some(relay) = self.client.relays.get_mut(&self.relayed_addr) {
+            relay.refresh_perms_timer = relay
+                .refresh_perms_timer
+                .min(now.add(REFRESH_RETRY_INTERVAL));
+            self.client.events.push_back(Event::RefreshPermissionsError(
+                id,
+                self.relayed_addr,
+                Error::ErrTimeout,
+            ));
         }
     }
 

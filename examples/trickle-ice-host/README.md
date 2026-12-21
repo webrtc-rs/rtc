@@ -26,6 +26,12 @@ cargo run --example trickle-ice-host -- --debug
 Open [http://localhost:8080](http://localhost:8080). Click the "Start" button to initiate a PeerConnection.
 
 The WebSocket server runs on port 8081 and the HTTP server (for serving the HTML page) runs on port 8080.
+Change them with `--http-addr` and `--ws-addr`. With a WebSocket port other than 8081, open the page
+as `http://localhost:<http-port>/?wsPort=<ws-port>`; the example prints that URL. Run the example from
+the repository root, since it serves `examples/<name>/index.html`.
+
+Clicking "Stop" and then "Start" sends a new offer on the same WebSocket, which replaces the
+previous peer connection.
 
 ## Note
 Congrats, you have used sansio RTC! Now start building something cool

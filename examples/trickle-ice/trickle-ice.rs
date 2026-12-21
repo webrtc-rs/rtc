@@ -64,6 +64,12 @@ struct Cli {
     log_level: String,
     #[arg(short, long, default_value_t = format!(""))]
     output_log_file: String,
+    /// HTTP address serving the demo page.
+    #[arg(long, default_value_t = format!("0.0.0.0:8080"))]
+    http_addr: String,
+    /// WebSocket signaling address. The page takes a non-default port as `?wsPort=`.
+    #[arg(long, default_value_t = format!("0.0.0.0:8081"))]
+    ws_addr: String,
 
     // STUN server configuration
     #[arg(long, default_value_t = format!("stun.l.google.com:19302"))]
@@ -82,6 +88,12 @@ struct Cli {
     // Candidate type flags
     #[arg(long, default_value_t = false)]
     enable_host: bool,
+    /// Address advertised in the host candidate. The socket listens on all
+    /// interfaces so it can also reach STUN and TURN servers, and its replies
+    /// leave from the interface toward the peer. Defaults to the address of
+    /// the interface holding the default route, else 127.0.0.1.
+    #[arg(long)]
+    host_ip: Option<String>,
     #[arg(long, default_value_t = false)]
     enable_srflx: bool,
     #[arg(long, default_value_t = false)]
@@ -132,9 +144,22 @@ async fn main() -> Result<()> {
     }
 
     // Start HTTP server in background
-    tokio::spawn(run_http_server());
+    let http_addr = SocketAddr::from_str(&cli.http_addr)?;
+    let ws_addr = SocketAddr::from_str(&cli.ws_addr)?;
+    tokio::spawn(run_http_server(http_addr));
 
-    println!("Open http://localhost:8080 to access this demo");
+    if ws_addr.port() == 8081 {
+        println!(
+            "Open http://localhost:{} to access this demo",
+            http_addr.port()
+        );
+    } else {
+        println!(
+            "Open http://localhost:{}/?wsPort={} to access this demo",
+            http_addr.port(),
+            ws_addr.port()
+        );
+    }
     println!("ICE Candidate Types:");
     println!(
         "  - Host: {}",
@@ -168,11 +193,10 @@ async fn main() -> Result<()> {
     println!("Press ctrl-c to stop");
 
     // Run the main event loop with WebSocket handling
-    run_main_loop(cli).await
+    run_main_loop(cli, ws_addr).await
 }
 
-async fn run_http_server() {
-    let addr = SocketAddr::from_str("0.0.0.0:8080").unwrap();
+async fn run_http_server(addr: SocketAddr) {
     let make_svc = make_service_fn(|_| async {
         Ok::<_, hyper::Error>(service_fn(|req| async move {
             match (req.method(), req.uri().path()) {
@@ -204,14 +228,22 @@ async fn run_http_server() {
     }
 }
 
-async fn run_main_loop(cli: Cli) -> Result<()> {
+async fn run_main_loop(cli: Cli, ws_addr: SocketAddr) -> Result<()> {
     // WebSocket server listener (separate port for WebSocket)
-    let ws_listener = TcpListener::bind("0.0.0.0:8081").await?;
-    println!("WebSocket server listening on ws://localhost:8081");
+    let ws_listener = TcpListener::bind(ws_addr).await?;
+    println!(
+        "WebSocket server listening on ws://localhost:{}",
+        ws_addr.port()
+    );
 
     let udp_socket = UdpSocket::bind("0.0.0.0:0").await?;
     let local_addr = udp_socket.local_addr()?;
     println!("UDP socket bound to: {}", local_addr);
+    let host_ip = match &cli.host_ip {
+        Some(ip) => ip.parse()?,
+        None => default_route_ip().await,
+    };
+    let host_addr = SocketAddr::new(host_ip, local_addr.port());
 
     // Initialize STUN client if srflx is enabled
     let mut stun_client: Option<Client> = None;
@@ -257,7 +289,8 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
     let mut relay_candidate_added = false;
     let mut pending_permissions: std::collections::HashMap<TransactionId, SocketAddr> =
         std::collections::HashMap::new();
-    let mut granted_permissions: std::collections::HashSet<SocketAddr> =
+    // TURN permissions cover an IP address, whatever the port (RFC 8656 section 9).
+    let mut granted_permissions: std::collections::HashSet<std::net::IpAddr> =
         std::collections::HashSet::new();
 
     if cli.enable_relay && !cli.turn_host.is_empty() && !cli.turn_user.is_empty() {
@@ -307,8 +340,9 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
     let mut data_channel_id: Option<RTCDataChannelId> = None;
     let mut last_send = Instant::now();
     let mut ws_stream: Option<WebSocketStream<TcpStream>> = None;
+    // A new offer on the open socket replaces the peer connection.
+    let mut pending_offer: Option<String> = None;
     let mut buf = vec![0; 2000];
-    let mut host_candidate_added = false;
 
     loop {
         // Process STUN client if active
@@ -345,7 +379,7 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
                                         if let Err(e) = add_srflx_candidate(
                                             pc,
                                             xor_addr,
-                                            local_addr,
+                                            host_addr,
                                             &mut ws_stream,
                                         )
                                         .await
@@ -418,7 +452,7 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
                         if pending_permissions.remove(&tid).is_some() =>
                     {
                         println!("CreatePermission for peer addr {} is granted", peer_addr);
-                        granted_permissions.insert(peer_addr);
+                        granted_permissions.insert(peer_addr.ip());
                     }
                     TurnEvent::CreatePermissionError(_, err) => {
                         error!("CreatePermission error: {}", err);
@@ -450,9 +484,12 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
         if let Some(pc) = peer_connection.as_mut() {
             // Poll writes
             while let Some(msg) = pc.poll_write() {
-                // If TURN relay is active and has permission, use it
-                if let (Some(ref mut client), Some(relay)) = (turn_client.as_mut(), relay_addr) {
-                    if granted_permissions.contains(&msg.transport.peer_addr) {
+                // Packets of the relay candidate go through TURN; the rest leave directly.
+                let via_relay = relay_addr == Some(msg.transport.local_addr);
+                if let (true, Some(client), Some(relay)) =
+                    (via_relay, turn_client.as_mut(), relay_addr)
+                {
+                    if granted_permissions.contains(&msg.transport.peer_addr.ip()) {
                         if let Err(err) = client.relay(relay)?.send_to(
                             msg.now,
                             &msg.message,
@@ -477,7 +514,7 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
                     }
                 }
 
-                // Otherwise, send directly via UDP (only if relay is not active)
+                // Otherwise, send directly via UDP
                 if let Err(err) = udp_socket
                     .send_to(&msg.message, msg.transport.peer_addr)
                     .await
@@ -643,11 +680,12 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
                             }
                         }
 
-                        // Otherwise, it's WebRTC data
+                        // Otherwise, it's WebRTC data, received on the base of
+                        // the host and server reflexive candidates.
                         pc.handle_read(TaggedBytesMut {
                             now: Instant::now(),
                             transport: TransportContext {
-                                local_addr,
+                                local_addr: host_addr,
                                 peer_addr,
                                 ecn: None,
                                 transport_protocol: TransportProtocol::UDP,
@@ -674,8 +712,8 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
                                         // Extract peer address and create TURN permission if needed
                                         if let (Some(ref mut client), Some(relay)) = (turn_client.as_mut(), relay_addr) {
                                             if let Some(addr) = extract_address_from_candidate(&candidate.candidate) {
-                                                if !granted_permissions.contains(&addr) &&
-                                                   !pending_permissions.values().any(|&v| v == addr) {
+                                                if !granted_permissions.contains(&addr.ip()) &&
+                                                   !pending_permissions.values().any(|v| v.ip() == addr.ip()) {
                                                     if let Some(tid) = client.relay(relay)?.create_permission(Instant::now(), addr)? {
                                                         pending_permissions.insert(tid, addr);
                                                         println!("Requesting TURN permission for peer {}", addr);
@@ -689,7 +727,12 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
                                         }
                                     }
                                     WsMessage::Offer(_) => {
-                                        error!("Received offer while already connected");
+                                        println!("Received a new offer, replacing the peer connection");
+                                        if let Some(mut old) = peer_connection.take() {
+                                            let _ = old.close(Instant::now());
+                                        }
+                                        data_channel_id = None;
+                                        pending_offer = Some(text.to_string());
                                     }
                                 }
                             }
@@ -814,6 +857,9 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
                 }
                 // Handle WebSocket messages (waiting for offer)
                 msg = async {
+                    if let Some(text) = pending_offer.take() {
+                        return Some(Ok(Message::Text(text.into())));
+                    }
                     if let Some(ref mut ws) = ws_stream {
                         ws.next().await
                     } else {
@@ -826,6 +872,9 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
                                 match ws_msg {
                                     WsMessage::Offer(offer) => {
                                         println!("Received offer, creating peer connection");
+                                        // Candidates belong to one peer connection; a new one needs them again.
+                                        srflx_candidate_added = false;
+                                        relay_candidate_added = false;
 
                                         let setting_engine = SettingEngineBuilder::new()
                                             .with_answering_dtls_role(RTCDtlsRole::Server)
@@ -872,11 +921,10 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
                                         let mut candidates_to_send = vec![];
 
                                         // Host candidate
-                                        if cli.enable_host && !host_candidate_added {
-                                            match add_host_candidate_internal(&mut pc, local_addr) {
+                                        if cli.enable_host {
+                                            match add_host_candidate_internal(&mut pc, host_addr) {
                                                 Ok(cand) => {
                                                     candidates_to_send.push(cand);
-                                                    host_candidate_added = true;
                                                     println!("Added local Host ICE candidate");
                                                 }
                                                 Err(e) => error!("Failed to add host candidate: {}", e),
@@ -887,7 +935,7 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
                                         if cli.enable_srflx && !srflx_candidate_added {
                                             if let Some(ref xor_addr) = stun_xor_addr {
                                                 let xor_copy = XorMappedAddress { ip: xor_addr.ip, port: xor_addr.port };
-                                                match add_srflx_candidate_internal(&mut pc, xor_copy, local_addr) {
+                                                match add_srflx_candidate_internal(&mut pc, xor_copy, host_addr) {
                                                     Ok(cand) => {
                                                         candidates_to_send.push(cand);
                                                         srflx_candidate_added = true;
@@ -981,6 +1029,21 @@ async fn run_main_loop(cli: Cli) -> Result<()> {
 }
 
 // Helper function to add host candidate
+/// The local address the kernel would use toward a public address. Connecting
+/// a UDP socket sends nothing.
+async fn default_route_ip() -> std::net::IpAddr {
+    async fn probe() -> std::io::Result<std::net::IpAddr> {
+        let socket = UdpSocket::bind("0.0.0.0:0").await?;
+        socket.connect("192.0.2.1:9").await?;
+        Ok(socket.local_addr()?.ip())
+    }
+    probe()
+        .await
+        .ok()
+        .filter(|ip| !ip.is_unspecified())
+        .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into())
+}
+
 fn add_host_candidate_internal(
     pc: &mut RTCPeerConnection,
     local_addr: SocketAddr,

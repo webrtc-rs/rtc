@@ -1,4 +1,4 @@
-//! Integration coverage for RSA certificates over DTLS.
+//! Integration coverage for RSA and ECDSA P-384 certificates over DTLS.
 //!
 //! `ConfigBuilder::validate` used to reject every private key that was not Ed25519 or ECDSA
 //! P-256. This restriction has been removed with this test validating expected behavior with
@@ -31,6 +31,7 @@ const RSA_ANSWERER_KEY: &str = include_str!("testdata/rsa_2048_answerer_key.pem"
 enum KeyType {
     Rsa2048(&'static str),
     EcdsaP256,
+    EcdsaP384,
 }
 
 impl KeyType {
@@ -55,6 +56,11 @@ impl KeyType {
             KeyType::EcdsaP256 => RTCCertificate::generate(
                 provider.crypto(),
                 SignatureScheme::EcdsaP256Sha256,
+                params,
+            )?,
+            KeyType::EcdsaP384 => RTCCertificate::generate(
+                provider.crypto(),
+                SignatureScheme::EcdsaP384Sha384,
                 params,
             )?,
         })
@@ -172,6 +178,24 @@ async fn rsa_certificate_interoperates_with_ecdsa_peer() -> Result<()> {
     assert!(
         handshake_between(KeyType::EcdsaP256, KeyType::Rsa2048(RSA_ANSWERER_KEY)).await?,
         "DTLS should complete with an ECDSA offerer and an RSA answerer"
+    );
+    Ok(())
+}
+
+/// A P-384 certificate must complete the handshake, both with a P-384 peer and a P-256 one.
+#[tokio::test]
+async fn p384_certificates_complete_dtls_handshake() -> Result<()> {
+    assert!(
+        handshake_between(KeyType::EcdsaP384, KeyType::EcdsaP384).await?,
+        "DTLS should complete when both peers authenticate with a P-384 certificate"
+    );
+    assert!(
+        handshake_between(KeyType::EcdsaP384, KeyType::EcdsaP256).await?,
+        "DTLS should complete with a P-384 offerer and a P-256 answerer"
+    );
+    assert!(
+        handshake_between(KeyType::EcdsaP256, KeyType::EcdsaP384).await?,
+        "DTLS should complete with a P-256 offerer and a P-384 answerer"
     );
     Ok(())
 }

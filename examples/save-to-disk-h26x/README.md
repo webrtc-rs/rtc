@@ -17,7 +17,7 @@ In the jsfiddle the top textarea is your browser, copy that and:
 
 1. Run `echo $BROWSER_SDP | cargo run --example save-to-disk-h26x`
 
-2. Run `echo $BROWSER_SDP | cargo run --example save-to-disk-h26x --hevc`
+2. Run `echo $BROWSER_SDP | cargo run --example save-to-disk-h26x -- --hevc`
 
 #### Windows
 
@@ -25,7 +25,7 @@ In the jsfiddle the top textarea is your browser, copy that and:
 
 2. Run `cargo run --example save-to-disk-h26x < my_file`
 
-3. Run `cargo run --example save-to-disk-h26x --hevc < my_file`
+3. Run `cargo run --example save-to-disk-h26x -- --hevc < my_file`
 
 ### Input save-to-disk-h26x's SessionDescription into your browser
 
@@ -33,7 +33,9 @@ Copy the text that `save-to-disk-h26x` just emitted and copy into second text ar
 
 ### Hit 'Start Session' in jsfiddle, wait, close jsfiddle, enjoy your video!
 
-In the folder you ran `save-to-disk-h26x` you should now have a file `output.264` or `output.265` play with your video
-player of choice!
+In the folder you ran `save-to-disk-h26x` you should now have a file `output.264` (`output.265` with `--hevc`; choose
+another with `--video`), and with `--audio <file>` an Ogg Opus recording; play them with your player of choice!
 
 Congrats, you have used WebRTC.rs!
+
+Use `--audio-only --audio output.ogg` to record just Opus. Without `--audio-only`, the example also opens a video file (default `output.264`).

@@ -4,7 +4,13 @@ use shared::error::*;
 
 use log::*;
 use std::fmt;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// RFC 6347 §4.2.4.1 recommends at least 60 seconds for the backoff ceiling.
+const BACKOFF_CEILING: Duration = Duration::from_secs(60);
+
+/// Twice the default TCP MSL (RFC 6347 §4.2.4 and RFC 9293 §3.4.2).
+const FINAL_FLIGHT_RECOVERY: Duration = Duration::from_secs(2 * 120);
 
 //use std::io::BufWriter;
 
@@ -84,7 +90,7 @@ impl DTLSConn {
             if self.current_handshake_state == HandshakeState::Finished
                 && !self.is_handshake_completed()
             {
-                self.set_handshake_completed();
+                self.set_handshake_completed(now);
                 debug!(
                     "[handshake:{}] is completed",
                     srv_cli_str(self.state.is_client),
@@ -121,8 +127,13 @@ impl DTLSConn {
     fn prepare(&mut self) -> Result<HandshakeState> {
         self.flights = None;
 
-        // Prepare flights
+        // RFC 6347 §4.2.4.1 retains the backed-off timeout across flights
+        // until one exchange succeeds without retransmission.
+        if self.current_retransmit_count == 0 {
+            self.current_retransmit_interval = self.handshake_config.retransmit_interval;
+        }
         self.current_retransmit_count = 0;
+        self.repeated_flight_seqs.clear();
         self.retransmit = self.current_flight.has_retransmit();
 
         let result =
@@ -166,25 +177,67 @@ impl DTLSConn {
 
         Ok(HandshakeState::Sending)
     }
-    fn send(&mut self, now: Instant) -> Result<HandshakeState> {
-        // Send flights
-        if let Some(pkts) = self.flights.clone() {
-            self.write_packets(pkts);
-        }
 
+    pub(crate) fn retransmit_deadline(&self, now: Instant) -> Result<Instant> {
+        now.checked_add(self.current_retransmit_interval)
+            .ok_or_else(|| {
+                Error::Other("DTLS retransmission deadline exceeds Instant range".into())
+            })
+    }
+
+    fn send(&mut self, now: Instant) -> Result<HandshakeState> {
         // A Sending reached after the association has completed is an RFC 6347 4.2.4
         // retransmission of our own last flight (the peer repeated its final flight), so it returns
         // to Finished and never re-arms the receive timer. Only `Flight6` (the server) overrides
         // `is_last_send_flight`, so on its own that check would send the client — whose last flight
         // is `Flight5` — back into Waiting, where a failed `Flight5::parse` would strand a completed
         // association forever. Gating on completion keeps both roles terminal here.
-        if self.current_flight.is_last_send_flight() || self.is_handshake_completed() {
-            Ok(HandshakeState::Finished)
+        let next = if self.current_flight.is_last_send_flight() || self.is_handshake_completed() {
+            HandshakeState::Finished
         } else {
-            self.current_retransmit_timer = Some(now + self.handshake_config.retransmit_interval);
-            Ok(HandshakeState::Waiting)
+            // Neither the initial server wait nor HelloVerifyRequest has a
+            // retransmission timer (RFC 6347 §§3.2.1 and 4.2.4).
+            if self.retransmit
+                && self
+                    .flights
+                    .as_ref()
+                    .is_some_and(|flight| !flight.is_empty())
+            {
+                self.current_retransmit_timer = Some(self.retransmit_deadline(now)?);
+            }
+            HandshakeState::Waiting
+        };
+        if let Some(pkts) = self.flights.clone() {
+            self.write_packets(pkts);
+        }
+        Ok(next)
+    }
+    fn trigger_retransmit(&mut self) -> HandshakeState {
+        if !self.retransmit {
+            return HandshakeState::Sending;
+        }
+        if self.current_retransmit_count >= self.maximum_retransmit_number {
+            warn!(
+                "[handshake:{}] {} current_retransmit_count {} >= maximum_retransmit_number {}, HandshakeState::Errored",
+                srv_cli_str(self.state.is_client),
+                self.current_flight,
+                self.current_retransmit_count,
+                self.maximum_retransmit_number,
+            );
+            self.current_retransmit_timer = None;
+            HandshakeState::Errored
+        } else {
+            self.current_retransmit_count += 1;
+            // Both timer expiry and a repeated peer flight indicate loss. Never
+            // shorten an explicitly configured interval longer than the ceiling.
+            if self.current_retransmit_interval < BACKOFF_CEILING {
+                self.current_retransmit_interval =
+                    (self.current_retransmit_interval * 2).min(BACKOFF_CEILING);
+            }
+            HandshakeState::Sending
         }
     }
+
     fn wait(&mut self) -> Result<HandshakeState> {
         if self.handshake_rx.take().is_some() {
             debug!(
@@ -192,6 +245,7 @@ impl DTLSConn {
                 srv_cli_str(self.state.is_client),
                 self.current_flight
             );
+            let prev_recv_seq = self.state.handshake_recv_sequence;
             let result = self.current_flight.parse(
                 /*&mut self.handle_queue_tx,*/ &mut self.state,
                 &self.cache,
@@ -214,11 +268,23 @@ impl DTLSConn {
                         self.current_retransmit_timer = None;
                         return Err(err);
                     }
+                    if alert.is_none() && self.has_complete_repeated_peer_flight() {
+                        self.repeated_flight_seqs.clear();
+                        return Ok(self.trigger_retransmit());
+                    }
                 }
                 Ok(next_flight) => {
                     // A partial or repeated flight must not cancel retransmission.
                     // Only a complete next flight advances the handshake (RFC 6347 4.2.4).
                     self.current_retransmit_timer = None;
+                    let new_recv_seq = self.state.handshake_recv_sequence;
+                    if new_recv_seq > prev_recv_seq
+                        && let (Ok(start), Ok(end)) =
+                            (u16::try_from(prev_recv_seq), u16::try_from(new_recv_seq))
+                    {
+                        self.prev_flight_recv_range = Some((start, end));
+                    }
+                    self.repeated_flight_seqs.clear();
                     debug!(
                         "[handshake:{}] {} -> {}",
                         srv_cli_str(self.state.is_client),
@@ -278,46 +344,22 @@ impl DTLSConn {
                 self.current_retransmit_count,
                 self.maximum_retransmit_number,
             );
-            if self.retransmit {
-                self.current_retransmit_count += 1;
-                if self.current_retransmit_count > self.maximum_retransmit_number {
-                    warn!(
-                        "[handshake:{}] {} current_retransmit_count {} > maximum_retransmit_number {}, HandshakeState::Errored",
-                        srv_cli_str(self.state.is_client),
-                        self.current_flight,
-                        self.current_retransmit_count,
-                        self.maximum_retransmit_number,
-                    );
-                    Some(HandshakeState::Errored)
-                } else {
-                    Some(HandshakeState::Sending)
-                }
-            } else {
-                self.current_retransmit_timer =
-                    Some(now + self.handshake_config.retransmit_interval);
-                Some(HandshakeState::Waiting)
-            }
+            Some(self.trigger_retransmit())
         } else if self.current_handshake_state == HandshakeState::Finished {
-            // RFC 6347 4.2.4: retransmit our last flight because the peer repeated its own, which
-            // means ours was lost. Count it against the same budget as any handshake
-            // retransmission, so a peer — or an attacker replaying unauthenticated epoch-0
-            // handshake records — cannot make a completed association regenerate its flight (a full
-            // Flight5 with certificate, for a client) without limit. Once the budget is spent, stop
-            // answering and stay Finished: the association is established, so exhausting
-            // retransmissions here must never take it to Errored the way the Waiting branch does —
-            // that would tear down a live connection.
-            self.current_retransmit_count += 1;
-            if self.current_retransmit_count > self.maximum_retransmit_number {
-                warn!(
-                    "[handshake:{}] {} last-flight retransmit budget spent ({} > {}), staying Finished",
-                    srv_cli_str(self.state.is_client),
-                    self.current_flight,
-                    self.current_retransmit_count,
-                    self.maximum_retransmit_number,
-                );
-                None
-            } else {
+            // Only the sender of the handshake's final flight owes this response.
+            // The endpoint admits one request per fresh, authenticated repeat of
+            // Finished. Never spend the active handshake budget or extend the window.
+            if self.current_flight.is_last_send_flight() {
+                self.handshake_completed_at
+                    .filter(|at| now.saturating_duration_since(*at) <= FINAL_FLIGHT_RECOVERY)
+                    .map(|_| HandshakeState::Sending)
+            } else if self.current_retransmit_count < self.maximum_retransmit_number {
+                // Bound optional replies from the other side to prevent an endless
+                // exchange of Finished messages between two completed peers.
+                self.current_retransmit_count += 1;
                 Some(HandshakeState::Sending)
+            } else {
+                None
             }
         } else {
             None

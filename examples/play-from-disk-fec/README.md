@@ -108,3 +108,12 @@ it is sized for and no more, and a block that loses two of ten is not recoverabl
 `--drop-one-in 20` to see the recovery keep up.
 
 Congrats, you have used WebRTC.rs!
+
+### Isolating recovery
+
+Use `--no-nack` on the sender to exclude retransmission. With the matching
+`save-to-disk-fec` receiver, compare `--drop-one-in 10` (one erasure per
+ten-packet block) with `--drop-one-in 10 --burst 3` (more losses than one
+repair packet can correct). Add `--no-fec` for an unprotected VP8 stream.
+Use `--debug --log-level debug` on both peers to compare lost and recovered
+sequence numbers and payloads. These verbose logs include media data.

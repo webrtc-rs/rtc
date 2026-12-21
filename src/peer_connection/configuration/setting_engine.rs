@@ -110,8 +110,8 @@ use std::sync::Arc;
 
 use crypto::RTCCryptoProvider;
 use dtls::cipher_suite::CipherSuiteId;
+use dtls::config::SrtpProfileSelection;
 use dtls::extension::extension_use_srtp::SrtpProtectionProfile;
-//TODO: use ice::agent::agent_config::{InterfaceFilterFn, IpFilterFn};
 //TODO: use ice::mdns::MulticastDnsMode;
 use ice::network_type::NetworkType;
 //TODO: use ice::udp_network::UDPNetwork;
@@ -214,6 +214,41 @@ impl Default for MulticastDNS {
     }
 }
 
+type InterfaceFilter = dyn Fn(&str) -> bool + Send + Sync;
+type IpFilter = dyn Fn(IpAddr) -> bool + Send + Sync;
+
+/// Local ICE address policy shared by the peer connection and its socket owner.
+///
+/// Apply both predicates before binding a socket or gathering on a shared listener.
+/// An unset predicate accepts every value. Clones share the same predicates.
+#[derive(Clone, Default)]
+pub struct IceCandidateFilters {
+    interface: Option<Arc<InterfaceFilter>>,
+    ip: Option<Arc<IpFilter>>,
+}
+
+impl IceCandidateFilters {
+    /// Whether both predicates are unset.
+    pub fn is_empty(&self) -> bool {
+        self.ip.is_none() && self.interface.is_none()
+    }
+
+    /// Whether the socket owner needs to look up interface names.
+    pub fn has_interface_filter(&self) -> bool {
+        self.interface.is_some()
+    }
+
+    /// Whether the named local network interface is eligible.
+    pub fn allows_interface(&self, name: &str) -> bool {
+        self.interface.as_ref().is_none_or(|filter| filter(name))
+    }
+
+    /// Whether a local IP address is eligible as a base for ICE gathering.
+    pub fn allows_ip(&self, ip: IpAddr) -> bool {
+        self.ip.as_ref().is_none_or(|filter| filter(ip))
+    }
+}
+
 /// ICE candidate gathering and filtering configuration.
 ///
 /// Controls which types of candidates are gathered, NAT mappings,
@@ -225,8 +260,7 @@ pub struct Candidates {
 
     /// Restrict candidate gathering to specific network types (e.g., UDP4, UDP6, TCP4).
     pub ice_network_types: Vec<NetworkType>,
-    //TODO: pub interface_filter: Arc<Option<InterfaceFilterFn>>,
-    //TODO: pub ip_filter: Arc<Option<IpFilterFn>>,
+
     /// External IP addresses for 1:1 NAT mappings (e.g., AWS Elastic IP).
     pub nat_1to1_ips: Vec<String>,
 
@@ -300,6 +334,54 @@ impl Default for SctpMaxMessageSize {
     }
 }
 
+/// Whether DTLS handshake packets ride in ICE connectivity checks, so the handshake overlaps
+/// ICE instead of following it ([SPED]).
+///
+/// Which of the two happened is reported by
+/// [`RTCDtlsTransport::ice_sped_outcome`](crate::peer_connection::transport::RTCDtlsTransport::ice_sped_outcome).
+///
+/// [SPED]: https://datatracker.ietf.org/doc/draft-hancke-webrtc-sped/
+#[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IceSpedMode {
+    /// Neither advertise `a=ice-options:sped` nor send or read the STUN attributes.
+    #[default]
+    Disabled,
+
+    /// Advertise `sped`, and embed only when the peer's description has it too (draft -01).
+    Negotiated,
+
+    /// Non-standard interoperability mode for peers known to support SPED without
+    /// signaling it. This can send SPED attributes even when the answer omits `sped`,
+    /// contrary to [SPED draft-01 §3.3.2.1]. Use [`Self::Negotiated`] for SDP negotiation.
+    /// Without an agreement, the first authenticated check or response after
+    /// signaling that lacks both attributes causes fallback while support is unknown.
+    ///
+    /// [SPED draft-01 §3.3.2.1]: https://www.ietf.org/archive/id/draft-hancke-webrtc-sped-01.html#section-3.3.2.1
+    InBand,
+}
+
+/// Whether this endpoint exchanges SCTP INIT chunks in SDP, so the data channel transport
+/// comes up without the SCTP handshake ([SNAP]).
+///
+/// The handshake is skipped only when both peers put an `a=sctp-init` attribute in their
+/// descriptions; with a peer that does not, the SCTP handshake runs as usual. Which of the
+/// two happened is reported by
+/// [`RTCSctpTransport::snap_outcome`](crate::peer_connection::transport::RTCSctpTransport::snap_outcome).
+///
+/// [SNAP]: https://datatracker.ietf.org/doc/draft-hancke-tsvwg-snap/
+#[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SctpSnapMode {
+    /// Neither advertise an INIT nor read the peer's.
+    #[default]
+    Disabled,
+
+    /// Advertise an INIT in offers, and in answers to offers that carry one, and read the
+    /// remote one.
+    Enabled,
+}
+
 /// Advanced configuration engine for fine-tuning WebRTC behavior.
 ///
 /// `SettingEngine` provides granular control over transport-level settings that
@@ -352,7 +434,10 @@ pub struct SettingEngine {
     pub(crate) timeout: Timeout,
     pub(crate) data_channel: DataChannel,
     pub(crate) turn_allocation_refresh_interval_cap: Option<Duration>,
+    #[cfg(feature = "turn-tls")]
+    pub(crate) turn_tls: Option<turn::tls::TurnTlsConfig>,
     pub(crate) candidates: Candidates,
+    candidate_filters: IceCandidateFilters,
     pub(crate) multicast_dns: MulticastDNS,
     pub(crate) replay_protection: ReplayProtection,
     pub(crate) sdp_media_level_fingerprints: bool,
@@ -362,7 +447,14 @@ pub struct SettingEngine {
     pub(crate) disable_media_engine_copy: bool,
     pub(crate) disable_media_engine_multiple_codecs: bool,
     pub(crate) srtp_protection_profiles: Vec<SrtpProtectionProfile>,
+    pub(crate) srtp_profile_selection: SrtpProfileSelection,
     pub(crate) dtls_cipher_suites: Vec<CipherSuiteId>,
+    /// Initial DTLS handshake retransmission timeout.
+    /// `None` (or `Duration::ZERO`) uses the `rtc-dtls` default (1 s).
+    pub(crate) dtls_flight_interval: Option<Duration>,
+    /// Maximum number of DTLS handshake flight retransmissions before failing.
+    /// `None` uses the `rtc-dtls` default (7).
+    pub(crate) dtls_maximum_retransmit_number: Option<usize>,
     pub(crate) receive_mtu: usize,
     pub(crate) mid_generator: Option<Arc<dyn Fn(isize) -> String + Send + Sync>>,
     /// Determines the max size of any message that may be sent through an SCTP transport.
@@ -376,11 +468,27 @@ pub struct SettingEngine {
     pub(crate) sctp_mtu: Option<u32>,
     /// SCTP streams share the bytes sent by weight (RFC 8260 section 3.6), off by default.
     pub(crate) sctp_weighted_fair_queueing: bool,
+    pub(crate) ice_sped: IceSpedMode,
+    pub(crate) sctp_snap: SctpSnapMode,
+    /// How many inbound SCTP streams, and so data channels the peer can open, to accept.
+    /// `None` uses the rtc-sctp default, 65535.
+    pub(crate) sctp_max_inbound_streams: Option<u16>,
+
+    /// Time-based SCTP loss detection with the undo of a needless cut (RFC 8985), off by default.
+    pub(crate) sctp_rack_tlp: bool,
+    /// Bounds of the SCTP retransmission timeout. `None` uses RFC 9260's 1 s, 1 s and 60 s.
+    pub(crate) sctp_rto: Option<sctp::RtoConfig>,
     pub(crate) ignore_rid_pause_for_recv: bool,
     pub(crate) write_ssrc_attributes_for_simulcast: bool,
 }
 
 impl SettingEngine {
+    /// Local ICE filters for the socket owner. Apply these on every bind, including
+    /// after an ICE restart. A candidate SDP line does not carry an interface name.
+    pub fn ice_candidate_filters(&self) -> &IceCandidateFilters {
+        &self.candidate_filters
+    }
+
     /// The crypto provider configured on this engine, if any.
     ///
     /// `None` means no provider has been set, so building a peer connection will resolve the
@@ -411,6 +519,14 @@ impl SettingEngine {
     /// the server.
     pub fn turn_allocation_refresh_interval_cap(&self) -> Option<Duration> {
         self.turn_allocation_refresh_interval_cap
+    }
+
+    /// Returns the TLS configuration an I/O layer uses for `turns:` servers.
+    ///
+    /// `None` means no TLS decision was made.
+    #[cfg(feature = "turn-tls")]
+    pub fn turn_tls(&self) -> Option<&turn::tls::TurnTlsConfig> {
+        self.turn_tls.as_ref()
     }
 
     /// Whether an ICE restart discards the local candidates gathered by the previous generation.
@@ -505,6 +621,19 @@ impl SettingEngineBuilder {
         self
     }
 
+    /// Declares whose preference order wins when the DTLS server intersects the
+    /// client's `use_srtp` offer with the configured protection profiles
+    /// (see [`dtls::config::SrtpProfileSelection`]). Only affects the server
+    /// side of the handshake; the default is [`SrtpProfileSelection::ClientPreference`]
+    /// (historical behavior).
+    pub fn with_srtp_profile_selection(
+        mut self,
+        srtp_profile_selection: SrtpProfileSelection,
+    ) -> Self {
+        self.0.srtp_profile_selection = srtp_profile_selection;
+        self
+    }
+
     /// Restricts the DTLS cipher suites offered during the handshake.
     ///
     /// An empty list (the default) uses the `dtls` crate's built-in set, which offers
@@ -538,6 +667,44 @@ impl SettingEngineBuilder {
         self
     }
 
+    /// Sets the initial DTLS handshake retransmission timeout.
+    /// Each retry doubles the timeout up to 60 seconds, or the initial value if
+    /// higher. A loss-free exchange restores the initial value (RFC 6347 §4.2.4.1).
+    ///
+    /// When unset (or `Duration::ZERO`), `rtc-dtls` uses its default of 1 second.
+    /// Transport preparation rejects intervals larger than `u64::MAX` nanoseconds.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+    ///
+    /// let setting_engine = SettingEngineBuilder::new()
+    ///     .with_dtls_flight_interval(Duration::from_millis(500))
+    ///     .build();
+    /// ```
+    pub fn with_dtls_flight_interval(mut self, interval: Duration) -> Self {
+        self.0.dtls_flight_interval = Some(interval);
+        self
+    }
+
+    /// Sets the maximum number of DTLS handshake flight retransmissions before failing.
+    ///
+    /// When unset, `rtc-dtls` uses its default of 7 retries per flight. Passing `0` disables
+    /// retries while awaiting a peer flight. Required final-flight replies after completion
+    /// are independent of this limit (RFC 6347 §4.2.4).
+    ///
+    /// ```
+    /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+    ///
+    /// let setting_engine = SettingEngineBuilder::new()
+    ///     .with_dtls_maximum_retransmit_number(15)
+    ///     .build();
+    /// ```
+    pub fn with_dtls_maximum_retransmit_number(mut self, max_retransmits: usize) -> Self {
+        self.0.dtls_maximum_retransmit_number = Some(max_retransmits);
+        self
+    }
+
     /// Caps the interval between TURN allocation Refresh requests.
     ///
     /// By default, TURN allocations are refreshed at half the lifetime advertised by the server.
@@ -545,6 +712,13 @@ impl SettingEngineBuilder {
     /// one second are rounded up by the TURN client.
     pub fn with_turn_allocation_refresh_interval_cap(mut self, cap: Duration) -> Self {
         self.0.turn_allocation_refresh_interval_cap = Some(cap);
+        self
+    }
+
+    /// Sets the TLS configuration an I/O layer uses for `turns:` servers.
+    #[cfg(feature = "turn-tls")]
+    pub fn with_turn_tls(mut self, config: turn::tls::TurnTlsConfig) -> Self {
+        self.0.turn_tls = Some(config);
         self
     }
 
@@ -746,24 +920,44 @@ impl SettingEngineBuilder {
         self
     }
 
-    /*todo:
-    /// set_interface_filter sets the filtering functions when gathering ICE candidates
-    /// This can be used to exclude certain network interfaces from ICE. Which may be
-    /// useful if you know a certain interface will never succeed, or if you wish to reduce
-    /// the amount of information you wish to expose to the remote peer
-    pub fn with_interface_filter(mut self, filter: InterfaceFilterFn) -> Self {
-        self.0.candidates.interface_filter = Arc::new(Some(filter));
+    /// Select local interfaces by OS name. Return `true` to use the interface.
+    ///
+    /// The socket owner must apply [the filters](SettingEngine::ice_candidate_filters)
+    /// while enumerating interfaces, before binding. The Sans-I/O core cannot
+    /// recover the interface name from a candidate.
+    pub fn with_interface_filter(
+        mut self,
+        filter: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.0.candidate_filters.interface = Some(Arc::new(filter));
         self
     }
 
-
-    /// set_ip_filter sets the filtering functions when gathering ICE candidates
-    /// This can be used to exclude certain ip from ICE. Which may be
-    /// useful if you know a certain ip will never succeed, or if you wish to reduce
-    /// the amount of information you wish to expose to the remote peer
-    pub fn with_ip_filter(mut self, filter: IpFilterFn) -> Self {
-        self.0.candidates.ip_filter = Arc::new(Some(filter));
-    }*/
+    /// Select local IP addresses for ICE. Return `true` to allow an address.
+    ///
+    /// Both filters must accept the local address. The socket owner evaluates the
+    /// predicates before binding. The core also checks host IPs before registration
+    /// and mDNS masking. Remote, reflexive and relayed addresses are outside this
+    /// policy. Predicates may run more than once and should be fast and consistent.
+    ///
+    /// ```
+    /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+    ///
+    /// let settings = SettingEngineBuilder::new()
+    ///     .with_interface_filter(|name| !name.starts_with("utun"))
+    ///     .with_ip_filter(|ip| !ip.is_loopback())
+    ///     .build();
+    /// let filters = settings.ice_candidate_filters();
+    /// assert!(!filters.allows_interface("utun3"));
+    /// assert!(!filters.allows_ip("::1".parse().unwrap()));
+    /// ```
+    pub fn with_ip_filter(
+        mut self,
+        filter: impl Fn(IpAddr) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.0.candidate_filters.ip = Some(Arc::new(filter));
+        self
+    }
 
     /// Configures 1:1 NAT IP mapping for cloud deployments.
     ///
@@ -1430,6 +1624,101 @@ impl SettingEngineBuilder {
         self
     }
 
+    /// Chooses whether DTLS handshake packets ride in ICE connectivity checks. See
+    /// [`IceSpedMode`]. The default is [`IceSpedMode::Disabled`]. Use
+    /// [`IceSpedMode::Negotiated`] for the draft procedure. [`IceSpedMode::InBand`]
+    /// explicitly opts into non-standard probing without SDP agreement.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rtc::peer_connection::configuration::setting_engine::{
+    ///     IceSpedMode, SettingEngineBuilder,
+    /// };
+    ///
+    /// let setting_engine = SettingEngineBuilder::new()
+    ///     .with_ice_sped(IceSpedMode::Negotiated)
+    ///     .build();
+    /// ```
+    pub fn with_ice_sped(mut self, mode: IceSpedMode) -> Self {
+        self.0.ice_sped = mode;
+        self
+    }
+
+    /// Chooses whether SCTP INIT chunks are exchanged in SDP so the SCTP handshake can be
+    /// skipped. See [`SctpSnapMode`]; the default is [`SctpSnapMode::Disabled`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rtc::peer_connection::configuration::setting_engine::{
+    ///     SctpSnapMode, SettingEngineBuilder,
+    /// };
+    ///
+    /// let setting_engine = SettingEngineBuilder::new()
+    ///     .with_sctp_snap(SctpSnapMode::Enabled)
+    ///     .build();
+    /// ```
+    pub fn with_sctp_snap(mut self, mode: SctpSnapMode) -> Self {
+        self.0.sctp_snap = mode;
+        self
+    }
+
+    /// Limits how many inbound SCTP streams this endpoint accepts, advertised as the Number of
+    /// Inbound Streams in its INIT or INIT ACK (RFC 9260 section 3.3.2). Each data channel uses
+    /// one stream in each direction (RFC 8831 section 6.4), so this bounds the stream ids the peer
+    /// can send on and the channels it can open: `maxChannels` is at most this. The peer's
+    /// streams are held per association, so a server that expects few channels can keep a peer
+    /// from making it hold many. At least 1; the default is 65535.
+    ///
+    /// The cap is in the INIT whether it is exchanged in SDP or on the wire (see
+    /// [`with_sctp_snap`](Self::with_sctp_snap)). RFC 8831 section 6.2 says an association
+    /// SHOULD negotiate 65535 streams; set this only when the application knows how many
+    /// channels it uses.
+    pub fn with_sctp_max_inbound_streams(mut self, streams: u16) -> Self {
+        self.0.sctp_max_inbound_streams = Some(streams.max(1));
+        self
+    }
+
+    /// Has SCTP detect loss by time as well as by gap reports (RFC 8985 RACK-TLP), and restore
+    /// a congestion window cut once the peer's duplicate reports prove the resends needless.
+    pub fn with_sctp_rack_tlp(mut self, enabled: bool) -> Self {
+        self.0.sctp_rack_tlp = enabled;
+        self
+    }
+
+    /// Sets the bounds of the SCTP retransmission timeout (RTO): the value it starts from before
+    /// a round trip is measured, and the lowest and highest it may take, backoff included.
+    ///
+    /// The default is RFC 9260's recommendation: 1 s initial, 1 s minimum and 60 s maximum. A
+    /// data channel that sends small, sparse messages rarely has enough in flight for fast
+    /// retransmit, so a lost message waits for the RTO, and repeated losses double it up to the
+    /// maximum. The example below caps both the measured RTO and timer backoff at 3 s.
+    /// For comparison, libwebrtc uses a 500 ms initial RTO, a 400 ms minimum and a 60 s
+    /// maximum, with a separate 3 s cap on timer backoff.
+    ///
+    /// RFC 9260 says the minimum SHOULD be 1 s, because a low one causes needless
+    /// retransmissions. Keep it above the peer's delayed acknowledgement, 200 ms by default.
+    /// The bounds are kept consistent: `min` is at least 1 ms, `max` at least `min`, and
+    /// `initial` between the two.
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+    /// let engine = SettingEngineBuilder::default()
+    ///     .with_sctp_rto(
+    ///         Duration::from_millis(500),
+    ///         Duration::from_millis(400),
+    ///         Duration::from_secs(3),
+    ///     )
+    ///     .build();
+    /// # let _ = engine;
+    /// ```
+    pub fn with_sctp_rto(mut self, initial: Duration, min: Duration, max: Duration) -> Self {
+        self.0.sctp_rto = Some(sctp::RtoConfig::new(initial, min, max));
+        self
+    }
+
     /// Controls whether to ignore RID pause signals for receiving transceivers.
     ///
     /// RID (RTP Stream Identifier) can signal pause/resume for individual streams
@@ -1495,6 +1784,18 @@ mod tests {
             setting_engine.turn_allocation_refresh_interval_cap(),
             Some(cap)
         );
+    }
+
+    #[cfg(all(
+        feature = "turn-tls-test-support",
+        any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")
+    ))]
+    #[test]
+    fn test_turn_tls() {
+        assert!(SettingEngine::default().turn_tls().is_none());
+        let config = turn::tls::test_support::TestCa::generate().config();
+        let setting_engine = SettingEngineBuilder::new().with_turn_tls(config).build();
+        assert!(setting_engine.turn_tls().is_some());
     }
 
     #[test]

@@ -105,6 +105,10 @@ impl Agent {
                         Box::<UseCandidateAttr>::default(),
                         Box::new(AttrControlling(self.tie_breaker)),
                         Box::new(PriorityAttr(pair.local_priority)),
+                        Box::new(
+                            self.sped
+                                .next_attributes(now, &self.pending_binding_requests),
+                        ),
                         Box::new(MessageIntegrity::new_short_term_integrity_with_provider(
                             remote_credentials.pwd.clone(),
                             self.crypto_provider.crypto(),
@@ -164,7 +168,8 @@ impl Agent {
     }
 
     /// Processes a Binding success response whose MESSAGE-INTEGRITY is valid. Returns whether it
-    /// answers, from where it was sent, a request of ours.
+    /// answers, from where it was sent, a request of ours; only such a response has its SPED
+    /// attributes read, before it can select the pair.
     pub(crate) fn handle_success_response(
         &mut self,
         now: Instant,
@@ -269,19 +274,37 @@ impl ControllingSelector for Agent {
             let username = remote_credentials.ufrag.clone()
                 + ":"
                 + self.ufrag_pwd.local_credentials.ufrag.as_str();
-            let mut msg = Message::new();
-            let result = msg.build(&[
+            let mut setters: Vec<Box<dyn Setter>> = vec![
                 Box::new(BINDING_REQUEST),
                 Box::new(TransactionId::new()),
                 Box::new(Username::new(ATTR_USERNAME, username)),
+            ];
+            // A lite remote follows only nominations, so the selected pair is nominated again on
+            // every check of it: a new address of ours then reaches the lite agent with its next
+            // check. See `Agent::set_remote_lite`.
+            if self.remote_lite
+                && self.selected_pair.is_some_and(|pair_index| {
+                    let pair = &self.candidate_pairs[pair_index];
+                    pair.local_index == local_index && pair.remote_index == remote_index
+                })
+            {
+                setters.push(Box::<UseCandidateAttr>::default());
+            }
+            setters.extend::<[Box<dyn Setter>; 5]>([
                 Box::new(AttrControlling(self.tie_breaker)),
                 Box::new(PriorityAttr(self.local_candidates[local_index].priority())),
+                Box::new(
+                    self.sped
+                        .next_attributes(now, &self.pending_binding_requests),
+                ),
                 Box::new(MessageIntegrity::new_short_term_integrity_with_provider(
                     remote_credentials.pwd.clone(),
                     self.crypto_provider.crypto(),
                 )),
                 Box::new(FINGERPRINT),
             ]);
+            let mut msg = Message::new();
+            let result = msg.build(&setters);
             (msg, result)
         };
 
@@ -312,6 +335,8 @@ impl ControllingSelector for Agent {
                 );
                 return false;
             }
+            // The response's SPED attributes are read before it can select the pair.
+            self.receive_sped(now, m);
 
             trace!(
                 "inbound STUN (SuccessResponse) from {} to {}",
@@ -459,6 +484,10 @@ impl ControlledSelector for Agent {
                 Box::new(Username::new(ATTR_USERNAME, username)),
                 Box::new(AttrControlled(self.tie_breaker)),
                 Box::new(PriorityAttr(self.local_candidates[local_index].priority())),
+                Box::new(
+                    self.sped
+                        .next_attributes(now, &self.pending_binding_requests),
+                ),
                 Box::new(MessageIntegrity::new_short_term_integrity_with_provider(
                     remote_credentials.pwd.clone(),
                     self.crypto_provider.crypto(),
@@ -501,6 +530,8 @@ impl ControlledSelector for Agent {
                 );
                 return false;
             }
+            // The response's SPED attributes are read before it can select the pair.
+            self.receive_sped(now, m);
 
             trace!(
                 "inbound STUN (SuccessResponse) from {} to {}",
@@ -551,20 +582,40 @@ impl ControlledSelector for Agent {
             // Track request received on the candidate pair
             self.candidate_pairs[pair_index].on_request_received();
 
-            let p = &self.candidate_pairs[pair_index];
             let use_candidate = m.contains(ATTR_USE_CANDIDATE);
-            if use_candidate {
+            if use_candidate && self.lite {
+                // https://tools.ietf.org/html/rfc8445#section-7.3.2
+                //
+                // An accepted nomination places its pair in the valid list and nominates
+                // it, without waiting for a check of this agent's own on the pair.
+                //
+                // The peer may nominate another pair later: libwebrtc keeps USE-CANDIDATE
+                // on every check of its selected pair against a lite agent, as with RFC
+                // 5245 aggressive nomination, and changes that pair when another one
+                // becomes better. Section 8.1.1 then has both agents use one of the
+                // nominated pairs, and the pairs of a lite agent have arbitrary
+                // priorities, so the latest nomination stands: it is the pair the peer
+                // is now sending on and checking, and so the one consent can be kept on.
+                self.candidate_pairs[pair_index].state = CandidatePairState::Succeeded;
+                // Selection can release a waiting SPED fallback flight.
+                self.send_binding_success(now, m, local_index, remote_index);
+                if self.get_selected_pair() != Some(pair_index) {
+                    self.set_selected_pair(now, Some(pair_index));
+                }
+            } else if use_candidate {
                 // https://tools.ietf.org/html/rfc8445#section-7.3.1.5
 
-                if p.state == CandidatePairState::Succeeded {
+                if self.candidate_pairs[pair_index].state == CandidatePairState::Succeeded {
                     // If the state of this pair is Succeeded, it means that the check
                     // previously sent by this pair produced a successful response and
                     // generated a valid pair (Section 7.2.5.3.2).  The agent sets the
                     // nominated flag value of the valid pair to true.
+                    // The peer must select the pair before receiving a direct
+                    // ClientHello that SPED held until nomination.
+                    self.send_binding_success(now, m, local_index, remote_index);
                     if self.get_selected_pair().is_none() {
                         self.set_selected_pair(now, Some(pair_index));
                     }
-                    self.send_binding_success(now, m, local_index, remote_index);
                 } else {
                     // If the received Binding request triggered a new check to be
                     // enqueued in the triggered-check queue (Section 7.3.1.4), once the

@@ -10,6 +10,14 @@ This example shows how to add Relay type local candidates using the sansio TURN 
 
 You need a TURN server running. You can use either:
 
+### Option 0: rtc-turn turn server
+
+From this repository (`--allow-private-peers` lets the relay reach a browser on the same machine):
+
+```bash
+cargo run -p rtc-turn --example turn_server_udp -- --user user=pass --allow-private-peers
+```
+
 ### Option 1: webrtc-rs/webrtc turn server
 
 From the webrtc-rs/webrtc repository:
@@ -53,6 +61,12 @@ cargo run --example trickle-ice-relay -- --turn-host 127.0.0.1 --turn-port 3478 
 Open [http://localhost:8080](http://localhost:8080). Click the "Start" button to initiate a PeerConnection.
 
 The WebSocket server runs on port 8081 and the HTTP server (for serving the HTML page) runs on port 8080.
+Change them with `--http-addr` and `--ws-addr`. With a WebSocket port other than 8081, open the page
+as `http://localhost:<http-port>/?wsPort=<ws-port>`; the example prints that URL. Run the example from
+the repository root, since it serves `examples/<name>/index.html`.
+
+Clicking "Stop" and then "Start" sends a new offer on the same WebSocket, which replaces the
+previous peer connection.
 
 ## Note
 

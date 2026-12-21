@@ -75,10 +75,10 @@ fn send_on_a_closed_channel_reports_closed() -> Result<()> {
     dc.close()?;
 
     let mut dc = pc.data_channel(id).expect("handle survives close");
-    assert_ne!(
+    assert_eq!(
         dc.send(Instant::now(), BytesMut::from(&b"dropped"[..])),
-        Ok(()),
-        "send on a closed channel must fail"
+        Err(Error::ErrDataChannelClosed),
+        "send on a closed channel must fail as closed"
     );
 
     Ok(())

@@ -20,6 +20,7 @@ use crate::packet::PartialDecode;
 use crate::shared::{
     AssociationEvent, AssociationEventInner, AssociationId, EndpointEvent, EndpointEventInner,
 };
+use crate::snap::{LocalInit, RemoteInit};
 use crate::util::{AssociationIdGenerator, RandomAssociationIdGenerator};
 use shared::{EcnCodepoint, TransportContext, TransportMessage, TransportProtocol};
 
@@ -177,12 +178,7 @@ impl Endpoint {
         config: ClientConfig,
         remote: SocketAddr,
     ) -> Result<(AssociationHandle, Association), ConnectError> {
-        if self.is_full() {
-            return Err(ConnectError::TooManyAssociations);
-        }
-        if remote.port() == 0 {
-            return Err(ConnectError::InvalidRemoteAddress(remote));
-        }
+        self.check_can_connect(remote)?;
 
         let remote_aid = RandomAssociationIdGenerator::new().generate_aid();
         let local_aid = self.new_aid();
@@ -190,6 +186,57 @@ impl Endpoint {
         let (ch, conn) =
             self.add_association(remote_aid, local_aid, remote, now, None, config.transport);
         Ok((ch, conn))
+    }
+
+    /// Start an Association from INIT chunks the peers exchanged out of band
+    ///
+    /// `local_init` is the INIT the peer was given and `remote_init` the one it gave. No
+    /// handshake runs: the association is established on return, with [`Event::Connected`]
+    /// queued, and sends nothing until the application does. The peer must start its own the
+    /// same way, since neither answers an INIT.
+    ///
+    /// The SCTP ports are taken from `config`, there being no INIT packet to learn them
+    /// from. Neither peer initiates such an association, and [`Association::side`] reports
+    /// [`Side::Client`](crate::Side::Client) on both.
+    ///
+    /// [`Event::Connected`]: crate::Event::Connected
+    pub fn connect_with_snap(
+        &mut self,
+        config: ClientConfig,
+        remote: SocketAddr,
+        local_init: LocalInit,
+        remote_init: &RemoteInit,
+    ) -> Result<(AssociationHandle, Association), ConnectError> {
+        self.check_can_connect(remote)?;
+        // The peer already holds this tag, so unlike `connect` a clash cannot be re-rolled.
+        let local_aid = local_init.initiate_tag();
+        if self.association_ids.contains_key(&local_aid) {
+            return Err(ConnectError::InitiateTagInUse);
+        }
+
+        let conn = Association::new_with_snap(
+            config.transport,
+            self.endpoint_config.get_max_payload_size(),
+            local_init,
+            remote_init,
+            remote,
+            self.local_addr,
+            self.transport_protocol,
+        );
+        let ch = self.register_association(remote_init.initiate_tag(), local_aid, remote);
+        Ok((ch, conn))
+    }
+
+    /// What every way of starting an association from this side requires: room for one
+    /// more, and a remote address with a port.
+    fn check_can_connect(&self, remote: SocketAddr) -> Result<(), ConnectError> {
+        if self.is_full() {
+            return Err(ConnectError::TooManyAssociations);
+        }
+        if remote.port() == 0 {
+            return Err(ConnectError::InvalidRemoteAddress(remote));
+        }
+        Ok(())
     }
 
     fn new_aid(&mut self) -> AssociationId {
@@ -283,6 +330,19 @@ impl Endpoint {
             now,
         );
 
+        (
+            self.register_association(remote_aid, local_aid, remote_addr),
+            conn,
+        )
+    }
+
+    /// Routes inbound packets that carry `local_aid` to a new handle.
+    fn register_association(
+        &mut self,
+        remote_aid: AssociationId,
+        local_aid: AssociationId,
+        remote_addr: SocketAddr,
+    ) -> AssociationHandle {
         let id = self.associations.insert(AssociationMeta {
             init_cid: remote_aid,
             cids_issued: 0,
@@ -292,8 +352,7 @@ impl Endpoint {
 
         let ch = AssociationHandle(id);
         self.association_ids.insert(local_aid, ch);
-
-        (ch, conn)
+        ch
     }
 
     /// Unconditionally reject future incoming associations
@@ -387,4 +446,7 @@ pub enum ConnectError {
     /// Use `Endpoint::connect_with` to specify a client configuration.
     #[error("no default client config")]
     NoDefaultClientConfig,
+    /// The initiate tag of the advertised INIT already routes to another association
+    #[error("initiate tag already in use")]
+    InitiateTagInUse,
 }

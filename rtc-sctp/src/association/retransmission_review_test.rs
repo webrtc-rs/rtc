@@ -33,9 +33,10 @@ fn recovery_checks_are_bounded_by_candidates_in_large_windows() -> Result<()> {
                 let tsn = a.cumulative_tsn_ack_point.wrapping_add(1);
                 if fast {
                     a.inflight_queue.get_mut(tsn).unwrap().miss_indicator = 3;
-                    a.will_retransmit_fast = true;
-                    // The next candidate terminates this one-packet pass.
+                    a.fast_retransmit = FastRetransmit::FirstPacket;
                     a.inflight_queue.get_mut(tsn + 1).unwrap().miss_indicator = 3;
+                    a.queue_retry(tsn);
+                    a.queue_retry(tsn + 1);
                 }
                 a.inflight_queue.lookups.set(0);
                 let packets = if fast {
@@ -81,7 +82,8 @@ fn deferred_retry_rechecks_expiry_without_retiring_unrelated_messages() -> Resul
                 .get_mut(sent[0].tsn)
                 .unwrap()
                 .miss_indicator = 3;
-            a.will_retransmit_fast = true;
+            a.queue_retry(sent[0].tsn);
+            a.fast_retransmit = FastRetransmit::FirstPacket;
         } else {
             a.handle_timeout(now + Duration::from_secs(1));
             // New DATA sent after the T3 marking pass is not a retry candidate.
@@ -122,7 +124,8 @@ fn later_exhausted_fragment_cancels_previously_selected_retry() -> Result<()> {
             .get_mut(sent[1].tsn)
             .unwrap()
             .miss_indicator = 3;
-        a.will_retransmit_fast = true;
+        a.queue_retry(sent[1].tsn);
+        a.fast_retransmit = FastRetransmit::FirstPacket;
         let fast = a.gather_outbound_fast_retransmission_packets(vec![], at);
         assert_eq!(
             vec![sent[1].tsn],
@@ -155,7 +158,7 @@ fn candidate_abandonment_covers_wrapped_fragments_after_partial_ack() -> Result<
             a.my_next_tsn = u32::MAX - 1;
             a.cumulative_tsn_ack_point = u32::MAX - 2;
             a.advanced_peer_tsn_ack_point = u32::MAX - 2;
-            a.cwnd = 3 * a.max_payload_size;
+            a.cwnd = 3 * (a.max_payload_size + DATA_CHUNK_HEADER_SIZE);
             let size = 4 * a.max_payload_size as usize;
             let now = Instant::now();
             let ppi = PayloadProtocolIdentifier::Binary;
@@ -184,7 +187,8 @@ fn candidate_abandonment_covers_wrapped_fragments_after_partial_ack() -> Result<
             assert!(a.inflight_queue.get(0).unwrap().acknowledged);
             if fast {
                 a.inflight_queue.get_mut(u32::MAX).unwrap().miss_indicator = 3;
-                a.will_retransmit_fast = true;
+                a.queue_retry(u32::MAX);
+                a.fast_retransmit = FastRetransmit::FirstPacket;
             } else {
                 a.handle_timeout(now + Duration::from_secs(1));
             }
@@ -262,10 +266,12 @@ fn benchmark_recovery_flushes() -> Result<()> {
                     let tsn = a.cumulative_tsn_ack_point.wrapping_add(1);
                     if fast {
                         a.inflight_queue.get_mut(tsn).unwrap().miss_indicator = 3;
+                        a.queue_retry(tsn);
                         if let Some(next) = a.inflight_queue.get_mut(tsn + 1) {
                             next.miss_indicator = 3;
+                            a.queue_retry(tsn + 1);
                         }
-                        a.will_retransmit_fast = true;
+                        a.fast_retransmit = FastRetransmit::FirstPacket;
                     }
                     let packets = if fast {
                         a.gather_outbound_fast_retransmission_packets(vec![], at)

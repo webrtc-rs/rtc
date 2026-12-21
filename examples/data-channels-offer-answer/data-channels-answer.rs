@@ -294,7 +294,7 @@ async fn main() -> Result<()> {
             Some(cmd) = cmd_rx.recv() => {
                 match cmd {
                     Command::AddIceCandidate(candidate) => {
-                        if let Err(e) = peer_connection.add_local_candidate(candidate) {
+                        if let Err(e) = peer_connection.add_remote_candidate(candidate) {
                             eprintln!("Failed to add ICE candidate: {}", e);
                         }
                     }

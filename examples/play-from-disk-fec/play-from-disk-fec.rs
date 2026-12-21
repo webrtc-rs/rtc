@@ -26,7 +26,10 @@ use rtc::media::io::ivf_reader::IVFReader;
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::RTCPeerConnectionBuilder;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
-use rtc::peer_connection::configuration::interceptor_registry::register_default_interceptors;
+use rtc::peer_connection::configuration::interceptor_registry::{
+    configure_nack, configure_rtcp_reports, configure_simulcast_extension_headers,
+    configure_twcc_receiver_only,
+};
 use rtc::peer_connection::configuration::media_engine::{
     MIME_TYPE_FLEX_FEC03, MIME_TYPE_VP8, MediaEngine,
 };
@@ -107,10 +110,25 @@ struct Cli {
     port: u16,
     #[arg(short, long)]
     video: String,
+    #[command(flatten)]
+    loss: Loss,
+}
+
+#[derive(clap::Args)]
+struct Loss {
     /// Drop one media packet in this many. `0` disables dropping, which is the way to see what the
     /// stream looks like without the loss this example exists to survive.
     #[arg(long, default_value_t = 5)]
     drop_one_in: u32,
+    /// Send bare VP8 for comparison with the protected stream.
+    #[arg(long)]
+    no_fec: bool,
+    /// Disable retransmission to isolate repair by FlexFEC.
+    #[arg(long)]
+    no_nack: bool,
+    /// Drop this many consecutive packets at each loss point.
+    #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u32).range(1..))]
+    burst: u32,
 }
 
 /// Discards outgoing media packets to simulate a lossy path, and counts what it did.
@@ -133,6 +151,7 @@ struct Cli {
 /// Repair packets are never dropped: they are identified by the FEC SSRC the stream negotiated and
 /// pass through untouched. Dropping them too would only add a second, uninteresting variable.
 struct DropFilter {
+    burst: u32,
     /// Drop one media packet in this many; `0` disables.
     drop_one_in: u32,
     /// The repair SSRC for each protected stream, so repair traffic is exempt.
@@ -145,8 +164,9 @@ struct DropFilter {
 }
 
 impl DropFilter {
-    fn new(drop_one_in: u32) -> Self {
+    fn new(drop_one_in: u32, burst: u32) -> Self {
         Self {
+            burst,
             drop_one_in,
             fec_ssrcs: Vec::new(),
             media_packets: 0,
@@ -200,6 +220,11 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for DropFilter {
         // Repair packets travel on their own SSRC and are never dropped.
         if self.fec_ssrcs.contains(&rtp_packet.header.ssrc) {
             self.fec_packets += 1;
+            log::debug!(
+                "repair {} pt={}",
+                rtp_packet.header.ssrc,
+                rtp_packet.header.payload_type
+            );
             self.write_queue.push_back(msg);
             return Ok(());
         }
@@ -209,8 +234,17 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for DropFilter {
         }
         self.media_packets += 1;
 
-        if self.drop_one_in != 0 && self.media_packets % self.drop_one_in as u64 == 0 {
+        if self.drop_one_in != 0
+            && self.media_packets >= u64::from(self.drop_one_in)
+            && self.media_packets % u64::from(self.drop_one_in) < u64::from(self.burst)
+        {
             self.dropped_packets += 1;
+            log::debug!(
+                "lost {} {} {:?}",
+                rtp_packet.header.ssrc,
+                rtp_packet.header.sequence_number,
+                rtp_packet.payload
+            );
             // Swallowed: the packet is not queued, so nothing below this interceptor — the pacer,
             // the TWCC sender, the send history — ever sees it, exactly as if the path had lost it.
             return Ok(());
@@ -262,7 +296,15 @@ async fn main() -> Result<()> {
     let output_log_file = cli.output_log_file;
     let log_level = log::LevelFilter::from_str(&cli.log_level)?;
     let video_file = cli.video;
-    let drop_one_in = cli.drop_one_in;
+    // A burst as long as the interval would drop every packet after the first few.
+    if cli.loss.drop_one_in != 0 && cli.loss.burst >= cli.loss.drop_one_in {
+        return Err(anyhow::anyhow!(
+            "--burst {} must be shorter than --drop-one-in {}",
+            cli.loss.burst,
+            cli.loss.drop_one_in
+        ));
+    }
+
     if cli.debug {
         env_logger::Builder::new()
             .target(if !output_log_file.is_empty() {
@@ -315,7 +357,7 @@ async fn main() -> Result<()> {
         input_sdp_file,
         is_client,
         video_file,
-        drop_one_in,
+        cli.loss,
     )
     .await
     {
@@ -332,7 +374,12 @@ async fn run(
     input_sdp_file: String,
     is_client: bool,
     video_file: String,
-    drop_one_in: u32,
+    Loss {
+        drop_one_in,
+        no_fec,
+        no_nack,
+        burst,
+    }: Loss,
 ) -> Result<()> {
     // Everything below is the RTC API! Thanks for using it ❤️.
     let socket = UdpSocket::bind(format!("{host}:{port}")).await?;
@@ -376,7 +423,9 @@ async fn run(
         payload_type: FLEX_FEC_PAYLOAD_TYPE,
         ..Default::default()
     };
-    media_engine.register_codec(fec_codec, RtpCodecKind::Video)?;
+    if !no_fec {
+        media_engine.register_codec(fec_codec, RtpCodecKind::Video)?;
+    }
 
     // The interceptor chain. Slots decide the order, not the sequence of these calls. On the write
     // walk, from the application down to the wire:
@@ -392,10 +441,22 @@ async fn run(
                 .with_num_fec_packets(NUM_FEC_PACKETS)
                 .build(),
         )
-        .with(Slot::from(DROP_FILTER_SLOT), DropFilter::new(drop_one_in));
+        .with(
+            Slot::from(DROP_FILTER_SLOT),
+            DropFilter::new(drop_one_in, burst),
+        );
 
-    // Use the default set of Interceptors
-    let registry = register_default_interceptors(registry, &mut media_engine)?;
+    // The default set of interceptors, composed step by step (the same steps
+    // `register_default_interceptors` takes) so that `--no-nack` can leave out
+    // retransmission and nothing else.
+    let registry = if no_nack {
+        registry
+    } else {
+        configure_nack(registry, &mut media_engine)
+    };
+    configure_simulcast_extension_headers(&mut media_engine)?;
+    let registry =
+        configure_rtcp_reports(configure_twcc_receiver_only(registry, &mut media_engine)?);
 
     // Create RTC peer connection configuration
     let config = RTCConfigurationBuilder::new()
@@ -427,7 +488,7 @@ async fn run(
                 // The other half of the repair association: the SSRC the encoder sends repair
                 // packets on, and the one `DropFilter` exempts. Naming it here rather than
                 // letting one be minted keeps every SSRC this example puts on the wire explicit.
-                fec: Some(RTCRtpFecParameters { ssrc: fec_ssrc }),
+                fec: (!no_fec).then_some(RTCRtpFecParameters { ssrc: fec_ssrc }),
                 ..Default::default()
             },
             codec: video_codec.rtp_codec.clone(),
@@ -495,13 +556,15 @@ async fn run(
     peer_connection.set_remote_description(Instant::now(), answer)?;
 
     println!("listening {}...", socket.local_addr()?);
-    if drop_one_in == 0 {
-        println!("dropping disabled: this is play-from-disk with FEC and no induced loss");
+    let repair = if no_fec {
+        "no FlexFEC repair".to_owned()
     } else {
-        println!(
-            "dropping 1 media packet in {drop_one_in} at the wire; \
-             repair is {NUM_FEC_PACKETS} per {NUM_MEDIA_PACKETS}"
-        );
+        format!("repair is {NUM_FEC_PACKETS} per {NUM_MEDIA_PACKETS}")
+    };
+    if drop_one_in == 0 {
+        println!("dropping disabled: no induced loss; {repair}");
+    } else {
+        println!("dropping {burst} media packet(s) in {drop_one_in} at the wire; {repair}");
     }
 
     let (message_tx, mut message_rx) = channel::<(RTCRtpSenderId, rtp::Packet)>(8);
