@@ -334,10 +334,12 @@ impl RTCRtpSender<'_> {
 
     /// Replaces the currently sent track with a new media track.
     ///
-    /// The new track must be of the same media kind (audio, video, etc) as the original, and
-    /// carry the same SSRCs, RTX and FEC SSRCs and RIDs, so that it is sent on the RTP streams
-    /// already negotiated. Track replacement is then performed without renegotiation. To stop
-    /// sending instead, use [`RTCPeerConnection::remove_track`].
+    /// The new track must be of the same media kind (audio, video, etc) as the original, and is
+    /// sent on the RTP streams already negotiated, so track replacement is performed without
+    /// renegotiation. Its codings must have the sender's RIDs; each SSRC, RTX SSRC and FEC SSRC
+    /// must be the sender's or left unset, in which case it takes the sender's, as with the SSRCs
+    /// the sender minted for its first track. To stop sending instead, use
+    /// [`RTCPeerConnection::remove_track`].
     ///
     /// # Parameters
     ///
@@ -346,8 +348,9 @@ impl RTCRtpSender<'_> {
     /// # Errors
     ///
     /// - [`Error::ErrRTPSenderNewTrackHasIncorrectKind`] if the track kinds do not match.
-    /// - [`Error::ErrRTPSenderNewTrackHasIncorrectEnvelope`] if the new track's SSRCs, RTX or
-    ///   FEC SSRCs, or RIDs differ from the current track's (W3C `InvalidModificationError`).
+    /// - [`Error::ErrRTPSenderNewTrackHasIncorrectEnvelope`] if the new track has another number
+    ///   of codings, another RID, or sets an SSRC, RTX or FEC SSRC other than the sender's (W3C
+    ///   `InvalidModificationError`).
     ///
     /// # Replacing with no track
     ///

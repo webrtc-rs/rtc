@@ -1,17 +1,20 @@
 //! `RTCRtpSender::replace_track` (webrtc#1006, W3C webrtc-pc `replaceTrack`).
 //!
 //! A sender switches tracks without renegotiation: the replacement is sent on the RTP streams
-//! already negotiated, so it must carry the sender's SSRCs and RIDs, and the remote keeps the
-//! track it has. A track that cannot be sent without renegotiation, or of another kind, is
-//! refused.
+//! already negotiated, so it must carry the sender's SSRCs and RIDs, or leave them unset to take
+//! the sender's, and the remote keeps the track it has. A track that cannot be sent without
+//! renegotiation, or of another kind, is refused.
 //!
-//! Each case connects an offerer sending VP8 to an answerer over loopback UDP.
+//! Each case connects an offerer sending VP8, with RTX, to an answerer over loopback UDP. The
+//! offerer's track names no RTX SSRC, so the sender mints one.
 
 use anyhow::{Result, bail, ensure};
 use bytes::BytesMut;
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
-use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_VP8, MediaEngine};
+use rtc::peer_connection::configuration::media_engine::{
+    MIME_TYPE_RTX, MIME_TYPE_VP8, MediaEngine,
+};
 use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::{RTCPeerConnectionEvent, RTCTrackEvent};
 use rtc::peer_connection::message::RTCMessage;
@@ -24,7 +27,7 @@ use rtc::rtp;
 use rtc::rtp_transceiver::RTCRtpSenderId;
 use rtc::rtp_transceiver::rtp_sender::{
     RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
-    RtpCodecKind,
+    RTCRtpRtxParameters, RtpCodecKind,
 };
 use rtc::sansio::Protocol;
 use rtc::shared::error::Error;
@@ -66,6 +69,19 @@ impl Side {
             RTCRtpCodecParameters {
                 rtp_codec: vp8(),
                 payload_type: 96,
+            },
+            RtpCodecKind::Video,
+        )?;
+        media_engine.register_codec(
+            RTCRtpCodecParameters {
+                rtp_codec: RTCRtpCodec {
+                    mime_type: MIME_TYPE_RTX.to_owned(),
+                    clock_rate: 90000,
+                    channels: 0,
+                    sdp_fmtp_line: "apt=96".to_owned(),
+                    rtcp_feedback: vec![],
+                },
+                payload_type: 97,
             },
             RtpCodecKind::Video,
         )?;
@@ -302,16 +318,31 @@ impl Pair {
 /// A track the offerer can send in place of its first one: `id`, in stream `stream`, of `kind`,
 /// on `ssrc`.
 fn track(id: &str, stream: &str, kind: RtpCodecKind, ssrc: u32) -> MediaStreamTrack {
+    coded(
+        id,
+        stream,
+        kind,
+        RTCRtpCodingParameters {
+            ssrc: Some(ssrc),
+            ..Default::default()
+        },
+    )
+}
+
+/// Like [`track`], on the given SSRCs.
+fn coded(
+    id: &str,
+    stream: &str,
+    kind: RtpCodecKind,
+    rtp_coding_parameters: RTCRtpCodingParameters,
+) -> MediaStreamTrack {
     MediaStreamTrack::new(
         stream.to_owned(),
         id.to_owned(),
         id.to_owned(),
         kind,
         vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(ssrc),
-                ..Default::default()
-            },
+            rtp_coding_parameters,
             codec: vp8(),
             ..Default::default()
         }],
@@ -330,15 +361,29 @@ impl Pair {
         let sender = self.offerer.pc.rtp_sender(self.sender)?;
         Some(sender.track().track_id().clone())
     }
+
+    /// The SSRC and RTX SSRC of the track the sender is sending.
+    fn sender_ssrcs(&mut self) -> Option<(Option<u32>, Option<u32>)> {
+        let sender = self.offerer.pc.rtp_sender(self.sender)?;
+        let parameters = &sender.track().codings().first()?.rtp_coding_parameters;
+        Some((parameters.ssrc, parameters.rtx.as_ref().map(|rtx| rtx.ssrc)))
+    }
 }
 
 #[tokio::test]
 async fn a_track_on_the_senders_ssrc_replaces_it_without_renegotiation() -> Result<()> {
     let mut pair = Pair::connected().await?;
     let ssrc = pair.ssrc;
+    let sent = pair.sender_ssrcs();
+    ensure!(
+        matches!(sent, Some((Some(_), Some(_)))),
+        "the sender minted no RTX SSRC: {sent:?}"
+    );
 
+    // The replacement names no RTX SSRC, so it takes the sender's.
     pair.replace(track("camera", "other", RtpCodecKind::Video, ssrc))?;
     ensure!(pair.sender_track_id().as_deref() == Some("camera"));
+    ensure!(pair.sender_ssrcs() == sent, "{:?}", pair.sender_ssrcs());
 
     let before = pair.received;
     pair.run(true, |p| p.received >= before + 10).await?;
@@ -389,5 +434,56 @@ async fn a_track_of_another_kind_is_refused() -> Result<()> {
         "{result:?}"
     );
     ensure!(pair.sender_track_id().as_deref() == Some("video"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_track_with_the_senders_ssrcs_replaces_it() -> Result<()> {
+    let mut pair = Pair::connected().await?;
+    let sent = pair.sender_ssrcs();
+    let Some((Some(ssrc), Some(rtx))) = sent else {
+        bail!("the sender minted no RTX SSRC: {sent:?}");
+    };
+    let camera = RTCRtpCodingParameters {
+        ssrc: Some(ssrc),
+        rtx: Some(RTCRtpRtxParameters { ssrc: rtx }),
+        ..Default::default()
+    };
+    // And a track that leaves its SSRC unset takes the sender's too.
+    let unset = RTCRtpCodingParameters::default();
+    for parameters in [camera, unset] {
+        pair.replace(coded("camera", "stream", RtpCodecKind::Video, parameters))?;
+        ensure!(pair.sender_ssrcs() == sent, "{:?}", pair.sender_ssrcs());
+    }
+    let before = pair.received;
+    pair.run(true, |p| p.received >= before + 10).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_track_on_another_rtx_ssrc_is_refused() -> Result<()> {
+    let mut pair = Pair::connected().await?;
+    let sent = pair.sender_ssrcs();
+    let Some((Some(ssrc), Some(rtx))) = sent else {
+        bail!("the sender minted no RTX SSRC: {sent:?}");
+    };
+    let result = pair.replace(coded(
+        "camera",
+        "stream",
+        RtpCodecKind::Video,
+        RTCRtpCodingParameters {
+            ssrc: Some(ssrc),
+            rtx: Some(RTCRtpRtxParameters {
+                ssrc: rtx.wrapping_add(1),
+            }),
+            ..Default::default()
+        },
+    ));
+    ensure!(
+        result == Err(Error::ErrRTPSenderNewTrackHasIncorrectEnvelope),
+        "{result:?}"
+    );
+    ensure!(pair.sender_track_id().as_deref() == Some("video"));
+    ensure!(pair.sender_ssrcs() == sent);
     Ok(())
 }

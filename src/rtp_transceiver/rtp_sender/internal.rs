@@ -283,13 +283,60 @@ impl RTCRtpSenderInternal {
         if self.kind() != track.kind() {
             return Err(Error::ErrRTPSenderNewTrackHasIncorrectKind);
         }
-        if coding_envelope(&track) != coding_envelope(&self.sender_track) {
-            return Err(Error::ErrRTPSenderNewTrackHasIncorrectEnvelope);
-        }
-
-        self.sender_track = track;
+        self.sender_track = self.on_send_encodings(track)?;
 
         Ok(())
+    }
+
+    /// `track` as sent on this sender's RTP streams: its codings take the SSRCs, RTX and FEC
+    /// SSRCs of the sender's encodings, which are what was negotiated.
+    ///
+    /// A coding may leave any of those SSRCs unset, as the sender's own track may have: the
+    /// sender minted them when it was created. One it sets must be the sender's, and its RID
+    /// must be too.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ErrRTPSenderNewTrackHasIncorrectEnvelope`] if `track` has another number of
+    /// codings, another RID, or another SSRC, RTX or FEC SSRC.
+    fn on_send_encodings(&self, track: MediaStreamTrack) -> Result<MediaStreamTrack> {
+        if track.codings().len() != self.send_encodings.len() {
+            return Err(Error::ErrRTPSenderNewTrackHasIncorrectEnvelope);
+        }
+        // Unset, or the sender's.
+        let fits = |ssrc: Option<u32>, sent: Option<u32>| ssrc.is_none() || ssrc == sent;
+        let mut codings = Vec::with_capacity(self.send_encodings.len());
+        for (coding, encoding) in track.codings().iter().zip(&self.send_encodings) {
+            let (parameters, sent) = (
+                &coding.rtp_coding_parameters,
+                &encoding.rtp_coding_parameters,
+            );
+            if parameters.rid != sent.rid
+                || !fits(parameters.ssrc, sent.ssrc)
+                || !fits(
+                    parameters.rtx.as_ref().map(|rtx| rtx.ssrc),
+                    sent.rtx.as_ref().map(|rtx| rtx.ssrc),
+                )
+                || !fits(
+                    parameters.fec.as_ref().map(|fec| fec.ssrc),
+                    sent.fec.as_ref().map(|fec| fec.ssrc),
+                )
+            {
+                return Err(Error::ErrRTPSenderNewTrackHasIncorrectEnvelope);
+            }
+            let mut coding = coding.clone();
+            coding.rtp_coding_parameters.ssrc = sent.ssrc;
+            coding.rtp_coding_parameters.rtx = sent.rtx.clone();
+            coding.rtp_coding_parameters.fec = sent.fec.clone();
+            codings.push(coding);
+        }
+        Ok(MediaStreamTrack::new(
+            track.stream_id().clone(),
+            track.track_id().clone(),
+            track.label().clone(),
+            track.kind(),
+            codings,
+        ))
     }
 
     /// Returns the media stream IDs associated with this sender's track.
@@ -417,22 +464,4 @@ impl RTCRtpSenderInternal {
             }
         }
     }
-}
-
-/// The RID and the SSRCs of each of a track's codings, in order: what a replacement track must
-/// share with the track it replaces to be sent on the same RTP streams.
-fn coding_envelope(track: &MediaStreamTrack) -> Vec<(&str, Option<u32>, Option<u32>, Option<u32>)> {
-    track
-        .codings()
-        .iter()
-        .map(|coding| {
-            let parameters = &coding.rtp_coding_parameters;
-            (
-                parameters.rid.as_str(),
-                parameters.ssrc,
-                parameters.rtx.as_ref().map(|rtx| rtx.ssrc),
-                parameters.fec.as_ref().map(|fec| fec.ssrc),
-            )
-        })
-        .collect()
 }
