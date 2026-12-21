@@ -237,9 +237,12 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   `set_remote_description`: their streams are identified by the MID header extension (RFC 9143
   section 9.2), and an RTX or FEC packet does not claim a section. When the sender of such a
   section moves to another SSRC, that one takes over the track, and `OnOpen` fires again for the
-  track with the new SSRC. Reapplying such a description does not open the track again, nor does
-  moving a track to another stream, and a section's tracks no longer depend on whether its
-  `a=msid` and `a=ssrc-group` lines come before or after its `a=ssrc` lines.
+  track with the new SSRC. Late packets of the old SSRC do not take the track back. A stream with
+  a MID that no section has is discarded, also when there is only one section. Reapplying such a
+  description does not open the track again, nor does moving a track to another stream, and a
+  section's tracks no longer depend on whether its `a=msid` and `a=ssrc-group` lines come before
+  or after its `a=ssrc` lines. The `trackIdentifier` of inbound statistics follows a track whose
+  id changes.
 - GCC's overuse detector compares the delay trend scaled by the number of readings so far (at most
   60) with its threshold, and skips the first reading, as Pion's `adaptive_threshold.go` does
   (libwebrtc's "modified trend" is similar). Before, the raw per-group gradient (a fraction of a
