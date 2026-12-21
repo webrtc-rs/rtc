@@ -1592,6 +1592,14 @@ impl RTCPeerConnection {
         url: Option<&str>,
     ) -> Result<()> {
         let mut candidate: Candidate = unmarshal_candidate(candidate_value)?;
+        if candidate.candidate_type() == ice::candidate::CandidateType::Host
+            && !self
+                .setting_engine
+                .ice_candidate_filters()
+                .allows_ip(candidate.addr().ip())
+        {
+            return Ok(());
+        }
         let url = match candidate.candidate_type() {
             ice::candidate::CandidateType::ServerReflexive
             | ice::candidate::CandidateType::Relay => url,
