@@ -586,8 +586,25 @@ impl Agent {
             }
         }
 
+        let host = c.candidate_type() == CandidateType::Host;
         self.local_candidates.push(c);
         let local_index = self.local_candidates.len() - 1;
+
+        // A STUN result can precede its host. Preserve pair state and indices
+        // (including nomination) when that host arrives.
+        if host && !self.candidate_pairs.is_empty() {
+            for i in 0..local_index {
+                if self.local_check_base(i) == local_index {
+                    for pair in &mut self.candidate_pairs {
+                        if pair.local_index == i {
+                            pair.local_index = local_index;
+                            pair.local_priority = self.local_candidates[local_index].priority();
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
 
         for remote_index in 0..self.remote_candidates.len() {
             if self.local_candidates[local_index]
@@ -1128,7 +1145,42 @@ impl Agent {
         }
     }
 
+    // RFC 8445 §6.1.2.4: a reflexive address is advertised, but checks
+    // originate from its base. Never combine distinct interfaces or TURN paths.
+    fn local_check_base(&self, index: usize) -> usize {
+        let local = &self.local_candidates[index];
+        if !matches!(
+            local.candidate_type(),
+            CandidateType::ServerReflexive | CandidateType::PeerReflexive
+        ) {
+            return index;
+        }
+        let base = local.base_addr();
+        let mut best = index;
+        for (i, candidate) in self.local_candidates.iter().enumerate() {
+            if candidate.network_type() != local.network_type()
+                || candidate.component() != local.component()
+                || candidate.tcp_type() != local.tcp_type()
+                || candidate.base_addr() != base
+            {
+                continue;
+            }
+            match candidate.candidate_type() {
+                CandidateType::Host => return i,
+                CandidateType::ServerReflexive | CandidateType::PeerReflexive => {
+                    // With no host candidate, keep one representative per base.
+                    best = best.min(i);
+                }
+                _ => {}
+            }
+        }
+        best
+    }
+
     pub(crate) fn add_pair(&mut self, local_index: usize, remote_index: usize) {
+        if self.local_check_base(local_index) != local_index {
+            return;
+        }
         let p = CandidatePair::new(
             local_index,
             remote_index,
@@ -1140,6 +1192,7 @@ impl Agent {
     }
 
     pub(crate) fn find_pair(&self, local_index: usize, remote_index: usize) -> Option<usize> {
+        let local_index = self.local_check_base(local_index);
         for (index, p) in self.candidate_pairs.iter().enumerate() {
             if p.local_index == local_index && p.remote_index == remote_index {
                 return Some(index);
@@ -1281,12 +1334,12 @@ impl Agent {
                     return Some(index);
                 }
             } else if c.addr() == addr {
-                return Some(index);
+                return Some(self.local_check_base(index));
             } else if let Some(related_address) = &c.related_address
                 && related_address.address == addr.ip().to_string()
                 && related_address.port == addr.port()
             {
-                return Some(index);
+                return Some(self.local_check_base(index));
             }
         }
         None
