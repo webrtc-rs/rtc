@@ -51,6 +51,12 @@ pub(crate) struct RTCRtpTransceiverInternal {
     /// is subsequently rolled back must be stopped and removed, unless a track was later
     /// attached to them via `add_track`.
     created_by_remote_description: bool,
+    /// W3C webrtc-pc `[[Receptive]]`: whether the last applied description lets this side
+    /// receive. Media that arrives while it is false leaves a muted track muted.
+    receptive: bool,
+    /// W3C webrtc-pc `[[FiredDirection]]`: the direction the remote track was last processed
+    /// with, so a move away from receiving mutes the track once.
+    fired_direction: RTCRtpTransceiverDirection,
 }
 
 impl fmt::Debug for RTCRtpTransceiverInternal {
@@ -97,7 +103,25 @@ impl RTCRtpTransceiverInternal {
             preferred_codecs: vec![],
             stop_state: StopState::Active,
             created_by_remote_description: false,
+            receptive: false,
+            fired_direction: RTCRtpTransceiverDirection::Unspecified,
         }
+    }
+
+    pub(crate) fn receptive(&self) -> bool {
+        self.receptive
+    }
+
+    pub(crate) fn set_receptive(&mut self, receptive: bool) {
+        self.receptive = receptive;
+    }
+
+    pub(crate) fn fired_direction(&self) -> RTCRtpTransceiverDirection {
+        self.fired_direction
+    }
+
+    pub(crate) fn set_fired_direction(&mut self, direction: RTCRtpTransceiverDirection) {
+        self.fired_direction = direction;
     }
 
     /// Returns the media stream identification tag (mid) for this transceiver.

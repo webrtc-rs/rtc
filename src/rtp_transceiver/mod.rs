@@ -349,6 +349,8 @@ impl RTCRtpTransceiver<'_> {
             &self.peer_connection.media_engine,
             &mut self.peer_connection.interceptor,
         )?;
+        let now = self.peer_connection.pipeline_context.now;
+        self.peer_connection.end_remote_track(now, self.id);
         self.peer_connection.on_transceiver_changed();
         Ok(())
     }
