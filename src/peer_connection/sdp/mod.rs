@@ -885,9 +885,11 @@ impl RTCPeerConnection {
         let mut send_rids = vec![];
 
         if let Some(sender) = transceiver.sender_mut() {
-            let (encodings, track) = (
+            // The sender's msid, not its current track's: replacing the track does not change it.
+            let (encodings, stream_id, track_id) = (
                 sender.get_parameters(media_engine).encodings.clone(),
-                sender.track(),
+                sender.msid_stream_id().clone(),
+                sender.msid_track_id().clone(),
             );
 
             let is_simulcast = encodings.len() > 1
@@ -895,11 +897,7 @@ impl RTCPeerConnection {
                     .iter()
                     .all(|encoding| !encoding.rtp_coding_parameters.rid.is_empty());
 
-            media = media.with_property_attribute(format!(
-                "msid:{} {}",
-                track.stream_id(),
-                track.track_id()
-            ));
+            media = media.with_property_attribute(format!("msid:{} {}", stream_id, track_id));
 
             if write_ssrc_attributes_for_simulcast || !is_simulcast {
                 for encoding in &encodings {
@@ -932,26 +930,26 @@ impl RTCPeerConnection {
 
                         media = media.with_media_source(
                             ssrc,
-                            track.stream_id().clone(),    /* cname */
-                            track.stream_id().to_owned(), /* stream_id */
-                            track.track_id().to_owned(),
+                            stream_id.clone(),    /* cname */
+                            stream_id.to_owned(), /* stream_id */
+                            track_id.to_owned(),
                         );
 
                         if let Some(rtx) = encoding.rtp_coding_parameters.rtx.as_ref() {
                             media = media.with_media_source(
                                 rtx.ssrc,
-                                track.stream_id().clone(),    /* cname */
-                                track.stream_id().to_owned(), /* stream_id */
-                                track.track_id().to_owned(),
+                                stream_id.clone(),    /* cname */
+                                stream_id.to_owned(), /* stream_id */
+                                track_id.to_owned(),
                             );
                         }
 
                         if let Some(fec) = encoding.rtp_coding_parameters.fec.as_ref() {
                             media = media.with_media_source(
                                 fec.ssrc,
-                                track.stream_id().clone(),    /* cname */
-                                track.stream_id().to_owned(), /* stream_id */
-                                track.track_id().to_owned(),
+                                stream_id.clone(),    /* cname */
+                                stream_id.to_owned(), /* stream_id */
+                                track_id.to_owned(),
                             );
                         }
                     }

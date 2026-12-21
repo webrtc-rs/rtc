@@ -1,5 +1,5 @@
-use crate::media_stream::MediaStreamId;
 use crate::media_stream::track::MediaStreamTrack;
+use crate::media_stream::{MediaStreamId, MediaStreamTrackId};
 use crate::peer_connection::configuration::interceptor_registry::create_stream_info;
 use crate::peer_connection::configuration::media_engine::MediaEngine;
 use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
@@ -37,6 +37,11 @@ pub(crate) struct RTCRtpSenderInternal {
     sender_track: MediaStreamTrack,
     /// Media stream IDs associated with this sender's track
     associated_media_stream_ids: Vec<MediaStreamId>,
+    /// The stream id and track id the sender announces in `a=msid`: its first track's. They stay
+    /// the same when the track is replaced, as in browsers, so that a later renegotiation does
+    /// not present the remote with a different track on the same RTP streams.
+    msid_stream_id: MediaStreamId,
+    msid_track_id: MediaStreamTrackId,
     /// Encoding parameters for each simulcast/layered encoding
     send_encodings: Vec<RTCRtpEncodingParameters>,
     /// Negotiated codec parameters
@@ -73,6 +78,8 @@ impl RTCRtpSenderInternal {
 
         Self {
             kind,
+            msid_stream_id: track.stream_id().clone(),
+            msid_track_id: track.track_id().clone(),
             sender_track: track,
             associated_media_stream_ids,
             send_encodings,
@@ -87,6 +94,16 @@ impl RTCRtpSenderInternal {
     /// Returns the media track being sent.
     pub(crate) fn track(&self) -> &MediaStreamTrack {
         &self.sender_track
+    }
+
+    /// Returns the stream id the sender announces in `a=msid`, its first track's.
+    pub(crate) fn msid_stream_id(&self) -> &MediaStreamId {
+        &self.msid_stream_id
+    }
+
+    /// Returns the track id the sender announces in `a=msid`, its first track's.
+    pub(crate) fn msid_track_id(&self) -> &MediaStreamTrackId {
+        &self.msid_track_id
     }
 
     /// Returns the codec kind (audio or video) for this sender.
@@ -243,7 +260,10 @@ impl RTCRtpSenderInternal {
 
     /// Replaces the current track with a new media track.
     ///
-    /// The new track must be of the same media kind (audio or video) as the existing track.
+    /// The new track is sent on the RTP streams already set up for this sender, so it must be
+    /// of the sender's kind and carry the same SSRCs, RTX and FEC SSRCs and RIDs: those are
+    /// what the sender announces in SDP and binds to the interceptors. The sender's associated
+    /// media streams and its `a=msid` do not change.
     ///
     /// # Parameters
     ///
@@ -251,8 +271,10 @@ impl RTCRtpSenderInternal {
     ///
     /// # Errors
     ///
-    /// Returns `Error::ErrRTPSenderNewTrackHasIncorrectKind` if the new track's kind
-    /// doesn't match the sender's kind.
+    /// - `Error::ErrRTPSenderNewTrackHasIncorrectKind` if the new track's kind doesn't match
+    ///   the sender's kind.
+    /// - `Error::ErrRTPSenderNewTrackHasIncorrectEnvelope` if its SSRCs, RTX or FEC SSRCs, or
+    ///   RIDs differ from the current track's: it cannot be sent without renegotiation.
     ///
     /// ## Specifications
     ///
@@ -261,12 +283,9 @@ impl RTCRtpSenderInternal {
         if self.kind() != track.kind() {
             return Err(Error::ErrRTPSenderNewTrackHasIncorrectKind);
         }
-
-        //if transceiver.stopping  {
-        //  return Err(Error::InvalidStateError);
-        //}
-
-        self.associated_media_stream_ids = vec![track.stream_id().to_string()];
+        if coding_envelope(&track) != coding_envelope(&self.sender_track) {
+            return Err(Error::ErrRTPSenderNewTrackHasIncorrectEnvelope);
+        }
 
         self.sender_track = track;
 
@@ -287,7 +306,7 @@ impl RTCRtpSenderInternal {
     /// * `streams` - Vector of stream IDs to associate with the track
     pub(crate) fn set_streams(&mut self, streams: Vec<MediaStreamId>) {
         let associated_media_stream_ids = if streams.is_empty() {
-            vec![self.sender_track.stream_id().to_string()]
+            vec![self.msid_stream_id.clone()]
         } else {
             streams
         };
@@ -398,4 +417,22 @@ impl RTCRtpSenderInternal {
             }
         }
     }
+}
+
+/// The RID and the SSRCs of each of a track's codings, in order: what a replacement track must
+/// share with the track it replaces to be sent on the same RTP streams.
+fn coding_envelope(track: &MediaStreamTrack) -> Vec<(&str, Option<u32>, Option<u32>, Option<u32>)> {
+    track
+        .codings()
+        .iter()
+        .map(|coding| {
+            let parameters = &coding.rtp_coding_parameters;
+            (
+                parameters.rid.as_str(),
+                parameters.ssrc,
+                parameters.rtx.as_ref().map(|rtx| rtx.ssrc),
+                parameters.fec.as_ref().map(|fec| fec.ssrc),
+            )
+        })
+        .collect()
 }

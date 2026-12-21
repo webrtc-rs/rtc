@@ -1425,8 +1425,8 @@ impl RTCPeerConnection {
                             None => return true, // doesn't contain a single a=msid line
                         };
 
-                        let track = sender.track();
-                        if dmsid.split_whitespace().next() != Some(track.stream_id()) {
+                        if dmsid.split_whitespace().next() != Some(sender.msid_stream_id().as_str())
+                        {
                             return true;
                         }
                     }
