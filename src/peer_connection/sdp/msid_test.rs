@@ -134,6 +134,41 @@ fn appdata_is_still_the_track_id() {
     );
 }
 
+/// The media-level and source-level lines name the same track, so the appdata of either stands
+/// when the other has none, but not when it is about another stream.
+#[test]
+fn appdata_on_either_line_names_the_track() {
+    let media_level = parse(&[section(
+        "0",
+        &["a=msid:stream track", "a=ssrc:1 msid:stream"],
+    )]);
+    assert_eq!(
+        summary(&media_level),
+        [track("0", "stream", "track", Some(1), None)]
+    );
+
+    let source_level = parse(&[section(
+        "0",
+        &[
+            &["a=ssrc:1 msid:stream track", "a=msid:stream"][..],
+            &RIDS[..],
+        ]
+        .concat(),
+    )]);
+    let mut layers = track("0", "stream", "track", None, None);
+    layers.5 = vec!["f".into(), "h".into()];
+    assert_eq!(summary(&source_level), [layers]);
+
+    let other_stream = parse(&[section(
+        "0",
+        &["a=msid:stream track", "a=ssrc:1 msid:other"],
+    )]);
+    assert_eq!(
+        summary(&other_stream),
+        [track("0", "other", "", Some(1), None)]
+    );
+}
+
 #[test]
 fn malformed_msid_is_ignored() {
     for value in ["a=msid:", "a=msid:stream track extra", "a=msid: track"] {

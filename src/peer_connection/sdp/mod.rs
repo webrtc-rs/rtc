@@ -229,6 +229,18 @@ struct Msid<'a> {
     track_id: &'a str,
 }
 
+impl<'a> Msid<'a> {
+    /// This msid with its missing track id taken from `other`, if that names the same stream.
+    /// The media-level and source-level lines of a section describe the same track, and either
+    /// may be the one that carries the appdata.
+    fn or_track_id_of(self, other: Option<Msid<'a>>) -> Self {
+        match other {
+            Some(other) if self.track_id.is_empty() && self.stream_id == other.stream_id => other,
+            _ => self,
+        }
+    }
+}
+
 /// Parses an `a=msid` value. A value that does not conform is ignored (RFC 8830 section 3).
 fn parse_msid(value: &str) -> Option<Msid<'_>> {
     let mut split = value.split(' ');
@@ -357,7 +369,10 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
             })
             .map(|&ssrc| {
                 // A source-level msid names this SSRC's track; otherwise the media-level one does.
-                let msid = ssrc_msids.get(&ssrc).or(section_msid.as_ref());
+                let msid = ssrc_msids
+                    .get(&ssrc)
+                    .map(|msid| msid.or_track_id_of(section_msid))
+                    .or(section_msid);
                 TrackDetails {
                     mid: mid_value.to_string(),
                     kind: codec_type,
@@ -379,7 +394,17 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
         // RFC 8830 section 2 makes the track id (`msid-appdata`) optional and RFC 9429 section
         // 5.2.1 has senders omit it, so the stream id alone is enough here. A missing track id is
         // left empty; the receiver assigns one (RFC 8830 section 3.2.2), see `start_rtp`.
-        let msid = section_msid.or_else(|| ssrcs.iter().find_map(|s| ssrc_msids.get(s).copied()));
+        let mut source_msids = ssrcs
+            .iter()
+            .filter_map(|ssrc| ssrc_msids.get(ssrc).copied());
+        let msid = match section_msid {
+            Some(msid) => {
+                let named =
+                    source_msids.find(|m| m.stream_id == msid.stream_id && !m.track_id.is_empty());
+                Some(msid.or_track_id_of(named))
+            }
+            None => source_msids.next(),
+        };
         if let Some(msid) = msid {
             let rids = get_rids(media);
             if !rids.is_empty() {
