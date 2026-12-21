@@ -42,59 +42,50 @@ jobs:
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Show Chrome version
-        run: google-chrome --version
-      - name: Verify Chrome test inventory
-        shell: bash
-        run: |
-          test -s tests-chrome/cases.txt
-          cargo test -p rtc --test chrome_integration -- --ignored --list |
-            sed -n 's/: test$//p' | LC_ALL=C sort > "$RUNNER_TEMP/discovered.txt"
-          diff -u tests-chrome/cases.txt "$RUNNER_TEMP/discovered.txt"
-      - name: Run all Chrome cases
-        shell: bash
-        run: |
-          cargo test -p rtc --test chrome_integration -- --ignored --nocapture --test-threads=1 \
-            2>&1 | tee "$RUNNER_TEMP/chrome.log"
-          grep -F "test result: ok. $(wc -l < tests-chrome/cases.txt) passed;" "$RUNNER_TEMP/chrome.log"
-      - uses: actions/upload-artifact@v4
-        if: failure()
+      - uses: ./.github/actions/chrome
         with:
-          name: chrome-test-log
-          path: ${{ runner.temp }}/chrome.log
-          if-no-files-found: ignore
+          lane: api
+          selection: --api
 
   headless_chrome_examples:
-    name: Example Tests with Headless Chrome (${{ matrix.wave }})
+    name: Example Tests with Headless Chrome (${{ matrix.group }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
-        wave: ["A", "B", "C", "D", "E", "F"]
+        group: ["A", "B", "C", "D", "E", "F"]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Check local media tools
-        run: |
-          google-chrome --version
-          if ! command -v ffmpeg; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg
-          fi
-          ffmpeg -version
-      - name: Verify inventory and exercise example binaries
-        shell: bash
-        run: |
-          python3 tests-chrome/examples/inventory.py --run ${{ matrix.wave }} 2>&1 | tee "$RUNNER_TEMP/examples.log"
-      - uses: actions/upload-artifact@v4
-        if: failure()
+      - uses: ./.github/actions/chrome
         with:
-          name: chrome-examples-${{ matrix.wave }}
-          path: ${{ runner.temp }}/examples.log
+          lane: ${{ matrix.group }}
+          selection: --run ${{ matrix.group }}
+
+  chrome_coverage:
+    name: Chrome coverage
+    if: always()
+    needs: [headless_chrome_integration, headless_chrome_examples]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check inventory failure controls
+        run: python3 -B tests-chrome/test_chrome_suite.py
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chrome-evidence-*
+          merge-multiple: true
+          path: evidence
+      - name: Require every scenario at this revision
+        run: python3 tests-chrome/examples/inventory.py --aggregate evidence
+      - name: Require all Chrome jobs
+        if: always()
+        env:
+          EXAMPLES: ${{ needs.headless_chrome_examples.result }}
+          API: ${{ needs.headless_chrome_integration.result }}
+        run: test "$EXAMPLES" = success && test "$API" = success
 
   crypto_backend_baseline:
     name: Crypto baseline (${{ matrix.backend }})

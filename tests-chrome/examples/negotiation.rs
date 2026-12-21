@@ -95,6 +95,12 @@ async fn pages(first: &str) -> Result<()> {
     ensure!(status == 200 && body.contains("connectBtn"));
     message(&a, &b, "first-a").await?;
     message(&b, &a, "first-b").await?;
+    if std::env::var("CHROME_TEST_LOAD").as_deref() == Ok("extended") {
+        for i in 0..12 {
+            message(&a, &b, &format!("load-a-{i}")).await?;
+            message(&b, &a, &format!("load-b-{i}")).await?;
+        }
+    }
     let initiator = if first == "impolite" { &b } else { &a };
     initiator.eval("ws.send('connect')").await?;
     ex.wait_line("Data channel already exists", 5).await?;

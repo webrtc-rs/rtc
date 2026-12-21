@@ -1,0 +1,50 @@
+name: Run Chrome scenarios
+description: Run a manifest selection and retain the report even on failure
+inputs:
+  lane:
+    description: Artifact label
+    required: true
+  selection:
+    description: Space-separated inventory arguments
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: chrome-${{ inputs.lane }}
+    - name: Prepare local media tools
+      if: inputs.lane != 'api'
+      shell: bash
+      run: |
+        if ! command -v ffmpeg && [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux ]]; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+        fi
+        ffmpeg -version
+    - name: Run selected cases
+      shell: bash
+      env:
+        SELECTION: ${{ inputs.selection }}
+        LANE: ${{ inputs.lane }}
+      run: |
+        set -o pipefail
+        read -ra args <<< "$SELECTION"
+        python3 tests-chrome/examples/inventory.py "${args[@]}" --report "$RUNNER_TEMP/$LANE.json" 2>&1 | tee "$RUNNER_TEMP/$LANE.log"
+    - name: Retain evidence
+      if: always()
+      id: evidence
+      uses: actions/upload-artifact@v4
+      with:
+        name: chrome-evidence-${{ inputs.lane }}
+        if-no-files-found: error
+        path: |
+          ${{ runner.temp }}/${{ inputs.lane }}.json
+          ${{ runner.temp }}/${{ inputs.lane }}.log
+    - name: Link evidence
+      if: always() && steps.evidence.outputs.artifact-url != ''
+      shell: bash
+      env:
+        LINK: ${{ steps.evidence.outputs.artifact-url }}
+      run: echo "[Download Chrome evidence]($LINK)" >> "$GITHUB_STEP_SUMMARY"

@@ -1,5 +1,7 @@
 # Integration Tests with Headless Chrome
 
+Use the [regression runner](examples/README.md#regression-checks) for recorded API and example results, capability selection, and CI checks.
+
 See [Testing the example binaries](examples/README.md) for the separate `chrome_examples` suite.
 
 Each case pairs an rtc peer with a real Google Chrome RTCPeerConnection. Cargo builds one target from [main.rs](main.rs). The 35 browser cases are ignored in ordinary Cargo runs. GitHub Actions runs them serially in **Integration Tests with Headless Chrome** and compares discovery against [cases.txt](cases.txt).

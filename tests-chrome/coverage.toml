@@ -1,302 +1,678 @@
-# Phase 2. Exact libtest IDs for each Cargo example. Every case drives Chrome, except the
-# B08/B09 native pair: Chrome cannot take the passive ICE-TCP role ice-tcp-active-offer needs.
+# Intended scenarios. Runtime results are written to JSON outside this manifest.
+package = "rtc"
+target_count = 37
 
-[A01]
+[sources]
+"_root" = "cf00a913686aa928477b860dbcac9959c9f47eac63d0870b7577b19a9be8540f"
+"bandwidth-estimation-from-disk" = "78015dd7367b5c1fcb35bb87f234396e6d49b11dc635239ae81a5881c7e9a832"
+"broadcast" = "931fda321944cb5b6ad5ea25889407aee76ba401c4de8b52569966dbf593e15f"
+"data-channels" = "a2f2012a48451e49c6e449a7f67be7e44f98cb0a7f34f179773d1e45015de15d"
+"data-channels-close" = "c3203bfdeb85c3aa8d16b5719953f34e0a336202d800f918d594865b0686c66d"
+"data-channels-create" = "703ff256e8d6525baa004eb17e24c530ee499556ae7610259b7386a502358cf7"
+"data-channels-flow-control" = "5f59bed1b55fad85ed6c0e984e7073bf67deebca376cfa0e77a1bb1402ee18fa"
+"data-channels-offer-answer" = "94c75e26e786420f23860d6432a682685d8f2f4759da96cbf61084aa59533ad8"
+"data-channels-simple" = "e8ccd43d35e0bb88bd113272a80ba28c8bada054c79ec92c7b7fbd94edb259e4"
+"ice-restart" = "d7e673e36d302f8974539f0dbd045d1c6297bd585ed98fa17359ed02492a080a"
+"ice-tcp" = "3afb183b0c046575b41c8a82c75934ebc9737adc0aba1ef89dc122c68a1b5b38"
+"ice-tcp-active-passive" = "9ed1ae703d4a3af4c4fe0b5334f78f7584780947f3b137e02cac4b9aeef5eba4"
+"insertable-streams" = "04ddfcea0c1309c3392c0054760d65cd8a35d47c83910862892797ac46da9912"
+"mdns-query-and-gather" = "18267f14b5a64201e8b3b1ec33f9cff60d7e515f79b29b8916bbb8f22dc324a2"
+"perfect-negotiation" = "580aa51d33856c8fd88af416c5966f247453231c6939e6dcac2d83eb986c952c"
+"play-from-disk-fec" = "ea2f0025ee217551757b603c61590f1150e75be5bb5b590ab00884c4ad022dc3"
+"play-from-disk-h26x" = "2cc9d7cf05de68bf93f2a150125561b4dc484095faa6da7a34bc070fee47eb9b"
+"play-from-disk-playlist-control" = "f351391fc1bf2b43e2cc75d0bed624816b45ad4898ef2f008ae6f790410d6c9e"
+"play-from-disk-renegotiation" = "d66905c74f628cae72ca325c7d3622dcfbb590e58af91cb16241c64a843b9097"
+"play-from-disk-vpx" = "067c2cb856760b3c90c67bc2d95f394ae5498000cd297e8021e5501323a45109"
+"reflect" = "19d1f7a7e817004b44b9ad73b215a5b51fbd0248cd54276a320d8e5ea65e2791"
+"rtcp-processing" = "97722de9ba669fc6acf927bb134fbfe8c1c7688399f4b130e147aabc52a6c906"
+"rtp-forwarder" = "eec70b07a380858a3811c672ceeff9ebec346e50b66a6329b59e6590e87e4153"
+"rtp-to-webrtc" = "0b07d6a30761343f6614f3a7502f9671468d3d9a4db6b34696b5755909f70b11"
+"save-to-disk-av1" = "79c2c16db430b9dfa9eff98595056f8b70273f4e353db6efa019d76d37a867a0"
+"save-to-disk-fec" = "97355d2507301e724eaa105aafd4248a0ac8ec83a6273594879f45f2b03e5567"
+"save-to-disk-h26x" = "9405a39629c35b688e17dda26dac2d02876735d15e76a8f8fe97b8006fdd5722"
+"save-to-disk-vpx" = "430013c39ce06c19291d37f4b71cc62a636fee40b17fb01705527a18332128a9"
+"signal" = "cdb324d662b141021088f1aee865afddf6790a58b65a03ed33f5997787799e6a"
+"simulcast" = "6b2c9e2c91706ab7eeefc653b269d9133939439e44e92982086768dd481e8a39"
+"simulcast_bidirection" = "dd3a3f040f754fa7ffdf42d2c422e95c7f84b79db3d6423c5dd6f2aa9d6e6a6d"
+"stats" = "e2149d3d0c2e48cf4438f23434814d3346c5bf79d50d043a7fbdde94b64f761d"
+"swap-tracks" = "a7286268124bc7f1d223ba8e66d086ce13bd22a8a2cd1e6f9c22ec2f3366a282"
+"test-data" = "7d2d77cc4271336436789e469a9ad15909e5a74999a3f28c58681137fa4d481c"
+"trickle-ice" = "7c871a2ae733217c52f2fe6106c99bd6ac4d62f9e31e26d54b8001750bfb7b4b"
+"trickle-ice-host" = "f6edf9f8bb7f4d11713dedfab79dcace0acaab1b9439597a76bf6503c7720981"
+"trickle-ice-relay" = "00dc99cc1c40350104d22bbb483c60979cf6903d8f8dc75afb5c81621b2daa99"
+"trickle-ice-srflx" = "b81f843816dde0cf3e93ffff045e3cf0a9c8167bbfab076e4a823f36ae984bed"
+
+[gaps.hevc]
+expires = 2027-03-21
+record = "tests-chrome/GAPS.md"
+reason = "Positive H.265 playback and recording need a Chrome host with hardware support. Portable runs check refusal when unavailable."
+
+[gaps.passive-tcp]
+expires = 2027-03-21
+record = "tests-chrome/GAPS.md"
+reason = "Chrome cannot act as the passive ICE-TCP peer. The active offer has native evidence only."
+
+[gaps.offer-file]
+expires = 2027-03-21
+record = "tests-chrome/GAPS.md"
+reason = "Offer-first data-channels-create reads the answer file before Chrome can produce it. Stdin is covered."
+
+[gaps.simulcast]
+expires = 2027-03-21
+record = "tests-chrome/GAPS.md"
+reason = "Chrome cannot demonstrate three simultaneous return encodings on one receiver. Only the selected layer is decoded."
+
+[gaps.stats]
+expires = 2027-03-21
+record = "tests-chrome/GAPS.md"
+reason = "Stats tests check progress but not timestamp units or the remote priority formula."
+
+[gaps.nomination]
+expires = 2027-03-21
+record = "tests-chrome/GAPS.md"
+reason = "Relay-only checks verify relay traffic but cannot guarantee nomination of that path."
+
+# API IDs come from cases.txt. The package and module identify the exercised API.
+[api_defaults]
+owner = "webrtc-rs/rtc"
+runtime = "tokio"
+features = []
+role = "peer"
+fixture = "local Chrome peer"
+evidence = "scenario assertions in the named integration function"
+
+[api]
+"chrome_data_channels::channel_browser" = { id = "api/chrome_data_channels/channel_browser", capabilities = [], risk = false }
+"chrome_data_channels_close_by_browser::close_browser" = { id = "api/chrome_data_channels_close_by_browser/close_browser", capabilities = [], risk = false }
+"chrome_data_channels_close_by_rtc::close_rtc" = { id = "api/chrome_data_channels_close_by_rtc/close_rtc", capabilities = [], risk = false }
+"chrome_data_channels_create::channel_rtc" = { id = "api/chrome_data_channels_create/channel_rtc", capabilities = [], risk = false }
+"chrome_ice_restart_by_browser::restart_browser" = { id = "api/chrome_ice_restart_by_browser/restart_browser", capabilities = [], risk = true }
+"chrome_ice_restart_by_rtc::restart_rtc" = { id = "api/chrome_ice_restart_by_rtc/restart_rtc", capabilities = [], risk = true }
+"chrome_interceptor_rtcp_reports::reports_custom" = { id = "api/chrome_interceptor_rtcp_reports/reports_custom", capabilities = [], risk = false }
+"chrome_interceptor_rtcp_reports::reports_default" = { id = "api/chrome_interceptor_rtcp_reports/reports_default", capabilities = [], risk = false }
+"chrome_interceptor_rtcp_reports::sender_report" = { id = "api/chrome_interceptor_rtcp_reports/sender_report", capabilities = [], risk = false }
+"chrome_mdns_query_and_gather::gather_browser" = { id = "api/chrome_mdns_query_and_gather/gather_browser", capabilities = ["mdns"], risk = false }
+"chrome_mdns_query_and_gather::gather_rtc" = { id = "api/chrome_mdns_query_and_gather/gather_rtc", capabilities = ["mdns"], risk = false }
+"chrome_mdns_query_and_gather::query_browser" = { id = "api/chrome_mdns_query_and_gather/query_browser", capabilities = ["mdns"], risk = false }
+"chrome_mdns_query_and_gather::query_rtc" = { id = "api/chrome_mdns_query_and_gather/query_rtc", capabilities = ["mdns"], risk = false }
+"chrome_media_rejection::reject_audio" = { id = "api/chrome_media_rejection/reject_audio", capabilities = [], risk = false }
+"chrome_media_rejection::video_only" = { id = "api/chrome_media_rejection/video_only", capabilities = [], risk = false }
+"chrome_play_from_disk_remote_first::disk_after" = { id = "api/chrome_play_from_disk_remote_first/disk_after", capabilities = [], risk = false }
+"chrome_play_from_disk_vpx::disk_before" = { id = "api/chrome_play_from_disk_vpx/disk_before", capabilities = [], risk = false }
+"chrome_reflect_browser_to_rtc::reflect_browser" = { id = "api/chrome_reflect_browser_to_rtc/reflect_browser", capabilities = [], risk = false }
+"chrome_reflect_rtc_to_browser::reflect_rtc" = { id = "api/chrome_reflect_rtc_to_browser/reflect_rtc", capabilities = [], risk = false }
+"chrome_rtcp_processing::feedback" = { id = "api/chrome_rtcp_processing/feedback", capabilities = [], risk = false }
+"chrome_rtcp_processing::rtcp_browser" = { id = "api/chrome_rtcp_processing/rtcp_browser", capabilities = [], risk = false }
+"chrome_rtcp_processing::rtcp_rtc" = { id = "api/chrome_rtcp_processing/rtcp_rtc", capabilities = [], risk = false }
+"chrome_save_to_disk_vpx::record" = { id = "api/chrome_save_to_disk_vpx/record", capabilities = [], risk = false }
+"chrome_simulcast_browser_to_rtc::receive_layers" = { id = "api/chrome_simulcast_browser_to_rtc/receive_layers", capabilities = [], risk = false }
+"chrome_simulcast_browser_to_rtc::three_tracks" = { id = "api/chrome_simulcast_browser_to_rtc/three_tracks", capabilities = [], risk = false }
+"chrome_simulcast_rtc_to_browser::send_layers" = { id = "api/chrome_simulcast_rtc_to_browser/send_layers", capabilities = [], risk = false }
+"chrome_transceiver_stop::before" = { id = "api/chrome_transceiver_stop/before", capabilities = [], risk = false }
+"chrome_transceiver_stop::hold" = { id = "api/chrome_transceiver_stop/hold", capabilities = [], risk = false }
+"chrome_transceiver_stop::recycle" = { id = "api/chrome_transceiver_stop/recycle", capabilities = [], risk = true }
+"chrome_transceiver_stop::reverse" = { id = "api/chrome_transceiver_stop/reverse", capabilities = [], risk = false }
+"chrome_transceiver_stop::single" = { id = "api/chrome_transceiver_stop/single", capabilities = [], risk = false }
+"chrome_transceiver_stop::tag" = { id = "api/chrome_transceiver_stop/tag", capabilities = [], risk = false }
+"chrome_transceiver_stop::tag_reverse" = { id = "api/chrome_transceiver_stop/tag_reverse", capabilities = [], risk = false }
+"chrome_trickle_ice::trickle_browser" = { id = "api/chrome_trickle_ice/trickle_browser", capabilities = [], risk = false }
+"chrome_trickle_ice::trickle_rtc" = { id = "api/chrome_trickle_ice/trickle_rtc", capabilities = [], risk = false }
+
+[examples.A01]
 target = "data-channels"
-tests = [
-    "data_channels::a01_data_channels",
-    "data_channels::a01_data_channels_client",
-    "data_channels::a01_data_channels_file",
-    "signaling::signaling_debug_logging_keeps_answer_intact",
+source = "examples/data-channels/data-channels.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "offerer"
+fixture = "data channel"
+evidence = "ordered echo and periodic sends"
+cases = [
+    { id = "A01/data_channels", test = "data_channels::a01_data_channels", capabilities = [] },
+    { id = "A01/data_channels_client", test = "data_channels::a01_data_channels_client", capabilities = [] },
+    { id = "A01/data_channels_file", test = "data_channels::a01_data_channels_file", capabilities = [] },
+    { id = "A01/signaling_debug_logging_keeps_answer_intact", test = "signaling::signaling_debug_logging_keeps_answer_intact", capabilities = [] },
 ]
 
-[A02]
+[examples.A02]
 target = "data-channels-create"
-tests = [
-    "data_channels::a02_data_channels_create",
-    "data_channels::a02_data_channels_create_client",
-    "data_channels::a02_data_channels_create_passive_browser",
+source = "examples/data-channels-create/data-channels-create.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "answerer"
+fixture = "SCTP"
+evidence = "remotely created channel and bidirectional messages"
+cases = [
+    { id = "A02/data_channels_create", test = "data_channels::a02_data_channels_create", capabilities = [] },
+    { id = "A02/data_channels_create_client", test = "data_channels::a02_data_channels_create_client", capabilities = [] },
+    { id = "A02/data_channels_create_passive_browser", test = "data_channels::a02_data_channels_create_passive_browser", capabilities = [] },
 ]
 
-[A03]
+[examples.A03]
 target = "data-channels-close"
-tests = [
-    "data_channels::a03_data_channels_close_after_one",
-    "data_channels::a03_data_channels_close_by_browser",
-    "data_channels::a03_data_channels_close_default",
+source = "examples/data-channels-close/data-channels-close.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "creator"
+fixture = "close callbacks"
+evidence = "message count and channel closure"
+cases = [
+    { id = "A03/data_channels_close_after_one", test = "data_channels::a03_data_channels_close_after_one", capabilities = [] },
+    { id = "A03/data_channels_close_by_browser", test = "data_channels::a03_data_channels_close_by_browser", capabilities = [] },
+    { id = "A03/data_channels_close_default", test = "data_channels::a03_data_channels_close_default", capabilities = [] },
 ]
 
-[A04]
+[examples.A04]
 target = "data-channels-flow-control"
-tests = [
-    "data_channels::a04_flow_control_browser_requester",
-    "data_channels::a04_flow_control_browser_responder",
+source = "examples/data-channels-flow-control/data-channels-flow-control.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "peer"
+fixture = "stalled transport"
+evidence = "buffer limits and resumed throughput"
+cases = [
+    { id = "A04/flow_control_browser_requester", test = "data_channels::a04_flow_control_browser_requester", capabilities = [], role = "requester" },
+    { id = "A04/flow_control_browser_responder", test = "data_channels::a04_flow_control_browser_responder", capabilities = [], role = "responder" },
 ]
 
-[A05]
+[examples.A05]
 target = "data-channels-offer"
-tests = [
-    "data_channels::a05_data_channels_offer",
-    "data_channels::a05_data_channels_offer_malformed_answer",
+source = "examples/data-channels-offer-answer/data-channels-offer.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "answerer"
+fixture = "HTTP callbacks"
+evidence = "offer delivery and channel traffic"
+cases = [
+    { id = "A05/data_channels_offer", test = "data_channels::a05_data_channels_offer", capabilities = [] },
+    { id = "A05/data_channels_offer_malformed_answer", test = "data_channels::a05_data_channels_offer_malformed_answer", capabilities = [], proof = "negative", evidence = "Reject incompatible input or prevent media delivery" },
 ]
 
-[A06]
+[examples.A06]
 target = "data-channels-answer"
-tests = [
-    "data_channels::a06_data_channels_answer",
+source = "examples/data-channels-offer-answer/data-channels-answer.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "offerer"
+fixture = "HTTP callbacks"
+evidence = "answer delivery and channel traffic"
+cases = [
+    { id = "A06/data_channels_answer", test = "data_channels::a06_data_channels_answer", capabilities = [] },
 ]
 
-[A07]
+[examples.A07]
 target = "data-channels-simple"
-tests = [
-    "data_channels::a07_data_channels_simple",
+source = "examples/data-channels-simple/data-channels-simple.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "peer"
+fixture = "WebSocket"
+evidence = "session and application messages"
+cases = [
+    { id = "A07/data_channels_simple", test = "data_channels::a07_data_channels_simple", capabilities = [] },
 ]
 
-[B01]
+[examples.B01]
 target = "ice-restart"
-tests = [
-    "ice::b01_ice_restart",
+source = "examples/ice-restart/ice-restart.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "peer"
+fixture = "restart page"
+evidence = "changed credentials and resumed traffic"
+cases = [
+    { id = "B01/ice_restart", test = "ice::b01_ice_restart", capabilities = [], risk = true },
 ]
 
-[B02]
+[examples.B02]
 target = "trickle-ice-host"
-tests = [
-    "ice::b02_trickle_ice_host",
+source = "examples/trickle-ice-host/trickle-ice-host.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "peer"
+fixture = "host candidates"
+evidence = "connected pair and echo"
+cases = [
+    { id = "B02/trickle_ice_host", test = "ice::b02_trickle_ice_host", capabilities = [] },
 ]
 
-[B03]
+[examples.B03]
 target = "trickle-ice-srflx"
-tests = [
-    "ice::b03_trickle_ice_srflx",
+source = "examples/trickle-ice-srflx/trickle-ice-srflx.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "peer"
+fixture = "mapped STUN"
+evidence = "server reflexive candidate and echo"
+cases = [
+    { id = "B03/trickle_ice_srflx", test = "ice::b03_trickle_ice_srflx", capabilities = ["nat"] },
 ]
 
-[B04]
+[examples.B04]
 target = "trickle-ice-relay"
-tests = [
-    "ice::b04_trickle_ice_relay",
-    "ice::b04_trickle_ice_relay_bad_credentials",
+source = "examples/trickle-ice-relay/trickle-ice-relay.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "peer"
+fixture = "TURN"
+evidence = "relay candidate and peer traffic"
+cases = [
+    { id = "B04/trickle_ice_relay", test = "ice::b04_trickle_ice_relay", capabilities = ["turn"] },
+    { id = "B04/trickle_ice_relay_bad_credentials", test = "ice::b04_trickle_ice_relay_bad_credentials", capabilities = ["turn"], proof = "negative", evidence = "Reject incompatible input or prevent media delivery" },
 ]
 
-[B05]
+[examples.B05]
 target = "trickle-ice"
-tests = [
-    "ice::b05_trickle_ice_default",
-    "ice::b05_trickle_ice_h",
-    "ice::b05_trickle_ice_hr",
-    "ice::b05_trickle_ice_hr_relay_only",
-    "ice::b05_trickle_ice_hs",
-    "ice::b05_trickle_ice_hs_mapped_only",
-    "ice::b05_trickle_ice_hsr",
-    "ice::b05_trickle_ice_r",
-    "ice::b05_trickle_ice_s",
-    "ice::b05_trickle_ice_sr",
+source = "examples/trickle-ice/trickle-ice.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "peer"
+fixture = "local STUN and TURN"
+evidence = "candidate types and selected path"
+cases = [
+    { id = "B05/trickle_ice_default", test = "ice::b05_trickle_ice_default", capabilities = ["nat", "turn"] },
+    { id = "B05/trickle_ice_h", test = "ice::b05_trickle_ice_h", capabilities = ["nat", "turn"] },
+    { id = "B05/trickle_ice_hr", test = "ice::b05_trickle_ice_hr", capabilities = ["nat", "turn"] },
+    { id = "B05/trickle_ice_hr_relay_only", test = "ice::b05_trickle_ice_hr_relay_only", capabilities = ["nat", "turn"] },
+    { id = "B05/trickle_ice_hs", test = "ice::b05_trickle_ice_hs", capabilities = ["nat", "turn"] },
+    { id = "B05/trickle_ice_hs_mapped_only", test = "ice::b05_trickle_ice_hs_mapped_only", capabilities = ["nat", "turn"] },
+    { id = "B05/trickle_ice_hsr", test = "ice::b05_trickle_ice_hsr", capabilities = ["nat", "turn"] },
+    { id = "B05/trickle_ice_r", test = "ice::b05_trickle_ice_r", capabilities = ["nat", "turn"] },
+    { id = "B05/trickle_ice_s", test = "ice::b05_trickle_ice_s", capabilities = ["nat", "turn"] },
+    { id = "B05/trickle_ice_sr", test = "ice::b05_trickle_ice_sr", capabilities = ["nat", "turn"] },
 ]
 
-[B06]
+[examples.B06]
 target = "mdns-query-and-gather"
-tests = [
-    "ice::b06_mdns_query_and_gather",
-    "ice::b06_mdns_query_and_gather_client",
-    "ice::b06_mdns_query_only",
-    "ice::b06_mdns_unknown_name",
+source = "examples/mdns-query-and-gather/mdns-query-and-gather.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "peer"
+fixture = "mDNS multicast"
+evidence = "name resolution and data channel echo"
+cases = [
+    { id = "B06/mdns_query_and_gather", test = "ice::b06_mdns_query_and_gather", capabilities = ["mdns"] },
+    { id = "B06/mdns_query_and_gather_client", test = "ice::b06_mdns_query_and_gather_client", capabilities = ["mdns"] },
+    { id = "B06/mdns_query_only", test = "ice::b06_mdns_query_only", capabilities = ["mdns"] },
+    { id = "B06/mdns_unknown_name", test = "ice::b06_mdns_unknown_name", capabilities = ["mdns"], proof = "negative", evidence = "Reject incompatible input or prevent media delivery" },
 ]
 
-[B07]
+[examples.B07]
 target = "ice-tcp"
-tests = [
-    "ice::b07_ice_tcp",
+source = "examples/ice-tcp/ice-tcp.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "active"
+fixture = "ICE-TCP"
+evidence = "selected TCP transport and message boundaries"
+cases = [
+    { id = "B07/ice_tcp", risk = true, test = "ice::b07_ice_tcp", capabilities = ["ice-tcp"] },
 ]
 
-[B08]
+[examples.B08]
 target = "ice-tcp-active-offer"
-tests = [
-    "ice::b08_b09_ice_tcp_native_pair",
+source = "examples/ice-tcp-active-passive/ice-tcp-active-offer.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "native"
+fixture = "ICE-TCP"
+evidence = "active offer connects to passive answer"
+cases = [
+    { id = "B08/ice_tcp_native_pair", test = "ice::b08_b09_ice_tcp_native_pair", capabilities = ["ice-tcp"], proof = "native", role = "native", gap = "passive-tcp" },
 ]
 
-[B09]
+[examples.B09]
 target = "ice-tcp-passive-answer"
-tests = [
-    "ice::b08_b09_ice_tcp_native_pair",
-    "ice::b09_ice_tcp_passive_answer_chrome",
+source = "examples/ice-tcp-active-passive/ice-tcp-passive-answer.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "active"
+fixture = "ICE-TCP"
+evidence = "passive listener connection and data exchange"
+cases = [
+    { id = "B09/ice_tcp_native_pair", test = "ice::b08_b09_ice_tcp_native_pair", capabilities = ["ice-tcp"], proof = "native", role = "native", gap = "passive-tcp" },
+    { id = "B09/ice_tcp_passive_answer_chrome", test = "ice::b09_ice_tcp_passive_answer_chrome", capabilities = ["ice-tcp"] },
 ]
 
-[C01]
+[examples.C01]
 target = "play-from-disk-vpx"
-tests = [
-    "playback_recording::c01_play_invalid_ivf",
-    "playback_recording::c01_play_opus_only",
-    "playback_recording::c01_play_truncated_ivf",
-    "playback_recording::c01_play_vp8_only",
-    "playback_recording::c01_play_vp8_opus",
-    "playback_recording::c01_play_vp8_opus_client",
-    "playback_recording::c01_play_vp9_only",
-    "playback_recording::c01_play_vp9_opus",
+source = "examples/play-from-disk-vpx/play-from-disk-vpx.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "receiver"
+fixture = "IVF and Opus"
+evidence = "playback counters and file completion"
+cases = [
+    { id = "C01/play_invalid_ivf", test = "playback_recording::c01_play_invalid_ivf", capabilities = [], proof = "negative", evidence = "Reject incompatible input or prevent media delivery" },
+    { id = "C01/play_opus_only", test = "playback_recording::c01_play_opus_only", capabilities = [] },
+    { id = "C01/play_truncated_ivf", test = "playback_recording::c01_play_truncated_ivf", capabilities = [] },
+    { id = "C01/play_vp8_only", test = "playback_recording::c01_play_vp8_only", capabilities = [] },
+    { id = "C01/play_vp8_opus", test = "playback_recording::c01_play_vp8_opus", capabilities = [] },
+    { id = "C01/play_vp8_opus_client", test = "playback_recording::c01_play_vp8_opus_client", capabilities = [] },
+    { id = "C01/play_vp9_only", test = "playback_recording::c01_play_vp9_only", capabilities = [] },
+    { id = "C01/play_vp9_opus", test = "playback_recording::c01_play_vp9_opus", capabilities = [] },
 ]
 
-[C02]
+[examples.C02]
 target = "play-from-disk-h26x"
-tests = [
-    "playback_recording::c02_play_h264_only",
-    "playback_recording::c02_play_h264_opus",
-    "playback_recording::c02_play_h264_opus_client",
-    "playback_recording::c02_play_hevc_only",
-    "playback_recording::c02_play_hevc_opus",
-    "playback_recording::c02_play_opus_only",
+source = "examples/play-from-disk-h26x/play-from-disk-h26x.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "receiver"
+fixture = "Annex B and Opus"
+evidence = "selected codec and media playback"
+cases = [
+    { id = "C02/play_h264_only", test = "playback_recording::c02_play_h264_only", capabilities = ["h264"] },
+    { id = "C02/play_h264_opus", test = "playback_recording::c02_play_h264_opus", capabilities = ["h264"] },
+    { id = "C02/play_h264_opus_client", test = "playback_recording::c02_play_h264_opus_client", capabilities = ["h264"] },
+    { id = "C02/play_hevc_only", test = "playback_recording::c02_play_hevc_only", capabilities = ["hevc"], gap = "hevc" },
+    { id = "C02/play_hevc_opus", test = "playback_recording::c02_play_hevc_opus", capabilities = ["hevc"], gap = "hevc" },
+    { id = "C02/play_opus_only", test = "playback_recording::c02_play_opus_only", capabilities = [] },
 ]
 
-[C03]
+[examples.C03]
 target = "save-to-disk-vpx"
-tests = [
-    "playback_recording::c03_save_audio_only",
-    "playback_recording::c03_save_codec_mismatch",
-    "playback_recording::c03_save_default_path",
-    "playback_recording::c03_save_vp8_only",
-    "playback_recording::c03_save_vp8_opus",
-    "playback_recording::c03_save_vp8_opus_client",
-    "playback_recording::c03_save_vp9_only",
-    "playback_recording::c03_save_vp9_opus",
+source = "examples/save-to-disk-vpx/save-to-disk-vpx.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "sender"
+fixture = "camera and Web Audio"
+evidence = "recorded IVF or Ogg and decode"
+cases = [
+    { id = "C03/save_audio_only", test = "playback_recording::c03_save_audio_only", capabilities = [] },
+    { id = "C03/save_codec_mismatch", test = "playback_recording::c03_save_codec_mismatch", capabilities = [], proof = "negative", evidence = "Reject incompatible input or prevent media delivery" },
+    { id = "C03/save_default_path", test = "playback_recording::c03_save_default_path", capabilities = [] },
+    { id = "C03/save_vp8_only", test = "playback_recording::c03_save_vp8_only", capabilities = [] },
+    { id = "C03/save_vp8_opus", test = "playback_recording::c03_save_vp8_opus", capabilities = [] },
+    { id = "C03/save_vp8_opus_client", test = "playback_recording::c03_save_vp8_opus_client", capabilities = [] },
+    { id = "C03/save_vp9_only", test = "playback_recording::c03_save_vp9_only", capabilities = [] },
+    { id = "C03/save_vp9_opus", test = "playback_recording::c03_save_vp9_opus", capabilities = [] },
 ]
 
-[C04]
+[examples.C04]
 target = "save-to-disk-h26x"
-tests = [
-    "playback_recording::c04_save_codec_mismatch",
-    "playback_recording::c04_save_audio_only",
-    "playback_recording::c04_save_h264_default_path",
-    "playback_recording::c04_save_h264_only",
-    "playback_recording::c04_save_h264_opus",
-    "playback_recording::c04_save_h264_opus_client",
-    "playback_recording::c04_save_hevc_default_path",
-    "playback_recording::c04_save_hevc_only",
-    "playback_recording::c04_save_hevc_opus",
+source = "examples/save-to-disk-h26x/save-to-disk-h26x.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "sender"
+fixture = "camera and Web Audio"
+evidence = "Annex B or Ogg and decode"
+cases = [
+    { id = "C04/save_codec_mismatch", test = "playback_recording::c04_save_codec_mismatch", capabilities = [], proof = "negative", evidence = "Reject incompatible input or prevent media delivery" },
+    { id = "C04/save_audio_only", test = "playback_recording::c04_save_audio_only", capabilities = [] },
+    { id = "C04/save_h264_default_path", test = "playback_recording::c04_save_h264_default_path", capabilities = ["h264"] },
+    { id = "C04/save_h264_only", test = "playback_recording::c04_save_h264_only", capabilities = ["h264"] },
+    { id = "C04/save_h264_opus", test = "playback_recording::c04_save_h264_opus", capabilities = ["h264"] },
+    { id = "C04/save_h264_opus_client", test = "playback_recording::c04_save_h264_opus_client", capabilities = ["h264"] },
+    { id = "C04/save_hevc_default_path", test = "playback_recording::c04_save_hevc_default_path", capabilities = ["hevc"], gap = "hevc" },
+    { id = "C04/save_hevc_only", test = "playback_recording::c04_save_hevc_only", capabilities = ["hevc"], gap = "hevc" },
+    { id = "C04/save_hevc_opus", test = "playback_recording::c04_save_hevc_opus", capabilities = ["hevc"], gap = "hevc" },
 ]
 
-[C05]
+[examples.C05]
 target = "save-to-disk-av1"
-tests = [
-    "playback_recording::c05_save_codec_mismatch",
-    "playback_recording::c05_save_av1",
-    "playback_recording::c05_save_av1_client",
-    "playback_recording::c05_save_av1_default_path",
+source = "examples/save-to-disk-av1/save-to-disk-av1.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "sender"
+fixture = "camera"
+evidence = "AV1 temporal units and decode"
+cases = [
+    { id = "C05/save_codec_mismatch", test = "playback_recording::c05_save_codec_mismatch", capabilities = [], proof = "negative", evidence = "Reject incompatible input or prevent media delivery" },
+    { id = "C05/save_av1", test = "playback_recording::c05_save_av1", capabilities = ["av1"] },
+    { id = "C05/save_av1_client", test = "playback_recording::c05_save_av1_client", capabilities = ["av1"] },
+    { id = "C05/save_av1_default_path", test = "playback_recording::c05_save_av1_default_path", capabilities = ["av1"] },
 ]
 
-[C06]
+[examples.C06]
 target = "play-from-disk-renegotiation"
-tests = [
-    "playback_recording::c06_renegotiation",
-    "playback_recording::c06_renegotiation_client",
+source = "examples/play-from-disk-renegotiation/play-from-disk-renegotiation.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "receiver"
+fixture = "renegotiation page"
+evidence = "MID reuse and decoded tracks"
+cases = [
+    { id = "C06/renegotiation", test = "playback_recording::c06_renegotiation", capabilities = [], risk = true },
+    { id = "C06/renegotiation_client", test = "playback_recording::c06_renegotiation_client", capabilities = [], risk = true },
 ]
 
-[C07]
+[examples.C07]
 target = "play-from-disk-playlist-control"
-tests = [
-    "playback_recording::c07_playlist_chained",
-    "playback_recording::c07_playlist_edges",
-    "playback_recording::c07_playlist_single_untagged",
-    "playback_recording::c07_playlist_two_tracks",
+source = "examples/play-from-disk-playlist-control/play-from-disk-playlist-control.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "controller"
+fixture = "Ogg playlist"
+evidence = "audible track changes and control messages"
+cases = [
+    { id = "C07/playlist_chained", test = "playback_recording::c07_playlist_chained", capabilities = [] },
+    { id = "C07/playlist_edges", test = "playback_recording::c07_playlist_edges", capabilities = [] },
+    { id = "C07/playlist_single_untagged", test = "playback_recording::c07_playlist_single_untagged", capabilities = [] },
+    { id = "C07/playlist_two_tracks", test = "playback_recording::c07_playlist_two_tracks", capabilities = [] },
 ]
 
-[C08]
+[examples.C08]
 target = "insertable-streams"
-tests = [
-    "playback_recording::c08_insertable_decrypt",
-    "playback_recording::c08_insertable_decrypt_client",
-    "playback_recording::c08_insertable_no_decrypt",
-    "playback_recording::c08_insertable_no_transform",
-    "playback_recording::c08_insertable_wrong_key",
+source = "examples/insertable-streams/insertable-streams.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "receiver"
+fixture = "encoded frames"
+evidence = "transform output and decode counters"
+cases = [
+    { id = "C08/insertable_decrypt", test = "playback_recording::c08_insertable_decrypt", capabilities = [] },
+    { id = "C08/insertable_decrypt_client", test = "playback_recording::c08_insertable_decrypt_client", capabilities = [] },
+    { id = "C08/insertable_no_decrypt", test = "playback_recording::c08_insertable_no_decrypt", capabilities = [], proof = "negative", evidence = "Reject incompatible input or prevent media delivery" },
+    { id = "C08/insertable_no_transform", test = "playback_recording::c08_insertable_no_transform", capabilities = [], proof = "negative", evidence = "Reject incompatible input or prevent media delivery" },
+    { id = "C08/insertable_wrong_key", test = "playback_recording::c08_insertable_wrong_key", capabilities = [], proof = "negative", evidence = "Reject incompatible input or prevent media delivery" },
 ]
 
-[D01]
+[examples.D01]
 target = "reflect"
-tests = [
-    "media_routing::d01_reflect_audio",
-    "media_routing::d01_reflect_av",
-    "media_routing::d01_reflect_av_client",
-    "media_routing::d01_reflect_fiddle",
-    "media_routing::d01_reflect_nothing",
-    "media_routing::d01_reflect_video",
+source = "examples/reflect/reflect.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "peer"
+fixture = "audio and video markers"
+evidence = "returned media and stream identity"
+cases = [
+    { id = "D01/reflect_audio", test = "media_routing::d01_reflect_audio", capabilities = [] },
+    { id = "D01/reflect_av", test = "media_routing::d01_reflect_av", capabilities = [] },
+    { id = "D01/reflect_av_client", test = "media_routing::d01_reflect_av_client", capabilities = [] },
+    { id = "D01/reflect_fiddle", test = "media_routing::d01_reflect_fiddle", capabilities = [] },
+    { id = "D01/reflect_nothing", test = "media_routing::d01_reflect_nothing", capabilities = [], proof = "negative", evidence = "Reject incompatible input or prevent media delivery" },
+    { id = "D01/reflect_video", test = "media_routing::d01_reflect_video", capabilities = [] },
 ]
 
-[D02]
+[examples.D02]
 target = "broadcast"
-tests = [
-    "media_routing::d02_broadcast",
-    "media_routing::d02_broadcast_pages",
+source = "examples/broadcast/broadcast.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "publisher and viewer"
+fixture = "multiple pages"
+evidence = "forwarding between peers"
+cases = [
+    { id = "D02/broadcast", test = "media_routing::d02_broadcast", capabilities = [], risk = true },
+    { id = "D02/broadcast_pages", test = "media_routing::d02_broadcast_pages", capabilities = [], risk = true },
 ]
 
-[D03]
+[examples.D03]
 target = "swap-tracks"
-tests = [
-    "media_routing::d03_swap_tracks",
+source = "examples/swap-tracks/swap-tracks.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "peer"
+fixture = "video sources"
+evidence = "source rotation and playback continuity"
+cases = [
+    { id = "D03/swap_tracks", test = "media_routing::d03_swap_tracks", capabilities = [] },
 ]
 
-[D04]
+[examples.D04]
 target = "rtp-forwarder"
-tests = [
-    "media_routing::d04_rtp_forwarder",
-    "media_routing::d04_rtp_forwarder_remapped_pt",
+source = "examples/rtp-forwarder/rtp-forwarder.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "sender"
+fixture = "UDP sinks"
+evidence = "forwarded RTP headers and payload"
+cases = [
+    { id = "D04/rtp_forwarder", test = "media_routing::d04_rtp_forwarder", capabilities = [] },
+    { id = "D04/rtp_forwarder_remapped_pt", test = "media_routing::d04_rtp_forwarder_remapped_pt", capabilities = [] },
 ]
 
-[D05]
+[examples.D05]
 target = "rtp-to-webrtc"
-tests = [
-    "media_routing::d05_rtp_to_webrtc",
+source = "examples/rtp-to-webrtc/rtp-to-webrtc.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "receiver"
+fixture = "generated VP8 RTP"
+evidence = "decoded picture and packet flow"
+cases = [
+    { id = "D05/rtp_to_webrtc", test = "media_routing::d05_rtp_to_webrtc", capabilities = [] },
 ]
 
-[D06]
+[examples.D06]
 target = "rtcp-processing"
-tests = [
-    "media_routing::d06_rtcp_processing",
+source = "examples/rtcp-processing/rtcp-processing.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "sender"
+fixture = "RTCP reports"
+evidence = "feedback counters and traffic"
+cases = [
+    { id = "D06/rtcp_processing", test = "media_routing::d06_rtcp_processing", capabilities = [] },
 ]
 
-[D07]
+[examples.D07]
 target = "stats"
-tests = [
-    "media_routing::d07_stats",
-    "media_routing::d07_stats_client_file",
+source = "examples/stats/stats.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "peer"
+fixture = "stats snapshots"
+evidence = "candidate and media statistics"
+cases = [
+    { id = "D07/stats", test = "media_routing::d07_stats", capabilities = [] },
+    { id = "D07/stats_client_file", test = "media_routing::d07_stats_client_file", capabilities = [] },
 ]
 
-[D08]
+[examples.D08]
 target = "simulcast"
-tests = [
-    "media_routing::d08_simulcast",
+source = "examples/simulcast/simulcast.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "sender"
+fixture = "simulcast layers"
+evidence = "layer identity and resumed decode"
+cases = [
+    { id = "D08/simulcast", test = "media_routing::d08_simulcast", capabilities = [], risk = true },
 ]
 
-[E01]
+[examples.E01]
 target = "play-from-disk-fec"
-tests = [
-    "recovery::e01_browser_loss",
-    "recovery::e01_browser_no_loss",
-    "recovery::e01_browser_unprotected",
-    "recovery::e01_client_file",
+source = "examples/play-from-disk-fec/play-from-disk-fec.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "receiver"
+fixture = "VP8 packet filter"
+evidence = "wire loss and decoded video"
+cases = [
+    { id = "E01/browser_loss", test = "recovery::e01_browser_loss", capabilities = ["loss"], risk = true },
+    { id = "E01/browser_no_loss", test = "recovery::e01_browser_no_loss", capabilities = ["loss"] },
+    { id = "E01/browser_unprotected", test = "recovery::e01_browser_unprotected", capabilities = ["loss"] },
+    { id = "E01/client_file", test = "recovery::e01_client_file", capabilities = ["loss"] },
 ]
 
-[E02]
+[examples.E02]
 target = "save-to-disk-fec"
-tests = [
-    "recovery::e02_browser_sender",
-    "recovery::e02_client_file",
+source = "examples/save-to-disk-fec/save-to-disk-fec.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "sender"
+fixture = "VP8 and FlexFEC"
+evidence = "receiver counters and recorded video"
+cases = [
+    { id = "E02/browser_sender", test = "recovery::e02_browser_sender", capabilities = ["loss"] },
+    { id = "E02/client_file", test = "recovery::e02_client_file", capabilities = ["loss"] },
 ]
 
-[E03]
+[examples.E03]
 target = "bandwidth-estimation-from-disk"
-tests = [
-    "adaptation::e03_adaptation",
-    "adaptation::e03_client_file",
+source = "examples/bandwidth-estimation-from-disk/bandwidth-estimation-from-disk.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "receiver"
+fixture = "three IVF renditions"
+evidence = "feedback and decoded resolution"
+cases = [
+    { id = "E03/adaptation", test = "adaptation::e03_adaptation", capabilities = ["loss"], risk = true },
+    { id = "E03/client_file", test = "adaptation::e03_client_file", capabilities = ["loss"] },
 ]
 
-[F01]
+[examples.F01]
 target = "perfect-negotiation"
-tests = [
-    "negotiation::f01_both_connect",
-    "negotiation::f01_impolite_connect",
-    "negotiation::f01_impolite_glare",
-    "negotiation::f01_polite_connect",
-    "negotiation::f01_polite_glare",
+source = "examples/perfect-negotiation/perfect-negotiation.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "peer"
+fixture = "negotiation pages"
+evidence = "stable signaling and bidirectional messages"
+cases = [
+    { id = "F01/both_connect", test = "negotiation::f01_both_connect", capabilities = [], risk = true, proof = "demo", role = "controller" },
+    { id = "F01/impolite_connect", test = "negotiation::f01_impolite_connect", capabilities = [], proof = "demo", role = "controller" },
+    { id = "F01/impolite_glare", test = "negotiation::f01_impolite_glare", capabilities = [] },
+    { id = "F01/polite_connect", test = "negotiation::f01_polite_connect", capabilities = [], proof = "demo", role = "controller" },
+    { id = "F01/polite_glare", test = "negotiation::f01_polite_glare", capabilities = [] },
 ]
 
-[F02]
+[examples.F02]
 target = "simulcast_bidirection"
-tests = [
-    "simulcast::f02_browser",
+source = "examples/simulcast_bidirection/simulcast_bidirection.rs"
+features = []
+runtime = "tokio"
+owner = "webrtc-rs/rtc"
+role = "peer"
+fixture = "simulcast layers"
+evidence = "RID counters and quarter-layer decode"
+cases = [
+    { id = "F02/browser", test = "simulcast::f02_browser", variants = ["layer-q", "layer-h", "layer-f", "layer-all"], capabilities = [], risk = true },
 ]

@@ -57,6 +57,7 @@ async fn browser() -> Result<()> {
                 .await?;
             s.page.wait(&format!("__stats('inbound-rtp').then(a=>a.some(v=>v.framesDecoded>{before}+4 && v.frameWidth==={}))",q[2]),"quarter stream decode",12).await?;
         }
+        eprintln!("CHROME_VARIANT layer-{rid}");
     }
     s.finish(&[]).await
 }

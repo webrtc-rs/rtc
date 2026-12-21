@@ -936,8 +936,19 @@ async fn ice_tcp() -> Result<()> {
     let msgs = "document.querySelectorAll('#inboundDataChannelMessages p').length";
     page.wait(&format!("{msgs} >= 2"), "server messages", 10)
         .await?;
-    for i in 0..3 {
-        let text = format!("b07-{i}-{}", "x".repeat(700 * i));
+    // Vary message boundaries reproducibly on repeat runs.
+    let seed = std::env::var("CHROME_TEST_SEED")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let extended = std::env::var("CHROME_TEST_LOAD").as_deref() == Ok("extended");
+    let stride = if extended {
+        640 + (seed % 193) as usize
+    } else {
+        700
+    };
+    for i in 0..if extended { 8 } else { 3 } {
+        let text = format!("b07-{i}-{}", "x".repeat(stride * i));
         page.eval(&format!("dc.send({})", js(&text))).await?;
         ex.wait_line(&format!("Message from DataChannel: '{text}'"), 10)
             .await?;
