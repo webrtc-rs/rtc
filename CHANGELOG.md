@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`RTCTrackEvent::OnMute` and `RTCTrackEvent::OnUnmute`**
+  ([#382](https://github.com/webrtc-rs/rtc/issues/382)). A remote track is muted when a session
+  description stops this side receiving on its transceiver, as when the remote peer sets the
+  media section to `inactive`, or when an RTCP BYE names one of its SSRCs (W3C webrtc-pc,
+  "process the removal of a remote track"). Media arriving again on a transceiver that can
+  receive unmutes it. Only a track the application saw open is muted or unmuted.
 - **Configurable SCTP retransmission timeout**
   ([#402](https://github.com/webrtc-rs/rtc/issues/402)).
   `SettingEngineBuilder::with_sctp_rto(initial, min, max)` sets RFC 9260's RTO.Initial, RTO.Min
@@ -208,6 +214,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   id (`msid-<mid>`, with the SSRC appended when a section declares several, and made unique
   against every other id in the description), so re-applying the same description keeps the
   track's identity.
+- `RTCTrackEvent::OnClose` is now emitted
+  ([#382](https://github.com/webrtc-rs/rtc/issues/382)). A remote track that opened ends once its
+  transceiver stops, through `RTCRtpTransceiver::stop`, a session description that rejects its
+  media section, or `close()` (W3C webrtc-pc, "stop sending and receiving"). Before, `OnOpen` was
+  the only track event rtc raised.
 
 - Stopping a negotiated RTP transceiver now requests renegotiation. Subsequent offers
   reject its media section with port zero and remove its MID from BUNDLE. Answers retain

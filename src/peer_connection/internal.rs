@@ -1,5 +1,7 @@
 use super::*;
-use crate::peer_connection::event::{RTCPeerConnectionEvent, RTCPeerConnectionIceEvent};
+use crate::peer_connection::event::{
+    RTCPeerConnectionEvent, RTCPeerConnectionIceEvent, RTCTrackEvent,
+};
 use crate::peer_connection::handler::datachannel::DataChannelHandlerContext;
 use crate::peer_connection::handler::demuxer::DemuxerHandlerContext;
 use crate::peer_connection::handler::endpoint::EndpointHandlerContext;
@@ -746,9 +748,11 @@ impl RTCPeerConnection {
                             if sd.sdp_type == RTCSdpType::Answer {
                                 t.retire();
                             }
+                            self.end_remote_track(now, index);
                         }
                     }
                 }
+                self.process_remote_track_directions(now, sd, op);
                 if tag_rejected {
                     self.pipeline_context
                         .dtls_handler_context
@@ -912,6 +916,89 @@ impl RTCPeerConnection {
     ///
     /// The effect is identical regardless of whether the rollback was applied via
     /// `set_local_description` or `set_remote_description`, as the spec requires.
+    /// Ends the remote track of the transceiver at `index`, telling the application if it saw
+    /// the track open (W3C webrtc-pc, "stop sending and receiving": the receiver's track is
+    /// ended, which fires an event).
+    pub(crate) fn end_remote_track(&mut self, now: Instant, index: usize) {
+        let Some(track_id) = self.rtp_transceivers[index]
+            .receiver_mut()
+            .as_mut()
+            .and_then(|receiver| receiver.end_track())
+        else {
+            return;
+        };
+        let ctx = &mut self.pipeline_context.interceptor_handler_context;
+        ctx.queue_track_event(now, RTCTrackEvent::OnClose(track_id));
+        ctx.refresh_muted_tracks(&self.rtp_transceivers);
+    }
+
+    /// Applies the direction each media section of an applied description gives its transceiver
+    /// to that transceiver's remote track (W3C webrtc-pc, "set the RTCSessionDescription" and
+    /// "process remote tracks").
+    ///
+    /// A local description sets `[[Receptive]]` from its direction; a remote one clears it when
+    /// this side may no longer receive. Either way, an answer or any remote description that
+    /// moves the transceiver from receiving to not receiving mutes the track ("process the removal
+    /// of a remote track"), and records the direction as `[[FiredDirection]]`. A rejected section
+    /// is left to the rejection above, which ends the track instead.
+    fn process_remote_track_directions(
+        &mut self,
+        now: Instant,
+        sd: &RTCSessionDescription,
+        op: StateChangeOp,
+    ) {
+        if sd.sdp_type == RTCSdpType::Rollback {
+            return;
+        }
+        let Some(parsed) = &sd.parsed else {
+            return;
+        };
+        let remote = op == StateChangeOp::SetRemote;
+        let mut muted = false;
+        for media in &parsed.media_descriptions {
+            if media.is_webrtc_datachannel() || media.is_rejected() {
+                continue;
+            }
+            let Some(index) =
+                get_mid_value(media).and_then(|mid| Self::find_by_mid(mid, &self.rtp_transceivers))
+            else {
+                continue;
+            };
+            let t = &mut self.rtp_transceivers[index];
+            if t.stopped() {
+                continue;
+            }
+            // No direction attribute means sendrecv (RFC 8866, Section 6.7).
+            let direction = match get_peer_direction(media) {
+                RTCRtpTransceiverDirection::Unspecified => RTCRtpTransceiverDirection::Sendrecv,
+                direction if remote => direction.reverse(),
+                direction => direction,
+            };
+            if !remote {
+                t.set_receptive(direction.has_recv());
+            } else if !direction.has_recv() {
+                t.set_receptive(false);
+            }
+            if remote || matches!(sd.sdp_type, RTCSdpType::Answer | RTCSdpType::Pranswer) {
+                if !direction.has_recv()
+                    && t.fired_direction().has_recv()
+                    && let Some(track_id) = t.receiver_mut().as_mut().and_then(|r| r.mute_track())
+                {
+                    self.pipeline_context
+                        .interceptor_handler_context
+                        .queue_track_event(now, RTCTrackEvent::OnMute(track_id));
+                    muted = true;
+                }
+                self.rtp_transceivers[index].set_fired_direction(direction);
+            }
+        }
+        if muted {
+            self.pipeline_context
+                .interceptor_handler_context
+                .has_muted_tracks = true;
+        }
+    }
+
     pub(super) fn rollback_transceivers(&mut self) -> Result<()> {
         // Mids that were associated by the last stable offer/answer exchange. A transceiver
         // whose mid appears here was not associated by the rolled-back description and must be
