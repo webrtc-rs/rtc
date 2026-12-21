@@ -500,16 +500,6 @@ impl Agent {
             }
         }
 
-        // Filter by candidate type if candidate_types is configured.
-        let candidate_type = c.candidate_type();
-        if !self.candidate_types.is_empty() && !self.candidate_types.contains(&candidate_type) {
-            debug!(
-                "Ignoring local candidate with type {:?} (not in configured candidate types: {:?})",
-                candidate_type, self.candidate_types
-            );
-            return Ok(false);
-        }
-
         let mut mapped_srflx = None;
         if c.candidate_type() == CandidateType::Host
             && let Some(mapper) = &self.ext_ip_mapper
@@ -554,11 +544,18 @@ impl Agent {
             c.address = self.mdns_local_name.clone();
         }
 
-        if !self.push_local_candidate(c) {
-            return Ok(false);
+        // Candidate-type policy controls what we advertise. A hidden host
+        // can still supply the transport base for a permitted 1:1 mapping.
+        let mut added = false;
+        for candidate in std::iter::once(c).chain(mapped_srflx) {
+            if self.candidate_types.is_empty()
+                || self.candidate_types.contains(&candidate.candidate_type())
+            {
+                added |= self.push_local_candidate(candidate);
+            }
         }
-        if let Some(srflx) = mapped_srflx {
-            self.push_local_candidate(srflx);
+        if !added {
+            return Ok(false);
         }
 
         self.request_connectivity_check();
