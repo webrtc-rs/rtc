@@ -228,6 +228,16 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- A remote media section whose `a=msid` has no track id gets a receiver track
+  ([#339](https://github.com/webrtc-rs/rtc/issues/339)). RFC 8830 makes the appdata optional and
+  RFC 9429 section 5.2.1 has senders omit it, but such sections had no track and their media was
+  dropped. The receiver now assigns the track id (RFC 8830 section 3) and keeps the one already
+  associated with the section across renegotiation, including when a later description drops the
+  appdata. Several media sections without `a=ssrc` lines no longer fail
+  `set_remote_description`: their streams are identified by the MID header extension (RFC 8843
+  section 9.2), and an RTX or FEC packet does not claim a section. Reapplying such a description
+  does not open the track again, and a section's tracks no longer depend on whether its `a=msid`
+  and `a=ssrc-group` lines come before or after its `a=ssrc` lines.
 - GCC's overuse detector compares the delay trend scaled by the number of readings so far (at most
   60) with its threshold, and skips the first reading, as Pion's `adaptive_threshold.go` does
   (libwebrtc's "modified trend" is similar). Before, the raw per-group gradient (a fraction of a
