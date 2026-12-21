@@ -216,8 +216,12 @@ async function mediaTest(mode) {
 //   msid_bare         one video track, appdata removed
 //   msid_bare_layers  three RID layers of one track, appdata removed
 //   msid_bare_mid     three video sections, appdata and every a=ssrc line removed, so the streams
-//                     are identified by MID alone (RFC 8843 section 9.2)
+//                     are identified by MID alone (RFC 9143 section 9.2)
 //   msid_dropped      appdata present in the first offer and removed from the second
+//   msid_moved        setStreams moves the track to another stream before the second offer, which
+//                     has no appdata: the track must not open again
+//   msid_new_ssrc     two sections as in msid_bare_mid; Chrome's second offer has the first
+//                     section send from new SSRCs: the new stream must take over the track
 //   msid_reordered    a=msid after the a=ssrc lines, which no longer name the track themselves
 const bareMsid = sdp => sdp
     .replace(/^(a=msid:\S+) \S+\r$/gm, "$1\r")
@@ -231,10 +235,12 @@ const msidLast = sdp => sdp.split(/(?=^m=)/m).map(section => {
 
 async function msidTest(mode) {
     const munge = {msid_bare: bareMsid, msid_bare_layers: bareMsid, msid_bare_mid: s => noSsrc(bareMsid(s)),
-        msid_dropped: s => s, msid_reordered: msidLast}[mode];
-    const renegotiated = mode === "msid_dropped" ? bareMsid : munge;
-    const named = ["msid_dropped", "msid_reordered"].includes(mode);
-    const count = mode === "msid_bare_mid" ? 3 : 1;
+        msid_dropped: s => s, msid_moved: s => s, msid_new_ssrc: s => noSsrc(bareMsid(s)),
+        msid_reordered: msidLast}[mode];
+    const renegotiated = ["msid_dropped", "msid_moved"].includes(mode) ? bareMsid : munge;
+    const named = ["msid_dropped", "msid_moved", "msid_reordered"].includes(mode);
+    const byMid = ["msid_bare_mid", "msid_new_ssrc"].includes(mode);
+    const count = {msid_bare_mid: 3, msid_new_ssrc: 2}[mode] || 1;
     const stream = new MediaStream();
     const sources = [];
     for (let i = 0; i < count; ++i) {
@@ -245,24 +251,26 @@ async function msidTest(mode) {
         preferVP8(pc.addTransceiver(source.track, init));
     }
     const chromeTracks = sources.map(s => s.track.id);
-    async function negotiate(rewrite) {
-        await pc.setLocalDescription(await pc.createOffer());
+    // `rewriteLocal` changes Chrome's own offer, `rewrite` only the copy rtc gets.
+    async function negotiate(rewrite, rewriteLocal = s => s) {
+        const {sdp: created} = await pc.createOffer();
+        await pc.setLocalDescription({type: "offer", sdp: rewriteLocal(created)});
         const offer = rewrite(pc.localDescription.sdp);
         check(/^a=msid:/m.test(offer), "offer without a=msid");
         check(named || !chromeTracks.some(id => offer.includes(id)), "appdata left in the offer");
-        if (mode === "msid_bare_mid") check(!/^a=ssrc/m.test(offer), "a=ssrc left in the offer");
+        if (byMid) check(!/^a=ssrc/m.test(offer), "a=ssrc left in the offer");
         const sdp = await call("remote", offer);
         await pc.setRemoteDescription({type: "answer", sdp});
     }
-    // 25 more packets reach rtc's application than `before` counted: on each of the three
-    // sources when they are identified by MID, which only their media SSRCs may claim.
+    // 25 more packets reach rtc's application than `before` counted: on each source
+    // when they are identified by MID, which only their media SSRCs may claim.
     async function flowing(before, message) {
         await waitFor(async () => {
             const s = await snapshot();
             if (s.opens.length < count) return false;
-            if (mode !== "msid_bare_mid") return s.video >= (before?.video || 0) + 25;
+            if (!byMid) return s.video >= (before?.video || 0) + 25;
             const ssrcs = Object.keys(s.sources);
-            return ssrcs.length === 3 && ssrcs.every(ssrc => s.sources[ssrc] >= (before?.sources[ssrc] || 0) + 25);
+            return ssrcs.length === count && ssrcs.every(ssrc => s.sources[ssrc] >= (before?.sources[ssrc] || 0) + 25);
         }, message);
         return snapshot();
     }
@@ -289,6 +297,31 @@ async function msidTest(mode) {
         }
         const first = await flowing(null, "media before renegotiation");
         checkOpens(first);
+
+        if (mode === "msid_moved") {
+            const other = new MediaStream();
+            pc.getSenders()[0].setStreams(other);
+            await negotiate(s => {
+                check(s.includes("a=msid:" + other.id), "Chrome kept the stream");
+                return bareMsid(s);
+            });
+        }
+        if (mode === "msid_new_ssrc") {
+            await negotiate(munge, sdp => {
+                const section = sdp.split(/(?=^m=)/m)[1];
+                const old = [...new Set([...section.matchAll(/^a=ssrc:(\d+)/gm)].map(m => m[1]))];
+                return sdp.replace(section, old.reduce(
+                    (s, ssrc) => s.replaceAll(ssrc, String((ssrc ^ 0x10000) >>> 0)), section));
+            });
+            const ssrc = pc.localDescription.sdp.match(/^a=ssrc:(\d+)/m)[1];
+            check(!(ssrc in first.sources), "Chrome kept the SSRC");
+            await waitFor(async () => (await snapshot()).sources[ssrc] >= 25, "no media from the new SSRC");
+            const {opens} = await snapshot();
+            const track = opens[opens.length - 1][0];
+            check(opens.length === 3 && first.opens.some(([id]) => id === track),
+                  "track opens: " + JSON.stringify(first.opens) + " then " + JSON.stringify(opens));
+            return;
+        }
 
         await negotiate(renegotiated);
         const second = await flowing(first, "media after renegotiation");
