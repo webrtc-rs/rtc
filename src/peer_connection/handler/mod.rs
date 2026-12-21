@@ -599,6 +599,14 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
         // https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-close (step #3)
         self.signaling_state = RTCSignalingState::Closed;
 
+        // Step #4 stops every transceiver, which ends each remote track with an event (W3C
+        // webrtc-pc, "stop sending and receiving"). Queued before the handlers close, behind any
+        // `OnOpen` not yet polled.
+        let now = self.pipeline_context.now;
+        for index in 0..self.rtp_transceivers.len() {
+            self.end_remote_track(now, index);
+        }
+
         // Tell the peer before tearing anything down, so it can close at once instead of waiting
         // for its ICE consent checks to time out (rtc#255). During this flush the SCTP handler
         // sends the data it still holds and then an ABORT for each association (W3C close():
