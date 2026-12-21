@@ -13,6 +13,11 @@ chrome_mdns_query_and_gather::query_browser
 chrome_mdns_query_and_gather::query_rtc
 chrome_media_rejection::reject_audio
 chrome_media_rejection::video_only
+chrome_msid_without_appdata::msid_bare
+chrome_msid_without_appdata::msid_bare_layers
+chrome_msid_without_appdata::msid_bare_mid
+chrome_msid_without_appdata::msid_dropped
+chrome_msid_without_appdata::msid_reordered
 chrome_play_from_disk_remote_first::disk_after
 chrome_play_from_disk_vpx::disk_before
 chrome_reflect_browser_to_rtc::reflect_browser

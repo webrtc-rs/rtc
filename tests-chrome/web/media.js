@@ -31,6 +31,26 @@ function preferVP8(t) {
     t.setCodecPreferences(codecs.filter(c => c.mimeType.toLowerCase() === "video/vp8"));
 }
 
+// Activate each RID independently so bandwidth adaptation cannot starve a layer.
+async function activateLayersInTurn() {
+    const sender = pc.getSenders()[0];
+    for (const rid of LAYERS.map(l => l.rid)) {
+        const params = sender.getParameters();
+        for (const e of params.encodings) e.active = e.rid === rid;
+        await sender.setParameters(params);
+        await waitFor(async () => {
+            const s = await snapshot();
+            return s.sources[s.rids[rid]] >= 25;
+        }, "missing layer " + rid);
+    }
+}
+
+const LAYERS = [
+    {rid:"low", maxBitrate:40000, scaleResolutionDownBy:8},
+    {rid:"mid", maxBitrate:70000, scaleResolutionDownBy:4},
+    {rid:"high", maxBitrate:130000, scaleResolutionDownBy:2}
+];
+
 async function mediaTest(mode) {
     const sources = [];
     const video = document.createElement("video");
@@ -85,11 +105,7 @@ async function mediaTest(mode) {
                 preferVP8(pc.addTransceiver("video", {direction:"recvonly"}));
                 pc.addTransceiver("audio", {direction:"recvonly"});
             } else if (mode === "receive_layers") {
-                transmit(pattern(), {sendEncodings: [
-                    {rid:"low", maxBitrate:40000, scaleResolutionDownBy:8},
-                    {rid:"mid", maxBitrate:70000, scaleResolutionDownBy:4},
-                    {rid:"high", maxBitrate:130000, scaleResolutionDownBy:2}
-                ]});
+                transmit(pattern(), {sendEncodings: LAYERS});
             } else if (mode === "three_tracks") {
                 for (let i=0; i<3; ++i) transmit(pattern());
             } else {
@@ -116,19 +132,7 @@ async function mediaTest(mode) {
                 check(answer.sdp.includes("a=simulcast:recv low;mid;high"), "missing receive layers");
         }
         await waitFor(() => pc.connectionState === "connected", "media transport", 20);
-        if (mode === "receive_layers") {
-            // Activate each RID independently so bandwidth adaptation cannot starve a layer.
-            const sender = pc.getSenders()[0];
-            for (const rid of ["low","mid","high"]) {
-                const params = sender.getParameters();
-                for (const e of params.encodings) e.active = e.rid === rid;
-                await sender.setParameters(params);
-                await waitFor(async () => {
-                    const s = await snapshot();
-                    return s.sources[s.rids[rid]] >= 25;
-                }, "missing layer " + rid);
-            }
-        }
+        if (mode === "receive_layers") await activateLayersInTurn();
         switch (mode) {
         case "video_only":
         case "reject_audio":
@@ -201,6 +205,98 @@ async function mediaTest(mode) {
         sources.forEach(s => s.stop());
         video.remove();
         sink.remove();
+    }
+}
+
+// rtc#339. RFC 8830 makes the a=msid appdata (the track id) optional and RFC 9429 section 5.2.1
+// has a sender omit it. Chrome still writes it, so its offer is rewritten the way such a sender
+// would write it before rtc applies it; Chrome's own descriptions are unchanged. rtc must then
+// assign the track id itself and keep it across renegotiation (RFC 8830 section 3.2.2), once per
+// track, while Chrome's media keeps flowing.
+//   msid_bare         one video track, appdata removed
+//   msid_bare_layers  three RID layers of one track, appdata removed
+//   msid_bare_mid     three video sections, appdata and every a=ssrc line removed, so the streams
+//                     are identified by MID alone (RFC 8843 section 9.2)
+//   msid_dropped      appdata present in the first offer and removed from the second
+//   msid_reordered    a=msid after the a=ssrc lines, which no longer name the track themselves
+const bareMsid = sdp => sdp
+    .replace(/^(a=msid:\S+) \S+\r$/gm, "$1\r")
+    .replace(/^(a=ssrc:\d+ msid:\S+) \S+\r$/gm, "$1\r");
+const noSsrc = sdp => sdp.replace(/^a=ssrc(?:-group)?:.*\r\n/gm, "");
+const msidLast = sdp => sdp.split(/(?=^m=)/m).map(section => {
+    const msid = section.match(/^a=msid:.*\r\n/gm) || [];
+    return section.replace(/^a=msid:.*\r\n/gm, "").replace(/^a=ssrc:\d+ msid:.*\r\n/gm, "")
+        + msid.join("");
+}).join("");
+
+async function msidTest(mode) {
+    const munge = {msid_bare: bareMsid, msid_bare_layers: bareMsid, msid_bare_mid: s => noSsrc(bareMsid(s)),
+        msid_dropped: s => s, msid_reordered: msidLast}[mode];
+    const renegotiated = mode === "msid_dropped" ? bareMsid : munge;
+    const named = ["msid_dropped", "msid_reordered"].includes(mode);
+    const count = mode === "msid_bare_mid" ? 3 : 1;
+    const stream = new MediaStream();
+    const sources = [];
+    for (let i = 0; i < count; ++i) {
+        const source = pattern();
+        sources.push(source);
+        const init = {direction: "sendonly", streams: [stream]};
+        if (mode === "msid_bare_layers") init.sendEncodings = LAYERS;
+        preferVP8(pc.addTransceiver(source.track, init));
+    }
+    const chromeTracks = sources.map(s => s.track.id);
+    async function negotiate(rewrite) {
+        await pc.setLocalDescription(await pc.createOffer());
+        const offer = rewrite(pc.localDescription.sdp);
+        check(/^a=msid:/m.test(offer), "offer without a=msid");
+        check(named || !chromeTracks.some(id => offer.includes(id)), "appdata left in the offer");
+        if (mode === "msid_bare_mid") check(!/^a=ssrc/m.test(offer), "a=ssrc left in the offer");
+        const sdp = await call("remote", offer);
+        await pc.setRemoteDescription({type: "answer", sdp});
+    }
+    // 25 more packets reach rtc's application than `before` counted: on each of the three
+    // sources when they are identified by MID, which only their media SSRCs may claim.
+    async function flowing(before, message) {
+        await waitFor(async () => {
+            const s = await snapshot();
+            if (s.opens.length < count) return false;
+            if (mode !== "msid_bare_mid") return s.video >= (before?.video || 0) + 25;
+            const ssrcs = Object.keys(s.sources);
+            return ssrcs.length === 3 && ssrcs.every(ssrc => s.sources[ssrc] >= (before?.sources[ssrc] || 0) + 25);
+        }, message);
+        return snapshot();
+    }
+    // Each open is [track id, stream ids]: one per track, or per RID layer of the one track, in
+    // Chrome's stream, with the id Chrome named or else one rtc assigned.
+    function checkOpens(s) {
+        const opens = mode === "msid_bare_layers" ? LAYERS.length : count;
+        check(s.opens.length === opens, "track opens: " + JSON.stringify(s.opens));
+        const ids = s.opens.map(([track]) => track);
+        check(new Set(ids).size === count && ids.every(Boolean), "track ids: " + ids);
+        check(s.opens.every(([, streams]) => streams.length === 1 && streams[0] === stream.id),
+              "stream ids: " + JSON.stringify(s.opens) + " expected " + stream.id);
+        if (named) check(ids.every(id => chromeTracks.includes(id)), "track ids " + ids + " expected " + chromeTracks);
+        else check(!ids.some(id => chromeTracks.includes(id)), "appdata reached rtc: " + ids);
+    }
+    try {
+        await negotiate(munge);
+        await waitFor(() => pc.connectionState === "connected", "media transport", 20);
+        if (mode === "msid_bare_layers") {
+            await activateLayersInTurn();
+            const s = await snapshot();
+            const mapped = LAYERS.map(l => s.rids[l.rid]);
+            check(mapped.every(Boolean) && new Set(mapped).size === 3, "RID mapping: " + JSON.stringify(s.rids));
+        }
+        const first = await flowing(null, "media before renegotiation");
+        checkOpens(first);
+
+        await negotiate(renegotiated);
+        const second = await flowing(first, "media after renegotiation");
+        checkOpens(second);
+        check(JSON.stringify(second.opens) === JSON.stringify(first.opens),
+              "renegotiation changed the tracks: " + JSON.stringify(first.opens) + " then " + JSON.stringify(second.opens));
+    } finally {
+        sources.forEach(s => s.stop());
     }
 }
 
