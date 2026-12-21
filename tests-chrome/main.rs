@@ -24,6 +24,7 @@ mod chrome_play_from_disk_remote_first;
 mod chrome_play_from_disk_vpx;
 mod chrome_reflect_browser_to_rtc;
 mod chrome_reflect_rtc_to_browser;
+mod chrome_replace_track;
 mod chrome_rtcp_processing;
 mod chrome_save_to_disk_vpx;
 mod chrome_simulcast_browser_to_rtc;

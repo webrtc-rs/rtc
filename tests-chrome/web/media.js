@@ -203,3 +203,56 @@ async function mediaTest(mode) {
         sink.remove();
     }
 }
+
+// rtc sends one video track, track1001 in stream "stream", and replaces it on its sender with
+// a track in stream "other". Chrome must keep receiving on the same track in the same stream:
+// a replacement goes out on the negotiated RTP stream and does not change the msid.
+async function replaceTest(mode) {
+    const events = [];
+    let removed = 0;
+    const video = document.createElement("video");
+    video.autoplay = video.muted = true;
+    document.body.append(video);
+    pc.ontrack = ({track, streams}) => {
+        events.push({track, streams: streams.map(s => s.id)});
+        for (const stream of streams) stream.onremovetrack = () => ++removed;
+        video.srcObject = new MediaStream([track]);
+    };
+    async function decoding(message) {
+        const previous = await frames();
+        await waitFor(async () => await frames() >= previous + 3, message);
+    }
+    function unchanged(message) {
+        check(events.length === 1 && events[0].track.readyState === "live" &&
+            events[0].streams.join() === "stream" && !removed, message);
+    }
+    const msid = sdp => sdp.match(/^a=msid:(.*)$/gm)?.join();
+    try {
+        const offer = await exchange();
+        check(msid(offer) === "a=msid:stream track1001", "unexpected initial msid");
+        await waitFor(async () => await frames() >= 2, "initial VP8 decode");
+        if (mode === "replace_refused") {
+            const ssrc = await call("replace", "ssrc");
+            check(ssrc === "ErrRTPSenderNewTrackHasIncorrectEnvelope",
+                `a track on another SSRC was not refused: ${ssrc}`);
+            const kind = await call("replace", "audio");
+            check(kind === "ErrRTPSenderNewTrackHasIncorrectKind",
+                `an audio track was not refused: ${kind}`);
+            await decoding("a refused replacement stopped the video");
+            unchanged("a refused replacement changed Chrome's track");
+            return;
+        }
+        const refusal = await call("replace", "same");
+        check(refusal === null, `a track on the sender's SSRC was refused: ${refusal}`);
+        await decoding("no video after the replacement");
+        unchanged("the replacement changed Chrome's track");
+        if (mode === "replace_renegotiate") {
+            const next = await exchange();
+            await decoding("no video after renegotiating");
+            unchanged("renegotiating after the replacement changed Chrome's track or stream");
+            check(msid(next) === "a=msid:stream track1001", "the replacement changed the msid");
+        }
+    } finally {
+        video.remove();
+    }
+}

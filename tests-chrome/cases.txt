@@ -17,6 +17,9 @@ chrome_play_from_disk_remote_first::disk_after
 chrome_play_from_disk_vpx::disk_before
 chrome_reflect_browser_to_rtc::reflect_browser
 chrome_reflect_rtc_to_browser::reflect_rtc
+chrome_replace_track::replace
+chrome_replace_track::replace_refused
+chrome_replace_track::replace_renegotiate
 chrome_rtcp_processing::feedback
 chrome_rtcp_processing::rtcp_browser
 chrome_rtcp_processing::rtcp_rtc
