@@ -4537,3 +4537,146 @@ mod nomination_toward_a_lite_agent {
         Ok(())
     }
 }
+
+#[test]
+fn mapped_srflx_preserves_hidden_base_for_routing() -> Result<()> {
+    let base: SocketAddr = "10.0.0.1:5000".parse().unwrap();
+    let mut a = Agent::new_with_nat_1to1_ips(
+        Instant::now(),
+        Arc::new(AgentConfig {
+            multicast_dns_mode: MulticastDnsMode::QueryAndGather,
+            multicast_dns_local_ip: Some(base.ip()),
+            ..Default::default()
+        }),
+        test_crypto_provider(),
+        &["203.0.113.1".into()],
+        CandidateType::ServerReflexive,
+    )?;
+    a.add_local_candidate(host_candidate("10.0.0.1", 5000)?)?;
+    let mapped = &a.get_local_candidates()[1];
+    assert_eq!(mapped.base_addr(), base);
+    assert!(mapped.marshal().contains("raddr 0.0.0.0 rport 9"));
+    Ok(())
+}
+
+#[test]
+fn shared_external_address_keeps_both_local_bases() -> Result<()> {
+    let mut a = Agent::new_with_nat_1to1_ips(
+        Instant::now(),
+        Arc::new(AgentConfig::default()),
+        test_crypto_provider(),
+        &["203.0.113.1".into()],
+        CandidateType::Host,
+    )?;
+    a.add_remote_candidate(host_candidate("198.51.100.2", 6000)?)?;
+    for ip in ["10.0.0.1", "10.0.0.2"] {
+        assert!(a.add_local_candidate(host_candidate(ip, 5000)?)?);
+        assert!(!a.add_local_candidate(host_candidate(ip, 5000)?)?);
+        let base = SocketAddr::new(ip.parse().unwrap(), 5000);
+        let index = a
+            .find_local_candidate(base, TransportProtocol::UDP)
+            .unwrap();
+        assert_eq!(a.local_candidates[index].base_addr(), base);
+        assert!(a.find_pair(index, 0).is_some());
+    }
+    assert_eq!(a.candidate_pairs.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn mapped_host_and_srflx_send_one_check_per_base() -> Result<()> {
+    for remote_first in [true, false] {
+        let now = Instant::now();
+        let mut a = Agent::new_with_nat_1to1_ips(
+            now,
+            Arc::new(AgentConfig::default()),
+            test_crypto_provider(),
+            &["203.0.113.1".into()],
+            CandidateType::ServerReflexive,
+        )?;
+        let remote = || host_candidate("198.51.100.2", 6000);
+        if remote_first {
+            a.add_remote_candidate(remote()?)?;
+        }
+        a.add_local_candidate(host_candidate("10.0.0.1", 5000)?)?;
+        if !remote_first {
+            a.add_remote_candidate(remote()?)?;
+        }
+        a.set_remote_credentials("peer".into(), "somepassword".into())?;
+        a.ping_all_candidates(now);
+        assert_eq!(a.get_local_candidates().len(), 2);
+        assert_eq!(a.candidate_pairs.len(), 1);
+        assert_eq!(a.candidate_pairs[0].local_index, 0);
+        assert_eq!(a.pending_binding_requests.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn host_arriving_after_srflx_preserves_the_checklist() -> Result<()> {
+    let now = Instant::now();
+    let mut a = Agent::new(
+        now,
+        Arc::new(AgentConfig::default()),
+        test_crypto_provider(),
+    )?;
+    a.add_remote_candidate(host_candidate("198.51.100.2", 6000)?)?;
+    let srflx = CandidateServerReflexiveConfig {
+        base_config: CandidateConfig {
+            network: "udp".into(),
+            address: "203.0.113.1".into(),
+            port: 5000,
+            component: 1,
+            ..Default::default()
+        },
+        rel_addr: "10.0.0.1".into(),
+        rel_port: 5000,
+        url: None,
+    }
+    .new_candidate_server_reflexive()?;
+    a.add_local_candidate(srflx)?;
+    a.candidate_pairs[0].binding_request_count = 2;
+    a.add_local_candidate(host_candidate("10.0.0.1", 5000)?)?;
+    assert_eq!(a.candidate_pairs.len(), 1);
+    assert_eq!(a.candidate_pairs[0].binding_request_count, 2);
+    assert_eq!(a.candidate_pairs[0].local_index, 1);
+    assert_eq!(
+        a.find_local_candidate("10.0.0.1:5000".parse().unwrap(), TransportProtocol::UDP),
+        Some(1)
+    );
+    Ok(())
+}
+
+#[test]
+fn srflx_only_mapping_uses_the_host_without_advertising_it() -> Result<()> {
+    let now = Instant::now();
+    let mut a = Agent::new_with_nat_1to1_ips(
+        now,
+        Arc::new(AgentConfig {
+            candidate_types: vec![CandidateType::ServerReflexive],
+            ..Default::default()
+        }),
+        test_crypto_provider(),
+        &["203.0.113.1/10.0.0.1".into()],
+        CandidateType::ServerReflexive,
+    )?;
+    assert!(!a.add_local_candidate(host_candidate("10.0.0.2", 5000)?)?);
+    assert!(a.add_local_candidate(host_candidate("10.0.0.1", 5000)?)?);
+    assert!(!a.add_local_candidate(host_candidate("10.0.0.1", 5000)?)?);
+    let candidates = a.get_local_candidates();
+    assert_eq!(candidates.len(), 1);
+    let srflx = &candidates[0];
+    assert_eq!(srflx.candidate_type(), CandidateType::ServerReflexive);
+    assert_eq!(srflx.address(), "203.0.113.1");
+    let base: SocketAddr = "10.0.0.1:5000".parse().unwrap();
+    assert_eq!(srflx.base_addr(), base);
+    assert_eq!(
+        a.find_local_candidate(base, TransportProtocol::UDP),
+        Some(0)
+    );
+    a.add_remote_candidate(host_candidate("198.51.100.2", 6000)?)?;
+    a.set_remote_credentials("peer".into(), "somepassword".into())?;
+    a.ping_all_candidates(now);
+    assert_eq!(a.pending_binding_requests.len(), 1);
+    Ok(())
+}

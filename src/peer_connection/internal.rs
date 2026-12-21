@@ -16,10 +16,10 @@ use crate::peer_connection::state::signaling_state::check_next_signaling_state;
 use crate::peer_connection::transport::dtls::client_start::DtlsClientStart;
 use crate::peer_connection::transport::dtls::state::RTCDtlsTransportState;
 use crate::peer_connection::transport::ice::candidate::{
-    RTCIceCandidate, rtc_ice_candidates_from_ice_candidates,
+    RTCIceCandidate, first_advertisement, rtc_ice_candidates_from_ice_candidates,
 };
 use crate::peer_connection::transport::ice::sped;
-use crate::peer_connection::transport::{RTCTransportId, TransportKind};
+use crate::peer_connection::transport::{RTCIceCandidateType, RTCTransportId, TransportKind};
 use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
 use crate::rtp_transceiver::rtp_sender::RTCRtpCodec;
 use crate::rtp_transceiver::rtp_sender::rtp_coding_parameters::{
@@ -116,7 +116,6 @@ impl RTCPeerConnection {
             multicast_dns_query_timeout: setting_engine.multicast_dns.timeout,
             local_ufrag: setting_engine.candidates.username_fragment.clone(),
             local_pwd: setting_engine.candidates.password.clone(),
-
             ..Default::default()
         };
 
@@ -137,6 +136,14 @@ impl RTCPeerConnection {
             crypto_provider.clone(),
             ice_transport_id,
             setting_engine.ice_sped,
+            &setting_engine.candidates.nat_1to1_ips,
+            match setting_engine.candidates.nat_1to1_ip_candidate_type {
+                RTCIceCandidateType::Host => ice::candidate::CandidateType::Host,
+                RTCIceCandidateType::Srflx => ice::candidate::CandidateType::ServerReflexive,
+                RTCIceCandidateType::Prflx => ice::candidate::CandidateType::PeerReflexive,
+                RTCIceCandidateType::Relay => ice::candidate::CandidateType::Relay,
+                RTCIceCandidateType::Unspecified => ice::candidate::CandidateType::Unspecified,
+            },
         )?;
 
         // Create the DTLS transport
@@ -1693,36 +1700,42 @@ impl RTCPeerConnection {
             _ => None,
         };
         candidate.set_url(url.map(str::to_owned));
+        let count = self.ice_transport().agent.get_local_candidates().len();
         if !self.ice_transport_mut().add_local_candidate(candidate)? {
             return Ok(());
         }
 
-        let rtc_candidate = self
-            .ice_transport()
-            .agent
-            .get_local_candidates()
-            .last()
-            .map(RTCIceCandidate::from)
-            .ok_or_else(|| Error::Other("local candidate missing after registration".to_owned()))?;
-
+        // The agent may add a 1:1 NAT server reflexive candidate after the one given.
+        let candidates = self.ice_transport().agent.get_local_candidates();
+        let added: Vec<_> = (count..candidates.len())
+            .map(|index| {
+                (
+                    RTCIceCandidate::from(&candidates[index]),
+                    first_advertisement(candidates, index),
+                )
+            })
+            .collect();
         let (ufrag, _) = self
             .pipeline_context
             .ice_handler_context
             .ice_transport
             .get_local_user_credentials();
-        self.pipeline_context
-            .stats
-            .register_local_candidate(&rtc_candidate, ufrag, url);
+        for (rtc_candidate, announce) in added {
+            self.pipeline_context
+                .stats
+                .register_local_candidate(&rtc_candidate, ufrag, url);
 
-        // Emit OnIceCandidateEvent
-        self.pipeline_context
-            .event_outs
-            .push_back(RTCPeerConnectionEvent::OnIceCandidateEvent(
-                RTCPeerConnectionIceEvent {
+            if !announce {
+                continue;
+            }
+            // Emit OnIceCandidateEvent
+            self.pipeline_context.event_outs.push_back(
+                RTCPeerConnectionEvent::OnIceCandidateEvent(RTCPeerConnectionIceEvent {
                     candidate: rtc_candidate,
                     url: url.unwrap_or_default().to_string(),
-                },
-            ));
+                }),
+            );
+        }
 
         Ok(())
     }

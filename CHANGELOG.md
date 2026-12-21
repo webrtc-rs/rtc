@@ -111,9 +111,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `H264Payloader::with_preserve_nalus` sends AUD, filler data, SPS and PPS NAL units on their own
   and in input order, instead of dropping AUD and filler data and aggregating SPS and PPS into a
   STAP-A. The depacketized access unit is then the one that was packetized. Off by default.
+- `rtc_ice::Agent::new_with_nat_1to1_ips` builds an agent with 1:1 NAT mappings
+  ([webrtc#985](https://github.com/webrtc-rs/webrtc/issues/985)), leaving `AgentConfig` as it was.
 
 ### Changed
 
+- The ICE agent replaces each reflexive local candidate with its base when it forms the checklist,
+  and drops the pairs that become redundant (RFC 8445 §6.1.2.4)
+  ([webrtc#985](https://github.com/webrtc-rs/webrtc/issues/985)). A server reflexive candidate,
+  gathered from STUN or from a 1:1 NAT mapping, is still advertised, but checks go only from its
+  base, so `get_stats` no longer reports a srflx candidate pair beside its host pair.
+- Local candidates are redundant only when both their address and their base are equal (RFC 8445
+  §5.1.3). Two local bases behind one external address both stay usable; the address is signaled
+  once.
+- With `MulticastDnsMode::QueryAndGather`, a server reflexive candidate whose base is the mDNS-hidden
+  host is signaled with `raddr 0.0.0.0 rport 9` (`::` for IPv6), as RFC 8839 §5.1 specifies for a
+  related address kept private. `Candidate::related_address` returns these values; `base_addr`
+  still returns the base.
 - DTLS handshake retransmissions now use exponential backoff per
   [RFC 6347 §4.2.4.1](https://www.rfc-editor.org/rfc/rfc6347#section-4.2.4.1).
   With the default one-second initial timeout and seven retries, an unanswered
@@ -207,6 +221,16 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `SettingEngineBuilder::with_nat_1to1_ips` takes effect again
+  ([webrtc#985](https://github.com/webrtc-rs/webrtc/issues/985)). The IPs were stored but never
+  used, so host candidates kept their private addresses. With `RTCIceCandidateType::Host`, a host
+  candidate is advertised at the external IP mapped to its local one; with
+  `RTCIceCandidateType::Srflx`, a UDP host candidate is followed by a server reflexive candidate
+  at the external IP, related to the host. A local IP without a mapping keeps its address. Each
+  entry is `external` or `external/local`, as in v0.17. An invalid mapping, a host mapping with
+  `MulticastDnsMode::QueryAndGather`, or a mapping whose candidate type is disabled fails
+  peer connection construction. With ICE candidate types limited to srflx, the host still serves as
+  the base of the mapped candidate without being advertised.
 - `RTCRtpSender::replace_track` refuses a track whose RIDs differ from the sender's, or that sets
   an SSRC, RTX or FEC SSRC other than the sender's, with `ErrRTPSenderNewTrackHasIncorrectEnvelope`
   ([webrtc#1006](https://github.com/webrtc-rs/webrtc/issues/1006)). Such a track used to be
