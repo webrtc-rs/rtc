@@ -30,8 +30,8 @@ use crate::rtp_transceiver::{PayloadType, RTCRtpTransceiverDirection, RTCRtpTran
 use ::sdp::description::session::*;
 use ::sdp::util::ConnectionRole;
 use rand::RngExt;
-use std::collections::HashSet;
 use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet};
 
 // Recycling a rejected slot gives it a fresh MID, which may equal the
 // section count normally used for the application section.
@@ -1148,13 +1148,12 @@ impl RTCPeerConnection {
     pub(super) fn start_rtp(&mut self, remote_desc: RTCSessionDescription) -> Result<()> {
         self.start_rtp_senders()?;
 
-        let incoming_tracks = if let Some(parsed) = &remote_desc.parsed {
+        let mut incoming_tracks = if let Some(parsed) = &remote_desc.parsed {
             track_details_from_sdp(parsed)
         } else {
             vec![]
         };
-
-        let only_one_rtp_transceiver = self.rtp_transceivers.len() == 1;
+        self.assign_remote_track_ids(&mut incoming_tracks);
 
         for incoming_track in incoming_tracks.into_iter() {
             if let Some(transceiver) = self.rtp_transceivers.iter_mut().find(|transceiver| {
@@ -1234,10 +1233,11 @@ impl RTCPeerConnection {
                     //
                     // The bind happens once the codec is known, in the endpoint handler's
                     // `find_track_id_by_ssrc`.
-                } else if only_one_rtp_transceiver {
-                    // If the remote SDP has only one media rtp transceiver, the ssrc doesn't have to be explicitly declared
-                    // here, we should add a track but with 0 ssrc. The reason is to provide stream_id and track_id information for later usage
-                    // when received the first RTP packet. So, it is placeholder here.
+                } else {
+                    // Neither an SSRC nor a RID is declared. The stream is learned from its first
+                    // RTP packet: by the MID header extension it carries (RFC 8843 section 9.2),
+                    // or, with a single media section, by there being nowhere else it could go.
+                    // So this is a placeholder providing the stream and track ids until then.
                     receiver.set_track(MediaStreamTrack::new(
                         incoming_track.stream_id,
                         incoming_track.track_id,
@@ -1245,8 +1245,6 @@ impl RTCPeerConnection {
                         incoming_track.kind,
                         vec![], // Defer receiver's track's codec until received the first RTP packet with payload_type in endpoint handler
                     ));
-                } else {
-                    return Err(Error::ErrRTPReceiverForSSRCTrackStreamNotFound);
                 }
 
                 receiver.set_coding_parameters(receive_codings);
@@ -1254,6 +1252,55 @@ impl RTCPeerConnection {
         }
 
         Ok(())
+    }
+
+    /// Assigns a track id to every incoming track whose `a=msid` carried only the stream id.
+    ///
+    /// RFC 8830 section 3 has the receiver assign the id of such a track, and section 3.2.2 creates
+    /// it only if no track is associated with the media section yet. So a section keeps the id it
+    /// already has across descriptions, including when a later description drops the appdata,
+    /// and a new id is unique among the tracks this peer connection knows. All the tracks a section
+    /// declares without appdata are one track (RFC 8830 section 3), so they share the id.
+    fn assign_remote_track_ids(&self, incoming_tracks: &mut [sdp::TrackDetails]) {
+        let mut used: HashSet<String> = self
+            .rtp_transceivers
+            .iter()
+            .filter_map(|transceiver| transceiver.receiver().as_ref())
+            .map(|receiver| receiver.track().track_id().clone())
+            .chain(incoming_tracks.iter().map(|track| track.track_id.clone()))
+            .filter(|track_id| !track_id.is_empty())
+            .collect();
+        let mut assigned: HashMap<String, String> = HashMap::new();
+
+        for incoming_track in incoming_tracks
+            .iter_mut()
+            .filter(|track| track.track_id.is_empty() && !track.stream_id.is_empty())
+        {
+            if let Some(track_id) = assigned.get(&incoming_track.mid) {
+                incoming_track.track_id.clone_from(track_id);
+                continue;
+            }
+            let associated = self
+                .rtp_transceivers
+                .iter()
+                .find(|transceiver| {
+                    transceiver.mid().as_ref() == Some(&incoming_track.mid)
+                        && transceiver.kind() == incoming_track.kind
+                })
+                .and_then(|transceiver| transceiver.receiver().as_ref())
+                .map(|receiver| receiver.track().track_id().clone())
+                .filter(|track_id| !track_id.is_empty());
+            let track_id = associated.unwrap_or_else(|| {
+                loop {
+                    let track_id = math_rand_alpha(16);
+                    if used.insert(track_id.clone()) {
+                        break track_id;
+                    }
+                }
+            });
+            assigned.insert(incoming_track.mid.clone(), track_id.clone());
+            incoming_track.track_id = track_id;
+        }
     }
 
     /// Update the PeerConnectionState given the state of relevant transports
@@ -1953,6 +2000,9 @@ fn is_same_remote_track(
                 && coding.rtx.as_ref().map(|r| r.ssrc) == incoming_track.rtx_ssrc
                 && coding.fec.as_ref().map(|f| f.ssrc) == incoming_track.fec_ssrc
         }
+        // A section declaring neither SSRC nor RID: whatever stream was learned from RTP for it,
+        // if any yet, is still this track's.
+        (codings, None) => codings.iter().all(|coding| coding.rid.is_empty()),
         _ => false,
     }
 }
