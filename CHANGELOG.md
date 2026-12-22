@@ -252,9 +252,13 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   - A stream whose SSRC is not signaled is received also if the application has tracks that are not
     negotiated yet, and one without `a=msid` gets a track id and a default stream id
     (RFC 8834 §4.8, RFC 8830 §3.1; [webrtc#999](https://github.com/webrtc-rs/webrtc/issues/999)).
-  - A data channel section with port 0 is rejected, and rejected sections have no candidates. An
-    offer without a BUNDLE group gets its first section accepted instead of rejected
+  - A data channel section with port 0 is rejected, and rejected sections have no candidates
     (RFC 3264 §8.2; [webrtc#1000](https://github.com/webrtc-rs/webrtc/issues/1000)).
+  - Of an offer without a BUNDLE group the first section that can be accepted is, and the others
+    are rejected. Their ICE credentials and fingerprints no longer make the offer fail
+    (RFC 8122 §5; [webrtc#994](https://github.com/webrtc-rs/webrtc/issues/994), [webrtc#1000](https://github.com/webrtc-rs/webrtc/issues/1000)).
+  - The ICE credentials of a section go before those of the session (RFC 8839 §5.4), and in a BUNDLE
+    group those of the tagged section count, which can differ from the others (RFC 9143 §7.1.3).
   - A remote description that is refused leaves the signaling state, the transceivers and the media
     as they were (RFC 9429 §5.10; [webrtc#1001](https://github.com/webrtc-rs/webrtc/issues/1001)).
 - Codec preferences reach the SDP as the application gave them and stay in effect
