@@ -45,7 +45,7 @@ const DEFAULT_TIMEOUT_DURATION: Duration = Duration::from_secs(86400); // 1 day
 
 /// Builder for the [`RtcpForwarderInterceptor`].
 #[derive(Default)]
-pub struct RtcpForwarderBuilder;
+struct RtcpForwarderBuilder;
 
 impl RtcpForwarderBuilder {
     /// Create a new registry.
@@ -87,7 +87,7 @@ impl RtcpForwarderBuilder {
 /// an interceptor emits rejoins the list *behind* itself, so there is no position from which to
 /// forward past the end of the chain. Marking is what gets past it, and it keeps the judgement
 /// per-packet: everything this does not mark still stops at the terminus, which is the point.
-pub struct RtcpForwarderInterceptor {
+struct RtcpForwarderInterceptor {
     read_queue: VecDeque<TaggedPacket>,
     write_queue: VecDeque<TaggedPacket>,
 }
