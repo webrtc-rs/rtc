@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SettingEngineBuilder::with_ice_restart_credentials` takes a function that provides the ICE
+  credentials for each ICE restart ([webrtc#1001](https://github.com/webrtc-rs/webrtc/issues/1001)).
 - **`RTCTrackEvent::OnMute` and `RTCTrackEvent::OnUnmute`**
   ([#382](https://github.com/webrtc-rs/rtc/issues/382)). A remote track is muted when a session
   description stops this side receiving on its transceiver, as when the remote peer sets the
@@ -203,7 +205,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
--
+- `SettingEngine::set_ice_credentials`: use `SettingEngineBuilder::with_ice_credentials`.
 
 ### Removed
 
@@ -238,6 +240,34 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- An ICE restart also replaces credentials set with `SettingEngineBuilder::with_ice_credentials`
+  (RFC 8445 §9). It kept them, so the peer could not see the restart. The `ice_restart` option has no
+  effect on an initial offer (RFC 9429 §5.2.3.1).
+- **Offers as endpoints other than browsers make them.**
+  - A session-level `a=fingerprint` that differs from the media-level one is no longer a conflict:
+    it is only for the sections without their own (RFC 8122 §5; [webrtc#994](https://github.com/webrtc-rs/webrtc/issues/994)).
+  - An offer with `a=setup:active` is answered `passive`, and one with `passive` is answered
+    `active`, also over `with_answering_dtls_role` (RFC 4145 §4.1; [webrtc#995](https://github.com/webrtc-rs/webrtc/issues/995)).
+  - `RTCRtpSender::write_rtp` drops packets, without an error, while the negotiated direction does
+    not let this side send, or the track is not negotiated yet (RFC 9429 §5.11; [webrtc#996](https://github.com/webrtc-rs/webrtc/issues/996)).
+  - A section offered with another media type than before is rejected as the type offered, instead
+    of being answered with the old one (RFC 3264 §6.1; [webrtc#997](https://github.com/webrtc-rs/webrtc/issues/997)).
+  - A section without a direction has that of the session, or else is `sendrecv`, and one of an
+    unknown media type is rejected. Both were left out of the answer (RFC 3264 §6; [webrtc#998](https://github.com/webrtc-rs/webrtc/issues/998)).
+  - A stream whose SSRC is not signaled is received also if the application has tracks that are not
+    negotiated yet, and one without `a=msid` gets a track id and a default stream id
+    (RFC 8834 §4.8, RFC 8830 §3.1; [webrtc#999](https://github.com/webrtc-rs/webrtc/issues/999)).
+  - A data channel section with port 0 is rejected, and rejected sections have no candidates
+    (RFC 3264 §8.2; [webrtc#1000](https://github.com/webrtc-rs/webrtc/issues/1000)).
+  - Of an offer without a BUNDLE group the first section that can be accepted is, and the others
+    are rejected. Their ICE credentials and fingerprints no longer make the offer fail
+    (RFC 8122 §5; [webrtc#994](https://github.com/webrtc-rs/webrtc/issues/994), [webrtc#1000](https://github.com/webrtc-rs/webrtc/issues/1000)).
+  - The ICE credentials of a section go before those of the session (RFC 8839 §5.4), and in a BUNDLE
+    group those of the tagged section count, which can differ from the others (RFC 9143 §7.1.3).
+    A group without a section that can be tagged is none, and its `a=bundle-only` sections are
+    rejected (RFC 9143 §7.3.1).
+  - A remote description that is refused leaves the signaling state, the transceivers and the media
+    as they were (RFC 9429 §5.10; [webrtc#1001](https://github.com/webrtc-rs/webrtc/issues/1001)).
 - Codec preferences reach the SDP as the application gave them and stay in effect
   ([#328](https://github.com/webrtc-rs/rtc/issues/328)). Format parameters such as `sprop-stereo=1`
   and the RTCP feedback were replaced with the media engine's, and every remote description replaced

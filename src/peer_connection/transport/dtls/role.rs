@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::peer_connection::sdp::get_connection_setup;
 use sdp::description::session::SessionDescription;
 use sdp::util::ConnectionRole;
 use serde::{Deserialize, Serialize};
@@ -142,28 +143,15 @@ impl fmt::Display for RTCDtlsRole {
     }
 }
 
-/// Iterate a SessionDescription from a remote to determine if an explicit
-/// role can been determined from it. The decision is made from the first role we we parse.
-/// If no role can be found we return DTLSRoleAuto
+/// The role that a remote description gives the remote side with `a=setup`, or `Auto` if it leaves
+/// it open.
 impl From<&SessionDescription> for RTCDtlsRole {
     fn from(session_description: &SessionDescription) -> Self {
-        for media_section in &session_description.media_descriptions {
-            for attribute in &media_section.attributes {
-                if attribute.key == "setup" {
-                    if let Some(value) = &attribute.value {
-                        match value.as_str() {
-                            "active" => return RTCDtlsRole::Client,
-                            "passive" => return RTCDtlsRole::Server,
-                            _ => return RTCDtlsRole::Auto,
-                        };
-                    } else {
-                        return RTCDtlsRole::Auto;
-                    }
-                }
-            }
+        match get_connection_setup(session_description) {
+            Some("active") => RTCDtlsRole::Client,
+            Some("passive") => RTCDtlsRole::Server,
+            _ => RTCDtlsRole::Auto,
         }
-
-        RTCDtlsRole::Auto
     }
 }
 

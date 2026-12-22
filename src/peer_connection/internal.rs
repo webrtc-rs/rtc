@@ -9,8 +9,9 @@ use crate::peer_connection::handler::interceptor::InterceptorHandlerContext;
 use crate::peer_connection::handler::srtp::SrtpHandlerContext;
 use crate::peer_connection::sdp::{
     DescriptionRole, MediaSection, PopulateSdpParams, add_candidates_to_media_descriptions,
-    get_by_mid, get_peer_direction, get_rids, have_data_channel, is_ext_map_allow_mixed_set,
-    rtp_extensions_from_media_description, track_details_from_sdp,
+    get_bundle_group, get_by_mid, get_peer_direction, get_rids, have_data_channel,
+    is_ext_map_allow_mixed_set, rtp_extensions_from_media_description, track_details_from_sdp,
+    with_one_transport,
 };
 use crate::peer_connection::state::signaling_state::check_next_signaling_state;
 use crate::peer_connection::transport::dtls::client_start::DtlsClientStart;
@@ -224,6 +225,7 @@ impl RTCPeerConnection {
             data_channel_created: false,
             rtp_transceivers: Vec::new(),
             greater_mid: -1,
+            default_remote_stream_id: None,
             sdp_origin: Origin::default(),
             last_offer: String::new(),
             last_answer: String::new(),
@@ -336,22 +338,35 @@ impl RTCPeerConnection {
         let mut already_have_application_media_section = false;
         let is_extmap_allow_mixed = is_ext_map_allow_mixed_set(self.remote_description());
 
-        // Extract media descriptions to avoid borrowing conflicts
-        let media_descriptions = self
-            .remote_description()
-            .as_ref()
-            .and_then(|r| r.parsed.as_ref())
-            .map(|parsed| parsed.media_descriptions.clone());
+        // Cloned to avoid borrowing conflicts
+        let remote = self.remote_description().and_then(|r| r.parsed.clone());
 
         let mut reusable = VecDeque::new();
-        if let Some(media_descriptions) = media_descriptions {
-            for media in &media_descriptions {
+        let has_data_channels = self.data_channel_created || !self.data_channels.is_empty();
+        if let Some(remote) = remote {
+            for media in &remote.media_descriptions {
                 if let Some(mid_value) = get_mid_value(media) {
                     if mid_value.is_empty() {
                         return Err(Error::ErrPeerConnRemoteDescriptionWithoutMidValue);
                     }
 
-                    if media.is_webrtc_datachannel() {
+                    // Whether the section was rejected before this offer.
+                    let is_rejected_slot = role == DescriptionRole::Offer
+                        && (media.is_rejected()
+                            || self
+                                .current_local_description
+                                .as_ref()
+                                .and_then(|d| get_by_mid(mid_value, d))
+                                .is_some_and(MediaDescriptionExt::is_rejected));
+                    let unacceptable = Self::is_unacceptable(media, &self.rtp_transceivers);
+
+                    let is_data = media.is_webrtc_datachannel();
+                    if is_data
+                        && match role {
+                            DescriptionRole::Answer => !unacceptable,
+                            DescriptionRole::Offer => !is_rejected_slot || has_data_channels,
+                        }
+                    {
                         media_sections.push(MediaSection {
                             mid: mid_value.to_owned(),
                             transceiver_index: usize::MAX,
@@ -363,9 +378,10 @@ impl RTCPeerConnection {
                     }
 
                     let index = RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers);
-                    // RFC 3264 §6 requires a corresponding answer section even if the
-                    // rejected offer has neither a direction nor a local transceiver.
-                    if media.is_rejected()
+                    // RFC 3264 §6 requires a corresponding answer section even if there is no
+                    // local transceiver for the offered one.
+                    if is_data
+                        || unacceptable
                         || index.is_some_and(|i| {
                             let t = &self.rtp_transceivers[i];
                             t.stopped() && (role == DescriptionRole::Offer || !t.stopping())
@@ -373,14 +389,7 @@ impl RTCPeerConnection {
                     {
                         // Only a previously rejected slot can be recycled. A new
                         // local stop must be signaled to the peer first (RFC 9429 §5.2.2).
-                        if role == DescriptionRole::Offer
-                            && (media.is_rejected()
-                                || self
-                                    .current_local_description
-                                    .as_ref()
-                                    .and_then(|d| get_by_mid(mid_value, d))
-                                    .is_some_and(MediaDescriptionExt::is_rejected))
-                        {
+                        if is_rejected_slot {
                             reusable.push_back(media_sections.len());
                         }
                         media_sections.push(MediaSection {
@@ -388,14 +397,6 @@ impl RTCPeerConnection {
                             rejected: Some(media.media_name.clone()),
                             ..Default::default()
                         });
-                        continue;
-                    }
-
-                    let kind = RtpCodecKind::from(media.media_name.media.as_str());
-                    let direction = get_peer_direction(media);
-                    if kind == RtpCodecKind::Unspecified
-                        || direction == RTCRtpTransceiverDirection::Unspecified
-                    {
                         continue;
                     }
 
@@ -408,7 +409,7 @@ impl RTCPeerConnection {
                         media_sections.push(MediaSection {
                             mid: mid_value.to_owned(),
                             transceiver_index: i,
-                            offered_direction: direction,
+                            offered_direction: get_peer_direction(&remote, media),
                             match_extensions: extensions,
                             rid_map: get_rids(media),
                             ..Default::default()
@@ -448,9 +449,7 @@ impl RTCPeerConnection {
                 }
             }
 
-            if (self.data_channel_created || !self.data_channels.is_empty())
-                && !already_have_application_media_section
-            {
+            if has_data_channels && !already_have_application_media_section {
                 media_sections.push(MediaSection {
                     mid: application_mid(&media_sections),
                     transceiver_index: usize::MAX,
@@ -463,7 +462,7 @@ impl RTCPeerConnection {
             self.remote_description()
                 .as_ref()
                 .and_then(|d| d.parsed.as_ref())
-                .and_then(|d| d.attribute(ATTR_KEY_GROUP))
+                .and_then(get_bundle_group)
                 .map(ToOwned::to_owned)
                 .or(Some(String::new()))
         };
@@ -746,7 +745,6 @@ impl RTCPeerConnection {
                 {
                     for media in &parsed.media_descriptions {
                         if media.is_rejected()
-                            && !media.is_webrtc_datachannel()
                             && let Some(mid) = get_mid_value(media)
                             && let Some(index) = Self::find_by_mid(mid, &self.rtp_transceivers)
                         {
@@ -973,12 +971,11 @@ impl RTCPeerConnection {
                 continue;
             };
             let t = &mut self.rtp_transceivers[index];
-            if t.stopped() {
+            // An offered section of another type is going to be rejected.
+            if t.stopped() || t.kind() != RtpCodecKind::from(media.media_name.media.as_str()) {
                 continue;
             }
-            // No direction attribute means sendrecv (RFC 8866, Section 6.7).
-            let direction = match get_peer_direction(media) {
-                RTCRtpTransceiverDirection::Unspecified => RTCRtpTransceiverDirection::Sendrecv,
+            let direction = match get_peer_direction(parsed, media) {
                 direction if remote => direction.reverse(),
                 direction => direction,
             };
@@ -1005,6 +1002,174 @@ impl RTCPeerConnection {
                 .interceptor_handler_context
                 .has_muted_tracks = true;
         }
+    }
+
+    /// Runs every step of applying a remote description that the description can make fail, without
+    /// changing anything. A description that is refused has to leave the session as it was
+    /// (RFC 9429 section 5.10), and most of the steps cannot be undone.
+    ///
+    /// Returns what the description comes to: that of an offer with the sections marked as rejected
+    /// that are going to be. All the rest goes by it, so that everything has the same transport.
+    pub(super) fn check_remote_description(
+        &self,
+        remote: &RTCSessionDescription,
+    ) -> Result<Option<SessionDescription>> {
+        let next_state = match remote.sdp_type {
+            RTCSdpType::Offer => RTCSignalingState::HaveRemoteOffer,
+            RTCSdpType::Pranswer => RTCSignalingState::HaveRemotePranswer,
+            RTCSdpType::Answer | RTCSdpType::Rollback => RTCSignalingState::Stable,
+            _ => return Err(Error::ErrPeerConnSDPTypeInvalidValue),
+        };
+        check_next_signaling_state(
+            self.signaling_state,
+            next_state,
+            StateChangeOp::SetRemote,
+            remote.sdp_type,
+        )?;
+        let Some(parsed) = &remote.parsed else {
+            return Ok(None);
+        };
+
+        let mut media_engine = self.media_engine.clone();
+        let mut transceivers = self.rtp_transceivers.clone();
+        let mut parsed = parsed.clone();
+        if remote.sdp_type == RTCSdpType::Answer {
+            media_engine.update_from_remote_description(&parsed)?;
+            Self::apply_answered_sections(&parsed, &mut media_engine, &mut transceivers)?;
+        } else {
+            parsed = Self::acceptable_sections(&parsed, &transceivers);
+            media_engine.update_from_remote_description(&parsed)?;
+            Self::apply_offered_sections(&parsed, &mut media_engine, &mut transceivers)?;
+        }
+        if remote.sdp_type == RTCSdpType::Offer {
+            // As the answer is going to accept them, see `generate_matched_sdp`.
+            parsed = with_one_transport(parsed, |media| {
+                media.is_webrtc_datachannel()
+                    || get_mid_value(media)
+                        .and_then(|mid| Self::find_by_mid(mid, &transceivers))
+                        .map(|i| &transceivers[i])
+                        .is_some_and(|t| {
+                            !t.stopped()
+                                && !t
+                                    .get_codecs(&media_engine, DescriptionRole::Answer, &[], &[])
+                                    .is_empty()
+                        })
+            });
+        }
+
+        if parsed
+            .media_descriptions
+            .iter()
+            .all(MediaDescriptionExt::is_rejected)
+        {
+            return Ok(Some(parsed));
+        }
+        let (ufrag, pwd, _) = extract_ice_details(&parsed)?;
+        if ufrag.is_empty() {
+            return Err(Error::ErrRemoteUfragEmpty);
+        }
+        if pwd.is_empty() {
+            return Err(Error::ErrRemotePwdEmpty);
+        }
+        if self.ice_transport().state() == transport::RTCIceTransportState::New {
+            extract_fingerprints(&parsed)?;
+        }
+        Ok(Some(parsed))
+    }
+
+    /// Associates each section of a remote offer with a transceiver, creating those that are
+    /// missing at the end of `transceivers`.
+    pub(super) fn apply_offered_sections(
+        offer: &SessionDescription,
+        media_engine: &mut MediaEngine,
+        transceivers: &mut Vec<RTCRtpTransceiverInternal>,
+    ) -> Result<()> {
+        for media in &offer.media_descriptions {
+            let mid = match get_mid_value(media) {
+                Some(mid) if !mid.is_empty() => mid,
+                _ => return Err(Error::ErrPeerConnRemoteDescriptionWithoutMidValue),
+            };
+            if media.is_webrtc_datachannel() || media.is_rejected() {
+                continue;
+            }
+
+            let kind = RtpCodecKind::from(media.media_name.media.as_str());
+            let direction = get_peer_direction(offer, media);
+            let transceiver = match Self::find_by_mid(mid, transceivers) {
+                Some(i) => Some(&mut transceivers[i]),
+                None => Self::satisfy_type_and_direction(kind, direction, transceivers),
+            };
+            if let Some(transceiver) = transceiver {
+                transceiver.set_codecs_from_remote_description(
+                    media,
+                    media_engine,
+                    DescriptionRole::Offer,
+                )?;
+                if transceiver.mid().is_none() {
+                    transceiver.set_mid(mid.to_string())?;
+                }
+                continue;
+            }
+
+            let direction = if direction == RTCRtpTransceiverDirection::Recvonly {
+                RTCRtpTransceiverDirection::Sendonly
+            } else {
+                RTCRtpTransceiverDirection::Recvonly
+            };
+            let mut transceiver = RTCRtpTransceiverInternal::new(
+                kind,
+                None,
+                RTCRtpTransceiverInit {
+                    direction,
+                    streams: vec![],
+                    send_encodings: vec![],
+                },
+            );
+            transceiver.set_codecs_from_remote_description(
+                media,
+                media_engine,
+                DescriptionRole::Offer,
+            )?;
+            transceiver.set_mid(mid.to_string())?;
+            // Mark as implicitly created by a remote offer so that, if this offer is later rolled
+            // back, the transceiver is stopped and removed (RFC 9429, Section 5.7) - unless a track
+            // is attached via add_track.
+            transceiver.set_created_by_remote_description(true);
+            transceivers.push(transceiver);
+        }
+        Ok(())
+    }
+
+    /// Applies each section of a remote answer to the transceiver that was offered in it.
+    pub(super) fn apply_answered_sections(
+        answer: &SessionDescription,
+        media_engine: &mut MediaEngine,
+        transceivers: &mut [RTCRtpTransceiverInternal],
+    ) -> Result<()> {
+        for media in &answer.media_descriptions {
+            let mid = match get_mid_value(media) {
+                Some(mid) if !mid.is_empty() => mid,
+                _ => return Err(Error::ErrPeerConnRemoteDescriptionWithoutMidValue),
+            };
+            if media.is_webrtc_datachannel()
+                || media.is_rejected()
+                || RtpCodecKind::from(media.media_name.media.as_str()) == RtpCodecKind::Unspecified
+            {
+                continue;
+            }
+            let index =
+                Self::find_by_mid(mid, transceivers).ok_or(Error::ErrPeerConnTransceiverMidNil)?;
+            let transceiver = &mut transceivers[index];
+            let direction = get_peer_direction(answer, media).reverse();
+            transceiver.set_current_direction(direction);
+            transceiver.set_may_send(direction.has_send());
+            transceiver.set_codecs_from_remote_description(
+                media,
+                media_engine,
+                DescriptionRole::Answer,
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn rollback_transceivers(&mut self) -> Result<()> {
@@ -1068,6 +1233,17 @@ impl RTCPeerConnection {
             }
         }
         mids
+    }
+
+    /// Whether the transceiver at `index` is negotiated to send. A provisional answer lets it.
+    pub(crate) fn may_send_media(&self, index: usize) -> bool {
+        let transceiver = &self.rtp_transceivers[index];
+        !transceiver.stopped()
+            && transceiver.mid().is_some()
+            && transceiver.may_send().unwrap_or(matches!(
+                self.signaling_state,
+                RTCSignalingState::HaveLocalPranswer | RTCSignalingState::HaveRemotePranswer
+            ))
     }
 
     fn start_rtp_senders(&mut self) -> Result<()> {
@@ -1164,6 +1340,14 @@ impl RTCPeerConnection {
         } else {
             vec![]
         };
+        for track in &mut incoming_tracks {
+            if track.stream_id.is_empty() {
+                let default_stream_id = self
+                    .default_remote_stream_id
+                    .get_or_insert_with(|| math_rand_alpha(16));
+                track.stream_id.clone_from(default_stream_id);
+            }
+        }
         self.assign_remote_track_ids(&mut incoming_tracks);
 
         for incoming_track in incoming_tracks.into_iter() {
@@ -1300,7 +1484,8 @@ impl RTCPeerConnection {
         Ok(())
     }
 
-    /// Assigns a track id to every incoming track whose `a=msid` carried only the stream id.
+    /// Assigns a track id to every incoming track whose `a=msid` carried only the stream id, or that
+    /// has none.
     ///
     /// RFC 8830 section 3 has the receiver assign the id of such a track, and section 3.2.2 creates
     /// it only if no track is associated with the media section yet. So a section keeps the id it
@@ -1332,7 +1517,7 @@ impl RTCPeerConnection {
         let mut unnamed: Vec<(&mut sdp::TrackDetails, Option<&RTCRtpReceiverInternal>)> =
             incoming_tracks
                 .iter_mut()
-                .filter(|track| track.track_id.is_empty() && !track.stream_id.is_empty())
+                .filter(|track| track.track_id.is_empty())
                 .map(|track| {
                     let receiver = self
                         .rtp_transceivers
@@ -1506,6 +1691,18 @@ impl RTCPeerConnection {
     }
 
     fn check_negotiation_needed(&self) -> bool {
+        // The section was found in the parsed description, so there is one.
+        fn direction_in(
+            desc: &RTCSessionDescription,
+            media: &::sdp::MediaDescription,
+        ) -> RTCRtpTransceiverDirection {
+            desc.parsed
+                .as_ref()
+                .map_or(RTCRtpTransceiverDirection::Unspecified, |parsed| {
+                    get_peer_direction(parsed, media)
+                })
+        }
+
         // To check if negotiation is needed for connection, perform the following checks:
         // Skip 1, 2 steps
         // Step 3
@@ -1564,8 +1761,8 @@ impl RTCPeerConnection {
                                     .as_ref()
                                     .and_then(|mid| get_by_mid(mid.as_str(), remote_desc))
                                 {
-                                    if get_peer_direction(m) != transceiver.direction()
-                                        && get_peer_direction(rm)
+                                    if direction_in(local_desc, m) != transceiver.direction()
+                                        && direction_in(remote_desc, rm)
                                             != transceiver.direction().reverse()
                                     {
                                         return true;
@@ -1586,13 +1783,10 @@ impl RTCPeerConnection {
                             else {
                                 return true;
                             };
-                            let offered = get_peer_direction(remote_media);
-                            if offered != RTCRtpTransceiverDirection::Unspecified {
-                                let negotiated =
-                                    transceiver.direction().intersect(offered.reverse());
-                                if get_peer_direction(m) != negotiated {
-                                    return true;
-                                }
+                            let offered = direction_in(remote_desc, remote_media);
+                            let negotiated = transceiver.direction().intersect(offered.reverse());
+                            if direction_in(local_desc, m) != negotiated {
+                                return true;
                             }
                         }
                         _ => {}
@@ -1681,6 +1875,59 @@ impl RTCPeerConnection {
         &mut self.pipeline_context.stats
     }
 
+    /// The credentials for an ICE restart: those of the application, if it provides them. An empty
+    /// one is generated when the restart is staged. They are checked here so that a remote offer
+    /// can be refused for them before it changes anything.
+    pub(super) fn ice_restart_credentials(&self) -> Result<(String, String)> {
+        let Some(provide) = &self.setting_engine.ice_restart_credentials else {
+            return Ok(Default::default());
+        };
+        let (ufrag, pwd) = provide();
+        // RFC 8839 section 5.4: 4 to 32 and 22 to 256 characters, which have 6 bits each.
+        if !ufrag.is_empty() && ufrag.len() < 4 {
+            return Err(Error::ErrLocalUfragInsufficientBits);
+        }
+        if !pwd.is_empty() && pwd.len() < 22 {
+            return Err(Error::ErrLocalPwdInsufficientBits);
+        }
+        let is_ice_char = |b: u8| b.is_ascii_alphanumeric() || b == b'+' || b == b'/';
+        if ufrag.len() > 32 || pwd.len() > 256 || !ufrag.bytes().chain(pwd.bytes()).all(is_ice_char)
+        {
+            return Err(Error::ErrInvalidIceCredentials);
+        }
+        // RFC 8445 section 9.
+        let (current_ufrag, current_pwd) = self.ice_transport().get_local_user_credentials();
+        if ufrag == current_ufrag || pwd == current_pwd {
+            return Err(Error::ErrIceRestartCredentialsUnchanged);
+        }
+        Ok((ufrag, pwd))
+    }
+
+    /// The credentials for the ICE restart that a checked remote description makes, if it does.
+    pub(super) fn implicit_ice_restart(
+        &self,
+        sdp_type: RTCSdpType,
+        checked: Option<&SessionDescription>,
+    ) -> Result<Option<(String, String)>> {
+        // An answer only follows a restart that our offer has made. Without a session there is
+        // none to restart, nor is there if every section is rejected.
+        let Some(parsed) = checked.filter(|parsed| {
+            sdp_type != RTCSdpType::Answer
+                && self.ice_transport().state() != transport::RTCIceTransportState::New
+                && !parsed
+                    .media_descriptions
+                    .iter()
+                    .all(MediaDescriptionExt::is_rejected)
+        }) else {
+            return Ok(None);
+        };
+        let (ufrag, pwd, _) = extract_ice_details(parsed)?;
+        self.ice_transport()
+            .have_remote_credentials_change(&ufrag, &pwd)
+            .then(|| self.ice_restart_credentials())
+            .transpose()
+    }
+
     /// Stages an ICE restart so the next offer advertises fresh credentials.
     ///
     /// The live session is untouched: inbound STUN keeps validating against the current ufrag/pwd
@@ -1690,11 +1937,10 @@ impl RTCPeerConnection {
     ///
     /// The gathering state does move here, because SDP generation reads it and a restart offer
     /// must not claim end-of-candidates.
-    pub(super) fn stage_ice_restart(&mut self) -> Result<()> {
-        let (local_ufrag, local_pwd) = (
-            self.setting_engine.candidates.username_fragment.clone(),
-            self.setting_engine.candidates.password.clone(),
-        );
+    pub(super) fn stage_ice_restart(
+        &mut self,
+        (local_ufrag, local_pwd): (String, String),
+    ) -> Result<()> {
         self.ice_transport_mut()
             .generate_restart_credentials(local_ufrag, local_pwd)?;
         self.ice_transport_mut().ice_gathering_state = RTCIceGatheringState::Gathering;

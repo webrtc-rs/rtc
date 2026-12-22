@@ -420,6 +420,9 @@ impl RTCRtpSender<'_> {
     /// This method allows direct writing of RTP packets, automatically setting
     /// the correct payload type and SSRC based on the sender's configuration.
     ///
+    /// While the negotiated direction does not let this side send, as when the remote side put the
+    /// media on hold or the track is not negotiated yet, the packet is dropped without an error.
+    ///
     /// # Parameters
     ///
     /// * `packet` - The RTP packet to send
@@ -509,6 +512,13 @@ impl RTCRtpSender<'_> {
         }
 
         let track_id = sender.track().track_id().to_string();
+        if !self.peer_connection.may_send_media(self.id.0) {
+            trace!(
+                "rtp_sender {:?} dropping RTP ssrc {}: not negotiated to send",
+                self.id, packet.header.ssrc
+            );
+            return Ok(());
+        }
         self.peer_connection.handle_write(TaggedRTCMessage {
             now,
             message: RTCMessage::RtpPacket(track_id, packet),

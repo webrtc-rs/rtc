@@ -471,18 +471,24 @@ impl<'a> InterceptorHandler<'a> {
         payload_type: PayloadType,
         rtp_header: &rtp::Header,
     ) -> bool {
-        if self.rtp_transceivers.len() != 1 {
+        // A transceiver without a mid has no section, like one for a track that is not offered yet.
+        let mut associated = self
+            .rtp_transceivers
+            .iter()
+            .enumerate()
+            .filter(|(_, transceiver)| transceiver.mid().is_some());
+        let (Some((id, transceiver)), None) = (associated.next(), associated.next()) else {
             // it is multi-media-section case, let's use the mid/rid path
             return false;
-        }
+        };
         if let Some((mid, _, _)) = self.get_rtp_header_extension_ids(rtp_header)
             && !mid.is_empty()
-            && self.rtp_transceivers[0].mid().as_deref() != Some(mid.as_str())
+            && transceiver.mid().as_deref() != Some(mid.as_str())
         {
             debug!("discarding ssrc {ssrc}: no media section has its MID {mid:?}");
             return false;
         }
-        self.bind_implicit(now, 0, ssrc, payload_type, rtp_header.sequence_number)
+        self.bind_implicit(now, id, ssrc, payload_type, rtp_header.sequence_number)
     }
 
     /// A media section that declares neither SSRC nor RID, identified by the MID header extension
