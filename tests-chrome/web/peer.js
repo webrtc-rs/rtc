@@ -222,6 +222,7 @@ ws.onopen = async () => {
         else if (scenario === "prefs_formats") await preferredFormatsTest();
         else if (scenario.startsWith("prefs_")) await preferencesTest(scenario);
         else if (scenario.startsWith("replace")) await replaceTest(scenario);
+        else if (scenario.startsWith("offer_")) await remoteOfferTest(scenario);
         else if (scenario.startsWith("msid_")) await msidTest(scenario);
         else await mediaTest(scenario);
         if (failure) throw failure;

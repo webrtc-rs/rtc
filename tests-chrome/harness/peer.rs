@@ -210,6 +210,8 @@ pub(super) struct Peer {
     audio_packets: usize,
     rtcp: usize,
     sent: usize,
+    /// RTP datagrams that went out.
+    rtp: usize,
     simulcast: bool,
 }
 
@@ -332,6 +334,11 @@ impl Peer {
                 add_track(&mut pc, true, 1003)?;
                 set_feedback_preferences(&mut pc, 1, &["transport-cc"])?;
             }
+            "offer_new_type" => {
+                add_track(&mut pc, true, 1001)?;
+                add_track(&mut pc, false, 1002)?;
+            }
+            case if case.starts_with("offer_") => add_track(&mut pc, true, 1001)?,
             "prefs_formats" => {
                 add_track(&mut pc, true, 1001)?;
                 set_format_preferences(&mut pc)?;
@@ -423,6 +430,7 @@ impl Peer {
             audio_packets: 0,
             rtcp: 0,
             sent: 0,
+            rtp: 0,
             simulcast: false,
         })
     }
@@ -447,7 +455,13 @@ impl Peer {
                 pc.set_remote_description(now, RTCSessionDescription::answer(arg)?)?
             }
             Command::Remote => {
-                pc.set_remote_description(now, RTCSessionDescription::offer(arg)?)?;
+                let result = pc.set_remote_description(now, RTCSessionDescription::offer(arg)?);
+                if let Err(err) = &result
+                    && self.case == "offer_refused"
+                {
+                    return Ok(json!({"refused": err.to_string()}));
+                }
+                result?;
                 if self.case == "disk_after" {
                     add_track(pc, true, 1001)?;
                     add_track(pc, false, 1002)?;
@@ -520,7 +534,7 @@ impl Peer {
     pub fn snapshot(&self) -> Value {
         let counts = self.reports.lock().unwrap();
         json!({"video":self.video_packets,"audio":self.audio_packets,"rtcp":self.rtcp,
-            "tracks":self.receivers.len(),"opens":self.opens,"sources":self.sources,"rids":self.rids,"sent":self.sent,
+            "tracks":self.receivers.len(),"opens":self.opens,"sources":self.sources,"rids":self.rids,"sent":self.sent,"rtp":self.rtp,
             "sr":counts.sr,"rr":counts.rr,"inboundSR":counts.inbound_sr,"requests":counts.requests,
             "connected":self.connected,"opened":self.opened,"closed":self.closed,"messages":self.messages,"resolved":self.resolved})
     }
@@ -673,6 +687,12 @@ impl Peer {
                         }
                     }
                 } else if addr.ip().is_loopback() {
+                    // Version 2, and not RTCP (RFC 5761 section 4), whose headers are readable.
+                    if let [128..192, payload_type, ..] = packet.message[..]
+                        && !(64..96).contains(&(payload_type & 0x7f))
+                    {
+                        self.rtp += 1;
+                    }
                     self.socket.send_to(&packet.message, addr).await?;
                 }
             }
