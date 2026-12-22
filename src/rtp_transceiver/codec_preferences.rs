@@ -267,6 +267,7 @@ pub(crate) fn answer(
                 .sdp_fmtp_line
                 .clone_from(&offered.rtp_codec.sdp_fmtp_line);
         }
+        limit_level(&mut codec.rtp_codec, &offered.rtp_codec);
         codecs.push(codec);
     }
 
@@ -331,16 +332,7 @@ fn renumber(
                 let Some(primary) = parse_rtx_apt(fmtp).and_then(referred) else {
                     continue;
                 };
-                *fmtp = fmtp
-                    .split(';')
-                    .map(|parameter| match parameter.split_once('=') {
-                        Some((key, _)) if key.trim().eq_ignore_ascii_case("apt") => {
-                            format!("apt={primary}")
-                        }
-                        _ => parameter.to_owned(),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(";");
+                set_parameter(fmtp, "apt", Some(&primary.to_string()));
             }
             "red" => {
                 *fmtp = fmtp
@@ -397,7 +389,10 @@ pub(crate) fn is_same_format(a: &RTCRtpCodec, b: &RTCRtpCodec) -> bool {
     // The parameters and the values inferred without them.
     let parameters: &[(&str, &str)] = match a.mime_type.to_lowercase().as_str() {
         // RFC 6184 sections 8.1 and 8.2.2
-        "video/h264" => &[("packetization-mode", "0"), ("profile-level-id", "42000a")],
+        "video/h264" => &[
+            ("packetization-mode", "0"),
+            ("profile-level-id", H264_DEFAULT_PROFILE_LEVEL_ID),
+        ],
         // RFC 7798 sections 7.1 and 7.2.2
         "video/h265" => &[
             ("profile-space", "0"),
@@ -421,6 +416,82 @@ pub(crate) fn is_same_format(a: &RTCRtpCodec, b: &RTCRtpCodec) -> bool {
                 && h264_profile(a).is_some_and(|profile| h264_profile(b) == Some(profile)))
     })
 }
+
+/// Lowers the level of an answer's codec to the offer's, if it is higher and must not be.
+///
+/// H.264 allows a higher one if both sides have `level-asymmetry-allowed=1` (RFC 6184 section
+/// 8.2.2), H.265 never does (RFC 7798 section 7.2.2).
+fn limit_level(answer: &mut RTCRtpCodec, offer: &RTCRtpCodec) {
+    let ours = fmtp::parse(&answer.mime_type, &answer.sdp_fmtp_line);
+    let theirs = fmtp::parse(&offer.mime_type, &offer.sdp_fmtp_line);
+    if answer.mime_type.eq_ignore_ascii_case("video/h264") {
+        let is_asymmetric = [&ours, &theirs].iter().all(|fmtp| {
+            fmtp.parameter("level-asymmetry-allowed")
+                .is_some_and(|allowed| allowed.trim() == "1")
+        });
+        if is_asymmetric {
+            return;
+        }
+        let [ours, theirs] = [&ours, &theirs].map(|fmtp| {
+            fmtp.parameter("profile-level-id")
+                .map_or(H264_DEFAULT_PROFILE_LEVEL_ID, |value| value.trim())
+        });
+        // The offer's stands for the same profile.
+        if h264_level(ours) > h264_level(theirs) {
+            set_parameter(&mut answer.sdp_fmtp_line, "profile-level-id", Some(theirs));
+        }
+    } else if answer.mime_type.eq_ignore_ascii_case("video/h265") {
+        let level = |fmtp: &dyn fmtp::Fmtp, key| {
+            fmtp.parameter(key)
+                .and_then(|value| value.trim().parse::<u8>().ok())
+        };
+        // The highest level of a side is max-recv-level-id, or else level-id, inferred to be 93.
+        let default = |fmtp| level(fmtp, "level-id").unwrap_or(93);
+        let highest = level(&*theirs, "max-recv-level-id").unwrap_or(default(&*theirs));
+        let fmtp = &mut answer.sdp_fmtp_line;
+        if default(&*ours) > highest {
+            set_parameter(fmtp, "level-id", Some(&highest.to_string()));
+        }
+        if level(&*ours, "max-recv-level-id").is_some_and(|level| level > highest) {
+            // Only present if higher than level-id.
+            let limited = (highest > default(&*ours)).then(|| highest.to_string());
+            set_parameter(fmtp, "max-recv-level-id", limited.as_deref());
+        }
+    }
+}
+
+/// The level of a `profile-level-id`, for comparison: ten times level_idc, with Level 1b between
+/// 1.0 and 1.1 (RFC 6184 section 8.2.2).
+fn h264_level(profile_level_id: &str) -> Option<u16> {
+    let bytes = hex::decode(profile_level_id).ok()?;
+    let [idc, iop, level] = bytes[..] else {
+        return None;
+    };
+    let is_1b = match idc {
+        66 | 77 | 88 => level == 11 && iop & 0x10 != 0,
+        _ => level == 9,
+    };
+    Some(if is_1b { 105 } else { u16::from(level) * 10 })
+}
+
+/// Sets a parameter of an `a=fmtp` line to a value, or removes it.
+fn set_parameter(fmtp: &mut String, key: &str, value: Option<&str>) {
+    let mut value = value.map(|value| format!("{key}={value}"));
+    let mut parameters: Vec<String> = vec![];
+    for parameter in fmtp.split(';').filter(|p| !p.trim().is_empty()) {
+        let name = parameter.split('=').next().unwrap_or_default();
+        if name.trim().eq_ignore_ascii_case(key) {
+            parameters.extend(value.take());
+        } else {
+            parameters.push(parameter.to_owned());
+        }
+    }
+    parameters.extend(value);
+    *fmtp = parameters.join(";");
+}
+
+/// What is inferred without a `profile-level-id`: Baseline at Level 1.
+const H264_DEFAULT_PROFILE_LEVEL_ID: &str = "42000a";
 
 /// The profile of a `profile-level-id`, the same for each combination of profile_idc and
 /// profile-iop that represents the same one (RFC 6184 table 5).
@@ -650,6 +721,65 @@ mod codec_preferences_test {
             ..codec("audio/telephone-event", 1, "0-16", &[]).rtp_codec
         };
         assert!(!is_same_format(&events(8000), &events(48000)));
+    }
+
+    #[test]
+    fn an_answer_does_not_raise_the_level() {
+        let answered = |mime_type, preferred: &str, offered: &str| {
+            let preferences = [codec(mime_type, 1, preferred, &[])];
+            let offered = [codec(mime_type, 2, offered, &[])];
+            let codecs = answer(&preferences, &offered);
+            assert_eq!(codecs.len(), 1);
+            codecs[0].rtp_codec.sdp_fmtp_line.clone()
+        };
+        let h264 = |preferred: &str, offered: &str| answered("video/H264", preferred, offered);
+        let (low, high) = ("profile-level-id=42e00d", "profile-level-id=42e01f");
+        // Never lower than what is preferred, and higher than what is offered only if both allow it.
+        assert_eq!(h264(low, high), low);
+        assert_eq!(h264(high, low), low);
+        for (preferred, offered, expected) in [("1", "1", high), ("1", "0", low), ("0", "1", low)] {
+            let with = |fmtp, allowed| format!("level-asymmetry-allowed={allowed};{fmtp}");
+            assert_eq!(
+                h264(&with(high, preferred), &with(low, offered)),
+                with(expected, preferred)
+            );
+        }
+        // The same profile named differently, and Level 1b between 1.0 and 1.1.
+        assert_eq!(
+            h264(high, "profile-level-id=4d800d"),
+            "profile-level-id=4d800d"
+        );
+        let [level_1, level_1b, level_1_1] =
+            ["42e00a", "42f00b", "42e00b"].map(|id| format!("profile-level-id={id}"));
+        assert_eq!(h264(&level_1_1, &level_1b), level_1b);
+        assert_eq!(h264(&level_1b, &level_1), level_1);
+        assert_eq!(h264(&level_1b, &level_1_1), level_1b);
+        // Without a profile-level-id it is Level 1.
+        assert_eq!(
+            h264("profile-level-id=42001f", ""),
+            "profile-level-id=42000a"
+        );
+        assert_eq!(h264("", "profile-level-id=42001f"), "");
+
+        let h265 = |preferred, offered| answered("video/H265", preferred, offered);
+        assert_eq!(h265("level-id=120", "level-id=150"), "level-id=120");
+        assert_eq!(
+            h265("profile-id=1;level-id=120", ""),
+            "profile-id=1;level-id=93"
+        );
+        assert_eq!(h265("", "level-id=60"), "level-id=60");
+        assert_eq!(
+            h265("level-id=120", "level-id=93;max-recv-level-id=150"),
+            "level-id=120"
+        );
+        assert_eq!(
+            h265("level-id=93;max-recv-level-id=150", "level-id=120"),
+            "level-id=93;max-recv-level-id=120"
+        );
+        assert_eq!(
+            h265("level-id=93;max-recv-level-id=150", "level-id=90"),
+            "level-id=90"
+        );
     }
 
     #[test]

@@ -496,6 +496,30 @@ fn an_offer_with_another_packetization_of_a_preferred_codec_is_rejected() {
 }
 
 #[test]
+fn an_answer_has_a_higher_h264_level_only_if_both_sides_allow_it() {
+    for (offered, expected) in [("0", "42e00d"), ("1", "42e01f")] {
+        let mut low = h264(104);
+        low.rtp_codec.sdp_fmtp_line = format!(
+            "level-asymmetry-allowed={offered};packetization-mode=1;profile-level-id=42e00d"
+        );
+        let mut offerer = peer_with(&[], &[low]);
+        let mut pc = peer();
+        add(&mut offerer, RtpCodecKind::Video);
+        let video = add(&mut pc, RtpCodecKind::Video);
+        prefer(&mut pc, video, &[h264(102)]);
+        let [_, answer] = negotiate(&mut offerer, &mut pc);
+        let lines = section(&answer, "video");
+        assert!(
+            lines[2].ends_with(&format!("profile-level-id={expected}")),
+            "{lines:?}"
+        );
+        // The preference itself stays as it is.
+        let offer = pc.create_offer(None).unwrap().sdp;
+        assert!(offer.contains(H264_FMTP), "{offer}");
+    }
+}
+
+#[test]
 fn preferences_need_a_supported_media_codec() {
     let mut pc = peer();
     let video = add(&mut pc, RtpCodecKind::Video);
