@@ -98,7 +98,7 @@ use crate::rtp_transceiver::{PayloadType, rtp_sender::rtcp_parameters::RTCPFeedb
 use sdp::MediaDescription;
 use sdp::description::session::SessionDescription;
 use shared::error::{Error, Result};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use unicase::UniCase;
 
@@ -306,7 +306,8 @@ pub struct MediaEngine {
     pub(crate) negotiated_application_codecs: Vec<RTCRtpCodecParameters>,
 
     pub(crate) header_extensions: Vec<MediaEngineHeaderExtension>,
-    pub(crate) negotiated_header_extensions: HashMap<u16, MediaEngineHeaderExtension>,
+    /// By id, which is the order they are listed in.
+    pub(crate) negotiated_header_extensions: BTreeMap<u16, MediaEngineHeaderExtension>,
 }
 
 impl MediaEngine {
@@ -1215,7 +1216,7 @@ impl MediaEngine {
                 }
             }
         } else {
-            let mut media_header_extensions = HashMap::new();
+            let mut media_header_extensions = BTreeMap::new();
 
             for ext in &self.header_extensions {
                 let mut using_negotiated_id = false;

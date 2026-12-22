@@ -2056,7 +2056,7 @@ impl RTCPeerConnection {
         self.rtp_transceivers
             .iter()
             .enumerate()
-            .filter(|(_, transceiver)| transceiver.direction().has_send())
+            .filter(|(_, t)| !t.retired() && t.direction().has_send())
             .map(|(id, _)| RTCRtpSenderId(id))
     }
 
@@ -2072,15 +2072,16 @@ impl RTCPeerConnection {
         self.rtp_transceivers
             .iter()
             .enumerate()
-            .filter(|(_, transceiver)| transceiver.direction().has_recv())
+            .filter(|(_, t)| !t.retired() && t.direction().has_recv())
             .map(|(id, _)| RTCRtpReceiverId(id))
     }
 
     /// Returns an iterator over the `RTCRtpTransceiver` objects.
     ///
     /// The `RTCRtpTransceiver` objects represent the combination of an `RTCRtpSender`
-    /// and an `RTCRtpReceiver` that share a common mid. A final answer that rejects
-    /// a section retires its transceiver without renumbering surviving IDs.
+    /// and an `RTCRtpReceiver` that share a common mid. They are in the order they were added.
+    /// A final answer that rejects a section, or the rollback of the offer that created it,
+    /// retires a transceiver without renumbering surviving IDs.
     ///
     /// # Specification
     ///
@@ -3372,8 +3373,9 @@ mod tests {
             .unwrap();
 
         assert_eq!(pc.signaling_state, RTCSignalingState::Stable);
-        assert!(
-            pc.rtp_transceivers.is_empty(),
+        assert_eq!(
+            pc.get_transceivers().count(),
+            0,
             "transceivers created by a rolled-back remote offer must be removed"
         );
     }
@@ -3442,8 +3444,8 @@ mod tests {
         // The video transceiver (no track) is removed; the audio transceiver with the attached
         // track is kept but disassociated (mid cleared) so a future offer can re-add it.
         assert_eq!(
-            pc.rtp_transceivers.len(),
-            1,
+            pc.get_transceivers().collect::<Vec<_>>(),
+            [0],
             "transceiver with a track attached via add_track must not be removed"
         );
         let kept = &pc.rtp_transceivers[0];
@@ -3550,8 +3552,8 @@ mod tests {
         // The audio transceiver with the attached track must survive (disassociated), while the
         // remote-created video transceiver must be gone.
         assert_eq!(
-            pc.rtp_transceivers.len(),
-            1,
+            pc.get_transceivers().collect::<Vec<_>>(),
+            [0],
             "the add_track transceiver must survive rollback; the remote one must be removed"
         );
         let kept = &pc.rtp_transceivers[0];

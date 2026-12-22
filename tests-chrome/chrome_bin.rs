@@ -59,3 +59,16 @@ fn chrome_discovery() {
             .contains(INSTALL)
     );
 }
+
+/// The file in the directory of a case that has Chrome's error output.
+pub fn log(dir: &Path) -> PathBuf {
+    dir.join("chrome.log")
+}
+
+/// The end of Chrome's error output, for when it does not start.
+pub fn last_output(dir: &Path) -> String {
+    let text = std::fs::read(log(dir)).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(20)..].join("\n")
+}

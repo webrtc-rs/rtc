@@ -1,4 +1,5 @@
 use super::*;
+use bytes::Bytes;
 use rtp::{Header, codec::vp8::Vp8Packet};
 
 // Deliberately not Clone: metadata transfers with its sample.
@@ -59,8 +60,7 @@ fn head_metadata_stays_with_samples_prepared_by_push_and_pop() {
         plain.push(now, packet.clone());
         builder.push(now, packet);
     }
-    // The final push expires three complete AUs. The first pop also builds
-    // the fourth AU before returning the oldest one.
+    // The final push expires three complete AUs. The last pop builds the fourth.
     assert_eq!(builder.prepared.count(), 3);
     for (sequence, picture, timestamp) in [
         (1, 10, 1_000),
