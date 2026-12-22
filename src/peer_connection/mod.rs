@@ -1488,9 +1488,10 @@ impl RTCPeerConnection {
                         };
 
                         if let Some(transceiver) = transceiver {
-                            transceiver.set_codec_preferences_from_remote_description(
+                            transceiver.set_codecs_from_remote_description(
                                 media,
                                 &self.media_engine,
+                                DescriptionRole::Offer,
                             )?;
 
                             if transceiver.mid().is_none() {
@@ -1514,9 +1515,10 @@ impl RTCPeerConnection {
                                 },
                             );
 
-                            transceiver.set_codec_preferences_from_remote_description(
+                            transceiver.set_codecs_from_remote_description(
                                 media,
                                 &self.media_engine,
+                                DescriptionRole::Offer,
                             )?;
 
                             if transceiver.mid().is_none() {
@@ -1571,9 +1573,10 @@ impl RTCPeerConnection {
 
                         transceiver.set_current_direction(direction);
 
-                        transceiver.set_codec_preferences_from_remote_description(
+                        transceiver.set_codecs_from_remote_description(
                             media,
                             &self.media_engine,
+                            DescriptionRole::Answer,
                         )?;
                     }
                 }
@@ -2208,10 +2211,10 @@ impl RTCPeerConnection {
                     RTCRtpSenderInternal::new(track.kind(), track, vec![], send_encodings);
 
                 if transceiver.get_codec_preferences().is_empty() && !codec_preferences.is_empty() {
-                    transceiver.set_codec_preferences(codec_preferences, &self.media_engine)?;
+                    transceiver.set_derived_codecs(codec_preferences);
                 }
 
-                sender.set_codec_preferences(transceiver.get_codec_preferences().to_vec());
+                sender.set_codec_preferences(transceiver.current_codecs().to_vec());
 
                 transceiver.sender_mut().replace(sender);
 
@@ -2234,7 +2237,7 @@ impl RTCPeerConnection {
             },
         )?;
         if !codec_preferences.is_empty() {
-            transceiver.set_codec_preferences(codec_preferences, &self.media_engine)?;
+            transceiver.set_derived_codecs(codec_preferences);
         }
         Ok(RTCRtpSenderId(self.add_rtp_transceiver(transceiver)))
     }
@@ -2343,7 +2346,7 @@ impl RTCPeerConnection {
 
         let mut transceiver = self.new_transceiver_from_track(track, init)?;
         if !codec_preferences.is_empty() {
-            transceiver.set_codec_preferences(codec_preferences, &self.media_engine)?;
+            transceiver.set_derived_codecs(codec_preferences);
         }
 
         Ok(self.add_rtp_transceiver(transceiver))
@@ -2406,7 +2409,7 @@ impl RTCPeerConnection {
 
                 let mut transceiver = self.new_transceiver_from_track(track, init)?;
                 if !codec_preferences.is_empty() {
-                    transceiver.set_codec_preferences(codec_preferences, &self.media_engine)?;
+                    transceiver.set_derived_codecs(codec_preferences);
                 }
                 transceiver
             }

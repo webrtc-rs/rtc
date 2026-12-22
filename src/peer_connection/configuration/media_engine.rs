@@ -1069,6 +1069,26 @@ impl MediaEngine {
         Ok(())
     }
 
+    /// The registered codecs, whatever was negotiated.
+    pub(crate) fn registered_codecs_by_kind(&self, kind: RtpCodecKind) -> &[RTCRtpCodecParameters] {
+        match kind {
+            RtpCodecKind::Audio => &self.audio_codecs,
+            RtpCodecKind::Video => &self.video_codecs,
+            RtpCodecKind::Application => &self.application_codecs,
+            RtpCodecKind::Unspecified => &[],
+        }
+    }
+
+    /// Whether a remote description gave codecs of this kind their payload types.
+    pub(crate) fn is_kind_negotiated(&self, kind: RtpCodecKind) -> bool {
+        match kind {
+            RtpCodecKind::Audio => self.negotiated_audio,
+            RtpCodecKind::Video => self.negotiated_video,
+            RtpCodecKind::Application => self.negotiated_application,
+            RtpCodecKind::Unspecified => false,
+        }
+    }
+
     pub(crate) fn get_codecs_by_kind(&self, typ: RtpCodecKind) -> Vec<RTCRtpCodecParameters> {
         if typ == RtpCodecKind::Video {
             if self.negotiated_video {

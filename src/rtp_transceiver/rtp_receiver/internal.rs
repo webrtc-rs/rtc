@@ -41,6 +41,8 @@ pub(crate) struct RTCRtpReceiverInternal {
 
     receive_codings: Vec<RTCRtpCodingParameters>,
     receive_codecs: Vec<RTCRtpCodecParameters>,
+    /// Whether `receive_codecs` came from the application's preferences, which nothing is added to.
+    codecs_as_given: bool,
 
     last_returned_parameters: Option<RTCRtpReceiveParameters>,
 
@@ -110,6 +112,7 @@ impl RTCRtpReceiverInternal {
             receive_codings,
 
             receive_codecs: vec![],
+            codecs_as_given: false,
             last_returned_parameters: None,
             remote_track: RemoteTrackState::default(),
             learned_stream: LearnedStream::default(),
@@ -177,19 +180,13 @@ impl RTCRtpReceiverInternal {
             return None;
         }
 
-        let rtp_parameters = media_engine
-            .get_rtp_parameters_by_kind(self.kind(), RTCRtpTransceiverDirection::Recvonly);
+        let rtp_parameters =
+            media_engine.get_rtp_parameters_by_kind(kind, RTCRtpTransceiverDirection::Recvonly);
 
         Some(RTCRtpCapabilities {
-            codecs: self
-                .receive_codecs
+            codecs: media_engine
+                .registered_codecs_by_kind(kind)
                 .iter()
-                .filter(|codec| {
-                    codec
-                        .rtp_codec
-                        .mime_type
-                        .contains(kind.to_string().as_str())
-                })
                 .map(|codec| codec.rtp_codec.clone())
                 .collect(),
             header_extensions: rtp_parameters
@@ -208,8 +205,11 @@ impl RTCRtpReceiverInternal {
             let mut rtp_parameters = media_engine
                 .get_rtp_parameters_by_kind(self.kind(), RTCRtpTransceiverDirection::Recvonly);
 
-            rtp_parameters.codecs =
-                RTCRtpReceiverInternal::get_codecs(&self.receive_codecs, self.kind(), media_engine);
+            rtp_parameters.codecs = if self.codecs_as_given {
+                self.receive_codecs.clone()
+            } else {
+                RTCRtpReceiverInternal::get_codecs(&self.receive_codecs, self.kind(), media_engine)
+            };
 
             self.last_returned_parameters = Some(RTCRtpReceiveParameters { rtp_parameters });
         }
@@ -247,9 +247,12 @@ impl RTCRtpReceiverInternal {
             }
         }
 
+        // `codecs` were derived from a track's encodings or from a remote description, not set by
+        // the application: `codec_preferences` applies those as they are given.
+        //
         // Repair codecs survive the filter. They are not alternative media formats to choose
-        // between — they accompany whichever primary was chosen — so W3C `setCodecPreferences`
-        // leaves them in place, and dropping them here would produce an offer no peer can act on:
+        // between — they accompany whichever primary was chosen — and a track's encodings do not
+        // name them, so dropping them here would produce an offer no peer can act on:
         // an `a=ssrc-group:FEC-FR` naming a repair SSRC with no `a=rtpmap:<pt> flexfec-03/90000`
         // to give it a format, and likewise `a=ssrc-group:FID` with no `rtx` codec.
         for codec in &media_engine_codecs {
@@ -300,8 +303,11 @@ impl RTCRtpReceiverInternal {
         &self.receive_codecs
     }
 
-    pub(crate) fn set_codec_preferences(&mut self, codecs: Vec<RTCRtpCodecParameters>) {
+    /// Sets the codecs to receive. `as_given` is whether they came from the application's
+    /// preferences, so that its parameters list them without the media engine's repair codecs.
+    pub(crate) fn set_codecs(&mut self, codecs: Vec<RTCRtpCodecParameters>, as_given: bool) {
         self.receive_codecs = codecs;
+        self.codecs_as_given = as_given;
         self.last_returned_parameters = None;
     }
 

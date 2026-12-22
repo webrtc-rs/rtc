@@ -159,14 +159,16 @@ pub use session_description::RTCSessionDescription;
 use crate::media_stream::MediaStreamId;
 use crate::media_stream::track::MediaStreamTrackId;
 use crate::peer_connection::RTCPeerConnection;
-use crate::peer_connection::configuration::media_engine::MediaEngine;
+use crate::peer_connection::configuration::media_engine::{MIME_TYPE_RTX, MediaEngine};
 use crate::peer_connection::state::ice_gathering_state::RTCIceGatheringState;
 use crate::peer_connection::transport::dtls::fingerprint::RTCDtlsFingerprint;
 use crate::peer_connection::transport::ice::candidate::RTCIceCandidate;
 use crate::peer_connection::transport::ice::parameters::RTCIceParameters;
 use crate::peer_connection::transport::sctp::snap::{ATTR_KEY_SCTP_INIT, SctpInitAttribute};
 use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
-use crate::rtp_transceiver::rtp_sender::rtp_codec::{RTCRtpCodec, RtpCodecKind};
+use crate::rtp_transceiver::rtp_sender::rtp_codec::{
+    RTCRtpCodec, RtpCodecKind, find_fec_payload_type,
+};
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
 use crate::rtp_transceiver::{
     PayloadType, RtpStreamId, SSRC, internal::RTCRtpTransceiverInternal,
@@ -667,7 +669,7 @@ impl RTCPeerConnection {
                 .with_property_attribute(ATTR_KEY_RTCPMUX.to_owned())
                 .with_property_attribute(ATTR_KEY_RTCPRSIZE.to_owned());
 
-        let codecs = transceiver.get_codecs(media_engine);
+        let codecs = transceiver.get_codecs(media_engine, params.role);
         for codec in &codecs {
             let name = codec
                 .rtp_codec
@@ -699,8 +701,11 @@ impl RTCPeerConnection {
             }
         }
         if codecs.is_empty() {
-            // If we are sender and have no codecs throw an error early
-            if transceiver.sender().is_some() {
+            // If we are sender and have no codecs throw an error early. Not if none of the codecs
+            // the application prefers was offered: then the section is rejected.
+            let rejects_offer =
+                params.role == DescriptionRole::Answer && transceiver.preferred_by_application();
+            if transceiver.sender().is_some() && !rejects_offer {
                 return Err(Error::ErrSenderWithNoCodecs);
             }
 
@@ -813,6 +818,7 @@ impl RTCPeerConnection {
                 transceiver,
                 write_ssrc_attributes_for_simulcast,
                 send_sc_list.is_empty(),
+                &codecs,
             );
 
             // Simulcast
@@ -868,16 +874,28 @@ impl RTCPeerConnection {
         transceiver: &mut RTCRtpTransceiverInternal,
         write_ssrc_attributes_for_simulcast: bool,
         write_rid_attributes: bool,
+        codecs: &[RTCRtpCodecParameters],
     ) -> (MediaDescription, Vec<RtpStreamId>) {
         let mut send_rids = vec![];
 
         if let Some(sender) = transceiver.sender_mut() {
             // The sender's msid, not its current track's: replacing the track does not change it.
-            let (encodings, stream_id, track_id) = (
+            let (mut encodings, stream_id, track_id) = (
                 sender.get_parameters(media_engine).encodings.clone(),
                 sender.msid_stream_id().clone(),
                 sender.msid_track_id().clone(),
             );
+
+            // A repair flow needs a codec in this section that carries it.
+            let has_rtx = codecs
+                .iter()
+                .any(|c| c.rtp_codec.mime_type.eq_ignore_ascii_case(MIME_TYPE_RTX));
+            let has_fec = find_fec_payload_type(codecs).is_some();
+            for encoding in &mut encodings {
+                let coding = &mut encoding.rtp_coding_parameters;
+                coding.rtx = coding.rtx.take().filter(|_| has_rtx);
+                coding.fec = coding.fec.take().filter(|_| has_fec);
+            }
 
             let is_simulcast = encodings.len() > 1
                 && encodings

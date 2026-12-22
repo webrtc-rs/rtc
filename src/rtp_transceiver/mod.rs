@@ -102,12 +102,14 @@
 
 use crate::media_stream::MediaStreamId;
 use crate::peer_connection::RTCPeerConnection;
+use crate::peer_connection::state::RTCSignalingState;
 use crate::rtp_transceiver::rtp_sender::RTCRtpCodecParameters;
 use crate::rtp_transceiver::rtp_sender::rtp_encoding_parameters::RTCRtpEncodingParameters;
 pub use direction::RTCRtpTransceiverDirection;
 use log::trace;
 use shared::error::Result;
 
+pub(crate) mod codec_preferences;
 pub(crate) mod direction;
 pub(crate) mod fmtp;
 pub(crate) mod internal;
@@ -375,9 +377,20 @@ impl RTCRtpTransceiver<'_> {
     /// This overrides the default codec preferences from the media engine. If an empty list is
     /// provided, the transceiver resets to use the default codecs from the media engine.
     ///
+    /// The preferences are used as given: their order, format parameters, payload types (the
+    /// media engine's where 0) and, as far as the media engine supports it, RTCP feedback. A codec
+    /// left out is not offered or accepted, which includes RTX, RED and FEC: list the RTX codec
+    /// too to keep retransmission. An RTX codec without its primary codec is ignored. An answer
+    /// has those of the codecs that were offered, with the offer's payload types.
+    ///
+    /// They stay in effect for every later offer and answer, whatever the remote side describes,
+    /// until this method is called again. They do not change what is sent and received until then.
+    ///
     /// # Errors
     ///
-    /// Returns an error if any codec in the list is not supported by the media engine.
+    /// Returns an error if any codec in the list is not supported by the media engine, or if the
+    /// list has only RTX, RED and FEC codecs. Once codecs of this kind are negotiated, only the
+    /// negotiated ones are supported.
     ///
     /// # Specification
     ///
@@ -385,8 +398,15 @@ impl RTCRtpTransceiver<'_> {
     pub fn set_codec_preferences(&mut self, codecs: Vec<RTCRtpCodecParameters>) -> Result<()> {
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
-        self.peer_connection.rtp_transceivers[self.id]
-            .set_codec_preferences(codecs, &self.peer_connection.media_engine)
+        let answering = matches!(
+            self.peer_connection.signaling_state,
+            RTCSignalingState::HaveRemoteOffer | RTCSignalingState::HaveLocalPranswer
+        );
+        self.peer_connection.rtp_transceivers[self.id].set_codec_preferences(
+            codecs,
+            &self.peer_connection.media_engine,
+            answering,
+        )
     }
 }
 

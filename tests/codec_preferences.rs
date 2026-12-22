@@ -1,0 +1,376 @@
+//! Codec preferences the application sets with `set_codec_preferences` (rtc#328): they reach the
+//! SDP as given, nothing is added to them, and a remote description does not replace them (W3C
+//! webrtc-pc, `setCodecPreferences`). An answer has only what was offered (RFC 9429 section 5.3.1).
+
+use rtc::media_stream::MediaStreamTrack;
+use rtc::peer_connection::configuration::media_engine::{
+    MIME_TYPE_H264, MIME_TYPE_OPUS, MIME_TYPE_RTX, MIME_TYPE_VP8, MediaEngine,
+};
+use rtc::peer_connection::sdp::RTCSessionDescription;
+use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
+use rtc::rtp_transceiver::rtp_sender::{
+    RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters,
+    RTCRtpEncodingParameters, RtpCodecKind,
+};
+use rtc::rtp_transceiver::{
+    RTCRtpTransceiverDirection, RTCRtpTransceiverId, RTCRtpTransceiverInit,
+};
+use rtc::shared::error::Error;
+use std::time::Instant;
+
+const OPUS_FMTP: &str = "minptime=10;useinbandfec=1";
+const STEREO_FMTP: &str = "minptime=10;useinbandfec=1;sprop-stereo=1";
+const H264_FMTP: &str = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f";
+
+fn codec(mime_type: &str, fmtp: &str, fb: &[&str], payload_type: u8) -> RTCRtpCodecParameters {
+    let (clock_rate, channels) = if mime_type.starts_with("audio/") {
+        (48000, 2)
+    } else {
+        (90000, 0)
+    };
+    RTCRtpCodecParameters {
+        rtp_codec: RTCRtpCodec {
+            mime_type: mime_type.to_owned(),
+            clock_rate,
+            channels,
+            sdp_fmtp_line: fmtp.to_owned(),
+            rtcp_feedback: fb
+                .iter()
+                .map(|typ| RTCPFeedback {
+                    typ: (*typ).to_owned(),
+                    parameter: String::new(),
+                })
+                .collect(),
+        },
+        payload_type,
+    }
+}
+
+/// Opus as registered, with the payload type given.
+fn opus(payload_type: u8) -> RTCRtpCodecParameters {
+    codec(
+        MIME_TYPE_OPUS,
+        OPUS_FMTP,
+        &["nack", "transport-cc"],
+        payload_type,
+    )
+}
+
+/// Opus as preferred: with sprop-stereo and without NACK.
+fn stereo() -> RTCRtpCodecParameters {
+    codec(MIME_TYPE_OPUS, STEREO_FMTP, &["transport-cc"], 111)
+}
+
+fn vp8(payload_type: u8) -> RTCRtpCodecParameters {
+    codec(MIME_TYPE_VP8, "", &["nack"], payload_type)
+}
+
+fn rtx(payload_type: u8, apt: u8) -> RTCRtpCodecParameters {
+    codec(MIME_TYPE_RTX, &format!("apt={apt}"), &[], payload_type)
+}
+
+fn h264(payload_type: u8) -> RTCRtpCodecParameters {
+    codec(MIME_TYPE_H264, H264_FMTP, &["nack"], payload_type)
+}
+
+fn peer_with(
+    audio: &[RTCRtpCodecParameters],
+    video: &[RTCRtpCodecParameters],
+) -> RTCPeerConnection {
+    let mut media_engine = MediaEngine::default();
+    for (codecs, kind) in [(audio, RtpCodecKind::Audio), (video, RtpCodecKind::Video)] {
+        for codec in codecs {
+            media_engine.register_codec(codec.clone(), kind).unwrap();
+        }
+    }
+    RTCPeerConnectionBuilder::new()
+        .with_media_engine(media_engine)
+        .build(Instant::now())
+        .unwrap()
+}
+
+fn peer() -> RTCPeerConnection {
+    peer_with(
+        &[opus(111)],
+        &[vp8(96), rtx(97, 96), h264(102), rtx(103, 102)],
+    )
+}
+
+/// A peer that numbers its codecs differently.
+fn other_peer() -> RTCPeerConnection {
+    peer_with(
+        &[opus(109)],
+        &[h264(126), rtx(127, 126), vp8(120), rtx(121, 120)],
+    )
+}
+
+/// A track whose encoding names no codec, so it does not narrow the transceiver's codecs.
+fn track(kind: RtpCodecKind) -> MediaStreamTrack {
+    let ssrc = Some(if kind == RtpCodecKind::Audio { 1 } else { 2 });
+    MediaStreamTrack::new(
+        "stream".to_owned(),
+        kind.to_string(),
+        kind.to_string(),
+        kind,
+        vec![RTCRtpEncodingParameters {
+            rtp_coding_parameters: RTCRtpCodingParameters {
+                ssrc,
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+    )
+}
+
+fn add(pc: &mut RTCPeerConnection, kind: RtpCodecKind) -> RTCRtpTransceiverId {
+    pc.add_transceiver_from_track(track(kind), None).unwrap()
+}
+
+fn prefer(pc: &mut RTCPeerConnection, id: RTCRtpTransceiverId, codecs: &[RTCRtpCodecParameters]) {
+    let mut transceiver = pc.rtp_transceiver(id).unwrap();
+    transceiver.set_codec_preferences(codecs.to_vec()).unwrap();
+}
+
+/// One exchange, returning the offer's and the answer's SDP.
+fn negotiate(offerer: &mut RTCPeerConnection, answerer: &mut RTCPeerConnection) -> [String; 2] {
+    let offer = offerer.create_offer(None).unwrap();
+    offerer
+        .set_local_description(Instant::now(), offer.clone())
+        .unwrap();
+    answerer
+        .set_remote_description(Instant::now(), offer.clone())
+        .unwrap();
+    let answer = finish(offerer, answerer);
+    [offer.sdp, answer.sdp]
+}
+
+/// The answer half of an exchange whose offer both sides have.
+fn finish(
+    offerer: &mut RTCPeerConnection,
+    answerer: &mut RTCPeerConnection,
+) -> RTCSessionDescription {
+    let answer = answerer.create_answer(None).unwrap();
+    answerer
+        .set_local_description(Instant::now(), answer.clone())
+        .unwrap();
+    offerer
+        .set_remote_description(Instant::now(), answer.clone())
+        .unwrap();
+    answer
+}
+
+/// The codec lines of an SDP's media section: the payload types, then rtpmap, fmtp and rtcp-fb.
+fn section(sdp: &str, kind: &str) -> Vec<String> {
+    let section = sdp
+        .split("\r\nm=")
+        .find(|section| section.starts_with(kind))
+        .unwrap();
+    section
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix(kind)
+                .and_then(|m| m.split_once("SAVPF "))
+                .map(|(_, formats)| formats.to_owned())
+                .or_else(|| {
+                    ["a=rtpmap:", "a=fmtp:", "a=rtcp-fb:"]
+                        .iter()
+                        .any(|prefix| line.starts_with(prefix))
+                        .then(|| line[2..].to_owned())
+                })
+        })
+        .collect()
+}
+
+const STEREO_SECTION: [&str; 4] = [
+    "111",
+    "rtpmap:111 opus/48000/2",
+    "fmtp:111 minptime=10;useinbandfec=1;sprop-stereo=1",
+    "rtcp-fb:111 transport-cc",
+];
+
+#[test]
+fn an_offer_has_the_preferences_as_given() {
+    let mut pc = peer();
+    let audio = add(&mut pc, RtpCodecKind::Audio);
+    let video = add(&mut pc, RtpCodecKind::Video);
+    prefer(&mut pc, audio, &[stereo()]);
+    prefer(&mut pc, video, &[vp8(96)]);
+    let sdp = pc.create_offer(None).unwrap().sdp;
+    assert_eq!(section(&sdp, "audio"), STEREO_SECTION);
+    assert_eq!(
+        section(&sdp, "video"),
+        ["96", "rtpmap:96 VP8/90000", "rtcp-fb:96 nack"]
+    );
+    assert!(
+        !sdp.contains("a=ssrc-group:FID"),
+        "an RTX flow without an RTX codec: {sdp}"
+    );
+
+    // With its RTX it is there again, and in the order given.
+    prefer(&mut pc, video, &[h264(102), vp8(96), rtx(97, 96)]);
+    let sdp = pc.create_offer(None).unwrap().sdp;
+    assert_eq!(section(&sdp, "video")[0], "102 96 97");
+    assert!(sdp.contains("a=ssrc-group:FID 2 "));
+
+    // An empty list resets them.
+    prefer(&mut pc, video, &[]);
+    let sdp = pc.create_offer(None).unwrap().sdp;
+    assert_eq!(section(&sdp, "video")[0], "96 97 102 103");
+}
+
+#[test]
+fn preferences_outlive_remote_answers_and_offers() {
+    let (mut pc, mut other) = (peer(), other_peer());
+    let audio = add(&mut pc, RtpCodecKind::Audio);
+    let video = add(&mut pc, RtpCodecKind::Video);
+    prefer(&mut pc, audio, &[stereo()]);
+    prefer(&mut pc, video, &[vp8(96)]);
+
+    for _ in 0..2 {
+        let [offer, answer] = negotiate(&mut pc, &mut other);
+        assert_eq!(section(&offer, "audio"), STEREO_SECTION);
+        assert_eq!(section(&offer, "video")[0], "96");
+        assert_eq!(section(&answer, "video")[0], "96");
+
+        // The other side offers everything it has; the answer has only what is preferred.
+        let [_, answer] = negotiate(&mut other, &mut pc);
+        assert_eq!(section(&answer, "audio"), STEREO_SECTION);
+        assert_eq!(section(&answer, "video")[0], "96");
+    }
+
+    // What the sender uses is what was negotiated, not the preference.
+    let sender = pc.rtp_transceiver(audio).unwrap().sender().unwrap();
+    let mut sender = pc.rtp_sender(sender).unwrap();
+    let codecs = &sender.get_parameters().rtp_parameters.codecs;
+    assert_eq!(codecs.len(), 1);
+    assert_eq!(codecs[0].payload_type, 111);
+}
+
+#[test]
+fn an_answer_has_the_offers_payload_types() {
+    let (mut offerer, mut pc) = (other_peer(), peer());
+    add(&mut offerer, RtpCodecKind::Audio);
+    add(&mut offerer, RtpCodecKind::Video);
+    let audio = add(&mut pc, RtpCodecKind::Audio);
+    let video = add(&mut pc, RtpCodecKind::Video);
+    prefer(&mut pc, audio, &[stereo()]);
+    prefer(&mut pc, video, &[vp8(96), rtx(97, 96), h264(102)]);
+
+    let [offer, answer] = negotiate(&mut offerer, &mut pc);
+    assert_eq!(section(&offer, "video")[0], "126 127 120 121");
+    assert_eq!(section(&answer, "video")[0], "120 121 126");
+    assert_eq!(
+        section(&answer, "audio"),
+        [
+            "109",
+            "rtpmap:109 opus/48000/2",
+            "fmtp:109 minptime=10;useinbandfec=1;sprop-stereo=1",
+            "rtcp-fb:109 transport-cc",
+        ]
+    );
+    // Both sides send with them.
+    for (pc, id) in [(&mut offerer, video), (&mut pc, video)] {
+        let sender = pc.rtp_transceiver(id).unwrap().sender().unwrap();
+        let mut sender = pc.rtp_sender(sender).unwrap();
+        let codecs = &sender.get_parameters().rtp_parameters.codecs;
+        let vp8 = codecs
+            .iter()
+            .find(|c| c.rtp_codec.mime_type == MIME_TYPE_VP8)
+            .unwrap();
+        assert_eq!(vp8.payload_type, 120);
+    }
+
+    // And so do later offers from this side.
+    let [offer, _] = negotiate(&mut pc, &mut offerer);
+    assert_eq!(section(&offer, "video")[0], "120 121 126");
+}
+
+#[test]
+fn preferences_set_on_a_waiting_offer_apply_to_its_answer() {
+    let (mut offerer, mut pc) = (other_peer(), peer());
+    add(&mut offerer, RtpCodecKind::Video);
+    let offer = offerer.create_offer(None).unwrap();
+    offerer
+        .set_local_description(Instant::now(), offer.clone())
+        .unwrap();
+    pc.set_remote_description(Instant::now(), offer).unwrap();
+    // The transceiver the offer created, and a track that names its codec.
+    let video = pc.get_transceivers().next().unwrap();
+    prefer(&mut pc, video, &[vp8(0)]);
+    let sender = pc.add_track(track(RtpCodecKind::Video)).unwrap();
+    assert_eq!(RTCRtpTransceiverId::from(sender), video);
+
+    let answer = finish(&mut offerer, &mut pc);
+    assert_eq!(section(&answer.sdp, "video")[0], "120");
+    let mut sender = pc.rtp_sender(sender).unwrap();
+    let codecs = &sender.get_parameters().rtp_parameters.codecs;
+    let payload_types: Vec<u8> = codecs.iter().map(|c| c.payload_type).collect();
+    assert_eq!(payload_types, [120]);
+}
+
+#[test]
+fn an_offer_without_a_preferred_codec_is_rejected() {
+    let mut offerer = peer_with(&[], &[vp8(96)]);
+    let mut pc = peer();
+    add(&mut offerer, RtpCodecKind::Video);
+    let video = add(&mut pc, RtpCodecKind::Video);
+    prefer(&mut pc, video, &[h264(102), rtx(103, 102)]);
+    let [_, answer] = negotiate(&mut offerer, &mut pc);
+    assert!(answer.contains("m=video 0 "), "{answer}");
+}
+
+#[test]
+fn preferences_need_a_supported_media_codec() {
+    let mut pc = peer();
+    let video = add(&mut pc, RtpCodecKind::Video);
+    let mut transceiver = pc.rtp_transceiver(video).unwrap();
+    assert_eq!(
+        transceiver.set_codec_preferences(vec![rtx(97, 96)]),
+        Err(Error::InvalidModificationError)
+    );
+    assert_eq!(
+        transceiver.set_codec_preferences(vec![codec("video/unknown", "", &[], 99)]),
+        Err(Error::ErrRTPTransceiverCodecUnsupported)
+    );
+    // The refused lists changed nothing.
+    let sdp = pc.create_offer(None).unwrap().sdp;
+    assert_eq!(section(&sdp, "video")[0], "96 97 102 103");
+}
+
+#[test]
+fn capabilities_are_the_media_engines_codecs() {
+    let (mut pc, mut other) = (peer(), peer_with(&[opus(111)], &[vp8(96)]));
+    let video = add(&mut pc, RtpCodecKind::Video);
+    for negotiated in [false, true] {
+        if negotiated {
+            negotiate(&mut pc, &mut other);
+        }
+        let sender = pc.rtp_transceiver(video).unwrap().sender().unwrap();
+        let receiver = pc.rtp_transceiver(video).unwrap().receiver().unwrap();
+        for (kind, count) in [(RtpCodecKind::Audio, 1), (RtpCodecKind::Video, 4)] {
+            let sender = pc.rtp_sender(sender).unwrap();
+            assert_eq!(sender.get_capabilities(kind).unwrap().codecs.len(), count);
+            let receiver = pc.rtp_receiver(receiver).unwrap();
+            assert_eq!(receiver.get_capabilities(kind).unwrap().codecs.len(), count);
+        }
+    }
+}
+
+#[test]
+fn without_preferences_a_tracks_codec_keeps_its_rtx() {
+    let (mut pc, mut other) = (peer(), other_peer());
+    let mut encoding = track(RtpCodecKind::Video).codings()[0].clone();
+    encoding.codec = vp8(96).rtp_codec;
+    pc.add_transceiver_from_kind(
+        RtpCodecKind::Video,
+        Some(RTCRtpTransceiverInit {
+            direction: RTCRtpTransceiverDirection::Sendrecv,
+            streams: vec![],
+            send_encodings: vec![encoding],
+        }),
+    )
+    .unwrap();
+    let [offer, answer] = negotiate(&mut pc, &mut other);
+    assert_eq!(section(&offer, "video")[0], "96 97");
+    assert_eq!(section(&answer, "video")[0], "96 97");
+}

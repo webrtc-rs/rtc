@@ -121,8 +121,8 @@ impl RTCRtpSenderInternal {
 
     /// Returns the RTP capabilities for the specified codec kind.
     ///
-    /// Filters codecs by the requested kind and returns available codecs
-    /// and header extensions supported by the media engine.
+    /// Returns the codecs of the requested kind registered with the media engine, whatever was
+    /// negotiated, and the header extensions it supports.
     ///
     /// # Parameters
     ///
@@ -141,19 +141,13 @@ impl RTCRtpSenderInternal {
             return None;
         }
 
-        let rtp_parameters = media_engine
-            .get_rtp_parameters_by_kind(self.kind(), RTCRtpTransceiverDirection::Sendonly);
+        let rtp_parameters =
+            media_engine.get_rtp_parameters_by_kind(kind, RTCRtpTransceiverDirection::Sendonly);
 
         Some(RTCRtpCapabilities {
-            codecs: self
-                .send_codecs
+            codecs: media_engine
+                .registered_codecs_by_kind(kind)
                 .iter()
-                .filter(|codec| {
-                    codec
-                        .rtp_codec
-                        .mime_type
-                        .contains(kind.to_string().as_str())
-                })
                 .map(|codec| codec.rtp_codec.clone())
                 .collect(),
             header_extensions: rtp_parameters
