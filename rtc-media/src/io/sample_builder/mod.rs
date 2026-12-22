@@ -394,7 +394,9 @@ impl<T: Depacketizer> SampleBuilder<T> {
                     // The first frame of a payload continues the one before it.
                     Some((data, samples)) if i == 0 => {
                         data.extend_from_slice(&frame.data);
-                        *samples = frame.samples;
+                        if frame.samples != 0 {
+                            *samples = frame.samples;
+                        }
                     }
                     _ => {
                         let next = (frame.data.to_vec(), frame.samples);

@@ -253,6 +253,27 @@ fn samples_are_made_when_needed() {
     assert_eq!(samples, [(1, 0), (2, 0), (3, 0), (4, 3), (5, 3)]);
 }
 
+/// Only the first fragment of the first frame tells how long the frame is.
+#[test]
+fn any_fragment_can_tell_the_duration() {
+    let packets: [(u32, bool, &[u8]); 3] = [
+        (0, false, &[1, 2]),
+        (0, true, &[2, 0, 3, 1]),
+        (1440, true, &[4, 1]),
+    ];
+    let mut builder = scripted(&packets);
+    let mut samples = vec![];
+    while let Some(sample) = builder.pop(Instant::now()) {
+        samples.push((sample.data, sample.packet_timestamp, sample.duration));
+    }
+    let ms = Duration::from_millis;
+    let want = [
+        (Bytes::from_static(&[1, 2]), 0, ms(20)),
+        (Bytes::from_static(&[3]), 960, ms(10)),
+    ];
+    assert_eq!(samples, want);
+}
+
 /// Dropped packets count for the first sample after them only.
 #[test]
 fn dropped_packets_count_once() -> Result<()> {
