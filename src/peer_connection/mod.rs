@@ -271,7 +271,7 @@ use crate::peer_connection::handler::sctp::SctpHandlerContext;
 use crate::peer_connection::sdp::MediaDescriptionExt;
 use crate::peer_connection::sdp::session_description::RTCSessionDescription;
 use crate::peer_connection::sdp::{
-    DescriptionRole, extract_fingerprint, extract_ice_details, get_application_media,
+    DescriptionRole, extract_fingerprints, extract_ice_details, get_application_media,
     get_application_media_section_max_message_size, get_application_media_section_sctp_port,
     get_mid_value, get_peer_direction, has_ice_trickle_option, is_lite_set, sdp_type::RTCSdpType,
     update_sdp_origin,
@@ -283,7 +283,6 @@ use crate::peer_connection::state::peer_connection_state::{
 };
 use crate::peer_connection::state::signaling_state::{RTCSignalingState, StateChangeOp};
 use crate::peer_connection::transport::RTCSctpTransport;
-use crate::peer_connection::transport::dtls::fingerprint::RTCDtlsFingerprint;
 use crate::peer_connection::transport::dtls::parameters::RTCDtlsParameters;
 use crate::peer_connection::transport::dtls::role::{
     DEFAULT_DTLS_ROLE_ANSWER, DEFAULT_DTLS_ROLE_OFFER, RTCDtlsRole,
@@ -754,6 +753,8 @@ pub struct RTCPeerConnection {
     pub(super) rtp_transceivers: Vec<RTCRtpTransceiverInternal>,
 
     greater_mid: isize,
+    /// The id of the stream of the remote tracks that have no `a=msid`, once there is one.
+    default_remote_stream_id: Option<String>,
     sdp_origin: Origin,
     last_offer: String,
     last_answer: String,
@@ -800,13 +801,16 @@ impl RTCPeerConnection {
         // validated against the current ufrag/pwd. `set_local_description` applies the restart.
         let is_ice_restart_requested = self
             .ice_restart_requested
-            .take()
+            .as_ref()
             .is_some_and(|options| options.ice_restart)
             || options.take().is_some_and(|options| options.ice_restart);
 
-        if is_ice_restart_requested {
-            self.stage_ice_restart()?;
+        // On an initial offer it has no effect (RFC 9429 section 5.2.3.1).
+        if is_ice_restart_requested && self.local_description().is_some() {
+            let credentials = self.ice_restart_credentials()?;
+            self.stage_ice_restart(credentials)?;
         }
+        self.ice_restart_requested = None;
 
         // include unmatched local transceivers
         // update the greater mid if the remote description provides a greater one
@@ -1015,7 +1019,17 @@ impl RTCPeerConnection {
             if self.current_local_description.is_some() && self.dtls_transport().is_started() {
                 self.dtls_transport().role().to_connection_role()
             } else {
-                self.setting_engine.answering_dtls_role.to_connection_role()
+                // RFC 4145 §4.1: an offer that takes one role leaves only the other one. The
+                // transport goes by it too, see `DtlsTransport::derive_role`.
+                let offered_role = self
+                    .remote_description()
+                    .and_then(|desc| desc.parsed.as_ref())
+                    .map(RTCDtlsRole::from);
+                match offered_role {
+                    Some(RTCDtlsRole::Client) => ConnectionRole::Passive,
+                    Some(RTCDtlsRole::Server) => ConnectionRole::Active,
+                    _ => self.setting_engine.answering_dtls_role.to_connection_role(),
+                }
             };
         // RFC 5763 §5: "The answerer MUST use either a setup attribute value of setup:active or
         // setup:passive." `actpass` is an offer-only value, so an answering role of
@@ -1212,6 +1226,20 @@ impl RTCPeerConnection {
             self.ice_transport_mut().agent.finish_sped_offer(now);
         }
 
+        if local_description.sdp_type == RTCSdpType::Offer
+            && let Some(parsed) = &local_description.parsed
+        {
+            for media in &parsed.media_descriptions {
+                if !media.is_webrtc_datachannel()
+                    && !media.is_rejected()
+                    && let Some(mid) = get_mid_value(media)
+                    && let Some(i) = RTCPeerConnection::find_by_mid(mid, &self.rtp_transceivers)
+                {
+                    self.rtp_transceivers[i].add_offered_codecs(media);
+                }
+            }
+        }
+
         let we_answer = local_description.sdp_type == RTCSdpType::Answer;
         if we_answer && let Some(parsed_local_description) = &local_description.parsed {
             // WebRTC Spec 1.0 https://www.w3.org/TR/webrtc/
@@ -1231,13 +1259,8 @@ impl RTCPeerConnection {
                     None => return Err(Error::ErrPeerConnTransceiverMidNil),
                 };
 
-                let kind = RtpCodecKind::from(media.media_name.media.as_str());
-                let mut direction = get_peer_direction(media);
-                if kind == RtpCodecKind::Unspecified
-                    || direction == RTCRtpTransceiverDirection::Unspecified
-                {
-                    continue;
-                }
+                let mut direction = get_peer_direction(parsed_local_description, media);
+                self.rtp_transceivers[i].set_may_send(direction.has_send());
 
                 // If a transceiver is created by applying a remote description that has recvonly transceiver,
                 // it will have no sender. In this case, the transceiver's current direction is set to inactive so
@@ -1249,6 +1272,7 @@ impl RTCPeerConnection {
                 }
 
                 self.rtp_transceivers[i].set_current_direction(direction);
+                self.rtp_transceivers[i].apply_answered_codecs(media);
             }
 
             if let Some(remote_description) = self.remote_description().cloned()
@@ -1385,15 +1409,6 @@ impl RTCPeerConnection {
             return Err(Error::ErrConnectionClosed);
         }
 
-        self.pipeline_context
-            .interceptor_handler_context
-            .ssrc_owners
-            .clear();
-        self.pipeline_context
-            .endpoint_handler_context
-            .ssrc_owners
-            .clear();
-
         // A previous all-rejected exchange may have had no transport to start.
         let is_renegotiation = self.ice_transport().state() != transport::RTCIceTransportState::New;
 
@@ -1401,6 +1416,7 @@ impl RTCPeerConnection {
         if remote_description.sdp_type != RTCSdpType::Rollback {
             remote_description.parsed = Some(remote_description.unmarshal()?);
         }
+        let checked = self.check_remote_description(&remote_description)?;
         // Read before the description is applied, so a bad `a=sctp-init` rejects it whole;
         // recorded after, so a description refused for another reason leaves no trace.
         let remote_sctp_init = self.sctp_transport().snap.check_remote_sctp_init(
@@ -1409,13 +1425,31 @@ impl RTCPeerConnection {
                 .as_ref()
                 .and_then(get_application_media),
         )?;
+        let ice_restart =
+            self.implicit_ice_restart(remote_description.sdp_type, checked.as_ref())?;
+        // The description is accepted: nothing in it makes a step below fail.
+        self.pipeline_context
+            .interceptor_handler_context
+            .ssrc_owners
+            .clear();
+        self.pipeline_context
+            .endpoint_handler_context
+            .ssrc_owners
+            .clear();
+        // By the description as it is: a section that only the answer rejects keeps its transceiver
+        // until then, in case the offer is rolled back.
         self.set_description(now, &remote_description, StateChangeOp::SetRemote)?;
+        remote_description.parsed = checked;
+        if let Some(pending) = &mut self.pending_remote_description {
+            pending.parsed.clone_from(&remote_description.parsed);
+        }
         self.sctp_transport_mut()
             .snap
             .on_remote_description_applied(remote_sctp_init);
 
         if let Some(parsed_remote_description) = &remote_description.parsed {
             sped::record_remote_description(self.ice_transport_mut(), parsed_remote_description);
+            let we_offer = remote_description.sdp_type == RTCSdpType::Answer;
             self.media_engine
                 .update_from_remote_description(parsed_remote_description)?;
 
@@ -1433,8 +1467,13 @@ impl RTCPeerConnection {
                 }
             }
 
-            // Disable RTX/FEC on RTPSenders if the remote didn't support it
+            // Disable RTX/FEC on RTPSenders if the remote didn't support it. Not with preferences of
+            // the application's: a later description may have what this one has not, and without
+            // the codec neither the SDP nor the interceptors use its SSRC.
             for transceiver in &mut self.rtp_transceivers {
+                if transceiver.preferred_by_application() {
+                    continue;
+                }
                 if let Some(sender) = transceiver.sender_mut() {
                     let (is_rtx_enabled, is_fec_enabled) = (
                         self.media_engine
@@ -1446,137 +1485,24 @@ impl RTCPeerConnection {
                 }
             }
 
-            let we_offer = remote_description.sdp_type == RTCSdpType::Answer;
-
-            // Extract media descriptions to avoid borrowing conflicts
-            let media_descriptions = self
-                .remote_description()
-                .as_ref()
-                .and_then(|r| r.parsed.as_ref())
-                .map(|parsed| parsed.media_descriptions.clone());
-
-            if let Some(media_descriptions) = media_descriptions {
-                if !we_offer {
-                    for media in &media_descriptions {
-                        let mid_value = match get_mid_value(media) {
-                            Some(mid) if !mid.is_empty() => mid,
-                            _ => return Err(Error::ErrPeerConnRemoteDescriptionWithoutMidValue),
-                        };
-
-                        if media.is_webrtc_datachannel() || media.is_rejected() {
-                            continue;
-                        }
-
-                        let kind = RtpCodecKind::from(media.media_name.media.as_str());
-                        let direction = get_peer_direction(media);
-                        if kind == RtpCodecKind::Unspecified
-                            || direction == RTCRtpTransceiverDirection::Unspecified
-                        {
-                            continue;
-                        }
-
-                        let transceiver = if let Some(i) =
-                            RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers)
-                        {
-                            Some(&mut self.rtp_transceivers[i])
-                        } else {
-                            RTCPeerConnection::satisfy_type_and_direction(
-                                kind,
-                                direction,
-                                &mut self.rtp_transceivers,
-                            )
-                        };
-
-                        if let Some(transceiver) = transceiver {
-                            transceiver.set_codec_preferences_from_remote_description(
-                                media,
-                                &self.media_engine,
-                            )?;
-
-                            if transceiver.mid().is_none() {
-                                transceiver.set_mid(mid_value.to_string())?;
-                            }
-                        } else {
-                            let local_direction =
-                                if direction == RTCRtpTransceiverDirection::Recvonly {
-                                    RTCRtpTransceiverDirection::Sendonly
-                                } else {
-                                    RTCRtpTransceiverDirection::Recvonly
-                                };
-
-                            let mut transceiver = RTCRtpTransceiverInternal::new(
-                                kind,
-                                None,
-                                RTCRtpTransceiverInit {
-                                    direction: local_direction,
-                                    streams: vec![],
-                                    send_encodings: vec![],
-                                },
-                            );
-
-                            transceiver.set_codec_preferences_from_remote_description(
-                                media,
-                                &self.media_engine,
-                            )?;
-
-                            if transceiver.mid().is_none() {
-                                transceiver.set_mid(mid_value.to_string())?;
-                            }
-
-                            // Mark as implicitly created by a remote offer so that, if this offer
-                            // is later rolled back, the transceiver is stopped and removed
-                            // (RFC 9429, Section 5.7) — unless a track is attached via add_track.
-                            transceiver.set_created_by_remote_description(true);
-
-                            self.add_rtp_transceiver(transceiver);
-                        }
-                    }
-                } else {
-                    // we_offer
-                    // WebRTC Spec 1.0 https://www.w3.org/TR/webrtc/
-                    // 4.5.9.2
-                    // This is an answer from the remote.
-                    for media in &media_descriptions {
-                        let mid_value = match get_mid_value(media) {
-                            Some(mid) if !mid.is_empty() => mid,
-                            _ => return Err(Error::ErrPeerConnRemoteDescriptionWithoutMidValue),
-                        };
-
-                        if media.is_webrtc_datachannel() || media.is_rejected() {
-                            continue;
-                        }
-
-                        let kind = RtpCodecKind::from(media.media_name.media.as_str());
-                        let mut direction = get_peer_direction(media);
-                        if kind == RtpCodecKind::Unspecified
-                            || direction == RTCRtpTransceiverDirection::Unspecified
-                        {
-                            continue;
-                        }
-
-                        let transceiver = if let Some(i) =
-                            RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers)
-                        {
-                            &mut self.rtp_transceivers[i]
-                        } else {
-                            return Err(Error::ErrPeerConnTransceiverMidNil);
-                        };
-
-                        // reverse direction if it was a remote answer
-                        if direction == RTCRtpTransceiverDirection::Sendonly {
-                            direction = RTCRtpTransceiverDirection::Recvonly;
-                        } else if direction == RTCRtpTransceiverDirection::Recvonly {
-                            direction = RTCRtpTransceiverDirection::Sendonly;
-                        }
-
-                        transceiver.set_current_direction(direction);
-
-                        transceiver.set_codec_preferences_from_remote_description(
-                            media,
-                            &self.media_engine,
-                        )?;
-                    }
+            if !we_offer {
+                let count = self.rtp_transceivers.len();
+                Self::apply_offered_sections(
+                    parsed_remote_description,
+                    &mut self.media_engine,
+                    &mut self.rtp_transceivers,
+                )?;
+                if self.rtp_transceivers.len() > count {
+                    self.trigger_negotiation_needed();
                 }
+            } else {
+                // WebRTC Spec 1.0 https://www.w3.org/TR/webrtc/
+                // 4.5.9.2
+                Self::apply_answered_sections(
+                    parsed_remote_description,
+                    &mut self.media_engine,
+                    &mut self.rtp_transceivers,
+                )?;
             }
 
             // No active transport parameters are required when every section is rejected.
@@ -1602,10 +1528,10 @@ impl RTCPeerConnection {
             {
                 // An ICE Restart only happens implicitly for a set_remote_description of type offer
 
-                if !we_offer {
+                if let Some(credentials) = ice_restart {
                     // The answerer restarts in one step: it has `now`, and the answer it generates
                     // next must already carry the new local credentials.
-                    self.stage_ice_restart()?;
+                    self.stage_ice_restart(credentials)?;
                     self.apply_ice_restart(now)?;
                 }
 
@@ -1633,8 +1559,7 @@ impl RTCPeerConnection {
             }
 
             if !is_renegotiation {
-                let (remote_fingerprint, remote_fingerprint_hash) =
-                    extract_fingerprint(parsed_remote_description)?;
+                let fingerprints = extract_fingerprints(parsed_remote_description)?;
 
                 // If one of the agents is lite and the other one is not, the full agent must be the controlling agent.
                 // If both or neither agents are lite the offering agent is controlling.
@@ -1663,10 +1588,7 @@ impl RTCPeerConnection {
                     },
                     RTCDtlsParameters {
                         role: remote_dtls_role,
-                        fingerprints: vec![RTCDtlsFingerprint {
-                            algorithm: remote_fingerprint_hash,
-                            value: remote_fingerprint,
-                        }],
+                        fingerprints,
                     },
                 )?;
             }
@@ -2208,10 +2130,10 @@ impl RTCPeerConnection {
                     RTCRtpSenderInternal::new(track.kind(), track, vec![], send_encodings);
 
                 if transceiver.get_codec_preferences().is_empty() && !codec_preferences.is_empty() {
-                    transceiver.set_codec_preferences(codec_preferences, &self.media_engine)?;
+                    transceiver.set_derived_codecs(codec_preferences);
                 }
 
-                sender.set_codec_preferences(transceiver.get_codec_preferences().to_vec());
+                sender.set_codec_preferences(transceiver.current_codecs().to_vec());
 
                 transceiver.sender_mut().replace(sender);
 
@@ -2234,7 +2156,7 @@ impl RTCPeerConnection {
             },
         )?;
         if !codec_preferences.is_empty() {
-            transceiver.set_codec_preferences(codec_preferences, &self.media_engine)?;
+            transceiver.set_derived_codecs(codec_preferences);
         }
         Ok(RTCRtpSenderId(self.add_rtp_transceiver(transceiver)))
     }
@@ -2343,7 +2265,7 @@ impl RTCPeerConnection {
 
         let mut transceiver = self.new_transceiver_from_track(track, init)?;
         if !codec_preferences.is_empty() {
-            transceiver.set_codec_preferences(codec_preferences, &self.media_engine)?;
+            transceiver.set_derived_codecs(codec_preferences);
         }
 
         Ok(self.add_rtp_transceiver(transceiver))
@@ -2406,7 +2328,7 @@ impl RTCPeerConnection {
 
                 let mut transceiver = self.new_transceiver_from_track(track, init)?;
                 if !codec_preferences.is_empty() {
-                    transceiver.set_codec_preferences(codec_preferences, &self.media_engine)?;
+                    transceiver.set_derived_codecs(codec_preferences);
                 }
                 transceiver
             }
@@ -3114,7 +3036,7 @@ mod tests {
                     &b"old"[..],
                 ))),
             });
-        pc.stage_ice_restart().unwrap();
+        pc.stage_ice_restart(Default::default()).unwrap();
         assert_eq!(pc.pipeline_context.ice_handler_context.held_writes.len(), 1);
         pc.apply_ice_restart(now).unwrap();
         assert!(

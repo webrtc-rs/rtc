@@ -50,6 +50,10 @@ impl ReceiverStream {
         }
     }
 
+    pub(crate) fn set_clock_rate(&mut self, clock_rate: u32) {
+        self.clock_rate = clock_rate as f64;
+    }
+
     fn set_received(&mut self, seq: u16) {
         let pos = (seq as usize) & self.index_mask;
         self.packets[pos / PACKETS_PER_ENTRY] |= 1 << (pos % PACKETS_PER_ENTRY);

@@ -17,9 +17,10 @@ use crate::rtp_transceiver::rtp_sender::rtp_header_extension_capability::RTCRtpH
 use crate::rtp_transceiver::rtp_sender::rtp_receiver_parameters::RTCRtpReceiveParameters;
 use crate::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpHeaderExtensionParameters};
 use crate::rtp_transceiver::{PayloadType, SSRC};
-use interceptor::Interceptor;
+use interceptor::{Interceptor, StreamInfo};
 use shared::error::Result;
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 /// RTPReceiver allows an application to inspect the receipt of a TrackRemote
 ///
@@ -40,11 +41,57 @@ pub(crate) struct RTCRtpReceiverInternal {
 
     receive_codings: Vec<RTCRtpCodingParameters>,
     receive_codecs: Vec<RTCRtpCodecParameters>,
+    /// Whether `receive_codecs` came from the application's preferences, which nothing is added to.
+    codecs_as_given: bool,
 
     last_returned_parameters: Option<RTCRtpReceiveParameters>,
 
     remote_track: RemoteTrackState,
+
+    learned_stream: LearnedStream,
+
+    /// The streams as the interceptors know them.
+    bound_streams: Vec<StreamInfo>,
 }
+
+/// The stream of a media section that declares neither SSRC nor RID, learned from RTP.
+///
+/// Nothing announces that its sender moved to another SSRC, so another stream of the section may
+/// be the replacement, or a late packet of the stream it replaced, or a second one sent alongside.
+#[derive(Default, Debug, Clone)]
+struct LearnedStream {
+    /// The receiver's SSRC, if it has one, came from RTP. One the SDP declares is never replaced.
+    from_rtp: bool,
+    /// The section was negotiated again since the SSRC was learned, so a new one may follow.
+    renegotiated: bool,
+    /// SSRCs that were replaced, or seen alongside the current one: not new when they show up.
+    passed_over: VecDeque<SSRC>,
+    /// The one of those that is sending while the current stream is silent.
+    returning: Option<ReturningStream>,
+}
+
+/// A passed over SSRC on probation: after a pause its packets may just be late ones.
+#[derive(Debug, Clone)]
+struct ReturningStream {
+    ssrc: SSRC,
+    /// When the last packet that counted arrived.
+    last_counted: Instant,
+    /// The newest packet, counted or not.
+    last_sequence_number: u16,
+    packets: usize,
+}
+
+/// A returning SSRC is on probation until it has sent this many packets, each newer than the ones
+/// before, as RFC 3550 appendix A.1 has a new source do, ...
+const RETURNING_STREAM_PACKETS: usize = 5;
+/// ... counting only those at least this long after the last one counted, so that late packets
+/// released in a burst count as one, ...
+const RETURNING_STREAM_INTERVAL: Duration = Duration::from_millis(50);
+/// ... and without a gap this long, so that neither do single late packets.
+const RETURNING_STREAM_MAX_GAP: Duration = Duration::from_secs(1);
+
+/// How many SSRCs `LearnedStream::passed_over` remembers.
+const MAX_PASSED_OVER_SSRCS: usize = 16;
 
 /// Where the receiver's track is in its life, as the application has been told it.
 ///
@@ -68,8 +115,11 @@ impl RTCRtpReceiverInternal {
             receive_codings,
 
             receive_codecs: vec![],
+            codecs_as_given: false,
             last_returned_parameters: None,
             remote_track: RemoteTrackState::default(),
+            learned_stream: LearnedStream::default(),
+            bound_streams: vec![],
         }
     }
 
@@ -134,19 +184,13 @@ impl RTCRtpReceiverInternal {
             return None;
         }
 
-        let rtp_parameters = media_engine
-            .get_rtp_parameters_by_kind(self.kind(), RTCRtpTransceiverDirection::Recvonly);
+        let rtp_parameters =
+            media_engine.get_rtp_parameters_by_kind(kind, RTCRtpTransceiverDirection::Recvonly);
 
         Some(RTCRtpCapabilities {
-            codecs: self
-                .receive_codecs
+            codecs: media_engine
+                .registered_codecs_by_kind(kind)
                 .iter()
-                .filter(|codec| {
-                    codec
-                        .rtp_codec
-                        .mime_type
-                        .contains(kind.to_string().as_str())
-                })
                 .map(|codec| codec.rtp_codec.clone())
                 .collect(),
             header_extensions: rtp_parameters
@@ -165,8 +209,11 @@ impl RTCRtpReceiverInternal {
             let mut rtp_parameters = media_engine
                 .get_rtp_parameters_by_kind(self.kind(), RTCRtpTransceiverDirection::Recvonly);
 
-            rtp_parameters.codecs =
-                RTCRtpReceiverInternal::get_codecs(&self.receive_codecs, self.kind(), media_engine);
+            rtp_parameters.codecs = if self.codecs_as_given {
+                self.receive_codecs.clone()
+            } else {
+                RTCRtpReceiverInternal::get_codecs(&self.receive_codecs, self.kind(), media_engine)
+            };
 
             self.last_returned_parameters = Some(RTCRtpReceiveParameters { rtp_parameters });
         }
@@ -204,9 +251,12 @@ impl RTCRtpReceiverInternal {
             }
         }
 
+        // `codecs` were derived from a track's encodings or from a remote description, not set by
+        // the application: `codec_preferences` applies those as they are given.
+        //
         // Repair codecs survive the filter. They are not alternative media formats to choose
-        // between — they accompany whichever primary was chosen — so W3C `setCodecPreferences`
-        // leaves them in place, and dropping them here would produce an offer no peer can act on:
+        // between — they accompany whichever primary was chosen — and a track's encodings do not
+        // name them, so dropping them here would produce an offer no peer can act on:
         // an `a=ssrc-group:FEC-FR` naming a repair SSRC with no `a=rtpmap:<pt> flexfec-03/90000`
         // to give it a format, and likewise `a=ssrc-group:FID` with no `rtx` codec.
         for codec in &media_engine_codecs {
@@ -257,13 +307,112 @@ impl RTCRtpReceiverInternal {
         &self.receive_codecs
     }
 
-    pub(crate) fn set_codec_preferences(&mut self, codecs: Vec<RTCRtpCodecParameters>) {
+    /// Sets the codecs to receive. `as_given` is whether they came from the application's
+    /// preferences, so that its parameters list them without the media engine's repair codecs.
+    pub(crate) fn set_codecs(&mut self, codecs: Vec<RTCRtpCodecParameters>, as_given: bool) {
         self.receive_codecs = codecs;
+        self.codecs_as_given = as_given;
         self.last_returned_parameters = None;
     }
 
     pub(crate) fn set_track(&mut self, track: MediaStreamTrack) {
         self.track = track;
+    }
+
+    /// Records whether the remote description just applied names the section's stream, by SSRC or
+    /// RID, or leaves it to be learned from RTP.
+    pub(crate) fn set_stream_declared(&mut self, declared: bool) {
+        if declared {
+            self.learned_stream = LearnedStream::default();
+        } else {
+            self.learned_stream.from_rtp = true;
+            self.learned_stream.renegotiated = self.learned_ssrc().is_some();
+        }
+    }
+
+    /// The SSRC learned from RTP for a section that declares neither SSRC nor RID.
+    pub(crate) fn learned_ssrc(&self) -> Option<SSRC> {
+        match self.receive_codings.as_slice() {
+            [coding] if self.learned_stream.from_rtp && coding.rid.is_empty() => coding.ssrc,
+            _ => None,
+        }
+    }
+
+    /// Whether the packet of `ssrc` lets it replace the learned SSRC. `is_silent` is whether the
+    /// current stream has stopped sending: then any new stream may, and otherwise only one first
+    /// seen after the section was negotiated again. An SSRC turned down is remembered as not new;
+    /// it may only while the current stream is silent, and once it proves to be sending again.
+    pub(crate) fn may_replace_learned_ssrc(
+        &mut self,
+        now: Instant,
+        ssrc: SSRC,
+        sequence_number: u16,
+        is_silent: bool,
+    ) -> bool {
+        if !is_silent {
+            self.learned_stream.returning = None;
+        }
+        if self.learned_stream.passed_over.contains(&ssrc) {
+            return is_silent && self.has_returned(now, ssrc, sequence_number);
+        }
+        if is_silent {
+            return true;
+        }
+        if !self.learned_stream.renegotiated {
+            self.pass_over(ssrc);
+        }
+        self.learned_stream.renegotiated
+    }
+
+    /// Counts a packet of a passed over SSRC. Returns whether its probation is over.
+    fn has_returned(&mut self, now: Instant, ssrc: SSRC, sequence_number: u16) -> bool {
+        let returning = &mut self.learned_stream.returning;
+        if let Some(stream) = returning
+            && stream.ssrc == ssrc
+            && now.saturating_duration_since(stream.last_counted) < RETURNING_STREAM_MAX_GAP
+        {
+            let ahead = sequence_number.wrapping_sub(stream.last_sequence_number);
+            if ahead != 0 && ahead < 1 << 15 {
+                stream.last_sequence_number = sequence_number;
+                if now.saturating_duration_since(stream.last_counted) >= RETURNING_STREAM_INTERVAL {
+                    stream.last_counted = now;
+                    stream.packets += 1;
+                }
+            }
+            return stream.packets >= RETURNING_STREAM_PACKETS;
+        }
+        *returning = Some(ReturningStream {
+            ssrc,
+            last_counted: now,
+            last_sequence_number: sequence_number,
+            packets: 1,
+        });
+        false
+    }
+
+    /// Makes `ssrc` the learned SSRC, in place of the current one if any.
+    pub(crate) fn learn_ssrc(&mut self, ssrc: SSRC) {
+        if let Some(replaced) = self.learned_ssrc() {
+            self.pass_over(replaced);
+        }
+        self.learned_stream.passed_over.retain(|s| *s != ssrc);
+        self.learned_stream.returning = None;
+        self.learned_stream.from_rtp = true;
+        self.learned_stream.renegotiated = false;
+        self.set_coding_parameters(vec![RTCRtpCodingParameters {
+            rid: "".to_string(),
+            ssrc: Some(ssrc),
+            rtx: None,
+            fec: None,
+        }]);
+    }
+
+    fn pass_over(&mut self, ssrc: SSRC) {
+        let passed_over = &mut self.learned_stream.passed_over;
+        if passed_over.len() == MAX_PASSED_OVER_SSRCS {
+            passed_over.pop_front();
+        }
+        passed_over.push_back(ssrc);
     }
 
     pub(crate) fn stop(
@@ -322,74 +471,108 @@ impl RTCRtpReceiverInternal {
         interceptor: &mut dyn Interceptor,
         is_binding: bool,
     ) {
-        let parameters = self.get_parameters(media_engine).clone();
-
-        for coding in self.track().codings() {
-            let (codec, match_type) =
-                codec_parameters_fuzzy_search(&coding.codec, &parameters.rtp_parameters.codecs);
-            if let Some(&ssrc) = coding.rtp_coding_parameters.ssrc.as_ref()
-                && match_type != CodecMatch::None
-            {
-                // Both halves or neither, for each repair flow: a repair SSRC whose payload type
-                // was never negotiated is not a usable association, and a half-filled one would
-                // open an interceptor's bind gate on a flow it cannot actually demultiplex.
-                let rtx = coding.rtp_coding_parameters.rtx.as_ref().and_then(|rtx| {
-                    find_rtx_payload_type(codec.payload_type, &parameters.rtp_parameters.codecs)
-                        .map(|payload_type| (rtx.ssrc, payload_type))
-                });
-                let fec = coding.rtp_coding_parameters.fec.as_ref().and_then(|fec| {
-                    find_fec_payload_type(&parameters.rtp_parameters.codecs)
-                        .map(|payload_type| (fec.ssrc, payload_type))
-                });
-
-                RTCRtpReceiverInternal::interceptor_remote_stream_op(
-                    interceptor,
-                    is_binding,
-                    ssrc,
-                    rtx.map(|(ssrc_rtx, _)| ssrc_rtx),
-                    fec.map(|(ssrc_fec, _)| ssrc_fec),
-                    codec.payload_type,
-                    rtx.map(|(_, payload_type_rtx)| payload_type_rtx),
-                    fec.map(|(_, payload_type_fec)| payload_type_fec),
-                    &codec.rtp_codec,
-                    &parameters.rtp_parameters.header_extensions,
-                );
-
-                // Each repair flow is also bound in its own right, as it has been: it is a real
-                // RTP stream with its own SSRC and sequence-number space, and an interceptor that
-                // tracks arrival needs to know it exists. RTX and FEC are treated identically
-                // here — they are the same shape of thing.
-                if let Some((ssrc_rtx, payload_type_rtx)) = rtx {
-                    RTCRtpReceiverInternal::interceptor_remote_stream_op(
-                        interceptor,
-                        is_binding,
-                        ssrc_rtx,
-                        None,
-                        None,
-                        payload_type_rtx,
-                        None,
-                        None,
-                        &codec.rtp_codec,
-                        &parameters.rtp_parameters.header_extensions,
-                    );
-                }
-
-                if let Some((ssrc_fec, payload_type_fec)) = fec {
-                    RTCRtpReceiverInternal::interceptor_remote_stream_op(
-                        interceptor,
-                        is_binding,
-                        ssrc_fec,
-                        None,
-                        None,
-                        payload_type_fec,
-                        None,
-                        None,
-                        &codec.rtp_codec,
-                        &parameters.rtp_parameters.header_extensions,
-                    );
-                }
+        let streams = self.remote_streams(media_engine);
+        for stream in &streams {
+            if is_binding {
+                interceptor.bind_remote_stream(stream);
+            } else {
+                interceptor.unbind_remote_stream(stream);
             }
         }
+        self.bound_streams = if is_binding { streams } else { vec![] };
+    }
+
+    /// Records that the streams found so far are bound as the parameters describe them.
+    pub(crate) fn set_remote_streams_bound(&mut self, media_engine: &MediaEngine) {
+        self.bound_streams = self.remote_streams(media_engine);
+    }
+
+    /// Binds the streams again that a negotiation changed, such as their RTCP feedback, and unbinds
+    /// repair streams that it left out.
+    pub(crate) fn rebind_remote_streams(
+        &mut self,
+        media_engine: &MediaEngine,
+        interceptor: &mut dyn Interceptor,
+    ) {
+        let streams = self.remote_streams(media_engine);
+        for bound in &self.bound_streams {
+            if !streams.iter().any(|stream| stream.ssrc == bound.ssrc) {
+                interceptor.unbind_remote_stream(bound);
+            }
+        }
+        for stream in &streams {
+            if !self.bound_streams.contains(stream) {
+                interceptor.bind_remote_stream(stream);
+            }
+        }
+        self.bound_streams = streams;
+    }
+
+    /// The streams found so far. A stream whose codec is no longer negotiated is taken to go on with
+    /// the first one that is.
+    fn remote_streams(&mut self, media_engine: &MediaEngine) -> Vec<StreamInfo> {
+        let parameters = self.get_parameters(media_engine).clone();
+        let codecs = &parameters.rtp_parameters.codecs;
+        let header_extensions = &parameters.rtp_parameters.header_extensions;
+        let mut streams = vec![];
+
+        for coding in self.track().codings() {
+            let Some(ssrc) = coding.rtp_coding_parameters.ssrc else {
+                continue;
+            };
+            // Not found yet: the first RTP packet names the codec.
+            if coding.codec.mime_type.is_empty() {
+                continue;
+            }
+            let (codec, match_type) = codec_parameters_fuzzy_search(&coding.codec, codecs);
+            let codec = if match_type != CodecMatch::None {
+                codec
+            } else if let Some(codec) = codecs.iter().find(|c| !is_repair_codec(&c.rtp_codec)) {
+                codec.clone()
+            } else {
+                continue;
+            };
+
+            // Both halves or neither, for each repair flow: a repair SSRC whose payload type
+            // was never negotiated is not a usable association, and a half-filled one would
+            // open an interceptor's bind gate on a flow it cannot actually demultiplex.
+            let rtx = coding.rtp_coding_parameters.rtx.as_ref().and_then(|rtx| {
+                find_rtx_payload_type(codec.payload_type, codecs)
+                    .map(|payload_type| (rtx.ssrc, payload_type))
+            });
+            let fec = coding.rtp_coding_parameters.fec.as_ref().and_then(|fec| {
+                find_fec_payload_type(codecs).map(|payload_type| (fec.ssrc, payload_type))
+            });
+
+            streams.push(create_stream_info(
+                ssrc,
+                rtx.map(|(ssrc_rtx, _)| ssrc_rtx),
+                fec.map(|(ssrc_fec, _)| ssrc_fec),
+                codec.payload_type,
+                rtx.map(|(_, payload_type_rtx)| payload_type_rtx),
+                fec.map(|(_, payload_type_fec)| payload_type_fec),
+                &codec.rtp_codec,
+                header_extensions,
+            ));
+
+            // Each repair flow is also bound in its own right, as it has been: it is a real
+            // RTP stream with its own SSRC and sequence-number space, and an interceptor that
+            // tracks arrival needs to know it exists. RTX and FEC are treated identically
+            // here — they are the same shape of thing.
+            for (ssrc, payload_type) in [rtx, fec].into_iter().flatten() {
+                streams.push(create_stream_info(
+                    ssrc,
+                    None,
+                    None,
+                    payload_type,
+                    None,
+                    None,
+                    &codec.rtp_codec,
+                    header_extensions,
+                ));
+            }
+        }
+        streams
     }
 }
 
@@ -712,5 +895,84 @@ mod repair_association_test {
         assert_eq!(None, media.payload_type_fec);
         assert_eq!(None, media.ssrc_rtx);
         assert_eq!(None, media.payload_type_rtx);
+    }
+}
+
+#[cfg(test)]
+mod learned_ssrc_tests {
+    use super::*;
+
+    const RETIRED: SSRC = 1000;
+    const CURRENT: SSRC = 2000;
+
+    /// A receiver whose learned stream was replaced: `RETIRED` by `CURRENT`.
+    fn receiver() -> RTCRtpReceiverInternal {
+        let mut receiver = RTCRtpReceiverInternal::new(RtpCodecKind::Video, vec![]);
+        receiver.learn_ssrc(RETIRED);
+        receiver.set_stream_declared(false);
+        receiver.learn_ssrc(CURRENT);
+        receiver
+    }
+
+    /// Feeds (milliseconds, sequence number) packets of `RETIRED` while `CURRENT` is silent.
+    /// Returns the index of the packet that lets it return.
+    fn returns_at(receiver: &mut RTCRtpReceiverInternal, packets: &[(u64, u16)]) -> Option<usize> {
+        let start = Instant::now();
+        packets.iter().position(|&(ms, sequence_number)| {
+            let now = start + Duration::from_millis(ms);
+            receiver.may_replace_learned_ssrc(now, RETIRED, sequence_number, true)
+        })
+    }
+
+    #[test]
+    fn late_packets_do_not_bring_a_retired_ssrc_back() {
+        // One, a burst, single ones far apart, duplicates, and a burst with stragglers: an older
+        // one, a newer one, and another burst.
+        let burst: Vec<(u64, u16)> = (0..50).map(|i| (u64::from(i), i)).collect();
+        let apart: Vec<(u64, u16)> = (0..10).map(|i| (u64::from(i) * 1000, i)).collect();
+        let same: Vec<(u64, u16)> = (0..50).map(|i| (i * 20, 7)).collect();
+        let reordered = [(0, 2), (1, 3), (2, 4), (3, 5), (4, 6), (240, 1)];
+        let straggler = [(0, 2), (1, 3), (2, 4), (3, 5), (4, 6), (240, 7)];
+        let bursts: Vec<(u64, u16)> = (0..50)
+            .map(|i| (u64::from(i / 25) * 240 + u64::from(i), i))
+            .collect();
+        for packets in [
+            &[(0, 7)][..],
+            &burst,
+            &apart,
+            &same,
+            &reordered,
+            &straggler,
+            &bursts,
+        ] {
+            assert_eq!(returns_at(&mut receiver(), packets), None, "{packets:?}");
+        }
+    }
+
+    #[test]
+    fn a_retired_ssrc_that_sends_again_returns() {
+        // Every 20 ms, of which every third counts, across the sequence number's wrap, also with
+        // every other packet lost.
+        for step in [1, 2] {
+            let packets: Vec<(u64, u16)> = (0..20u16)
+                .map(|i| (u64::from(i) * 20, 65_530u16.wrapping_add(i * step)))
+                .collect();
+            assert_eq!(returns_at(&mut receiver(), &packets), Some(12));
+        }
+    }
+
+    #[test]
+    fn a_current_stream_that_resumes_restarts_the_probation() {
+        let mut receiver = receiver();
+        let packets: Vec<(u64, u16)> = (0..10).map(|i| (u64::from(i) * 20, i)).collect();
+        assert_eq!(returns_at(&mut receiver, &packets), None);
+        assert!(!receiver.may_replace_learned_ssrc(Instant::now(), RETIRED, 10, false));
+        assert_eq!(returns_at(&mut receiver, &packets), None);
+    }
+
+    #[test]
+    fn a_new_ssrc_needs_no_probation() {
+        let mut receiver = receiver();
+        assert!(receiver.may_replace_learned_ssrc(Instant::now(), 3000, 1, true));
     }
 }

@@ -1441,6 +1441,98 @@ fn nack_sender(size: u16, rtx: bool) -> NackSender<impl Interceptor> {
     NackSender::new(chain, rtx)
 }
 
+/// Bound again with other payload types, a stream goes on with its RTX sequence numbers, but does
+/// not send packets of the payload type before again.
+#[test]
+fn test_nack_responder_goes_on_with_other_payload_types() {
+    let mut sender = nack_sender(16, true);
+    let before = sender.send(0, 100);
+    assert_eq!(sender.nack_one(100, before), [before]);
+
+    let ssrc = sender.ssrc;
+    let mut info = nack_rtx_stream_info(ssrc, ssrc + 1, 99);
+    info.payload_type = 98;
+    sender.chain.bind_local_stream(&info);
+    assert!(sender.nack_one(300, before).is_empty());
+
+    let after = sender.send(400, 100);
+    let nack = create_nack_packet(
+        sender.at(500),
+        1,
+        ssrc,
+        vec![NackPair {
+            packet_id: after,
+            lost_packets: 0,
+        }],
+    );
+    sender.chain.handle_read(nack).unwrap();
+    let packet = sender.chain.poll_write().unwrap().message.packet;
+    let Packet::Rtp(rtp) = packet else {
+        panic!("{packet:?}");
+    };
+    assert_eq!((rtp.header.ssrc, rtp.header.payload_type), (ssrc + 1, 99));
+    assert_eq!(rtp.header.sequence_number, 1);
+
+    // Without NACK, nothing is sent again.
+    sender.chain.bind_local_stream(&no_nack_stream_info(ssrc));
+    assert!(sender.nack_one(700, after).is_empty());
+    let without = sender.send(800, 100);
+
+    // With NACK again, only what was sent since is, and the RTX sequence numbers go on.
+    sender
+        .chain
+        .bind_local_stream(&nack_rtx_stream_info(ssrc, ssrc + 1, 97));
+    assert!(sender.nack_one(900, after).is_empty());
+    assert!(sender.nack_one(900, without).is_empty());
+    let last = sender.send(1000, 100);
+    sender.rtx_sequence_numbers.clear();
+    assert_eq!(sender.nack_one(1100, last), [last]);
+    assert_eq!(sender.rtx_sequence_numbers, [2]);
+}
+
+/// Bound again, a stream goes on with what it misses, or gets no more NACKs if they are no longer
+/// negotiated.
+#[test]
+fn test_nack_generator_follows_a_renegotiation() {
+    let interval = Duration::from_millis(100);
+    let generator = NackGeneratorBuilder::new()
+        .with_size(64)
+        .with_interval(interval)
+        .build();
+    let mut chain = Registry::new().with(Slot::NackGenerator, generator).build();
+    let base = Instant::now();
+    let mut now = base;
+    let mut nacked = |chain: &mut dyn Interceptor, sequence_numbers: &[u16]| {
+        for &seq in sequence_numbers {
+            let packet = create_rtp_packet_with_time(now, 1, seq, 0, 10);
+            chain.handle_read(packet).unwrap();
+        }
+        now += interval * 2;
+        chain.handle_timeout(now).unwrap();
+        let mut count = 0;
+        while chain.poll_write().is_some() {
+            count += 1;
+        }
+        count
+    };
+
+    chain.bind_remote_stream(&nack_stream_info(1));
+    assert_eq!(nacked(&mut chain, &[1, 3]), 1);
+
+    let mut info = nack_stream_info(1);
+    info.payload_type = 98;
+    chain.bind_remote_stream(&info);
+    assert_eq!(nacked(&mut chain, &[]), 1);
+
+    chain.bind_remote_stream(&no_nack_stream_info(1));
+    assert_eq!(nacked(&mut chain, &[5]), 0);
+
+    // What was lost until now is not asked for.
+    chain.bind_remote_stream(&nack_stream_info(1));
+    assert_eq!(nacked(&mut chain, &[7, 8]), 0);
+    assert_eq!(nacked(&mut chain, &[10]), 1);
+}
+
 /// A packet is sent again once, however often it is NACKed at a time.
 #[test]
 fn test_nack_responder_does_not_repeat_retransmissions() {

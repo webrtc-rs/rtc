@@ -38,6 +38,7 @@ enum Command {
     Hold,
     Resume,
     New,
+    Replace,
     Done,
     Failed,
 }

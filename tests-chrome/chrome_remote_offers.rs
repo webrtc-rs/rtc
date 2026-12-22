@@ -1,0 +1,14 @@
+chrome_test!(offer_bundle_only);
+chrome_test!(offer_bundled_transports);
+chrome_test!(offer_disabled_data);
+chrome_test!(offer_fingerprint);
+chrome_test!(offer_hold);
+chrome_test!(offer_new_type);
+chrome_test!(offer_no_direction);
+chrome_test!(offer_no_group);
+chrome_test!(offer_refused);
+chrome_test!(offer_sendonly);
+chrome_test!(offer_setup_active);
+chrome_test!(offer_setup_passive);
+chrome_test!(offer_transports);
+chrome_test!(offer_unknown_type);

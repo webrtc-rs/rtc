@@ -320,6 +320,21 @@ fn throughputs(ex: &Example) -> Vec<f64> {
         .collect()
 }
 
+/// The line of the requester's latest buffered-amount event, if that event paused it at the
+/// high-water mark.
+fn paused_at_high_water(ex: &Example) -> Option<usize> {
+    ex.lines()
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, l)| {
+            l.text.contains("Requester: OnBufferedAmountHigh")
+                || l.text.contains("Requester: OnBufferedAmountLow")
+        })
+        .filter(|(_, l)| l.text.contains("OnBufferedAmountHigh"))
+        .map(|(index, _)| index)
+}
+
 /// A04 with Chrome as the receiving responder: the example's requester sends
 /// unordered, zero-retransmit 1 KiB messages under its buffer thresholds.
 async fn flow_control_browser_responder() -> Result<()> {
@@ -348,11 +363,20 @@ async fn flow_control_browser_responder() -> Result<()> {
     .await?;
     // Stall Chrome so nothing is acknowledged: the requester must stop at the
     // high-water mark rather than queue without bound, then drain afterwards.
-    let before = ex.lines().len();
+    // It may already be paused there when the stall begins, and then stays paused
+    // without printing the event again, so wait for the state, not a new event.
     chrome.freeze(true)?;
-    let paused = ex
-        .wait_after(before, "Requester: OnBufferedAmountHigh", 10)
-        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let paused = loop {
+        if let Some(index) = paused_at_high_water(&ex) {
+            break Some(index);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break None;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     chrome.freeze(false)?;
     let high = paused.context("the requester never paused at the high-water mark")?;
     ex.wait_after(high, "Requester: OnBufferedAmountLow", 15)

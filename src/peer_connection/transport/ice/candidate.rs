@@ -141,11 +141,23 @@ pub struct RTCIceCandidate {
     pub url: Option<String>,
 }
 
-/// Conversion for ice_candidates
+/// Local routing keeps each base, but the peer only needs one copy of
+/// an advertised address shared by several local interfaces.
+pub(crate) fn first_advertisement(candidates: &[Candidate], index: usize) -> bool {
+    !candidates[..index]
+        .iter()
+        .any(|c| c.equal(&candidates[index]))
+}
+
 pub(crate) fn rtc_ice_candidates_from_ice_candidates(
     ice_candidates: &[Candidate],
 ) -> Vec<RTCIceCandidate> {
-    ice_candidates.iter().map(|c| c.into()).collect()
+    ice_candidates
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| first_advertisement(ice_candidates, *index))
+        .map(|(_, c)| c.into())
+        .collect()
 }
 
 impl From<&Candidate> for RTCIceCandidate {

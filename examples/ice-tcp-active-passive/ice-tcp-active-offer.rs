@@ -295,6 +295,10 @@ async fn main() -> Result<()> {
     let mut tcp_decoder = TcpFrameDecoder::new();
     let mut pending_remote_candidates: Vec<RemoteTcpCandidate> = Vec::new();
 
+    // One listener for the whole loop: a SIGINT that arrives while the loop is busy outside
+    // `select!` is lost by a listener created anew in each `select!`.
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
     loop {
         // Poll writes - send packets via TCP with framing
         while let Some(msg) = peer_connection.poll_write() {
@@ -466,7 +470,7 @@ async fn main() -> Result<()> {
                     }
                 }
             }
-            _ = tokio::signal::ctrl_c() => {
+            _ = &mut ctrl_c => {
                 println!();
                 break;
             }

@@ -277,6 +277,10 @@ async fn run(input_sdp_file: String) -> Result<()> {
     println!("Press Ctrl-C to stop\n");
 
     // Event loop
+    // One listener for the whole loop: a SIGINT that arrives while the loop is busy outside
+    // `select!` is lost by a listener created anew in each `select!`.
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
     'EventLoop: loop {
         while let Some(msg) = peer_connection.poll_write() {
             match socket.send_to(&msg.message, msg.transport.peer_addr).await {
@@ -391,7 +395,7 @@ async fn run(input_sdp_file: String) -> Result<()> {
         tokio::select! {
             biased;
 
-            _ = tokio::signal::ctrl_c() => {
+            _ = &mut ctrl_c => {
                 println!("\nCtrl-C received, shutting down...");
                 println!("Total RTCP packets received: {}", rtcp_count);
                 break 'EventLoop;

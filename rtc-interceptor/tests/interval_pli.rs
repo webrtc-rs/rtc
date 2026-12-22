@@ -110,6 +110,19 @@ fn only_streams_that_negotiated_pli_are_asked() {
 }
 
 #[test]
+fn a_stream_bound_again_without_pli_is_no_longer_asked() {
+    let mut chain = chain();
+    let now = Instant::now();
+    chain.bind_remote_stream(&pli_stream(1));
+    chain.handle_timeout(now).unwrap();
+    assert_eq!(drain_plis(&mut chain), [1]);
+
+    chain.bind_remote_stream(&nack_only_stream(1));
+    chain.handle_timeout(now + INTERVAL * 2).unwrap();
+    assert!(drain_plis(&mut chain).is_empty());
+}
+
+#[test]
 fn every_bound_stream_is_asked_on_each_interval() {
     let epoch = Instant::now();
     let mut chain = chain();

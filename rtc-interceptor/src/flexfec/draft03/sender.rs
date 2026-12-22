@@ -75,6 +75,9 @@ struct ProtectedStream {
     encoder: FlexFec03Encoder,
     /// Media packets awaiting a full block.
     block: Vec<rtp::Packet>,
+    /// False while a renegotiation has given up FEC: the stream is kept for the sequence numbers of
+    /// its repair stream, which SRTP allows to be used only once.
+    is_protected: bool,
 }
 
 /// Produces FlexFEC draft-03 repair packets for outgoing media.
@@ -108,7 +111,10 @@ impl FlexFec03SendInterceptor {
 
     /// The media SSRCs currently being protected.
     pub fn protected_streams(&self) -> impl Iterator<Item = u32> + '_ {
-        self.streams.keys().copied()
+        self.streams
+            .iter()
+            .filter(|(_, stream)| stream.is_protected)
+            .map(|(&ssrc, _)| ssrc)
     }
 }
 
@@ -138,7 +144,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03SendInterceptor {
         let now = msg.now;
         let transport = msg.transport;
 
-        let Some(stream) = self.streams.get_mut(&ssrc) else {
+        let Some(stream) = self.streams.get_mut(&ssrc).filter(|s| s.is_protected) else {
             self.write_queue.push_back(msg);
             return Ok(());
         };
@@ -189,13 +195,25 @@ impl Interceptor for FlexFec03SendInterceptor {
         // type has nothing to mark its packets with, and a payload type with no SSRC has nowhere
         // to send them.
         if let (Some(ssrc_fec), Some(payload_type_fec)) = (info.ssrc_fec, info.payload_type_fec) {
+            // If it is bound again, the repair stream's sequence numbers go on.
+            if let Some(stream) = self.streams.get_mut(&info.ssrc)
+                && stream.encoder.ssrc() == ssrc_fec
+            {
+                stream.encoder.set_payload_type(payload_type_fec);
+                stream.is_protected = true;
+                return;
+            }
             self.streams.insert(
                 info.ssrc,
                 ProtectedStream {
                     encoder: FlexFec03Encoder::new(payload_type_fec, ssrc_fec),
                     block: Vec::new(),
+                    is_protected: true,
                 },
             );
+        } else if let Some(stream) = self.streams.get_mut(&info.ssrc) {
+            stream.block.clear();
+            stream.is_protected = false;
         }
     }
 

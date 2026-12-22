@@ -362,6 +362,12 @@ pub trait Interceptor:
 {
     /// bind_local_stream lets you modify any outgoing RTP packets. It is called once for per LocalStream. The returned method
     /// will be called once per rtp packet.
+    ///
+    /// It is called again, without `unbind_local_stream`, if a renegotiation changes what `info` has
+    /// for a stream, such as its payload types or RTCP feedback. Only feedback it still has may be
+    /// used from then on (RFC 4585 section 4.2). Counters such as the sequence numbers of its RTX or
+    /// FEC stream have to go on, also if feedback is given up for a while: with SRTP, a sequence
+    /// number must not be used twice.
     fn bind_local_stream(&mut self, info: &StreamInfo);
 
     /// unbind_local_stream is called when the Stream is removed. It can be used to clean up any data related to that track.
@@ -369,6 +375,9 @@ pub trait Interceptor:
 
     /// bind_remote_stream lets you modify any incoming RTP packets. It is called once for per RemoteStream. The returned method
     /// will be called once per rtp packet.
+    ///
+    /// It is called again, without `unbind_remote_stream`, if a renegotiation changes what `info` has
+    /// for a stream, as for `bind_local_stream`.
     fn bind_remote_stream(&mut self, info: &StreamInfo);
 
     /// unbind_remote_stream is called when the Stream is removed. It can be used to clean up any data related to that track.
