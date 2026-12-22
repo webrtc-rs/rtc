@@ -320,6 +320,32 @@ fn an_offer_without_a_preferred_codec_is_rejected() {
 }
 
 #[test]
+fn an_offer_with_another_packetization_of_a_preferred_codec_is_rejected() {
+    // Both sides can do packetization mode 0, but the application prefers only mode 1.
+    let mut mode0 = h264(104);
+    mode0.rtp_codec.sdp_fmtp_line =
+        H264_FMTP.replace("packetization-mode=1", "packetization-mode=0");
+    // Once it prefers mode 0 too, that is accepted.
+    for (preferences, accepted) in [
+        (vec![h264(102)], false),
+        (vec![h264(102), mode0.clone()], true),
+    ] {
+        let mut offerer = peer_with(&[], std::slice::from_ref(&mode0));
+        let mut pc = peer_with(&[], &[h264(102), mode0.clone()]);
+        add(&mut offerer, RtpCodecKind::Video);
+        let video = add(&mut pc, RtpCodecKind::Video);
+        prefer(&mut pc, video, &preferences);
+        let [_, answer] = negotiate(&mut offerer, &mut pc);
+        assert_eq!(!answer.contains("m=video 0 "), accepted, "{answer}");
+        if accepted {
+            let section = section(&answer, "video");
+            assert_eq!(section[0], "104");
+            assert!(section[2].contains("packetization-mode=0"), "{section:?}");
+        }
+    }
+}
+
+#[test]
 fn preferences_need_a_supported_media_codec() {
     let mut pc = peer();
     let video = add(&mut pc, RtpCodecKind::Video);

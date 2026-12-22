@@ -1,9 +1,9 @@
 //! Applies the codec preferences an application set to the codecs available to a media section.
 
-use crate::rtp_transceiver::rtp_sender::RTCRtpCodecParameters;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     is_repair_codec, parse_rtx_apt, rtcp_feedback_intersection,
 };
+use crate::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters};
 use crate::rtp_transceiver::{PayloadType, fmtp};
 
 /// Which payload types the result has.
@@ -24,7 +24,8 @@ enum Closeness {
     Exact,
     /// Same format, not counting parameters that only declare what a receiver can do.
     Format,
-    /// Same MIME type. Only if nothing matches better, as when negotiating without preferences.
+    /// Same MIME type. Not for what a remote side offered: another format of the same MIME type
+    /// is one the preferences exclude.
     MimeType,
 }
 
@@ -37,14 +38,9 @@ pub(crate) fn apply(
     available: &[RTCRtpCodecParameters],
     payload_types: PayloadTypes,
 ) -> Vec<RTCRtpCodecParameters> {
-    let mut matches: Vec<Option<(usize, Closeness)>> = vec![None; preferences.len()];
+    let mut matches: Vec<Option<usize>> = vec![None; preferences.len()];
     for closeness in [Closeness::Exact, Closeness::Format, Closeness::MimeType] {
-        let has_media = preferences
-            .iter()
-            .zip(&matches)
-            .any(|(codec, found)| found.is_some() && !is_repair_codec(&codec.rtp_codec));
-        if closeness == Closeness::MimeType && has_media && payload_types == PayloadTypes::Available
-        {
+        if closeness == Closeness::MimeType && payload_types == PayloadTypes::Available {
             break;
         }
         for i in 0..preferences.len() {
@@ -53,11 +49,10 @@ pub(crate) fn apply(
             }
             let found = available.iter().enumerate().position(|(j, codec)| {
                 // One payload type stands for one codec.
-                let taken = payload_types == PayloadTypes::Available
-                    && matches.iter().flatten().any(|(taken, _)| *taken == j);
+                let taken = payload_types == PayloadTypes::Available && matches.contains(&Some(j));
                 !taken && !is_rtx(codec) && is_match(&preferences[i], codec, closeness)
             });
-            matches[i] = found.map(|j| (j, closeness));
+            matches[i] = found;
         }
     }
 
@@ -69,7 +64,7 @@ pub(crate) fn apply(
         };
     let primary = |apt: PayloadType| {
         matches.iter().enumerate().find_map(|(i, found)| {
-            let (j, _) = (*found)?;
+            let j = (*found)?;
             (preferred_payload_type(i, j) == apt).then_some(j)
         })
     };
@@ -102,7 +97,7 @@ pub(crate) fn apply(
             continue;
         }
 
-        let Some((j, closeness)) = matches[i] else {
+        let Some(j) = matches[i] else {
             continue;
         };
         let mut codec = preference.clone();
@@ -114,9 +109,8 @@ pub(crate) fn apply(
             PayloadTypes::Preferred => codec.payload_type = preferred_payload_type(i, j),
             PayloadTypes::Available => {
                 codec.payload_type = available[j].payload_type;
-                // RED's parameters are payload types, and a format that was not offered cannot be
-                // claimed in answer.
-                if closeness == Closeness::MimeType || subtype(preference) == "red" {
+                // RED's parameters are payload types.
+                if subtype(preference) == "red" {
                     codec
                         .rtp_codec
                         .sdp_fmtp_line
@@ -139,25 +133,77 @@ fn is_match(
     closeness: Closeness,
 ) -> bool {
     let (preference, available) = (&preference.rtp_codec, &available.rtp_codec);
-    if !preference
-        .mime_type
-        .eq_ignore_ascii_case(&available.mime_type)
-    {
-        return false;
-    }
     match closeness {
         Closeness::Exact => {
             let preferred = fmtp::parse(&preference.mime_type, &preference.sdp_fmtp_line);
             let available_fmtp = fmtp::parse(&available.mime_type, &available.sdp_fmtp_line);
-            (preference.clock_rate == 0 || preference.clock_rate == available.clock_rate)
-                && preferred.match_fmtp(&*available_fmtp)
+            is_same_format(preference, available) && preferred.match_fmtp(&*available_fmtp)
         }
-        // The parameters of these select a profile or a packetization, not just an option.
-        Closeness::Format => !["video/h264", "video/h265", "video/vp9", "video/av1"]
-            .iter()
-            .any(|mime_type| mime_type.eq_ignore_ascii_case(&preference.mime_type)),
-        Closeness::MimeType => true,
+        Closeness::Format => is_same_format(preference, available),
+        Closeness::MimeType => preference
+            .mime_type
+            .eq_ignore_ascii_case(&available.mime_type),
     }
+}
+
+/// Whether two codecs are the same media format: the parameters that identify its configuration,
+/// which an answer has to keep or else leave the format out, are equal or inferred to be. Others,
+/// such as the level of H.264 or Opus' `sprop-stereo`, may differ.
+fn is_same_format(a: &RTCRtpCodec, b: &RTCRtpCodec) -> bool {
+    if !a.mime_type.eq_ignore_ascii_case(&b.mime_type)
+        || (a.clock_rate != b.clock_rate && a.clock_rate != 0 && b.clock_rate != 0)
+        || a.channels.max(1) != b.channels.max(1)
+    {
+        return false;
+    }
+    // The parameters and the values inferred without them.
+    let parameters: &[(&str, &str)] = match a.mime_type.to_lowercase().as_str() {
+        // RFC 6184 sections 8.1 and 8.2.2
+        "video/h264" => &[("packetization-mode", "0"), ("profile-level-id", "42000a")],
+        // RFC 7798 sections 7.1 and 7.2.2
+        "video/h265" => &[
+            ("profile-space", "0"),
+            ("profile-id", "1"),
+            ("tier-flag", "0"),
+            ("tx-mode", "SRST"),
+        ],
+        // RFC 9628 section 6
+        "video/vp9" => &[("profile-id", "0")],
+        // AV1 RTP payload format section 7.2
+        "video/av1" => &[("profile", "0")],
+        _ => return true,
+    };
+    let a = fmtp::parse(&a.mime_type, &a.sdp_fmtp_line);
+    let b = fmtp::parse(&b.mime_type, &b.sdp_fmtp_line);
+    parameters.iter().all(|(key, inferred)| {
+        let a = a.parameter(key).map_or(*inferred, |value| value.trim());
+        let b = b.parameter(key).map_or(*inferred, |value| value.trim());
+        a.eq_ignore_ascii_case(b)
+            || (*key == "profile-level-id"
+                && h264_profile(a).is_some_and(|profile| h264_profile(b) == Some(profile)))
+    })
+}
+
+/// The profile of a `profile-level-id`, the same for each combination of profile_idc and
+/// profile-iop that represents the same one (RFC 6184 table 5).
+fn h264_profile(profile_level_id: &str) -> Option<(u8, u8)> {
+    let bytes = hex::decode(profile_level_id).ok()?;
+    let [idc, iop, _level] = bytes[..] else {
+        return None;
+    };
+    Some(match (idc, iop) {
+        // Constrained Baseline
+        (0x42, iop) if iop & 0x4f == 0x40 => (0x42, 0x40),
+        (0x4d, iop) if iop & 0x8f == 0x80 => (0x42, 0x40),
+        (0x58, iop) if iop & 0xcf == 0xc0 => (0x42, 0x40),
+        // Baseline
+        (0x42, iop) if iop & 0x4f == 0 => (0x42, 0),
+        (0x58, iop) if iop & 0xcf == 0x80 => (0x42, 0),
+        // Main and Extended
+        (0x4d, iop) if iop & 0xaf == 0 => (0x4d, 0),
+        (0x58, iop) if iop & 0xcf == 0 => (0x58, 0),
+        other => other,
+    })
 }
 
 fn subtype(codec: &RTCRtpCodecParameters) -> String {
@@ -174,7 +220,7 @@ fn is_rtx(codec: &RTCRtpCodecParameters) -> bool {
 #[cfg(test)]
 mod codec_preferences_test {
     use super::*;
-    use crate::rtp_transceiver::rtp_sender::{RTCPFeedback, RTCRtpCodec};
+    use crate::rtp_transceiver::rtp_sender::RTCPFeedback;
 
     fn codec(mime_type: &str, payload_type: u8, fmtp: &str, fb: &[&str]) -> RTCRtpCodecParameters {
         RTCRtpCodecParameters {
@@ -291,11 +337,56 @@ mod codec_preferences_test {
             summary(&apply(&preferences, &offered, PayloadTypes::Available)),
             [("video/VP8", 120, "")]
         );
-        // Nothing else in common: negotiated as it is without preferences, with the offer's format.
-        assert_eq!(
-            summary(&apply(&preferences[..1], &offered, PayloadTypes::Available)),
-            [("video/H264", 125, baseline)]
-        );
+        // Nor if there is nothing else in common: the section is then rejected.
+        assert!(apply(&preferences[..1], &offered, PayloadTypes::Available).is_empty());
+    }
+
+    #[test]
+    fn formats_are_the_same_if_what_identifies_them_is() {
+        let same = |mime_type, a, b| {
+            let (a, b) = (codec(mime_type, 1, a, &[]), codec(mime_type, 2, b, &[]));
+            assert_eq!(
+                is_same_format(&a.rtp_codec, &b.rtp_codec),
+                is_same_format(&b.rtp_codec, &a.rtp_codec)
+            );
+            is_same_format(&a.rtp_codec, &b.rtp_codec)
+        };
+        let h264 = |a, b| same("video/H264", a, b);
+        assert!(h264(
+            "profile-level-id=42e01f",
+            "profile-level-id=42e034;packetization-mode=0"
+        ));
+        assert!(!h264(
+            "profile-level-id=42e01f;packetization-mode=1",
+            "profile-level-id=42e01f"
+        ));
+        // Constrained Baseline, as each of the profiles it is a subset of.
+        assert!(h264("profile-level-id=42e01f", "profile-level-id=42c01f"));
+        assert!(h264("profile-level-id=42e01f", "profile-level-id=4D801F"));
+        assert!(h264("profile-level-id=42e01f", "profile-level-id=58c01f"));
+        assert!(!h264("profile-level-id=42e01f", "profile-level-id=42001f"));
+        assert!(!h264("profile-level-id=4d001f", "profile-level-id=64001f"));
+        // Without one it is Baseline.
+        assert!(h264("", "profile-level-id=42001f"));
+        assert!(!h264("", "profile-level-id=42e01f"));
+
+        assert!(same("video/VP9", "", "profile-id=0"));
+        assert!(!same("video/VP9", "", "profile-id=2"));
+        assert!(same("video/AV1", "", "profile=0;level-idx=8"));
+        assert!(!same("video/AV1", "profile=1", "level-idx=5"));
+        assert!(same(
+            "video/H265",
+            "level-id=93",
+            "profile-id=1;level-id=120"
+        ));
+        assert!(!same("video/H265", "", "tier-flag=1"));
+        assert!(same("audio/opus", "sprop-stereo=1", "minptime=20"));
+
+        let events = |clock_rate| RTCRtpCodec {
+            clock_rate,
+            ..codec("audio/telephone-event", 1, "0-16", &[]).rtp_codec
+        };
+        assert!(!is_same_format(&events(8000), &events(48000)));
     }
 
     #[test]
