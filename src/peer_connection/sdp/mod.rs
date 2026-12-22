@@ -1351,6 +1351,22 @@ fn get_transport_section(desc: &SessionDescription) -> Option<&MediaDescription>
         .or_else(|| sections.next())
 }
 
+/// The value of `a=setup` for the transport: that of its section, or else that of the session, or
+/// else the first of another section.
+pub(crate) fn get_connection_setup(desc: &SessionDescription) -> Option<&str> {
+    fn of_section(media: &MediaDescription) -> Option<&str> {
+        media.attribute(ATTR_KEY_CONNECTION_SETUP).flatten()
+    }
+    let mut sections = desc.media_descriptions.iter().filter(|m| !m.is_rejected());
+    get_transport_section(desc)
+        .and_then(of_section)
+        .or_else(|| {
+            desc.attribute(ATTR_KEY_CONNECTION_SETUP)
+                .map(String::as_str)
+        })
+        .or_else(|| sections.find_map(of_section))
+}
+
 /// The fingerprints that the certificate of the peer has to match one of.
 ///
 /// One at session level is only for the sections that have none of their own (RFC 8122 section 5).

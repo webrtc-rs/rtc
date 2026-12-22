@@ -1014,7 +1014,17 @@ impl RTCPeerConnection {
             if self.current_local_description.is_some() && self.dtls_transport().is_started() {
                 self.dtls_transport().role().to_connection_role()
             } else {
-                self.setting_engine.answering_dtls_role.to_connection_role()
+                // RFC 4145 §4.1: an offer that takes one role leaves only the other one. The
+                // transport goes by it too, see `DtlsTransport::derive_role`.
+                let offered_role = self
+                    .remote_description()
+                    .and_then(|desc| desc.parsed.as_ref())
+                    .map(RTCDtlsRole::from);
+                match offered_role {
+                    Some(RTCDtlsRole::Client) => ConnectionRole::Passive,
+                    Some(RTCDtlsRole::Server) => ConnectionRole::Active,
+                    _ => self.setting_engine.answering_dtls_role.to_connection_role(),
+                }
             };
         // RFC 5763 §5: "The answerer MUST use either a setup attribute value of setup:active or
         // setup:passive." `actpass` is an offer-only value, so an answering role of

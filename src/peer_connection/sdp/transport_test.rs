@@ -93,3 +93,32 @@ fn a_section_fingerprint_goes_before_that_of_the_session() -> Result<()> {
     }
     Ok(())
 }
+
+/// RFC 4145 section 4: `a=setup` is a session-level or a media-level attribute.
+#[test]
+fn the_setup_role_is_that_of_the_transport() {
+    for (session, sections, expected) in [
+        (&[][..], &[&["setup:active"][..]][..], Some("active")),
+        (&["setup:active"], &[&[]], Some("active")),
+        (&["setup:active"], &[&["setup:passive"]], Some("passive")),
+        (
+            &[],
+            &[&["rejected", "setup:active"], &["setup:passive"]],
+            Some("passive"),
+        ),
+        (
+            &["group:BUNDLE b a"],
+            &[&["mid:a", "setup:active"], &["mid:b", "setup:passive"]],
+            Some("passive"),
+        ),
+        (&[], &[&[], &["setup:passive"]], Some("passive")),
+        (&[], &[&[]], None),
+    ] {
+        let desc = description_with(session, sections);
+        assert_eq!(
+            get_connection_setup(&desc),
+            expected,
+            "{session:?} {sections:?}"
+        );
+    }
+}
