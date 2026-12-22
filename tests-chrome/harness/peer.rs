@@ -28,8 +28,8 @@ use rtc::{
     rtp_transceiver::{
         RTCRtpReceiverId, RTCRtpTransceiverDirection as Dir, RTCRtpTransceiverInit,
         rtp_sender::{
-            RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
-            RTCRtpHeaderExtensionCapability, RtpCodecKind,
+            RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters,
+            RTCRtpEncodingParameters, RTCRtpHeaderExtensionCapability, RtpCodecKind,
         },
     },
     sansio::Protocol,
@@ -74,6 +74,46 @@ fn track(stream: &str, id: &str, video: bool, ssrc: u32) -> MediaStreamTrack {
             ..Default::default()
         }],
     )
+}
+
+/// Opus with sprop-stereo=1 and without NACK, and VP8 without RTX, each on its transceiver. In
+/// `prefs_browser` under payload types that Chrome's offer does not give them.
+fn set_preferences(pc: &mut RTCPeerConnection, case: &str) -> Result<()> {
+    let (opus, vp8) = if case == "prefs_browser" {
+        (77, 78)
+    } else {
+        (111, 96)
+    };
+    let feedback = RTCPFeedback {
+        typ: "transport-cc".into(),
+        parameter: String::new(),
+    };
+    let codecs = [
+        (
+            "audio/opus",
+            48000,
+            2,
+            "minptime=10;useinbandfec=1;sprop-stereo=1",
+            opus,
+        ),
+        ("video/VP8", 90000, 0, "", vp8),
+    ];
+    let ids = pc.get_transceivers().collect::<Vec<_>>();
+    for (id, (mime_type, clock_rate, channels, fmtp, payload_type)) in ids.into_iter().zip(codecs) {
+        pc.rtp_transceiver(id)
+            .context("no transceiver")?
+            .set_codec_preferences(vec![RTCRtpCodecParameters {
+                rtp_codec: RTCRtpCodec {
+                    mime_type: mime_type.into(),
+                    clock_rate,
+                    channels,
+                    sdp_fmtp_line: fmtp.into(),
+                    rtcp_feedback: vec![feedback.clone()],
+                },
+                payload_type,
+            }])?;
+    }
+    Ok(())
 }
 
 // A single red 64x48 VP8 keyframe with the RTP payload descriptor.
@@ -216,6 +256,11 @@ impl Peer {
             | "reflect_browser" | "exact_echo" => add_track(&mut pc, true, 1001)?,
             "replace" | "replace_renegotiate" | "replace_refused" => {
                 add_track(&mut pc, true, 1001)?
+            }
+            "prefs_rtc" | "prefs_browser" => {
+                add_track(&mut pc, false, 1002)?;
+                add_track(&mut pc, true, 1001)?;
+                set_preferences(&mut pc, case)?;
             }
             "rtcp_rtc" => {
                 pc.add_transceiver_from_kind(

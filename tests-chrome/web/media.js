@@ -385,3 +385,71 @@ async function replaceTest(mode) {
         video.remove();
     }
 }
+
+// rtc#328. rtc prefers Opus with sprop-stereo=1 and without NACK, and VP8 without RTX, once, on
+// both sending transceivers. Every description it writes must have exactly that, whatever Chrome
+// describes, with VP8 and Opus flowing both ways throughout.
+//   prefs_rtc      rtc offers first, then again, then Chrome does
+//   prefs_browser  Chrome offers first, where rtc prefers payload types Chrome does not use
+async function preferencesTest(mode) {
+    const sources = {audio: tone(), video: pattern()};
+    const video = document.createElement("video");
+    video.autoplay = video.muted = true;
+    document.body.append(video);
+    pc.ontrack = ({track, transceiver}) => {
+        if (track.kind === "video") video.srcObject = new MediaStream([track]);
+        if (transceiver.sender.track) return;
+        transceiver.direction = "sendrecv";
+        transceiver.sender.replaceTrack(sources[track.kind].track);
+    };
+    const section = (sdp, kind) => sdp.split(/(?=^m=)/m).find(s => s.startsWith("m=" + kind));
+    // The payload types Chrome gives the codecs, or takes over from rtc's offer.
+    const payloadType = (sdp, name) => sdp.match(new RegExp(`^a=rtpmap:(\\d+) ${name}/`, "mi"))[1];
+    function checkPreferred(sdp, chrome) {
+        const audio = section(sdp, "audio"), vp8 = section(sdp, "video");
+        const opus = payloadType(section(chrome, "audio"), "opus");
+        const pt = payloadType(section(chrome, "video"), "VP8");
+        check(audio.startsWith("m=audio 9 UDP/TLS/RTP/SAVPF " + opus + "\r\n"), "audio codecs: " + audio);
+        check(new RegExp(`^a=fmtp:${opus} .*sprop-stereo=1`, "m").test(audio), "sprop-stereo lost: " + audio);
+        check(/^a=rtcp-fb:\d+ transport-cc/m.test(audio) && !/^a=rtcp-fb:\d+ nack/m.test(audio),
+              "audio feedback: " + audio);
+        check(vp8.startsWith("m=video 9 UDP/TLS/RTP/SAVPF " + pt + "\r\n"), "video codecs: " + vp8);
+        check(!/rtx|ssrc-group:FID/.test(vp8), "RTX added: " + vp8);
+    }
+    async function rtcOffers() {
+        const sdp = await exchange();
+        checkPreferred(sdp, pc.localDescription.sdp);
+        check(!/^a=rtpmap:\d+ rtx/mi.test(section(pc.localDescription.sdp, "video")), "Chrome answered RTX");
+    }
+    async function chromeOffers() {
+        await pc.setLocalDescription(await pc.createOffer());
+        const sdp = await call("remote", pc.localDescription.sdp);
+        check(/^a=rtpmap:\d+ rtx/mi.test(pc.localDescription.sdp), "Chrome did not offer RTX");
+        checkPreferred(sdp, pc.localDescription.sdp);
+        await pc.setRemoteDescription({type: "answer", sdp});
+    }
+    async function flowing(message) {
+        const first = await snapshot(), decoded = await frames(), heard = await audio();
+        await waitFor(async () => {
+            const s = await snapshot();
+            return s.video >= first.video + 25 && s.audio >= first.audio + 25
+                && await frames() >= decoded + 3 && await audio() >= heard + 25;
+        }, "no media " + message);
+    }
+    try {
+        if (mode === "prefs_browser") {
+            for (const kind of ["audio", "video"]) pc.addTransceiver(sources[kind].track);
+            await chromeOffers();
+        } else {
+            await rtcOffers();
+        }
+        await flowing("after the first exchange");
+        await rtcOffers();
+        await flowing("after rtc offered again");
+        await chromeOffers();
+        await flowing("after Chrome offered");
+    } finally {
+        Object.values(sources).forEach(s => s.stop());
+        video.remove();
+    }
+}
