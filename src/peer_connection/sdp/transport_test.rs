@@ -122,3 +122,25 @@ fn the_setup_role_is_that_of_the_transport() {
         );
     }
 }
+
+/// RFC 8866 section 6.7: a session-level direction is the default of the sections, and
+/// `sendrecv` that of the session.
+#[test]
+fn a_section_without_a_direction_has_that_of_the_session() {
+    for (session, section, expected) in [
+        (&[][..], &[][..], RTCRtpTransceiverDirection::Sendrecv),
+        (&["sendonly"], &[], RTCRtpTransceiverDirection::Sendonly),
+        (
+            &["sendonly"],
+            &["inactive"],
+            RTCRtpTransceiverDirection::Inactive,
+        ),
+    ] {
+        let desc = description_with(session, &[section]);
+        assert_eq!(
+            get_peer_direction(&desc, &desc.media_descriptions[0]),
+            expected,
+            "{session:?} {section:?}"
+        );
+    }
+}

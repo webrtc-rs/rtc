@@ -388,10 +388,8 @@ impl RTCPeerConnection {
                         continue;
                     }
 
-                    let kind = RtpCodecKind::from(media.media_name.media.as_str());
-                    let direction = get_peer_direction(media);
-                    if kind == RtpCodecKind::Unspecified
-                        || direction == RTCRtpTransceiverDirection::Unspecified
+                    if RtpCodecKind::from(media.media_name.media.as_str())
+                        == RtpCodecKind::Unspecified
                     {
                         continue;
                     }
@@ -405,7 +403,7 @@ impl RTCPeerConnection {
                         media_sections.push(MediaSection {
                             mid: mid_value.to_owned(),
                             transceiver_index: i,
-                            offered_direction: direction,
+                            offered_direction: get_peer_direction(&remote, media),
                             match_extensions: extensions,
                             rid_map: get_rids(media),
                             ..Default::default()
@@ -971,9 +969,7 @@ impl RTCPeerConnection {
             if t.stopped() {
                 continue;
             }
-            // No direction attribute means sendrecv (RFC 8866, Section 6.7).
-            let direction = match get_peer_direction(media) {
-                RTCRtpTransceiverDirection::Unspecified => RTCRtpTransceiverDirection::Sendrecv,
+            let direction = match get_peer_direction(parsed, media) {
                 direction if remote => direction.reverse(),
                 direction => direction,
             };
@@ -1068,12 +1064,10 @@ impl RTCPeerConnection {
             }
 
             let kind = RtpCodecKind::from(media.media_name.media.as_str());
-            let direction = get_peer_direction(media);
-            if kind == RtpCodecKind::Unspecified
-                || direction == RTCRtpTransceiverDirection::Unspecified
-            {
+            if kind == RtpCodecKind::Unspecified {
                 continue;
             }
+            let direction = get_peer_direction(offer, media);
             let transceiver = match Self::find_by_mid(mid, transceivers) {
                 Some(i) => Some(&mut transceivers[i]),
                 None => Self::satisfy_type_and_direction(kind, direction, transceivers),
@@ -1133,14 +1127,13 @@ impl RTCPeerConnection {
             if media.is_webrtc_datachannel()
                 || media.is_rejected()
                 || RtpCodecKind::from(media.media_name.media.as_str()) == RtpCodecKind::Unspecified
-                || get_peer_direction(media) == RTCRtpTransceiverDirection::Unspecified
             {
                 continue;
             }
             let index =
                 Self::find_by_mid(mid, transceivers).ok_or(Error::ErrPeerConnTransceiverMidNil)?;
             let transceiver = &mut transceivers[index];
-            let direction = get_peer_direction(media).reverse();
+            let direction = get_peer_direction(answer, media).reverse();
             transceiver.set_current_direction(direction);
             transceiver.set_codecs_from_remote_description(
                 media,
@@ -1650,6 +1643,18 @@ impl RTCPeerConnection {
     }
 
     fn check_negotiation_needed(&self) -> bool {
+        // The section was found in the parsed description, so there is one.
+        fn direction_in(
+            desc: &RTCSessionDescription,
+            media: &::sdp::MediaDescription,
+        ) -> RTCRtpTransceiverDirection {
+            desc.parsed
+                .as_ref()
+                .map_or(RTCRtpTransceiverDirection::Unspecified, |parsed| {
+                    get_peer_direction(parsed, media)
+                })
+        }
+
         // To check if negotiation is needed for connection, perform the following checks:
         // Skip 1, 2 steps
         // Step 3
@@ -1708,8 +1713,8 @@ impl RTCPeerConnection {
                                     .as_ref()
                                     .and_then(|mid| get_by_mid(mid.as_str(), remote_desc))
                                 {
-                                    if get_peer_direction(m) != transceiver.direction()
-                                        && get_peer_direction(rm)
+                                    if direction_in(local_desc, m) != transceiver.direction()
+                                        && direction_in(remote_desc, rm)
                                             != transceiver.direction().reverse()
                                     {
                                         return true;
@@ -1730,13 +1735,10 @@ impl RTCPeerConnection {
                             else {
                                 return true;
                             };
-                            let offered = get_peer_direction(remote_media);
-                            if offered != RTCRtpTransceiverDirection::Unspecified {
-                                let negotiated =
-                                    transceiver.direction().intersect(offered.reverse());
-                                if get_peer_direction(m) != negotiated {
-                                    return true;
-                                }
+                            let offered = direction_in(remote_desc, remote_media);
+                            let negotiated = transceiver.direction().intersect(offered.reverse());
+                            if direction_in(local_desc, m) != negotiated {
+                                return true;
                             }
                         }
                         _ => {}

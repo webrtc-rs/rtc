@@ -277,10 +277,7 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
 
     for media in &s.media_descriptions {
         // If media section is recvonly or inactive skip
-        if media.is_rejected()
-            || media.attribute(ATTR_KEY_RECV_ONLY).is_some()
-            || media.attribute(ATTR_KEY_INACTIVE).is_some()
-        {
+        if media.is_rejected() || !get_peer_direction(s, media).has_send() {
             continue;
         }
 
@@ -1321,14 +1318,19 @@ pub(crate) fn get_mid_value(media: &MediaDescription) -> Option<&String> {
     None
 }
 
-pub(crate) fn get_peer_direction(media: &MediaDescription) -> RTCRtpTransceiverDirection {
-    for a in &media.attributes {
-        let direction = RTCRtpTransceiverDirection::from(a.key.as_str());
-        if direction != RTCRtpTransceiverDirection::Unspecified {
-            return direction;
-        }
-    }
-    RTCRtpTransceiverDirection::Unspecified
+/// The direction of a media section of `desc`: its own, or else that of the session, or else
+/// `sendrecv` (RFC 8866 section 6.7, RFC 3264 section 6.1).
+pub(crate) fn get_peer_direction(
+    desc: &SessionDescription,
+    media: &MediaDescription,
+) -> RTCRtpTransceiverDirection {
+    media
+        .attributes
+        .iter()
+        .chain(&desc.attributes)
+        .map(|a| RTCRtpTransceiverDirection::from(a.key.as_str()))
+        .find(|direction| *direction != RTCRtpTransceiverDirection::Unspecified)
+        .unwrap_or(RTCRtpTransceiverDirection::Sendrecv)
 }
 
 /// The value of the BUNDLE group of `desc`, starting with `BUNDLE`, if it has one.

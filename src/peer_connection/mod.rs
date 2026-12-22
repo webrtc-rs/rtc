@@ -1254,13 +1254,7 @@ impl RTCPeerConnection {
                     None => return Err(Error::ErrPeerConnTransceiverMidNil),
                 };
 
-                let kind = RtpCodecKind::from(media.media_name.media.as_str());
-                let mut direction = get_peer_direction(media);
-                if kind == RtpCodecKind::Unspecified
-                    || direction == RTCRtpTransceiverDirection::Unspecified
-                {
-                    continue;
-                }
+                let mut direction = get_peer_direction(parsed_local_description, media);
 
                 // If a transceiver is created by applying a remote description that has recvonly transceiver,
                 // it will have no sender. In this case, the transceiver's current direction is set to inactive so
