@@ -379,7 +379,8 @@ impl RTCRtpTransceiver<'_> {
     ///
     /// The preferences are used as given: their order, format parameters, payload types and, as
     /// far as the media engine supports it, RTCP feedback. A codec with payload type 0 gets the
-    /// media engine's, or a free one if another preference has that. A codec left out is not
+    /// media engine's, or a free one if another preference has that. An offer also moves a codec to
+    /// a free payload type if another media section has a different codec with it. A codec left out is not
     /// offered or accepted, which includes RTX, RED and FEC: list the RTX codec too to keep
     /// retransmission. An RTX codec without its primary codec is ignored. An answer has those of
     /// the codecs that were offered, with the offer's payload types.

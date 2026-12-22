@@ -1212,6 +1212,20 @@ impl RTCPeerConnection {
             self.ice_transport_mut().agent.finish_sped_offer(now);
         }
 
+        if local_description.sdp_type == RTCSdpType::Offer
+            && let Some(parsed) = &local_description.parsed
+        {
+            for media in &parsed.media_descriptions {
+                if !media.is_webrtc_datachannel()
+                    && !media.is_rejected()
+                    && let Some(mid) = get_mid_value(media)
+                    && let Some(i) = RTCPeerConnection::find_by_mid(mid, &self.rtp_transceivers)
+                {
+                    self.rtp_transceivers[i].add_offered_codecs(media);
+                }
+            }
+        }
+
         let we_answer = local_description.sdp_type == RTCSdpType::Answer;
         if we_answer && let Some(parsed_local_description) = &local_description.parsed {
             // WebRTC Spec 1.0 https://www.w3.org/TR/webrtc/

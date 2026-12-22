@@ -256,6 +256,124 @@ fn preferences_do_not_share_a_payload_type() {
     assert_eq!(section(&sdp, "video")[0], "96 97 102 103");
 }
 
+/// Checks that no payload type stands for different codecs in a description's sections, and returns
+/// each section's payload types.
+fn bundled(sdp: &str) -> Vec<String> {
+    let mut codecs = std::collections::HashMap::new();
+    let mut formats = vec![];
+    for section in sdp.split("\r\nm=").skip(1) {
+        formats.push(
+            section
+                .lines()
+                .next()
+                .and_then(|m| m.split_once("SAVPF "))
+                .unwrap()
+                .1
+                .to_owned(),
+        );
+        let kind = section.split(' ').next().unwrap();
+        for line in section.lines() {
+            let Some((attribute, value)) = line.split_once(':') else {
+                continue;
+            };
+            if attribute == "a=rtpmap" || (attribute == "a=fmtp" && value.contains("apt=")) {
+                let (payload_type, codec) = value.split_once(' ').unwrap();
+                let codec = format!("{kind} {codec}");
+                let other = codecs
+                    .entry((attribute, payload_type))
+                    .or_insert(codec.clone());
+                assert_eq!(*other, codec, "payload type {payload_type}: {sdp}");
+            }
+        }
+    }
+    formats
+}
+
+#[test]
+fn sections_do_not_share_a_payload_type_for_different_codecs() {
+    let mut pc = peer();
+    let audio = add(&mut pc, RtpCodecKind::Audio);
+    let video = add(&mut pc, RtpCodecKind::Video);
+    let second = add(&mut pc, RtpCodecKind::Video);
+    let plain = add(&mut pc, RtpCodecKind::Video);
+    // 120 is preferred for three codecs, 121 for two, and H.264 has 102 in the last section, which
+    // has no preferences.
+    prefer(&mut pc, audio, &[opus(120)]);
+    prefer(&mut pc, video, &[vp8(120), rtx(121, 120)]);
+    prefer(&mut pc, second, &[h264(120), rtx(121, 120), vp8(102)]);
+    let offer = pc.create_offer(None).unwrap().sdp;
+    let formats = bundled(&offer);
+    // The first keeps it. The others have those of the last section for the same codecs, except RTX
+    // for VP8: nothing else has 121.
+    assert_eq!(formats, ["120", "96 121", "102 103 96", "96 97 102 103"]);
+    assert_eq!(bundled(&pc.create_offer(None).unwrap().sdp), formats);
+
+    // Both sides agree on them, and later offers have the same.
+    let mut other = other_peer();
+    let [_, answer] = negotiate(&mut pc, &mut other);
+    bundled(&answer);
+    for id in [audio, video, second, plain] {
+        let [sending, receiving] = in_use(&mut pc, id);
+        assert!(!sending.is_empty());
+        assert_eq!(sending, receiving);
+    }
+    let [again, _] = negotiate(&mut pc, &mut other);
+    assert_eq!(bundled(&again)[..3], formats[..3]);
+    let [_, answer] = negotiate(&mut other, &mut pc);
+    bundled(&answer);
+
+    // The same codec can have the same payload type in several sections.
+    let mut pc = peer();
+    for _ in 0..2 {
+        let video = add(&mut pc, RtpCodecKind::Video);
+        prefer(&mut pc, video, &[vp8(120), rtx(121, 120)]);
+    }
+    let offer = pc.create_offer(None).unwrap().sdp;
+    assert_eq!(bundled(&offer), ["120 121", "120 121"]);
+}
+
+#[test]
+fn an_offered_payload_type_is_not_given_to_another_codec() {
+    let (mut pc, mut other) = (peer(), other_peer());
+    let video = add(&mut pc, RtpCodecKind::Video);
+    let theirs = add(&mut other, RtpCodecKind::Video);
+    prefer(&mut other, theirs, &[vp8(120)]);
+    prefer(&mut pc, video, &[vp8(96), h264(110)]);
+    let [offer, answer] = negotiate(&mut pc, &mut other);
+    assert_eq!(bundled(&offer), ["96 110"]);
+    assert_eq!(bundled(&answer), ["96"]);
+
+    // 110 was H.264, though not answered, so RTX does not get it, and H.264 keeps it.
+    prefer(&mut pc, video, &[vp8(96), rtx(110, 96), h264(98)]);
+    let offer = pc.create_offer(None).unwrap().sdp;
+    let lines = section(&offer, "video");
+    assert_eq!(lines[0], "96 99 110");
+    assert!(lines.iter().any(|l| l == "fmtp:99 apt=96"), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "rtpmap:110 H264/90000"));
+}
+
+#[test]
+fn a_section_added_later_goes_around_negotiated_payload_types() {
+    let (mut pc, mut other) = (peer(), other_peer());
+    let video = add(&mut pc, RtpCodecKind::Video);
+    prefer(&mut pc, video, &[vp8(120), rtx(121, 120)]);
+    negotiate(&mut pc, &mut other);
+
+    // The new sections prefer what the first has for other codecs, and VP8 with another number.
+    let audio = add(&mut pc, RtpCodecKind::Audio);
+    let second = add(&mut pc, RtpCodecKind::Video);
+    prefer(&mut pc, audio, &[opus(120)]);
+    prefer(&mut pc, second, &[h264(121), vp8(96), rtx(97, 96)]);
+    let [offer, answer] = negotiate(&mut pc, &mut other);
+    let formats = bundled(&offer);
+    assert_eq!(formats[0], "120 121");
+    assert!(
+        formats[2].ends_with(" 120 121"),
+        "VP8 is one codec: {formats:?}"
+    );
+    bundled(&answer);
+}
+
 #[test]
 fn an_answer_has_no_payload_type_twice() {
     let (mut offerer, mut pc) = (peer(), peer());

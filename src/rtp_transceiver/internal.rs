@@ -1,7 +1,7 @@
 use crate::media_stream::MediaStreamTrack;
 use crate::peer_connection::configuration::media_engine::{MIME_TYPE_RTX, MediaEngine};
 use crate::peer_connection::sdp::{DescriptionRole, codecs_from_media_description};
-use crate::rtp_transceiver::codec_preferences;
+use crate::rtp_transceiver::codec_preferences::{self, OfferContext};
 use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
 use crate::rtp_transceiver::rtp_sender::internal::RTCRtpSenderInternal;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
@@ -53,6 +53,9 @@ pub(crate) struct RTCRtpTransceiverInternal {
     preferred_by_application: bool,
     /// The codecs of the last remote description of this section, as they are in it.
     remote_codecs: Option<Vec<RTCRtpCodecParameters>>,
+    /// The codecs of the local offers of this section, one for each payload type: those must not
+    /// stand for another codec later (RFC 3264 section 8.3.2).
+    offered_codecs: Vec<RTCRtpCodecParameters>,
     /// The codecs the sender and the receiver use: as negotiated, or as preferred before that.
     current_codecs: Vec<RTCRtpCodecParameters>,
     stop_state: StopState,
@@ -114,6 +117,7 @@ impl RTCRtpTransceiverInternal {
             preferred_codecs: vec![],
             preferred_by_application: false,
             remote_codecs: None,
+            offered_codecs: vec![],
             current_codecs: vec![],
             stop_state: StopState::Active,
             created_by_remote_description: false,
@@ -311,7 +315,7 @@ impl RTCRtpTransceiverInternal {
 
         if self.remote_codecs.is_none() {
             let codecs = if self.preferred_by_application {
-                self.get_codecs(media_engine, DescriptionRole::Offer)
+                self.get_codecs(media_engine, DescriptionRole::Offer, &[], &[])
             } else {
                 vec![]
             };
@@ -354,10 +358,14 @@ impl RTCRtpTransceiverInternal {
     ///
     /// With preferences of the application's, an answer has those that the section was offered, and
     /// an offer has all of them, whatever was negotiated before (RFC 9429 section 5.2.2).
+    /// `other_sections` are the codecs of the offer's other sections and `reserved` payload types
+    /// that those have yet to get, see [`codec_preferences::offer`].
     pub(crate) fn get_codecs(
         &self,
         media_engine: &MediaEngine,
         role: DescriptionRole,
+        other_sections: &[RTCRtpCodecParameters],
+        reserved: &[PayloadType],
     ) -> Vec<RTCRtpCodecParameters> {
         if !self.preferred_by_application {
             return RTCRtpReceiverInternal::get_codecs(
@@ -373,12 +381,64 @@ impl RTCRtpTransceiverInternal {
             }
             (_, section) => codec_preferences::offer(
                 &self.preferred_codecs,
-                &section.unwrap_or_default(),
-                media_engine.negotiated_codecs_by_kind(self.kind()),
-                &media_engine.payload_types_of_other_kinds(self.kind()),
-                &media_engine.payload_types(),
+                &OfferContext {
+                    section: &section.unwrap_or_default(),
+                    offered: &self.earlier_offered_codecs(),
+                    negotiated: media_engine.negotiated_codecs_by_kind(self.kind()),
+                    other_sections,
+                    other_kinds: &media_engine.payload_types_of_other_kinds(self.kind()),
+                    reserved: &[&media_engine.payload_types(), reserved].concat(),
+                },
             ),
         }
+    }
+
+    /// The codecs that an offer has to give the payload types they have, whatever other sections
+    /// prefer: all if the application did not set preferences, or else those that this section
+    /// negotiated.
+    pub(crate) fn get_fixed_codecs(
+        &self,
+        media_engine: &MediaEngine,
+    ) -> Vec<RTCRtpCodecParameters> {
+        if !self.preferred_by_application {
+            return self.get_codecs(media_engine, DescriptionRole::Offer, &[], &[]);
+        }
+        let section = self
+            .supported_remote_codecs(media_engine)
+            .unwrap_or_default();
+        [&section, &self.earlier_offered_codecs()]
+            .into_iter()
+            .flat_map(|known| codec_preferences::answer(&self.preferred_codecs, known))
+            .collect()
+    }
+
+    /// Remembers the codecs of a local offer of this section. One the application edited so that it
+    /// cannot be read is left alone.
+    pub(crate) fn add_offered_codecs(&mut self, media: &MediaDescription) {
+        for codec in codecs_from_media_description(media).unwrap_or_default() {
+            if !self
+                .offered_codecs
+                .iter()
+                .any(|offered| offered.payload_type == codec.payload_type)
+            {
+                self.offered_codecs.push(codec);
+            }
+        }
+    }
+
+    /// The codecs offered so far, without payload types that the remote side has since described.
+    fn earlier_offered_codecs(&self) -> Vec<RTCRtpCodecParameters> {
+        let remote_codecs = self.remote_codecs.iter().flatten();
+        let is_described = |codec: &&RTCRtpCodecParameters| {
+            remote_codecs
+                .clone()
+                .any(|remote| remote.payload_type == codec.payload_type)
+        };
+        self.offered_codecs
+            .iter()
+            .filter(|codec| !is_described(codec))
+            .cloned()
+            .collect()
     }
 
     fn supported_remote_codecs(
@@ -415,6 +475,7 @@ impl RTCRtpTransceiverInternal {
         self.preferred_codecs.clear();
         self.preferred_by_application = false;
         self.remote_codecs = None;
+        self.offered_codecs.clear();
         self.current_codecs.clear();
     }
 
@@ -444,6 +505,7 @@ impl RTCRtpTransceiverInternal {
         self.mid = None;
         self.current_direction = RTCRtpTransceiverDirection::Unspecified;
         self.remote_codecs = None;
+        self.offered_codecs.clear();
         if self.preferred_by_application {
             self.set_current_codecs(self.preferred_codecs.clone());
         }
