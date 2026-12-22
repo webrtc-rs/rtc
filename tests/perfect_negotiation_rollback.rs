@@ -20,6 +20,7 @@ use rtc::peer_connection::configuration::media_engine::{
     MIME_TYPE_OPUS, MIME_TYPE_VP8, MediaEngine,
 };
 use rtc::peer_connection::sdp::RTCSessionDescription;
+use rtc::rtp_transceiver::RTCRtpTransceiverId;
 use rtc::rtp_transceiver::rtp_sender::{
     RTCRtpCodec, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind,
 };
@@ -211,4 +212,66 @@ fn glare_recovery_with_remote_offer_rollback() {
         "the transceiver created by the rolled-back remote offer must be removed: {}",
         followup.sdp
     );
+}
+
+/// Rolling back a remote offer removes the transceivers the offer created. A transceiver added
+/// after them keeps its id, and an id that was removed is not given to another transceiver.
+#[test]
+fn rollback_keeps_the_ids_of_other_transceivers() {
+    let mut remote = media_pc();
+    remote
+        .add_track(track(RtpCodecKind::Audio, "remote", 44444))
+        .unwrap();
+    let offer = remote.create_offer(None).unwrap();
+
+    let mut pc = media_pc();
+    let first = pc
+        .add_transceiver_from_kind(RtpCodecKind::Video, None)
+        .unwrap();
+    pc.set_remote_description(Instant::now(), offer.clone())
+        .unwrap();
+    let created_by_offer = pc
+        .get_transceivers()
+        .find(|id| *id != first)
+        .expect("the audio section has a transceiver");
+    let sender = pc
+        .add_track(track(RtpCodecKind::Video, "first", 55555))
+        .unwrap();
+    assert_eq!(sender, first.into(), "add_track uses the first transceiver");
+    let last = pc
+        .add_track(track(RtpCodecKind::Video, "last", 66666))
+        .unwrap();
+
+    pc.set_remote_description(Instant::now(), rollback())
+        .unwrap();
+
+    assert_eq!(
+        pc.get_transceivers().collect::<Vec<_>>(),
+        [first, last.into()]
+    );
+    assert_eq!(pc.get_senders().collect::<Vec<_>>(), [sender, last]);
+    assert_eq!(
+        pc.get_receivers().collect::<Vec<_>>(),
+        [first.into(), RTCRtpTransceiverId::from(last).into()]
+    );
+    assert_eq!(
+        pc.rtp_sender(last).unwrap().track().track_id(),
+        "track-last"
+    );
+    assert!(pc.rtp_transceiver(created_by_offer).is_none());
+    assert!(pc.rtp_receiver(created_by_offer.into()).is_none());
+
+    // The same offer again, with the same mid, gets a transceiver of its own.
+    pc.set_remote_description(Instant::now(), offer).unwrap();
+    let ids: Vec<_> = pc.get_transceivers().collect();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(ids[..2], [first, last.into()]);
+    assert!(!ids.contains(&created_by_offer));
+    let answer = pc.create_answer(None).unwrap();
+    assert_eq!(count_media(&answer, "audio 9"), 1, "{}", answer.sdp);
+    pc.set_local_description(Instant::now(), answer).unwrap();
+
+    let followup = pc.create_offer(None).unwrap();
+    assert_eq!(count_media(&followup, "audio"), 1, "{}", followup.sdp);
+    assert_eq!(count_media(&followup, "video"), 2, "{}", followup.sdp);
 }

@@ -245,6 +245,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- Rolling back a remote offer no longer changes the ids of the transceivers added after those the
+  offer created. `RTCPeerConnection::get_senders` and `get_receivers` no longer list transceivers
+  that a rejected section or a rollback removed.
 - `Av1Payloader` returns an error instead of panicking when an OBU says it is longer than the data.
 - `SampleBuilder` no longer gives a sample a duration of 0 where the RTP sequence numbers wrap.
 - An ICE restart also replaces credentials set with `SettingEngineBuilder::with_ice_credentials`
