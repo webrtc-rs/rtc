@@ -911,7 +911,7 @@ impl RTCPeerConnection {
     /// back, as required by RFC 9429, Section 5.7.
     ///
     /// - Transceivers that were implicitly created by applying the remote offer now being rolled
-    ///   back are stopped and removed, unless a track has since been attached to them via
+    ///   back are stopped and retired, unless a track has since been attached to them via
     ///   `add_track` (i.e. they have a sender). The latter are kept but disassociated so a
     ///   subsequent `create_offer` can re-add an "m=" section for the attached track.
     /// - Any remaining transceiver that was associated with an "m=" section solely by the
@@ -1178,15 +1178,16 @@ impl RTCPeerConnection {
         // left untouched.
         let negotiated_mids = self.current_description_mids();
 
-        // Stop and remove transceivers created by the rolled-back remote offer that have no
+        // Stop and retire transceivers created by the rolled-back remote offer that have no
         // attached track. `created_by_remote_description` is cleared once negotiation reaches
         // stable, so a set flag denotes a transceiver created by the pending, not-yet-committed
-        // offer. Iterate in reverse so index-based removal is stable.
-        for i in (0..self.rtp_transceivers.len()).rev() {
-            let t = &self.rtp_transceivers[i];
+        // offer. They stay in the list, as ids are indices into it: removing one would give the
+        // transceivers after it other ids.
+        for t in &mut self.rtp_transceivers {
             if t.created_by_remote_description() && t.sender().is_none() {
-                self.rtp_transceivers[i].stop(&self.media_engine, &mut self.interceptor)?;
-                self.rtp_transceivers.remove(i);
+                t.stop(&self.media_engine, &mut self.interceptor)?;
+                t.retire();
+                t.disassociate();
             }
         }
 
