@@ -77,12 +77,13 @@ fn track(stream: &str, id: &str, video: bool, ssrc: u32) -> MediaStreamTrack {
 }
 
 /// Opus with sprop-stereo=1 and without NACK, and VP8 without RTX, each on its transceiver. In
-/// `prefs_browser` under payload types that Chrome's offer does not give them.
+/// `prefs_browser` under payload types that Chrome's offer does not give them, in `prefs_bundle`
+/// under the same one.
 fn set_preferences(pc: &mut RTCPeerConnection, case: &str) -> Result<()> {
-    let (opus, vp8) = if case == "prefs_browser" {
-        (77, 78)
-    } else {
-        (111, 96)
+    let (opus, vp8) = match case {
+        "prefs_browser" => (77, 78),
+        "prefs_bundle" => (120, 120),
+        _ => (111, 96),
     };
     let feedback = RTCPFeedback {
         typ: "transport-cc".into(),
@@ -284,7 +285,7 @@ impl Peer {
             "replace" | "replace_renegotiate" | "replace_refused" => {
                 add_track(&mut pc, true, 1001)?
             }
-            "prefs_rtc" | "prefs_browser" => {
+            "prefs_rtc" | "prefs_browser" | "prefs_bundle" => {
                 add_track(&mut pc, false, 1002)?;
                 add_track(&mut pc, true, 1001)?;
                 set_preferences(&mut pc, case)?;

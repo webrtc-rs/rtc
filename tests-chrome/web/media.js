@@ -390,6 +390,7 @@ async function replaceTest(mode) {
 // both sending transceivers. Every description it writes must have exactly that, whatever Chrome
 // describes, with VP8 and Opus flowing both ways throughout.
 //   prefs_rtc      rtc offers first, then again, then Chrome does
+//   prefs_bundle   the same, where rtc prefers one payload type for both codecs
 //   prefs_browser  Chrome offers first, where rtc prefers payload types Chrome does not use
 async function preferencesTest(mode) {
     const sources = {audio: tone(), video: pattern()};
@@ -409,6 +410,7 @@ async function preferencesTest(mode) {
         const audio = section(sdp, "audio"), vp8 = section(sdp, "video");
         const opus = payloadType(section(chrome, "audio"), "opus");
         const pt = payloadType(section(chrome, "video"), "VP8");
+        check(opus !== pt, "one payload type for two codecs: " + sdp);
         check(audio.startsWith("m=audio 9 UDP/TLS/RTP/SAVPF " + opus + "\r\n"), "audio codecs: " + audio);
         check(new RegExp(`^a=fmtp:${opus} .*sprop-stereo=1`, "m").test(audio), "sprop-stereo lost: " + audio);
         check(/^a=rtcp-fb:\d+ transport-cc/m.test(audio) && !/^a=rtcp-fb:\d+ nack/m.test(audio),
@@ -516,6 +518,16 @@ async function preferredFormatsTest() {
         check(formats(third).join() === offered.slice(2).join(), "rtc answered " + formats(third));
         await pc.setRemoteDescription({type: "answer", sdp: third});
         check(await sending("video/H264") === h264Type, "H.264 payload type");
+
+        // rtc prefers Level 3.1, but must not answer with it if only a lower one is offered and
+        // the levels must not differ. Only to look at the answer: Chrome does not apply these.
+        const offer = (await pc.createOffer()).sdp;
+        const low = offer.replace(/level-asymmetry-allowed=1;(.*)=42001f/g, "level-asymmetry-allowed=0;$1=42000d");
+        check(low !== offer, "no H.264 level in " + offer);
+        for (const [sdp, level] of [[low, "42000d"], [offer, "42001f"]]) {
+            const levels = (await call("remote", sdp)).match(/profile-level-id=\w+/g);
+            check(levels?.join() === "profile-level-id=" + level, "level: " + levels);
+        }
 
         // Another packetization mode is not what rtc prefers.
         transceiver.setCodecPreferences(h264(0));
