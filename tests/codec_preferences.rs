@@ -257,6 +257,19 @@ fn preferences_do_not_share_a_payload_type() {
 }
 
 #[test]
+fn an_answer_has_no_payload_type_twice() {
+    let (mut offerer, mut pc) = (peer(), peer());
+    add(&mut offerer, RtpCodecKind::Video);
+    let video = add(&mut pc, RtpCodecKind::Video);
+    prefer(&mut pc, video, &[vp8(96), rtx(97, 96), rtx(119, 96)]);
+    let [_, answer] = negotiate(&mut offerer, &mut pc);
+    assert_eq!(section(&answer, "video")[0], "96 97");
+    // An offer has both.
+    let offer = pc.create_offer(None).unwrap().sdp;
+    assert_eq!(section(&offer, "video")[0], "96 97 119");
+}
+
+#[test]
 fn preferences_outlive_remote_answers_and_offers() {
     let (mut pc, mut other) = (peer(), other_peer());
     let audio = add(&mut pc, RtpCodecKind::Audio);

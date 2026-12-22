@@ -229,7 +229,7 @@ pub(crate) fn answer(
         true,
     );
 
-    let mut codecs = vec![];
+    let mut codecs: Vec<RTCRtpCodecParameters> = vec![];
     for (preference, found) in preferences.iter().zip(&matches) {
         if is_rtx(preference) {
             let primary = parse_rtx_apt(&preference.rtp_codec.sdp_fmtp_line).and_then(|apt| {
@@ -238,13 +238,16 @@ pub(crate) fn answer(
                     .position(|codec| codec.payload_type == apt)
                     .and_then(|primary| matches[primary])
             });
-            codecs.extend(primary.and_then(|j| {
-                let payload_type = find_rtx_payload_type(offered[j].payload_type, offered)?;
-                offered
-                    .iter()
-                    .find(|codec| is_rtx(codec) && codec.payload_type == payload_type)
-                    .cloned()
-            }));
+            // Several can be preferred for one primary codec, but each of the offer's is taken once.
+            let rtx = primary.and_then(|j| {
+                offered.iter().find(|codec| {
+                    is_rtx(codec)
+                        && parse_rtx_apt(&codec.rtp_codec.sdp_fmtp_line)
+                            == Some(offered[j].payload_type)
+                        && !codecs.contains(*codec)
+                })
+            });
+            codecs.extend(rtx.cloned());
             continue;
         }
 
@@ -557,6 +560,27 @@ mod codec_preferences_test {
                 ("video/VP8", 120, "x-custom=1"),
                 ("video/rtx", 121, "apt=120"),
             ]
+        );
+    }
+
+    #[test]
+    fn an_answer_takes_each_offered_rtx_once() {
+        let preferences = [
+            codec("video/VP8", 96, "", &[]),
+            codec("video/rtx", 97, "apt=96", &[]),
+            codec("video/rtx", 119, "apt=96;rtx-time=200", &[]),
+        ];
+        let mut offered = vec![
+            codec("video/VP8", 120, "", &[]),
+            codec("video/rtx", 121, "apt=120", &[]),
+        ];
+        let expected = [("video/VP8", 120, ""), ("video/rtx", 121, "apt=120")];
+        assert_eq!(summary(&answer(&preferences, &offered)), expected);
+        // With two in the offer, both are.
+        offered.push(codec("video/rtx", 122, "apt=120", &[]));
+        assert_eq!(
+            summary(&answer(&preferences, &offered)),
+            [expected[0], expected[1], ("video/rtx", 122, "apt=120")]
         );
     }
 
