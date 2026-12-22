@@ -245,6 +245,7 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `Av1Payloader` returns an error instead of panicking when an OBU says it is longer than the data.
 - `SampleBuilder` no longer gives a sample a duration of 0 where the RTP sequence numbers wrap.
 - An ICE restart also replaces credentials set with `SettingEngineBuilder::with_ice_credentials`
   (RFC 8445 §9). It kept them, so the peer could not see the restart. The `ice_restart` option has no
