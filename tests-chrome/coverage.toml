@@ -114,6 +114,7 @@ evidence = "scenario assertions in the named integration function"
 "chrome_play_from_disk_vpx::disk_before" = { id = "api/chrome_play_from_disk_vpx/disk_before", capabilities = [], risk = false }
 "chrome_reflect_browser_to_rtc::reflect_browser" = { id = "api/chrome_reflect_browser_to_rtc/reflect_browser", capabilities = [], risk = false }
 "chrome_reflect_rtc_to_browser::reflect_rtc" = { id = "api/chrome_reflect_rtc_to_browser/reflect_rtc", capabilities = [], risk = false }
+"chrome_remote_offers::offer_bundle_only" = { id = "api/chrome_remote_offers/offer_bundle_only", capabilities = [], risk = false }
 "chrome_remote_offers::offer_bundled_transports" = { id = "api/chrome_remote_offers/offer_bundled_transports", capabilities = [], risk = false }
 "chrome_remote_offers::offer_disabled_data" = { id = "api/chrome_remote_offers/offer_disabled_data", capabilities = [], risk = false }
 "chrome_remote_offers::offer_fingerprint" = { id = "api/chrome_remote_offers/offer_fingerprint", capabilities = [], risk = false }

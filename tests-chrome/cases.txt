@@ -30,6 +30,7 @@ chrome_play_from_disk_remote_first::disk_after
 chrome_play_from_disk_vpx::disk_before
 chrome_reflect_browser_to_rtc::reflect_browser
 chrome_reflect_rtc_to_browser::reflect_rtc
+chrome_remote_offers::offer_bundle_only
 chrome_remote_offers::offer_bundled_transports
 chrome_remote_offers::offer_disabled_data
 chrome_remote_offers::offer_fingerprint

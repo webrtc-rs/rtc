@@ -47,7 +47,7 @@ async function remoteOfferTest(mode) {
     try {
         const transceiver = pc.addTransceiver(video.track);
         preferVP8(transceiver);
-        if (["offer_unknown_type", "offer_new_type", "offer_transports", "offer_bundled_transports"].includes(mode))
+        if (["offer_unknown_type", "offer_new_type", "offer_transports", "offer_bundled_transports", "offer_bundle_only"].includes(mode))
             pc.addTransceiver(audioSource.track);
 
         if (mode === "offer_fingerprint") {
@@ -113,6 +113,22 @@ async function remoteOfferTest(mode) {
             check(answer.includes(`m=audio ${isBundled ? 9 : 0} `), "audio section: " + answer);
             check(answer.includes("a=group:") === isBundled, "group: " + answer);
             await flowing(true, true, "beside another transport");
+        } else if (mode === "offer_bundle_only") {
+            // The only section with a transport has no codec for rtc, so the other has none to use.
+            const answer = await chromeOffers(sdp => {
+                const changed = edit(sdp, 0, section => without(section, /^a=(rtpmap|fmtp|rtcp-fb):/)
+                    .replace(/^m=video .*/, "m=video 9 UDP/TLS/RTP/SAVPF 77") + "a=rtpmap:77 none/90000\r\n");
+                return edit(changed, 1, section => without(section, /^a=(ice-ufrag|ice-pwd|candidate|setup):/)
+                    .replace(/^m=audio \d+/, "m=audio 0") + "a=bundle-only\r\n");
+            });
+            check(answer.includes("m=video 0 ") && answer.includes("m=audio 0 "), "sections: " + answer);
+            check(!/^a=(group:|bundle-only)/m.test(answer), "group: " + answer);
+            const [first, second] = pc.getTransceivers();
+            check(!first && !second, "Chrome did not stop its transceivers");
+            // The next offer is as good as any. rtc's track was in the section it rejected.
+            preferVP8(pc.addTransceiver(video.track));
+            await chromeOffers();
+            await flowing(false, true, "after everything was rejected");
         } else if (mode === "offer_unknown_type" || mode === "offer_new_type") {
             const type = mode === "offer_new_type" ? "video" : "text";
             if (mode === "offer_new_type") {

@@ -1,3 +1,4 @@
+chrome_test!(offer_bundle_only);
 chrome_test!(offer_bundled_transports);
 chrome_test!(offer_disabled_data);
 chrome_test!(offer_fingerprint);
