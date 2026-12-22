@@ -1122,8 +1122,8 @@ impl RTCPeerConnection {
     /// populate_sdp serializes a PeerConnections state into an SDP
     /// The codecs of each media section, none for rejected and data sections.
     ///
-    /// All sections of an offer are in one BUNDLE group, where a payload type stands for the same
-    /// codec in every section (RFC 9143 section 9.1.1). So those that are free to choose, by an
+    /// All sections of an offer are in one BUNDLE group, where every section has to describe a
+    /// payload type identically (RFC 9143 section 9.1.1, RFC 8859 section 4.7). So those that are free to choose, by an
     /// application's codec preferences, go around the ones that are not, and around those of the
     /// sections before. The payload types of an answer are the offer's.
     fn section_codecs(

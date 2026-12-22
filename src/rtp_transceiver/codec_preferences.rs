@@ -123,135 +123,151 @@ pub(crate) struct OfferContext<'a> {
 }
 
 /// The resolved `preferences`, all of them, for an offer: with the payload types that the codecs
-/// already have in this section, which must not change within a session (RFC 3264 section 8.3.2),
-/// or else in another one.
+/// already have in this section, which must not become another codec's within a session (RFC 3264
+/// section 8.3.2), or else in another one.
 ///
 /// Any other codec has the preference's payload type, or a free one if that stands for another
-/// codec: in a BUNDLE group, a payload type of several sections has to be the same codec
-/// configuration in all of them (RFC 9143 section 9.1.1).
+/// codec. So has one whose payload type another section describes differently: in a BUNDLE group,
+/// all sections with a payload type have to describe it identically (RFC 8859 section 4.7).
 pub(crate) fn offer(
     preferences: &[RTCRtpCodecParameters],
     context: &OfferContext<'_>,
 ) -> Vec<RTCRtpCodecParameters> {
-    // The payload types RTX and RED name the codecs by.
-    let names: Vec<Option<PayloadType>> = preferences
-        .iter()
-        .map(|codec| (!is_rtx(codec)).then_some(codec.payload_type))
-        .collect();
+    let names = names(preferences);
     let mut payload_types: Vec<Option<PayloadType>> = vec![None; preferences.len()];
+    // What gave a payload type its meaning here. The first that has one counts.
+    let known = [context.section, context.offered, context.negotiated];
 
-    // Whether the codec at `i` can have a payload type next to those of other sections.
-    let fits = |payload_types: &[Option<PayloadType>], i: usize, payload_type: PayloadType| {
-        let mut others = context
-            .other_sections
-            .iter()
-            .filter(|other| other.payload_type == payload_type)
-            .peekable();
-        if others.peek().is_none() {
-            return true;
-        }
-        let mut payload_types = payload_types.to_vec();
-        payload_types[i] = Some(payload_type);
-        renumber_one(preferences[i].clone(), i, &names, &payload_types)
-            .is_some_and(|codec| others.all(|other| is_same_configuration(&codec, other)))
-    };
+    // Codecs come before the RED codecs that name them, and those before RTX.
+    for rank in 0..3 {
+        let indices: Vec<usize> = (0..preferences.len())
+            .filter(|i| {
+                rank == match subtype(&preferences[*i]).as_str() {
+                    "rtx" => 2,
+                    "red" => 1,
+                    _ => 0,
+                }
+            })
+            .collect();
 
-    let find = |known| {
-        let closenesses = [Closeness::Exact, Closeness::Format];
-        find_matches(preferences, known, &closenesses, true)
-    };
-    for (i, found) in find(context.section).into_iter().enumerate() {
-        if let Some(payload_type) = found.map(|j| context.section[j].payload_type)
-            && !payload_types.contains(&Some(payload_type))
-        {
+        // Whether the codec at `i` can have a payload type next to the other sections'.
+        let fits = |payload_types: &[Option<PayloadType>], i: usize, payload_type: PayloadType| {
+            let mut payload_types = payload_types.to_vec();
             payload_types[i] = Some(payload_type);
-        }
-    }
-    let in_section = payload_types.clone();
-    for known in [context.offered, context.negotiated] {
-        for (i, found) in find(known).into_iter().enumerate() {
-            if let Some(payload_type) = found.map(|j| known[j].payload_type)
-                && payload_types[i].is_none()
-                && !payload_types.contains(&Some(payload_type))
-                && fits(&payload_types, i, payload_type)
-            {
-                payload_types[i] = Some(payload_type);
+            let codec = renumber_one(preferences[i].clone(), i, &names, &payload_types);
+            codec.is_some_and(|codec| {
+                context.other_sections.iter().all(|other| {
+                    other.payload_type != payload_type || is_same_description(&codec, other)
+                })
+            })
+        };
+
+        for (k, codecs) in known.iter().enumerate() {
+            for closeness in [Closeness::Exact, Closeness::Format] {
+                for &i in &indices {
+                    if payload_types[i].is_some() {
+                        continue;
+                    }
+                    // RTX goes with its primary codec, by the payload type that has now.
+                    let primary = is_rtx(&preferences[i])
+                        .then(|| primary(preferences, &names, i))
+                        .flatten()
+                        .and_then(|primary| payload_types[primary]);
+                    let found = codecs.iter().find(|codec| {
+                        let is_match = if is_rtx(&preferences[i]) {
+                            is_rtx(codec)
+                                && primary.is_some()
+                                && parse_rtx_apt(&codec.rtp_codec.sdp_fmtp_line) == primary
+                        } else {
+                            !is_rtx(codec) && is_match(&preferences[i], codec, closeness)
+                        };
+                        is_match
+                            && !payload_types.contains(&Some(codec.payload_type))
+                            && !has_payload_type(&known[..k], codec.payload_type)
+                            && fits(&payload_types, i, codec.payload_type)
+                    });
+                    payload_types[i] = found.map(|codec| codec.payload_type);
+                }
             }
         }
-    }
 
-    // Codecs before the RED codecs that name them, and those before RTX.
-    let order = |codec: &RTCRtpCodecParameters| match subtype(codec).as_str() {
-        "rtx" => 2,
-        "red" => 1,
-        _ => 0,
-    };
-    let mut indices: Vec<usize> = (0..preferences.len()).collect();
-    indices.sort_by_key(|i| order(&preferences[*i]));
-    for i in indices {
-        if payload_types[i].is_some() {
-            continue;
-        }
-        let preference = &preferences[i];
-        if is_rtx(preference) {
-            let primary = parse_rtx_apt(&preference.rtp_codec.sdp_fmtp_line)
-                .and_then(|apt| named(&names, i, apt));
-            let known = primary.and_then(|primary| {
-                let apt = payload_types[primary]?;
-                let is_free = |p: &PayloadType| !payload_types.contains(&Some(*p));
-                in_section[primary]
-                    .and_then(|apt| find_rtx_payload_type(apt, context.section))
-                    .filter(is_free)
-                    .or_else(|| {
-                        [context.offered, context.negotiated]
-                            .into_iter()
-                            .filter_map(|known| find_rtx_payload_type(apt, known))
-                            .find(|p| is_free(p) && fits(&payload_types, i, *p))
-                    })
-            });
-            if known.is_some() {
-                payload_types[i] = known;
+        for &i in &indices {
+            if payload_types[i].is_some() {
                 continue;
             }
+            let is_used = |payload_type| {
+                payload_types.contains(&Some(payload_type))
+                    || context.other_kinds.contains(&payload_type)
+                    || has_payload_type(&known, payload_type)
+            };
+            let is_in_others =
+                |payload_type| has_payload_type(&[context.other_sections], payload_type);
+            let wanted = preferences[i].payload_type;
+            // Or else the one that the same codec has in another section.
+            let shared = context
+                .other_sections
+                .iter()
+                .map(|codec| codec.payload_type);
+            payload_types[i] = std::iter::once(wanted)
+                .chain(shared)
+                .find(|p| !is_used(*p) && fits(&payload_types, i, *p))
+                .or_else(|| {
+                    free_payload_type(|p| {
+                        is_used(p)
+                            || is_in_others(p)
+                            || context.reserved.contains(&p)
+                            || preferences.iter().any(|codec| codec.payload_type == p)
+                    })
+                })
+                .or_else(|| free_payload_type(|p| is_used(p) || is_in_others(p)));
         }
-
-        let is_used = |payload_type| {
-            payload_types.contains(&Some(payload_type))
-                || context.other_kinds.contains(&payload_type)
-                || context
-                    .section
-                    .iter()
-                    .chain(context.offered)
-                    .chain(context.negotiated)
-                    .any(|codec| codec.payload_type == payload_type)
-        };
-        let is_in_others = |payload_type| {
-            let mut others = context.other_sections.iter();
-            others.any(|codec| codec.payload_type == payload_type)
-        };
-        let wanted = preference.payload_type;
-        payload_types[i] = if !is_used(wanted) && fits(&payload_types, i, wanted) {
-            Some(wanted)
-        } else if let Some(shared) = context
-            .other_sections
-            .iter()
-            .map(|codec| codec.payload_type)
-            .find(|p| !is_used(*p) && fits(&payload_types, i, *p))
-        {
-            // The one that the same codec has in another section.
-            Some(shared)
-        } else {
-            free_payload_type(|p| {
-                is_used(p)
-                    || is_in_others(p)
-                    || context.reserved.contains(&p)
-                    || preferences.iter().any(|codec| codec.payload_type == p)
-            })
-            .or_else(|| free_payload_type(|p| is_used(p) || is_in_others(p)))
-        };
     }
 
     renumber(preferences.to_vec(), &names, &payload_types)
+}
+
+/// The preferred codecs that `described` ones, earlier offered or last described by the remote side
+/// in this section, have the payload types of without any difference. An offer does not have to
+/// change these.
+pub(crate) fn unchanged(
+    preferences: &[RTCRtpCodecParameters],
+    described: &[RTCRtpCodecParameters],
+) -> Vec<RTCRtpCodecParameters> {
+    let context = OfferContext {
+        section: described,
+        ..Default::default()
+    };
+    let mut codecs = offer(preferences, &context);
+    codecs.retain(|codec| {
+        described.iter().any(|other| {
+            other.payload_type == codec.payload_type && is_same_description(codec, other)
+        })
+    });
+    codecs
+}
+
+fn has_payload_type(codecs: &[&[RTCRtpCodecParameters]], payload_type: PayloadType) -> bool {
+    codecs
+        .iter()
+        .flat_map(|codecs| codecs.iter())
+        .any(|codec| codec.payload_type == payload_type)
+}
+
+/// The payload types RTX and RED name the resolved preferences by.
+fn names(preferences: &[RTCRtpCodecParameters]) -> Vec<Option<PayloadType>> {
+    preferences
+        .iter()
+        .map(|codec| (!is_rtx(codec)).then_some(codec.payload_type))
+        .collect()
+}
+
+/// The primary codec of the RTX codec at `i`.
+fn primary(
+    preferences: &[RTCRtpCodecParameters],
+    names: &[Option<PayloadType>],
+    i: usize,
+) -> Option<usize> {
+    parse_rtx_apt(&preferences[i].rtp_codec.sdp_fmtp_line).and_then(|apt| named(names, i, apt))
 }
 
 /// The codecs of a remote description that `registered` has too, with only the RTCP feedback both
@@ -496,37 +512,17 @@ pub(crate) fn is_same_format(a: &RTCRtpCodec, b: &RTCRtpCodec) -> bool {
     })
 }
 
-/// Whether two codecs can share a payload type in a BUNDLE group: the same format, with the same
-/// level where it has one, and for RTX and RED of the same payload types. What only describes the
-/// sender or the receiver, such as Opus' `sprop-stereo`, may differ.
-fn is_same_configuration(a: &RTCRtpCodecParameters, b: &RTCRtpCodecParameters) -> bool {
-    if !is_same_format(&a.rtp_codec, &b.rtp_codec) {
-        return false;
-    }
-    let [a_fmtp, b_fmtp] = [a, b].map(|codec| codec.rtp_codec.sdp_fmtp_line.as_str());
-    match subtype(a).as_str() {
-        "rtx" => parse_rtx_apt(a_fmtp) == parse_rtx_apt(b_fmtp),
-        "red" => a_fmtp.trim() == b_fmtp.trim(),
-        "h264" => {
-            let [a, b] = [a, b].map(|codec| {
-                let fmtp = fmtp::parse(&codec.rtp_codec.mime_type, &codec.rtp_codec.sdp_fmtp_line);
-                h264_level(
-                    fmtp.parameter("profile-level-id")
-                        .map_or(H264_DEFAULT_PROFILE_LEVEL_ID, |value| value.trim()),
-                )
-            });
-            a == b
-        }
-        "h265" => {
-            let [a, b] = [a, b].map(|codec| {
-                let fmtp = fmtp::parse(&codec.rtp_codec.mime_type, &codec.rtp_codec.sdp_fmtp_line);
-                fmtp.parameter("level-id")
-                    .map_or("93".to_owned(), |value| value.trim().to_owned())
-            });
-            a == b
-        }
-        _ => true,
-    }
+/// Whether two codecs have the same `a=rtpmap`, `a=fmtp` and `a=rtcp-fb`, as they must for the same
+/// payload type in a BUNDLE group (RFC 8859 sections 5.1, 5.2 and 7). Only the case of the MIME
+/// type and the order of the feedback do not matter.
+fn is_same_description(a: &RTCRtpCodecParameters, b: &RTCRtpCodecParameters) -> bool {
+    let (a, b) = (&a.rtp_codec, &b.rtp_codec);
+    a.mime_type.eq_ignore_ascii_case(&b.mime_type)
+        && a.clock_rate == b.clock_rate
+        && a.channels == b.channels
+        && a.sdp_fmtp_line.trim() == b.sdp_fmtp_line.trim()
+        && a.rtcp_feedback.iter().all(|f| b.rtcp_feedback.contains(f))
+        && b.rtcp_feedback.iter().all(|f| a.rtcp_feedback.contains(f))
 }
 
 /// Lowers the level of an answer's codec to the offer's, if it is higher and must not be.
@@ -1056,23 +1052,28 @@ mod codec_preferences_test {
                 .map(|c| (c.payload_type, c.rtp_codec.sdp_fmtp_line))
                 .collect::<Vec<_>>()
         };
+        // Everything that describes the codec has to be identical.
         let one = |mime_type, fmtp: &str, other: &str| {
-            let preferences = [codec(mime_type, 110, fmtp, &[])];
-            offered(&preferences, &[codec(mime_type, 110, other, &[])])[0].0
+            let preferences = [codec(mime_type, 110, fmtp, &["nack"])];
+            offered(&preferences, &[codec(mime_type, 110, other, &["nack"])])[0].0
         };
-        assert_eq!(one("audio/opus", "sprop-stereo=1", "minptime=10"), 110);
+        assert_eq!(one("audio/opus", "minptime=10", "minptime=10"), 110);
+        assert_eq!(one("audio/opus", "sprop-stereo=1", "minptime=10"), 96);
         assert_eq!(one("video/VP9", "profile-id=0", "profile-id=2"), 96);
-        let h264 = |fmtp, other| one("video/H264", fmtp, other);
         assert_eq!(
-            h264("profile-level-id=42e01f", "profile-level-id=42c01f"),
-            110
-        );
-        assert_eq!(
-            h264("profile-level-id=42e01f", "profile-level-id=42e00d"),
+            one(
+                "video/H264",
+                "profile-level-id=42e01f",
+                "profile-level-id=42e00d"
+            ),
             96
         );
-        assert_eq!(one("video/H265", "level-id=93", ""), 110);
-        assert_eq!(one("video/H265", "level-id=93", "level-id=120"), 96);
+        let feedback = |ours: &[_], theirs: &[_]| {
+            let preferences = [codec("video/VP8", 110, "", ours)];
+            offered(&preferences, &[codec("video/vp8", 110, "", theirs)])[0].0
+        };
+        assert_eq!(feedback(&["nack", "ccm"], &["ccm", "nack"]), 110);
+        assert_eq!(feedback(&["nack"], &["ccm", "nack"]), 96);
 
         // RTX and RED go along with their codec, wherever they are in the list.
         let preferences = [
@@ -1106,6 +1107,37 @@ mod codec_preferences_test {
             codec("video/rtx", 111, "apt=110", &[]),
         ];
         assert_eq!(offered(&preferences, &others), expected([97, 96, 112]));
+    }
+
+    #[test]
+    fn negotiated_payload_types_have_to_fit_other_sections_too() {
+        let h264 = |payload_type, level: &str| {
+            let fmtp = format!("profile-level-id=42e0{level}");
+            codec("video/H264", payload_type, &fmtp, &[])
+        };
+        let preferences = [h264(102, "0d"), codec("video/rtx", 103, "apt=102", &[])];
+        let section = [h264(102, "1f"), codec("video/rtx", 103, "apt=102", &[])];
+        let offered = |section: &[_], offered: &[_], other_sections: &[_]| {
+            let context = OfferContext {
+                section,
+                offered,
+                other_sections,
+                ..Default::default()
+            };
+            let codecs = offer(&preferences, &context);
+            codecs.iter().map(|c| c.payload_type).collect::<Vec<_>>()
+        };
+        // Alone, it keeps them. Next to another level, it moves with its RTX codec.
+        assert_eq!(offered(&section, &[], &[]), [102, 103]);
+        assert_eq!(offered(&section, &[], &section), [96, 97]);
+        // Then those are kept, whether answered or not, as long as they are not in the way.
+        let moved = [h264(98, "0d"), codec("video/rtx", 99, "apt=98", &[])];
+        assert_eq!(offered(&moved, &section, &section), [98, 99]);
+        assert_eq!(offered(&section, &moved, &section), [98, 99]);
+
+        // Only what is described just like that is unchanged.
+        assert!(unchanged(&preferences[..1], &section).is_empty());
+        assert_eq!(unchanged(&section, &section), section);
     }
 
     #[test]

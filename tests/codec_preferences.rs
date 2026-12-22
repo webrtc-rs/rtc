@@ -256,34 +256,31 @@ fn preferences_do_not_share_a_payload_type() {
     assert_eq!(section(&sdp, "video")[0], "96 97 102 103");
 }
 
-/// Checks that no payload type stands for different codecs in a description's sections, and returns
-/// each section's payload types.
+/// Checks that all sections of a description describe a payload type identically (RFC 8859 section
+/// 4.7), and returns each section's payload types.
 fn bundled(sdp: &str) -> Vec<String> {
     let mut codecs = std::collections::HashMap::new();
     let mut formats = vec![];
     for section in sdp.split("\r\nm=").skip(1) {
-        formats.push(
-            section
+        let mut lines = section.lines();
+        let (kind, payload_types) = lines.next().unwrap().split_once(' ').unwrap();
+        let payload_types = payload_types.split_once("SAVPF ").unwrap().1;
+        formats.push(payload_types.to_owned());
+        for payload_type in payload_types.split(' ') {
+            let mut description: Vec<&str> = section
                 .lines()
-                .next()
-                .and_then(|m| m.split_once("SAVPF "))
-                .unwrap()
-                .1
-                .to_owned(),
-        );
-        let kind = section.split(' ').next().unwrap();
-        for line in section.lines() {
-            let Some((attribute, value)) = line.split_once(':') else {
-                continue;
-            };
-            if attribute == "a=rtpmap" || (attribute == "a=fmtp" && value.contains("apt=")) {
-                let (payload_type, codec) = value.split_once(' ').unwrap();
-                let codec = format!("{kind} {codec}");
-                let other = codecs
-                    .entry((attribute, payload_type))
-                    .or_insert(codec.clone());
-                assert_eq!(*other, codec, "payload type {payload_type}: {sdp}");
-            }
+                .filter(|line| {
+                    ["a=rtpmap:", "a=fmtp:", "a=rtcp-fb:"].iter().any(|name| {
+                        line.strip_prefix(name)
+                            .and_then(|value| value.split_once(' '))
+                            .is_some_and(|(p, _)| p == payload_type)
+                    })
+                })
+                .collect();
+            description.sort_unstable();
+            let description = format!("{kind} {description:?}");
+            let other = codecs.entry(payload_type).or_insert(description.clone());
+            assert_eq!(*other, description, "{sdp}");
         }
     }
     formats
@@ -330,6 +327,56 @@ fn sections_do_not_share_a_payload_type_for_different_codecs() {
     }
     let offer = pc.create_offer(None).unwrap().sdp;
     assert_eq!(bundled(&offer), ["120 121", "120 121"]);
+}
+
+#[test]
+fn a_changed_codec_moves_if_other_sections_still_have_its_payload_type() {
+    let mut low = h264(102);
+    low.rtp_codec.sdp_fmtp_line = H264_FMTP.replace("42e01f", "42e00d");
+    // Whichever section changes, the other keeps the payload type.
+    for changed in 0..2 {
+        let (mut pc, mut other) = (peer(), peer());
+        let ids = [0, 1].map(|_| {
+            // With preferences, the other side answers with the offer's payload types.
+            [&mut pc, &mut other].map(|pc| {
+                let video = add(pc, RtpCodecKind::Video);
+                prefer(pc, video, &[h264(102), rtx(103, 102)]);
+                video
+            })[0]
+        });
+        let [offer, _] = negotiate(&mut pc, &mut other);
+        assert_eq!(bundled(&offer), ["102 103", "102 103"]);
+
+        prefer(&mut pc, ids[changed], &[low.clone(), rtx(103, 102)]);
+        let mut expected = ["102 103", "102 103"];
+        expected[changed] = "98 99";
+        for _ in 0..2 {
+            let [offer, answer] = negotiate(&mut pc, &mut other);
+            assert_eq!(bundled(&offer), expected);
+            // The other side takes them.
+            assert!(answer.contains("a=rtpmap:98 H264/90000"), "{answer}");
+            assert_eq!(in_use(&mut pc, ids[changed])[0], [98, 99]);
+        }
+        // Both changed, they can have one again.
+        prefer(&mut pc, ids[1 - changed], &[low.clone(), rtx(103, 102)]);
+        let [offer, _] = negotiate(&mut pc, &mut other);
+        bundled(&offer);
+    }
+
+    // The same goes for other differences: only one section has this Opus' parameters.
+    let (mut pc, mut other) = (peer(), other_peer());
+    let audio = add(&mut pc, RtpCodecKind::Audio);
+    add(&mut pc, RtpCodecKind::Audio);
+    let [offer, _] = negotiate(&mut pc, &mut other);
+    assert_eq!(bundled(&offer), ["111", "111"]);
+    prefer(&mut pc, audio, &[stereo()]);
+    let [offer, _] = negotiate(&mut pc, &mut other);
+    assert_eq!(bundled(&offer), ["98", "111"]);
+    let lines = section(&offer, "audio");
+    assert!(
+        lines.contains(&format!("fmtp:98 {STEREO_FMTP}")),
+        "{lines:?}"
+    );
 }
 
 #[test]

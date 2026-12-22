@@ -53,7 +53,7 @@ pub(crate) struct RTCRtpTransceiverInternal {
     preferred_by_application: bool,
     /// The codecs of the last remote description of this section, as they are in it.
     remote_codecs: Option<Vec<RTCRtpCodecParameters>>,
-    /// The codecs of the local offers of this section, one for each payload type: those must not
+    /// The codecs of the local offers of this section, the last of each payload type: those must not
     /// stand for another codec later (RFC 3264 section 8.3.2).
     offered_codecs: Vec<RTCRtpCodecParameters>,
     /// The codecs the sender and the receiver use: as negotiated, or as preferred before that.
@@ -393,9 +393,9 @@ impl RTCRtpTransceiverInternal {
         }
     }
 
-    /// The codecs that an offer has to give the payload types they have, whatever other sections
-    /// prefer: all if the application did not set preferences, or else those that this section
-    /// negotiated.
+    /// The codecs that keep their payload types in an offer, so that other sections have to go
+    /// around them: all if the application did not set preferences, or else those that this section
+    /// had before exactly as they are preferred.
     pub(crate) fn get_fixed_codecs(
         &self,
         media_engine: &MediaEngine,
@@ -403,26 +403,24 @@ impl RTCRtpTransceiverInternal {
         if !self.preferred_by_application {
             return self.get_codecs(media_engine, DescriptionRole::Offer, &[], &[]);
         }
-        let section = self
-            .supported_remote_codecs(media_engine)
-            .unwrap_or_default();
-        [&section, &self.earlier_offered_codecs()]
-            .into_iter()
-            .flat_map(|known| codec_preferences::answer(&self.preferred_codecs, known))
-            .collect()
+        let mut fixed = codec_preferences::unchanged(&self.preferred_codecs, &self.offered_codecs);
+        if fixed.is_empty() {
+            let section = self
+                .supported_remote_codecs(media_engine)
+                .unwrap_or_default();
+            fixed = codec_preferences::unchanged(&self.preferred_codecs, &section);
+        }
+        fixed
     }
 
     /// Remembers the codecs of a local offer of this section. One the application edited so that it
     /// cannot be read is left alone.
     pub(crate) fn add_offered_codecs(&mut self, media: &MediaDescription) {
         for codec in codecs_from_media_description(media).unwrap_or_default() {
-            if !self
-                .offered_codecs
-                .iter()
-                .any(|offered| offered.payload_type == codec.payload_type)
-            {
-                self.offered_codecs.push(codec);
-            }
+            let payload_type = codec.payload_type;
+            self.offered_codecs
+                .retain(|offered| offered.payload_type != payload_type);
+            self.offered_codecs.push(codec);
         }
     }
 
