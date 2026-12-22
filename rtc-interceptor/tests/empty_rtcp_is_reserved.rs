@@ -66,6 +66,7 @@ fn generators() -> impl Interceptor {
         )
         .with(Slot::IntervalPli, IntervalPliInterceptor::new(TICK))
         .build()
+        .unwrap()
 }
 
 /// A stream that negotiates everything the generators above key off.

@@ -136,7 +136,8 @@ impl Harness {
                     write_queue: VecDeque::new(),
                 },
             )
-            .build();
+            .build()
+            .unwrap();
 
         let mut harness = Self {
             chain: Box::new(chain),

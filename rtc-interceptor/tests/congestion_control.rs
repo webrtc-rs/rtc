@@ -78,6 +78,7 @@ fn chain(estimator: Recorder) -> impl Interceptor {
                 .build(),
         )
         .build()
+        .unwrap()
 }
 
 fn stream() -> StreamInfo {
@@ -299,7 +300,8 @@ fn an_idle_interceptor_asks_for_no_wakeup() {
             Slot::CongestionControl,
             CongestionControlBuilder::new(Recorder::new(BITRATE)).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     assert_eq!(None, chain.poll_timeout());
     chain.handle_timeout(Instant::now()).expect("timeout");
@@ -323,7 +325,8 @@ fn unacknowledged_packets_are_written_off_after_the_prune_horizon() {
     let mut chain = Registry::new()
         .with(Slot::CongestionControl, interceptor)
         .with(Slot::TwccSender, TwccSenderBuilder::new().build())
-        .build();
+        .build()
+        .unwrap();
     chain.bind_local_stream(&stream());
 
     for sequence_number in 0..4 {
@@ -370,7 +373,8 @@ fn a_retransmission_is_recorded_as_a_separate_departure() {
         )
         .with(Slot::TwccSender, TwccSenderBuilder::new().build())
         .with(Slot::NackResponder, NackResponderBuilder::new().build())
-        .build();
+        .build()
+        .unwrap();
 
     let mut info = stream();
     info.rtcp_feedback
@@ -591,7 +595,8 @@ fn fec_protection_follows_the_measured_loss() {
                 .with_loss_adaptation()
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
     chain.bind_local_stream(&stream().with_ssrc_fec(FEC_SSRC).with_payload_type_fec(49));
     chain.bind_local_stream(&stream().with_ssrc(FEC_SSRC));
 

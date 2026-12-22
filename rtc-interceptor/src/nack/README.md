@@ -23,7 +23,7 @@ let chain = Registry::new()
 .with(NackResponderBuilder::new()
 .with_size(1024)
 .build())
-.build();
+.build().unwrap();
 ```
 
 ## File Mapping (Pion to RTC)

@@ -94,7 +94,8 @@
 //!     .with(Slot::TwccReceiver, TwccReceiverBuilder::new().build())
 //!     .with(Slot::ReceiverReport, ReceiverReportBuilder::new().build())
 //!     .with(Slot::SenderReport, SenderReportBuilder::new().with_interval(Duration::from_secs(1)).build())
-//!     .build();
+//!     .build()
+//!     .unwrap();
 //!
 //! // `build` appends [`NoopInterceptor`] last, so inbound RTCP — control traffic the interceptors
 //! // above act on — stops there rather than arriving mixed in with the application's media. To
@@ -112,9 +113,9 @@
 //!
 //! # let nack_enabled = true; // e.g. from configuration, negotiated SDP, …
 //! let chain = if nack_enabled {
-//!     Registry::new().with(Slot::NackGenerator, NackGeneratorBuilder::new().build()).build()
+//!     Registry::new().with(Slot::NackGenerator, NackGeneratorBuilder::new().build()).build().unwrap()
 //! } else {
-//!     Registry::new().with(Slot::SenderReport, SenderReportBuilder::new().build()).build()
+//!     Registry::new().with(Slot::SenderReport, SenderReportBuilder::new().build()).build().unwrap()
 //! };
 //! ```
 //!
@@ -127,7 +128,7 @@
 //! ```
 //! use rtc_interceptor::{Slot, Interceptor, RTCPFeedback, RTPHeaderExtension, Registry, StreamInfo};
 //!
-//! let mut chain = Registry::new().build();
+//! let mut chain = Registry::new().build().unwrap();
 //!
 //! // Create stream info with NACK and TWCC support
 //! let stream_info = StreamInfo::default()
@@ -201,7 +202,7 @@
 //!     fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
 //! }
 //!
-//! let chain = Registry::new().with(Slot::NackGenerator, Counter::default()).build();
+//! let chain = Registry::new().with(Slot::NackGenerator, Counter::default()).build().unwrap();
 //! # let _ = chain;
 //! ```
 //!
@@ -229,6 +230,7 @@ pub(crate) mod pacing;
 pub(crate) mod packet;
 pub(crate) mod report;
 pub(crate) mod rfc8888;
+pub(crate) mod role;
 pub(crate) mod rtpfb;
 pub(crate) mod slot;
 pub(crate) mod stream_info;
@@ -297,6 +299,7 @@ pub use rfc8888::sender::{
     DEFAULT_INTERVAL as RFC8888_DEFAULT_INTERVAL,
     DEFAULT_MAX_REPORT_SIZE as RFC8888_DEFAULT_MAX_REPORT_SIZE, Rfc8888Builder, Rfc8888Interceptor,
 };
+pub use role::Role;
 pub use rtpfb::acknowledgement::{Acknowledgement, PacketReport, Report};
 pub use rtpfb::convert::{convert_ccfb, convert_twcc};
 pub use rtpfb::history::History;
@@ -356,6 +359,15 @@ pub trait Interceptor:
     > + Send
     + Sync
 {
+    /// What this interceptor does that constrains its place in the chain.
+    ///
+    /// [`Registry::build`] returns an error if two interceptors are the wrong way round for their
+    /// roles. An interceptor without roles can be anywhere. One that wraps another should return the
+    /// roles of that.
+    fn roles(&self) -> &'static [Role] {
+        &[]
+    }
+
     /// bind_local_stream lets you modify any outgoing RTP packets. It is called once for per LocalStream. The returned method
     /// will be called once per rtp packet.
     ///
@@ -387,6 +399,10 @@ pub trait Interceptor:
 pub type BoxedInterceptor = Box<dyn Interceptor>;
 
 impl<P: Interceptor + ?Sized> Interceptor for Box<P> {
+    fn roles(&self) -> &'static [Role] {
+        (**self).roles()
+    }
+
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         (**self).bind_local_stream(info)
     }
@@ -415,6 +431,10 @@ impl<P: Interceptor + ?Sized> Interceptor for Box<P> {
 /// outlives only `'a`. [`Registry::with`] is where the `'static` bound is asked for instead —
 /// locally, by the one method that has to box what it is given.
 impl<P: Interceptor + ?Sized> Interceptor for &mut P {
+    fn roles(&self) -> &'static [Role] {
+        (**self).roles()
+    }
+
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         (**self).bind_local_stream(info)
     }

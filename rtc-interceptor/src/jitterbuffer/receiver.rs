@@ -21,8 +21,8 @@
 
 use super::buffer::{JitterBuffer as Buffer, Rejected, State};
 use super::sequence::TimestampExtender;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
+use crate::{Interceptor, Role};
 use crate::{Packet, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
@@ -52,7 +52,7 @@ const DISCONTINUITY: Duration = Duration::from_secs(10);
 ///
 /// let chain = Registry::new()
 ///     .with(Slot::JitterBuffer, JitterBufferBuilder::new().with_depth(Duration::from_millis(80)).build())
-///     .build();
+///     .build().unwrap();
 /// ```
 pub struct JitterBufferBuilder {
     depth: Duration,
@@ -358,6 +358,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
 }
 
 impl Interceptor for JitterBufferInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::DelaysPackets]
+    }
+
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         // Keyed by SSRC, unlike upstream, whose single buffer interleaves every remote stream
         // into one sequence-number ordering.

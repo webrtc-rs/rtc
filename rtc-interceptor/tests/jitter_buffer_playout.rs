@@ -114,7 +114,8 @@ impl Harness {
                     write_queue: VecDeque::new(),
                 },
             )
-            .build();
+            .build()
+            .unwrap();
 
         Self {
             chain: Box::new(chain),

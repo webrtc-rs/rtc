@@ -2,9 +2,9 @@
 
 use super::recorder::Recorder;
 use super::stream_supports_twcc;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{AttributedPacket, Packet, TaggedPacket};
+use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::TransportContext;
 use shared::error::Error;
@@ -27,7 +27,8 @@ const DEFAULT_INTERVAL: Duration = Duration::from_millis(100);
 ///     .with(Slot::TwccReceiver, TwccReceiverBuilder::new()
 ///         .with_interval(Duration::from_millis(100))
 ///         .build())
-///     .build();
+///     .build()
+///     .unwrap();
 /// ```
 pub struct TwccReceiverBuilder {
     /// Interval between feedback reports.
@@ -217,6 +218,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for TwccReceiverInterceptor {
 }
 
 impl Interceptor for TwccReceiverInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::RecordsArrivals, Role::GeneratesPackets]
+    }
+
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         if let Some(hdr_ext_id) = stream_supports_twcc(info) {
             // Don't track if ID is 0 (invalid)

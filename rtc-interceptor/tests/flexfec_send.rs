@@ -104,7 +104,8 @@ impl Harness {
                 },
             )
             .with(Slot::FecEncoder, builder.build())
-            .build();
+            .build()
+            .unwrap();
 
         Self {
             chain: Box::new(chain),

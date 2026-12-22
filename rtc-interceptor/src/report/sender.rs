@@ -1,9 +1,9 @@
 //! Sender Report Interceptor - Filters hop-by-hop RTCP feedback.
 
 use super::sender_stream::SenderStream;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{AttributedPacket, Packet, TaggedPacket};
+use crate::{Interceptor, Role};
 use rtcp::header::PacketType;
 use sansio::Protocol;
 use shared::TransportContext;
@@ -22,17 +22,17 @@ use std::time::{Duration, Instant};
 /// // With default interval (1 second)
 /// let chain = Registry::new()
 ///     .with(Slot::SenderReport, SenderReportBuilder::new().build())
-///     .build();
+///     .build().unwrap();
 ///
 /// // With custom interval
 /// let chain = Registry::new()
 ///     .with(Slot::SenderReport, SenderReportBuilder::new().with_interval(Duration::from_millis(500)).build())
-///     .build();
+///     .build().unwrap();
 ///
 /// // With use_latest_packet enabled
 /// let chain = Registry::new()
 ///     .with(Slot::SenderReport, SenderReportBuilder::new().with_use_latest_packet().build())
-///     .build();
+///     .build().unwrap();
 /// ```
 pub struct SenderReportBuilder {
     /// Interval between sender reports.
@@ -137,7 +137,7 @@ impl SenderReportBuilder {
 ///
 /// let chain = Registry::new()
 ///     .with(Slot::SenderReport, SenderReportBuilder::new().build())
-///     .build();
+///     .build().unwrap();
 /// ```
 pub struct SenderReportInterceptor {
     interval: Duration,
@@ -245,6 +245,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for SenderReportInterceptor {
 }
 
 impl Interceptor for SenderReportInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::GeneratesPackets]
+    }
+
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         // If it is bound again, its counts go on.
         self.streams

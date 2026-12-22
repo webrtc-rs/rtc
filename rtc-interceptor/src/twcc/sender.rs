@@ -1,8 +1,8 @@
 //! Tags outgoing RTP packets with transport-wide sequence numbers.
 
 use super::stream_supports_twcc;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
+use crate::{Interceptor, Role};
 use crate::{Packet, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
@@ -20,7 +20,7 @@ use std::time::Instant;
 ///
 /// let chain = Registry::new()
 ///     .with(Slot::TwccSender, TwccSenderBuilder::new().build())
-///     .build();
+///     .build().unwrap();
 /// ```
 #[derive(Default)]
 pub struct TwccSenderBuilder {
@@ -141,6 +141,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for TwccSenderInterceptor {
 }
 
 impl Interceptor for TwccSenderInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::NumbersPackets]
+    }
+
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         if let Some(hdr_ext_id) = stream_supports_twcc(info)
             && hdr_ext_id != 0

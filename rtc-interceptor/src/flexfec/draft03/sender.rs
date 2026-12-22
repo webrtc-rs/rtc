@@ -1,9 +1,9 @@
 //! Send-side FlexFEC draft-03: protects outgoing media with repair packets.
 
 use super::encoder::FlexFec03Encoder;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{Attribute, AttributedPacket, Packet, TaggedPacket};
+use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::{HashMap, VecDeque};
@@ -24,7 +24,7 @@ pub const DEFAULT_NUM_FEC_PACKETS: u32 = 2;
 ///
 /// let chain = Registry::new()
 ///     .with(Slot::FecEncoder, FlexFec03SendBuilder::new().with_num_fec_packets(1).build())
-///     .build();
+///     .build().unwrap();
 /// ```
 pub struct FlexFec03SendBuilder {
     num_media_packets: u32,
@@ -270,6 +270,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03SendInterceptor {
 }
 
 impl Interceptor for FlexFec03SendInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::ProtectsPackets]
+    }
+
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         // The gate FEC-PRE-01 exists to open. Both halves or neither: an SSRC with no payload
         // type has nothing to mark its packets with, and a payload type with no SSRC has nowhere

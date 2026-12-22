@@ -1,9 +1,9 @@
 //! Smooths outgoing packets to a target rate.
 
 use super::pacer::Pacer as LeakyBucket;
-use crate::Interceptor;
 use crate::StreamInfo;
 use crate::{Attribute, Packet, TaggedPacket};
+use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::error::Error;
 use shared::marshal::MarshalSize;
@@ -25,7 +25,7 @@ pub const DEFAULT_QUEUE_LIMIT: usize = 4096;
 ///
 /// let chain = Registry::new()
 ///     .with(Slot::Pacer, PacerBuilder::new().with_target_bitrate(2_000_000.0).build())
-///     .build();
+///     .build().unwrap();
 /// ```
 pub struct PacerBuilder {
     bitrate: f64,
@@ -340,6 +340,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for PacerInterceptor {
 }
 
 impl Interceptor for PacerInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::PacesPackets]
+    }
+
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         let is_audio = info
             .mime_type

@@ -91,7 +91,8 @@ impl Harness {
                     write_queue: VecDeque::new(),
                 },
             )
-            .build();
+            .build()
+            .unwrap();
 
         Self {
             chain: Box::new(chain),
@@ -480,7 +481,8 @@ fn a_recovered_packet_stops_the_nack_generator_asking_for_it() {
                 .with_interval(NACK_INTERVAL)
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let stream = StreamInfo::default()
         .with_ssrc(MEDIA_SSRC)
@@ -562,7 +564,8 @@ fn feedback_reports_what_arrived() {
         .with(Slot::FecDecoder.app_side(1), marker)
         .with(Slot::TwccReceiver, TwccReceiverBuilder::new().build())
         .with(Slot::Rfc8888, Rfc8888Builder::new().build())
-        .build();
+        .build()
+        .unwrap();
     let media = StreamInfo::default()
         .with_ssrc(MEDIA_SSRC)
         .with_ssrc_fec(REPAIR_SSRC)
@@ -669,7 +672,8 @@ fn receiver_reports_count_what_arrived() {
     let mut chain = Registry::new()
         .with(Slot::FecDecoder, FlexFec03ReceiveBuilder::new().build())
         .with(Slot::ReceiverReport, ReceiverReportBuilder::new().build())
-        .build();
+        .build()
+        .unwrap();
     let media = StreamInfo::default()
         .with_ssrc(MEDIA_SSRC)
         .with_ssrc_fec(REPAIR_SSRC)

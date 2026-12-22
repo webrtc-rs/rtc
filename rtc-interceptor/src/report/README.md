@@ -24,7 +24,7 @@ let chain = Registry::new()
 .with(ReceiverReportBuilder::new()
 .with_interval(Duration::from_secs(1))
 .build())
-.build();
+.build().unwrap();
 ```
 
 ## File Mapping (Pion to RTC)

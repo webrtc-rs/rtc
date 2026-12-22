@@ -2,9 +2,9 @@
 
 use super::receive_log::ReceiveLog;
 use super::stream_supports_nack;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{AttributedPacket, Packet, TaggedPacket};
+use crate::{Interceptor, Role};
 use rtcp::transport_feedbacks::transport_layer_nack::{
     TransportLayerNack, nack_pairs_from_sequence_numbers,
 };
@@ -28,7 +28,8 @@ use std::time::{Duration, Instant};
 ///         .with_interval(Duration::from_millis(100))
 ///         .with_skip_last_n(2)
 ///         .build())
-///     .build();
+///     .build()
+///     .unwrap();
 /// ```
 pub struct NackGeneratorBuilder {
     /// Size of the receive log (must be power of 2: 64, 128, ..., 32768).
@@ -259,6 +260,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for NackGeneratorInterceptor {
 }
 
 impl Interceptor for NackGeneratorInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::FindsLoss, Role::GeneratesPackets]
+    }
+
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         if !stream_supports_nack(info) {
             self.unbind_remote_stream(info);

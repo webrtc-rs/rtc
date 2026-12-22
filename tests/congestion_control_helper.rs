@@ -40,7 +40,7 @@ fn an_application_can_supply_its_own_estimator() {
         "the estimator the application brought is the one in the chain"
     );
 
-    let _chain = registry.build();
+    let _chain = registry.build().unwrap();
 }
 
 /// RFC 8888 instead of TWCC, end to end through the helper. D7 makes "both" unrepresentable: the
@@ -71,5 +71,5 @@ fn rfc8888_is_selectable() {
          recorder is the RFC 8888 one, so both halves of the loop speak the same format"
     );
 
-    let _chain = registry.build();
+    let _chain = registry.build().unwrap();
 }

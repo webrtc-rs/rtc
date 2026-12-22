@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Interceptor::roles`: an interceptor can say what it does, such as `Role::RecordsArrivals`. The order
+  of a chain is checked for that when it is built.
 - `FlexFec03SendBuilder::with_loss_adaptation` lets the number of FlexFEC repair packets follow the
   loss that the congestion controller measures, down to none on a path without loss
   ([#442](https://github.com/webrtc-rs/rtc/issues/442)). An interceptor can read the loss from the
@@ -137,6 +139,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `Registry::build` returns a `Result`. It is an error if two interceptors are the wrong
+  way round for their roles. `RTCPeerConnectionBuilder::build` passes it on.
 - **BREAKING:** an interceptor of an application is placed next to a named `Slot`, with
   `Slot::app_side(distance)` or `Slot::wire_side(distance)`, and no longer at a number. `Registry::with`
   takes a `Slot` or such a `Place`, and `Registry::slots` returns places. For example,

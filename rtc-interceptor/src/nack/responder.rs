@@ -2,9 +2,9 @@
 
 use super::send_buffer::SendBuffer;
 use super::stream_supports_nack;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{Attribute, AttributedPacket, Packet, TaggedPacket};
+use crate::{Interceptor, Role};
 use log::debug;
 use sansio::Protocol;
 use shared::TransportContext;
@@ -37,7 +37,8 @@ const MIN_BUDGET_PACKETS: usize = 64;
 ///     .with(Slot::NackResponder, NackResponderBuilder::new()
 ///         .with_size(1024)
 ///         .build())
-///     .build();
+///     .build()
+///     .unwrap();
 /// ```
 pub struct NackResponderBuilder {
     /// Size of the send buffer (must be power of 2: 1, 2, 4, ..., 32768).
@@ -269,6 +270,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for NackResponderInterceptor {
 }
 
 impl Interceptor for NackResponderInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::RetransmitsPackets]
+    }
+
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         if !stream_supports_nack(info) {
             if let Some(stream) = self.streams.get_mut(&info.ssrc) {

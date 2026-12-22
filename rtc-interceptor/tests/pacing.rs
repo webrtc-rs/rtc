@@ -121,7 +121,8 @@ impl Harness {
                 },
             )
             .with(Slot::Pacer, pacer.build())
-            .build();
+            .build()
+            .unwrap();
 
         Self {
             chain: Box::new(chain),
@@ -610,7 +611,8 @@ fn the_queue_is_bounded_and_refuses_new_arrivals_when_full() {
                 .with_queue_limit(3)
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     for sequence_number in 0..10u16 {
         chain

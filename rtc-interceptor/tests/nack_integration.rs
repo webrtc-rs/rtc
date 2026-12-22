@@ -117,7 +117,8 @@ fn test_nack_generator_detects_packet_loss() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
     chain.bind_remote_stream(&nack_stream_info(ssrc));
@@ -168,7 +169,8 @@ fn test_nack_generator_no_nack_for_sequential_packets() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
     chain.bind_remote_stream(&nack_stream_info(ssrc));
@@ -222,7 +224,8 @@ fn test_nack_generator_ignores_streams_without_nack_support() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
     // Bind stream WITHOUT NACK support
@@ -276,7 +279,8 @@ fn test_nack_responder_retransmits_packet() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0xABCDEF00;
     chain.bind_local_stream(&nack_stream_info(ssrc));
@@ -343,7 +347,8 @@ fn test_nack_responder_rtx_retransmission() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0xABCDEF00;
     let rtx_ssrc = 0xABCDEF01;
@@ -407,7 +412,8 @@ fn test_nack_responder_ignores_expired_packets() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(4).build(),
         ) // Small buffer
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0xABCDEF00;
     chain.bind_local_stream(&nack_stream_info(ssrc));
@@ -472,7 +478,8 @@ fn test_combined_nack_generator_and_responder() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let local_ssrc = 0x11111111;
     let remote_ssrc = 0x22222222;
@@ -572,7 +579,8 @@ fn test_nack_unbind_stops_processing() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let local_ssrc = 0x11111111;
     let remote_ssrc = 0x22222222;
@@ -644,7 +652,8 @@ fn test_nack_multiple_streams() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let video_ssrc = 0x11111111;
     let audio_ssrc = 0x22222222;
@@ -731,7 +740,8 @@ fn test_nack_example_simulation() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     sender.bind_local_stream(&nack_stream_info(SSRC));
 
@@ -745,7 +755,8 @@ fn test_nack_example_simulation() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     receiver.bind_remote_stream(&nack_stream_info(SSRC));
 
@@ -883,7 +894,8 @@ fn test_nack_example_with_rtx() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     sender.bind_local_stream(&nack_rtx_stream_info(SSRC, RTX_SSRC, RTX_PT));
 
@@ -896,7 +908,8 @@ fn test_nack_example_with_rtx() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     receiver.bind_remote_stream(&nack_stream_info(SSRC));
 
@@ -1006,7 +1019,8 @@ fn test_continuous_stream_with_nack_recovery() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
     sender.bind_local_stream(&nack_stream_info(SSRC));
 
     let mut receiver = Registry::new()
@@ -1017,7 +1031,8 @@ fn test_continuous_stream_with_nack_recovery() {
                 .with_interval(Duration::from_millis(20))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
     receiver.bind_remote_stream(&nack_stream_info(SSRC));
 
     let base_time = Instant::now();
@@ -1142,7 +1157,8 @@ fn test_nack_sequence_wraparound() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
     sender.bind_local_stream(&nack_stream_info(SSRC));
 
     let mut receiver = Registry::new()
@@ -1153,7 +1169,8 @@ fn test_nack_sequence_wraparound() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
     receiver.bind_remote_stream(&nack_stream_info(SSRC));
 
     let base_time = Instant::now();
@@ -1267,7 +1284,8 @@ fn a_retransmission_is_tagged_and_an_original_is_not() {
 
     let mut chain = Registry::new()
         .with(Slot::NackResponder, NackResponderBuilder::new().build())
-        .build();
+        .build()
+        .unwrap();
     chain.bind_local_stream(&nack_stream_info(SSRC));
 
     // Send one packet, so the responder has something buffered to retransmit.
@@ -1428,7 +1446,10 @@ impl<C: Interceptor> NackSender<C> {
 
 fn nack_sender(size: u16, rtx: bool) -> NackSender<impl Interceptor> {
     let responder = NackResponderBuilder::new().with_size(size).build();
-    let chain = Registry::new().with(Slot::NackResponder, responder).build();
+    let chain = Registry::new()
+        .with(Slot::NackResponder, responder)
+        .build()
+        .unwrap();
     NackSender::new(chain, rtx)
 }
 
@@ -1491,7 +1512,10 @@ fn test_nack_generator_follows_a_renegotiation() {
         .with_size(64)
         .with_interval(interval)
         .build();
-    let mut chain = Registry::new().with(Slot::NackGenerator, generator).build();
+    let mut chain = Registry::new()
+        .with(Slot::NackGenerator, generator)
+        .build()
+        .unwrap();
     let base = Instant::now();
     let mut now = base;
     let mut nacked = |chain: &mut dyn Interceptor, sequence_numbers: &[u16]| {

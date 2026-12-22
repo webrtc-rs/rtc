@@ -158,7 +158,7 @@ let chain = Registry::new()
 .with(TwccReceiverBuilder::new()
 .with_interval(Duration::from_millis(100))
 .build())
-.build();
+.build().unwrap();
 ```
 
 ## Architecture

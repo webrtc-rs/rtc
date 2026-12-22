@@ -1,12 +1,12 @@
 //! Records what left, ingests what the remote said about it, and drives an estimator.
 
 use super::estimator::BandwidthEstimator;
-use crate::Interceptor;
 use crate::rtpfb::convert::{convert_ccfb, convert_twcc};
 use crate::rtpfb::history::History;
 use crate::stream_info::StreamInfo;
 use crate::twcc::stream_supports_twcc;
 use crate::{Attribute, Packet, TaggedPacket};
+use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::error::Error;
 use shared::marshal::{MarshalSize, Unmarshal};
@@ -35,7 +35,7 @@ struct LocalStream {
 ///
 /// let chain = Registry::new()
 ///     .with(Slot::CongestionControl, CongestionControlBuilder::new(ConstantBitrate::new(1_000_000.0)).build())
-///     .build();
+///     .build().unwrap();
 /// # let _ = chain;
 /// ```
 pub struct CongestionControlBuilder<E: BandwidthEstimator> {
@@ -261,6 +261,10 @@ impl<E: BandwidthEstimator> Protocol<TaggedPacket, TaggedPacket, ()>
 }
 
 impl<E: BandwidthEstimator> Interceptor for CongestionControlInterceptor<E> {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::RecordsDepartures]
+    }
+
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         // Tracked whether or not it negotiated transport-wide CC: RFC 8888 reports against the RTP
         // sequence number and needs no extension, so a stream without one is still worth recording.

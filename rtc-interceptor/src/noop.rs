@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn inbound_rtcp_does_not_reach_the_application() {
-        let mut chain = Registry::new().build();
+        let mut chain = Registry::new().build().unwrap();
 
         chain.handle_read(packet(Packet::Rtcp(vec![]))).unwrap();
         assert!(chain.poll_read().is_none());
@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn inbound_rtp_passes_through() {
-        let mut chain = Registry::new().build();
+        let mut chain = Registry::new().build().unwrap();
 
         chain
             .handle_read(packet(Packet::Rtp(rtp::Packet::default())))
@@ -157,7 +157,7 @@ mod tests {
     /// Outbound RTCP is untouched: this ends the *inbound* path only.
     #[test]
     fn outbound_rtcp_is_not_affected() {
-        let mut chain = Registry::new().build();
+        let mut chain = Registry::new().build().unwrap();
 
         chain.handle_write(packet(Packet::Rtcp(vec![]))).unwrap();
         assert!(chain.poll_write().is_some());
@@ -217,7 +217,10 @@ mod tests {
         }
         let counter = Counter::default();
         let seen = counter.seen.clone();
-        let mut chain = Registry::new().with(Slot::NackGenerator, counter).build();
+        let mut chain = Registry::new()
+            .with(Slot::NackGenerator, counter)
+            .build()
+            .unwrap();
 
         chain.handle_read(packet(Packet::Rtcp(vec![]))).unwrap();
 
@@ -249,7 +252,7 @@ mod carrier_tests {
     /// a bandwidth estimate reaches the application.
     #[test]
     fn an_annotated_report_passes_on_as_an_empty_carrier() {
-        let mut chain = Registry::new().build();
+        let mut chain = Registry::new().build().unwrap();
         chain
             .handle_read(annotated(Some(Attribute::TargetBitrateChanged {
                 bits_per_second: 750_000.0,
@@ -272,7 +275,7 @@ mod carrier_tests {
     /// A report nobody annotated is still dropped, exactly as before.
     #[test]
     fn an_unannotated_report_still_stops_here() {
-        let mut chain = Registry::new().build();
+        let mut chain = Registry::new().build().unwrap();
         chain.handle_read(annotated(None)).unwrap();
         assert!(chain.poll_read().is_none());
     }
@@ -281,7 +284,7 @@ mod carrier_tests {
     /// this one packet goes on **with its payload**, without turning RTCP on chain-wide.
     #[test]
     fn deliver_to_application_keeps_the_payload() {
-        let mut chain = Registry::new().build();
+        let mut chain = Registry::new().build().unwrap();
         chain
             .handle_read(annotated(Some(Attribute::DeliverToApplication)))
             .unwrap();

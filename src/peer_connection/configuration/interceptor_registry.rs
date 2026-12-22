@@ -669,7 +669,7 @@ const PACER_MAX_QUEUE_TIME: Duration = Duration::from_secs(2);
 ///     CongestionFeedback::Twcc,
 ///     &mut media_engine,
 /// )?;
-/// let registry = registry.build();
+/// let registry = registry.build()?;
 /// # Ok(())
 /// # }
 /// ```
@@ -905,7 +905,8 @@ mod slot_order_tests {
             &mut MediaEngine::default(),
         )
         .expect("congestion control")
-        .build();
+        .build()
+        .unwrap();
         for (ssrc, mime_type) in [(1, "video/VP8"), (2, "audio/opus")] {
             chain.bind_local_stream(
                 &StreamInfo::default()

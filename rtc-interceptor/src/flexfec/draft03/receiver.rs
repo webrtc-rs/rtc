@@ -15,9 +15,9 @@
 //!   packet it has ever seen in case a repair packet turns up later is a leak.
 
 use super::decoder::FlexFec03Decoder;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{Attribute, AttributedPacket, Packet, TaggedPacket};
+use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::{HashMap, VecDeque};
@@ -32,7 +32,7 @@ use std::time::Instant;
 ///
 /// let chain = Registry::new()
 ///     .with(Slot::FecDecoder, FlexFec03ReceiveBuilder::new().build())
-///     .build();
+///     .build().unwrap();
 /// ```
 #[derive(Default)]
 #[non_exhaustive]
@@ -153,6 +153,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03ReceiveInterceptor {
 }
 
 impl Interceptor for FlexFec03ReceiveInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::RebuildsPackets]
+    }
+
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         // Both halves, as everywhere else: without the repair SSRC there is nothing to route, and
         // without the payload type the association was never negotiated.

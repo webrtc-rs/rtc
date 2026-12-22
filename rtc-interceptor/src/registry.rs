@@ -2,9 +2,11 @@
 
 use crate::chain::Chain;
 use crate::noop::NoopInterceptor;
+use crate::role;
 use crate::slot::Place;
 use crate::{BoxedInterceptor, Interceptor};
 use log::warn;
+use shared::error::Error;
 use std::collections::BTreeMap;
 
 /// Collects interceptors and assembles them into a chain.
@@ -21,7 +23,7 @@ use std::collections::BTreeMap;
 ///     .with(Slot::TwccSender, a)     // closest to the wire
 ///     .with(Slot::NackGenerator, b)
 ///     .with(Slot::JitterBuffer, c)   // closest to the application
-///     .build()
+///     .build().unwrap()
 ///
 /// read:   a → b → c → application
 /// write:  application → c → b → a → wire
@@ -45,7 +47,7 @@ use std::collections::BTreeMap;
 /// let chain = Registry::new()
 ///     .with(Slot::TwccSender, TwccSenderBuilder::new().build())        // closest to the wire
 ///     .with(Slot::NackGenerator, NackGeneratorBuilder::new().build())  // sees arrivals after it
-///     .build();                                                        // terminus appended here
+///     .build().unwrap();                                                        // terminus appended here
 /// # let _ = chain;
 /// ```
 #[derive(Default)]
@@ -150,14 +152,36 @@ impl Registry {
     /// [`Attribute::DeliverToApplication`](crate::Attribute::DeliverToApplication) to the ones it
     /// vouches for — the component that knows which packets an application can act on is the one
     /// that makes the call, rather than a switch here that could only say "all of it or none".
-    pub fn build(self) -> impl Interceptor {
+    ///
+    /// # Errors
+    ///
+    /// If two interceptors are the wrong way round for what they do, see [`Role`](crate::Role).
+    pub fn build(self) -> Result<impl Interceptor, Error> {
+        self.check_order()?;
+
         // No sort: a `BTreeMap` is already in key order, and `Place` orders by distance from the
         // wire, which is the order the chain runs in.
         let mut interceptors: Vec<BoxedInterceptor> = self.interceptors.into_values().collect();
 
         interceptors.push(Box::new(NoopInterceptor::new()));
 
-        Chain::new(interceptors)
+        Ok(Chain::new(interceptors))
+    }
+
+    /// Compare the roles of each interceptor with those of the ones further from the wire.
+    fn check_order(&self) -> Result<(), Error> {
+        for (i, (wire_side, first)) in self.interceptors.iter().enumerate() {
+            for (app_side, second) in self.interceptors.iter().skip(i + 1) {
+                if let Some(problem) = role::conflict(first.roles(), second.roles()) {
+                    return Err(Error::Other(format!(
+                        "{} at {app_side:?} has to be closer to the wire than {} at {wire_side:?}: \
+                         {problem}",
+                        self.names[app_side], self.names[wire_side],
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -168,7 +192,6 @@ mod tests {
     use crate::{Slot, StreamInfo};
     use sansio::Protocol;
     use shared::TransportContext;
-    use shared::error::Error;
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
@@ -251,6 +274,7 @@ mod tests {
             .with(Slot::NackGenerator, Marker::new("middle", log.clone()))
             .with(Slot::JitterBuffer, Marker::new("app", log.clone()))
             .build()
+            .unwrap()
     }
 
     /// Slots decide the order, not the sequence of calls. Adding application-most first must
@@ -263,7 +287,8 @@ mod tests {
             .with(Slot::JitterBuffer, Marker::new("app", log.clone()))
             .with(Slot::TwccSender, Marker::new("wire", log.clone()))
             .with(Slot::NackGenerator, Marker::new("middle", log.clone()))
-            .build();
+            .build()
+            .unwrap();
 
         chain.handle_read(packet()).unwrap();
         while chain.poll_read().is_some() {}
@@ -279,7 +304,8 @@ mod tests {
         let mut chain = Registry::new()
             .with(Slot::NackGenerator, Marker::new("first", log.clone()))
             .with(Slot::NackGenerator, Marker::new("second", log.clone()))
-            .build();
+            .build()
+            .unwrap();
 
         chain.handle_read(packet()).unwrap();
         while chain.poll_read().is_some() {}
@@ -318,7 +344,7 @@ mod tests {
     /// Ending the inbound RTCP path is a property of every chain, not something a caller adds.
     #[test]
     fn a_registry_with_nothing_added_still_has_the_terminus() {
-        let mut chain = Registry::new().build();
+        let mut chain = Registry::new().build().unwrap();
 
         chain
             .handle_read(TaggedPacket::new(
@@ -339,7 +365,8 @@ mod tests {
         let log = Log::default();
         let mut chain = Registry::new()
             .with(Slot::TwccSender, Marker::new("wire", log.clone()))
-            .build();
+            .build()
+            .unwrap();
 
         chain
             .handle_read(TaggedPacket::new(
@@ -371,7 +398,8 @@ mod tests {
             .with(Slot::CongestionControl.app_side(1), marker("a"))
             .with(Slot::CongestionControl, marker("cc"))
             .with(Slot::CongestionControl.wire_side(1), marker("drop"))
-            .build();
+            .build()
+            .unwrap();
 
         chain.handle_read(packet()).unwrap();
         while chain.poll_read().is_some() {}
@@ -420,6 +448,96 @@ mod tests {
             "CongestionControlInterceptor<ConstantBitrate>", name,
             "the generic argument is shortened too, and kept — it is what tells two \
              congestion controllers apart"
+        );
+    }
+
+    /// The slots, in order. A new one does not compile until it is added here.
+    fn next(slot: Slot) -> Option<Slot> {
+        Some(match slot {
+            Slot::CongestionControl => Slot::TwccSender,
+            Slot::TwccSender => Slot::Pacer,
+            Slot::Pacer => Slot::NackResponder,
+            Slot::NackResponder => Slot::FecEncoder,
+            Slot::FecEncoder => Slot::TwccReceiver,
+            Slot::TwccReceiver => Slot::Rfc8888,
+            Slot::Rfc8888 => Slot::ReceiverReport,
+            Slot::ReceiverReport => Slot::FecDecoder,
+            Slot::FecDecoder => Slot::NackGenerator,
+            Slot::NackGenerator => Slot::SenderReport,
+            Slot::SenderReport => Slot::IntervalPli,
+            Slot::IntervalPli => Slot::JitterBuffer,
+            Slot::JitterBuffer => return None,
+        })
+    }
+
+    fn slots() -> impl Iterator<Item = Slot> {
+        std::iter::successors(Some(Slot::CongestionControl), |&slot| next(slot))
+    }
+
+    /// The interceptor that a slot is meant for.
+    fn built_in(slot: Slot) -> BoxedInterceptor {
+        use crate::*;
+        match slot {
+            Slot::CongestionControl => {
+                Box::new(CongestionControlBuilder::new(ConstantBitrate::new(1e6)).build())
+            }
+            Slot::TwccSender => Box::new(TwccSenderBuilder::new().build()),
+            Slot::Pacer => Box::new(PacerBuilder::new().build()),
+            Slot::NackResponder => Box::new(NackResponderBuilder::new().build()),
+            Slot::FecEncoder => Box::new(FlexFec03SendBuilder::new().build()),
+            Slot::TwccReceiver => Box::new(TwccReceiverBuilder::new().build()),
+            Slot::Rfc8888 => Box::new(Rfc8888Builder::new().build()),
+            Slot::ReceiverReport => Box::new(ReceiverReportBuilder::new().build()),
+            Slot::FecDecoder => Box::new(FlexFec03ReceiveBuilder::new().build()),
+            Slot::NackGenerator => Box::new(NackGeneratorBuilder::new().build()),
+            Slot::SenderReport => Box::new(SenderReportBuilder::new().build()),
+            Slot::IntervalPli => {
+                Box::new(IntervalPliInterceptor::new(INTERVAL_PLI_DEFAULT_INTERVAL))
+            }
+            Slot::JitterBuffer => Box::new(JitterBufferBuilder::new().build()),
+        }
+    }
+
+    /// The order of the slots is right for everything this crate puts in them, all at once.
+    #[test]
+    fn the_slots_are_in_an_order_that_works() {
+        let mut registry = Registry::new();
+        for slot in slots() {
+            assert!(next(slot).is_none_or(|next| slot < next));
+            let interceptor = built_in(slot);
+            assert!(!interceptor.roles().is_empty(), "{slot:?} has no roles");
+            for role in interceptor.roles() {
+                let compared = role::tests::direction(*role);
+                assert!(
+                    compared.contains(role),
+                    "{role:?} is not compared with others"
+                );
+            }
+            registry = registry.with(slot, interceptor);
+        }
+        registry.build().unwrap();
+    }
+
+    /// The order that led to #437.
+    #[test]
+    fn a_chain_in_the_wrong_order_is_refused() {
+        let error = Registry::new()
+            .with(
+                Slot::TwccReceiver.wire_side(1),
+                crate::FlexFec03ReceiveBuilder::new().build(),
+            )
+            .with(
+                Slot::TwccReceiver,
+                crate::TwccReceiverBuilder::new().build(),
+            )
+            .build()
+            .err()
+            .expect("the recorder is behind the decoder");
+        assert_eq!(
+            "TwccReceiverInterceptor at TwccReceiver has to be closer to the wire than \
+             FlexFec03ReceiveInterceptor at TwccReceiver.wire_side(1): lost packets are reported as \
+             received, and repair packets are not reported",
+            error.to_string()
         );
     }
 }
