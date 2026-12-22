@@ -1,6 +1,7 @@
 //! Media of bundled sections whose payload types change with the offerer's codec preferences
 //! (rtc#328), over loopback UDP. The answerer has no preferences, and has to follow each section's
-//! payload types when it sends as well as when it receives (RFC 9429 section 5.11).
+//! payload types when it sends as well as when it receives (RFC 9429 section 5.11), and the RTCP
+//! feedback that is negotiated.
 
 use anyhow::{Context, Result, ensure};
 use bytes::{Bytes, BytesMut};
@@ -73,6 +74,8 @@ struct Side {
     lost: Vec<u32>,
     /// (SSRC, payload type) of each RTP packet sent.
     sent: Vec<(u32, u8)>,
+    /// How many generic NACKs were sent.
+    nacks: usize,
     /// (SSRC, payload type, sequence number) of each packet the application received.
     received: Vec<(u32, u8, u16)>,
 }
@@ -130,6 +133,7 @@ impl Side {
             lose: None,
             lost: vec![],
             sent: vec![],
+            nacks: 0,
             received: vec![],
         })
     }
@@ -157,6 +161,10 @@ impl Side {
     async fn pump(&mut self) -> Result<()> {
         self.pc.handle_timeout(Instant::now())?;
         while let Some(msg) = self.pc.poll_write() {
+            // Version 2 with FMT 1, and RTPFB. SRTCP leaves the header readable.
+            if msg.message.starts_with(&[0x81, 205]) {
+                self.nacks += 1;
+            }
             if let Some((ssrc, payload_type)) = rtp_header(&msg.message) {
                 self.sent.push((ssrc, payload_type));
                 if self.lose == Some(ssrc) {
@@ -270,6 +278,71 @@ async fn retransmission(sides: &mut [Side; 2], rtx_payload_types: [u8; 2]) -> Re
                 sent.iter().any(|(_, p)| *p == rtx_payload_type),
                 "retransmitted, but not as {rtx_payload_type}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// Loses a packet of each video each way, and checks that nothing is done about it.
+async fn no_retransmission(sides: &mut [Side; 2]) -> Result<()> {
+    let before = sides
+        .each_ref()
+        .map(|side| (side.nacks, side.sent.len(), side.received.len()));
+    for i in 0..2 {
+        for side in sides.iter_mut() {
+            side.lose = Some(side.senders[i].1);
+        }
+        // NACKs are sent every 100 ms.
+        let until = Instant::now() + Duration::from_millis(350);
+        while Instant::now() < until {
+            for side in sides.iter_mut() {
+                side.send()?;
+                side.pump().await?;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    for (side, (nacks, sent, received)) in sides.iter().zip(before) {
+        ensure!(side.lose.is_none(), "nothing was lost");
+        ensure!(side.nacks == nacks, "{} NACKs", side.nacks - nacks);
+        ensure!(
+            side.sent[sent..].iter().all(|(_, p)| *p == 102),
+            "retransmitted without NACK"
+        );
+        ensure!(side.received.len() > received + 20, "media stopped");
+    }
+    Ok(())
+}
+
+/// A renegotiation that only changes RTCP feedback is followed by both sides (RFC 4585 section
+/// 4.2). NACK given up and back again has to go on with the RTX sequence numbers: SRTP discards
+/// those it had before.
+#[tokio::test]
+async fn retransmission_follows_the_negotiated_feedback() -> Result<()> {
+    for enabled_first in [false, true] {
+        let mut sides = [Side::new(1000).await?, Side::new(2000).await?];
+        for round in 0..4 {
+            let is_enabled = enabled_first == (round % 2 == 0);
+            let mut preferences = h264("1f");
+            if !is_enabled {
+                preferences[0].rtp_codec.rtcp_feedback.clear();
+            }
+            let pc = &mut sides[0].pc;
+            let ids: Vec<_> = pc.get_transceivers().collect();
+            for id in ids {
+                let mut transceiver = pc.rtp_transceiver(id).context("transceiver")?;
+                transceiver.set_codec_preferences(preferences.clone())?;
+            }
+            let [offerer, answerer] = &mut sides;
+            negotiate(offerer, answerer)?;
+            media(&mut sides, [102, 102]).await?;
+            if is_enabled {
+                let before = sides.each_ref().map(|side| side.nacks);
+                retransmission(&mut sides, [103, 103]).await?;
+                ensure!(sides.iter().zip(before).all(|(side, n)| side.nacks > n));
+            } else {
+                no_retransmission(&mut sides).await?;
+            }
         }
     }
     Ok(())

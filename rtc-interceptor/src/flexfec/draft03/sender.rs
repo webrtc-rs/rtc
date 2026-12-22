@@ -75,6 +75,9 @@ struct ProtectedStream {
     encoder: FlexFec03Encoder,
     /// Media packets awaiting a full block.
     block: Vec<rtp::Packet>,
+    /// False while a renegotiation has given up FEC: the stream is kept for the sequence numbers of
+    /// its repair stream, which SRTP allows to be used only once.
+    is_protected: bool,
 }
 
 /// Produces FlexFEC draft-03 repair packets for outgoing media.
@@ -108,7 +111,10 @@ impl FlexFec03SendInterceptor {
 
     /// The media SSRCs currently being protected.
     pub fn protected_streams(&self) -> impl Iterator<Item = u32> + '_ {
-        self.streams.keys().copied()
+        self.streams
+            .iter()
+            .filter(|(_, stream)| stream.is_protected)
+            .map(|(&ssrc, _)| ssrc)
     }
 }
 
@@ -138,7 +144,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03SendInterceptor {
         let now = msg.now;
         let transport = msg.transport;
 
-        let Some(stream) = self.streams.get_mut(&ssrc) else {
+        let Some(stream) = self.streams.get_mut(&ssrc).filter(|s| s.is_protected) else {
             self.write_queue.push_back(msg);
             return Ok(());
         };
@@ -194,6 +200,7 @@ impl Interceptor for FlexFec03SendInterceptor {
                 && stream.encoder.ssrc() == ssrc_fec
             {
                 stream.encoder.set_payload_type(payload_type_fec);
+                stream.is_protected = true;
                 return;
             }
             self.streams.insert(
@@ -201,10 +208,12 @@ impl Interceptor for FlexFec03SendInterceptor {
                 ProtectedStream {
                     encoder: FlexFec03Encoder::new(payload_type_fec, ssrc_fec),
                     block: Vec::new(),
+                    is_protected: true,
                 },
             );
-        } else {
-            self.streams.remove(&info.ssrc);
+        } else if let Some(stream) = self.streams.get_mut(&info.ssrc) {
+            stream.block.clear();
+            stream.is_protected = false;
         }
     }
 

@@ -261,6 +261,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 - Retransmissions and FEC have the right payload type after a renegotiation changes it. Interceptors
   kept the first one. `Interceptor::bind_local_stream` is now called again in that case, and the
   sequence numbers of the RTX and FEC streams go on.
+- RTCP feedback follows a renegotiation that only changes feedback
+  ([#328](https://github.com/webrtc-rs/rtc/issues/328)). NACKs and retransmissions went on after
+  NACK was no longer negotiated, against RFC 4585 section 4.2, and did not start if it was added.
+  `Interceptor::bind_local_stream` and `bind_remote_stream` are called again for a stream whenever
+  its `StreamInfo` changes.
 - A remote media section whose `a=msid` has no track id gets a receiver track
   ([#339](https://github.com/webrtc-rs/rtc/issues/339)). RFC 8830 makes the appdata optional and
   RFC 9429 section 5.2.1 has senders omit it, but such sections had no track and their media was

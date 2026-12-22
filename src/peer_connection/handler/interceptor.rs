@@ -451,6 +451,7 @@ impl<'a> InterceptorHandler<'a> {
         let stream_id = receiver.track().stream_id().to_owned();
         let new_entry = receiver.track_mut().set_codec_by_ssrc(codec, ssrc);
         assert!(!new_entry);
+        receiver.set_remote_streams_bound(self.media_engine);
 
         // Create inbound stream accumulator before firing OnOpen event
         self.stats
@@ -602,6 +603,7 @@ impl<'a> InterceptorHandler<'a> {
             .track_mut()
             .set_codec_by_ssrc(codec.rtp_codec, ssrc);
         assert!(new_entry);
+        receiver.set_remote_streams_bound(self.media_engine);
 
         // Create inbound stream accumulator before firing OnOpen event
         // Note: undeclared SSRC case doesn't have RTX/FEC info
@@ -753,6 +755,7 @@ impl<'a> InterceptorHandler<'a> {
             .track_mut()
             .set_codec_ssrc_by_rid(codec.rtp_codec, ssrc, &rid);
         assert!(!new_entry);
+        receiver.set_remote_streams_bound(self.media_engine);
 
         // Create inbound stream accumulator before firing OnOpen event
         self.stats

@@ -342,6 +342,31 @@ fn the_repair_stream_goes_on_with_another_payload_type() {
     assert_eq!(repair, [(REPAIR_PT, 0), (REPAIR_PT + 1, 1)]);
 }
 
+/// They also do if FEC was given up in between.
+#[test]
+fn the_repair_stream_goes_on_after_a_time_without_fec() {
+    let mut harness = Harness::new(2, 1);
+    harness.bind_protected();
+    harness.send(1);
+    harness.send(2);
+    harness.chain.bind_local_stream(&StreamInfo {
+        ssrc: MEDIA_SSRC,
+        payload_type: MEDIA_PT,
+        clock_rate: 90_000,
+        ..Default::default()
+    });
+    harness.send(3);
+    harness.send(4);
+    assert_eq!(harness.repair_packets().len(), 1);
+    harness.bind_protected();
+    harness.send(5);
+    harness.send(6);
+
+    let repair = harness.repair_packets();
+    let sequence_numbers: Vec<_> = repair.iter().map(|p| p.sequence_number).collect();
+    assert_eq!(sequence_numbers, [0, 1]);
+}
+
 /// The media packet goes out before the repair packets that protect it — a receiver cannot use a
 /// repair packet for media it has not been offered yet.
 #[test]

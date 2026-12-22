@@ -1181,6 +1181,7 @@ impl RTCPeerConnection {
                         receiver.track_mut().set_stream_id(incoming_track.stream_id);
                     }
                     receiver.set_stream_declared(is_declared);
+                    receiver.rebind_remote_streams(&self.media_engine, self.interceptor.as_mut());
                     continue;
                 }
 

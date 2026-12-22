@@ -404,6 +404,11 @@ fn test_receiver_report_detects_packet_loss() {
     // Drain read packets
     while chain.poll_read().is_some() {}
 
+    // Bound again by a renegotiation, the stream keeps its counts.
+    let mut info = video_stream_info(ssrc);
+    info.payload_type += 2;
+    chain.bind_remote_stream(&info);
+
     // Trigger timeout
     chain
         .handle_timeout(base_time + Duration::from_millis(100))
