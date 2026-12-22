@@ -726,6 +726,48 @@ async fn a_bundle_group_has_the_transport_of_the_tagged_section() -> Result<()> 
     Ok(())
 }
 
+/// If the only section with a transport has no codec for us, the bundle-only one that it was for
+/// cannot be accepted either (RFC 9143 section 7.3.1).
+#[tokio::test]
+async fn a_bundle_only_section_is_not_tagged() -> Result<()> {
+    let mut sides = sides().await?;
+    sides[0]
+        .pc
+        .add_transceiver_from_kind(RtpCodecKind::Video, None)?;
+    let (session, mut sections) = split(&sides[0].offer()?);
+    let audio = without(&sections[0], &["a=rtpmap:", "a=fmtp:", "a=rtcp-fb:"]);
+    let rest = audio.split_once("\r\n").unwrap().1;
+    sections[0] = format!("m=audio 9 UDP/TLS/RTP/SAVPF 77\r\n{rest}a=rtpmap:77 none/8000\r\n");
+    let own = ["a=ice-ufrag:", "a=ice-pwd:", "a=candidate:", "a=setup:"];
+    sections[1] =
+        without(&sections[1], &own).replace("m=video 9 ", "m=video 0 ") + "a=bundle-only\r\n";
+
+    sides[1].receive_offer(&(session + &sections.concat()))?;
+    let answer = sides[1].answer()?;
+    assert_eq!(line(&answer, "a=group:"), "", "{answer}");
+    assert_eq!(m_lines(&answer).len(), 2, "{answer}");
+    for m_line in m_lines(&answer) {
+        assert!(m_line.contains(" 0 "), "{answer}");
+    }
+    assert!(!answer.contains("a=bundle-only"), "{answer}");
+
+    // Nor is anything left behind: the next offer is a usual one.
+    sides[0].receive_answer(&answer)?;
+    let mut next = Side::new(3000).await?;
+    let offer = next.offer()?;
+    // The sections of before stay.
+    let (session, mut sections) = split(&offer);
+    sections[0] = sections[0].replace("a=mid:0", "a=mid:2");
+    let old =
+        "m=audio 0 UDP/TLS/RTP/SAVPF 0\r\na=mid:0\r\nm=video 0 UDP/TLS/RTP/SAVPF 0\r\na=mid:1\r\n";
+    let session = session.replace("a=group:BUNDLE 0", "a=group:BUNDLE 2");
+    sides[1].receive_offer(&(session + old + &sections[0]))?;
+    let answer = sides[1].answer()?;
+    assert_eq!(line(&answer, "a=group:"), "a=group:BUNDLE 2", "{answer}");
+    assert!(m_lines(&answer)[2].contains(" 9 "), "{answer}");
+    Ok(())
+}
+
 /// The sections of a group share the DTLS association, so they cannot have different certificates.
 #[tokio::test]
 async fn a_bundle_group_with_two_certificates_is_refused() -> Result<()> {

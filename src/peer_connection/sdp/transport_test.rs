@@ -177,6 +177,29 @@ fn an_offer_is_reduced_to_one_transport() {
             &[&["rejected", "mid:a", "bundle-only"], &["mid:b"]],
             "BUNDLE b a",
         ),
+        // A bundle-only section has no transport to tag.
+        (
+            &["group:BUNDLE a b"],
+            &[
+                &["mid:a", "unusable"],
+                &["rejected", "mid:b", "bundle-only"],
+            ],
+            "a",
+        ),
+        (
+            &["group:BUNDLE a b"],
+            &[
+                &["mid:a", "unusable"],
+                &["rejected", "mid:b", "bundle-only"],
+                &["mid:c"],
+            ],
+            "c",
+        ),
+        (
+            &["group:BUNDLE b"],
+            &[&["rejected", "mid:b", "bundle-only"]],
+            "",
+        ),
         // A group without a section that can be tagged is none.
         (
             &["group:BUNDLE a", "group:BUNDLE b"],

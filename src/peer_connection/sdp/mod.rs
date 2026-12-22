@@ -1392,7 +1392,8 @@ fn reject(media: &mut MediaDescription) {
 /// single section. The others, each with a transport of its own, are marked as rejected.
 ///
 /// The group that is left starts with the section whose transport it is: the first that is going to
-/// be accepted, by `is_usable`, and has a port (RFC 9143 section 7.3.1).
+/// be accepted, by `is_usable`, and has a port. Without one there is no group, and what is
+/// `a=bundle-only` is rejected (RFC 9143 section 7.3.1).
 pub(crate) fn with_one_transport(
     mut offer: SessionDescription,
     is_usable: impl Fn(&MediaDescription) -> bool,
@@ -1405,25 +1406,20 @@ pub(crate) fn with_one_transport(
         .iter()
         .filter(|m| m.media_name.port.value != 0)
         .collect();
-    let choose = |sections: &[&MediaDescription]| -> Option<String> {
-        let usable = sections.iter().find(|m| is_usable(m));
-        usable
-            .or(sections.first())
-            .and_then(|m| mid_of(m))
-            .map(str::to_owned)
-    };
+    let usable = with_port.iter().filter(|m| is_usable(m));
+    let usable: Vec<&str> = usable.filter_map(|m| mid_of(m)).collect();
     let group = get_bundle_groups(&offer).find_map(|mids| {
-        let members: Vec<_> = mids
-            .iter()
-            .filter_map(|mid| with_port.iter().find(|m| mid_of(m) == Some(mid)).copied())
-            .collect();
-        let tag = choose(&members)?;
-        let others = mids.iter().filter(|mid| **mid != tag);
-        let others: Vec<String> = others.map(|mid| (*mid).to_owned()).collect();
-        Some([vec![tag], others].concat())
+        let tag = *mids.iter().find(|mid| usable.contains(mid))?;
+        let others = mids.into_iter().filter(|mid| *mid != tag);
+        Some(std::iter::once(tag).chain(others).collect::<Vec<_>>())
     });
     let is_group = group.is_some();
-    let served = group.unwrap_or_else(|| choose(&with_port).into_iter().collect());
+    let served = group.unwrap_or_else(|| {
+        // If nothing is usable, the answer rejects this one as well.
+        let first = with_port.first().and_then(|m| mid_of(m));
+        usable.first().copied().or(first).into_iter().collect()
+    });
+    let served: Vec<String> = served.into_iter().map(str::to_owned).collect();
 
     for media in &mut offer.media_descriptions {
         if !get_mid_value(media).is_some_and(|mid| served.contains(mid)) {
