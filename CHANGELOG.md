@@ -248,7 +248,19 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   section 5.2.2), and codecs that were not negotiated so far can be preferred. An answer does not
   raise the level of H.264 or H.265 beyond what the offer allows (RFC 6184 section 8.2.2, RFC 7798
   section 7.2.2), and an offer moves a codec to another payload type where a different section
-  describes that one differently (RFC 9143 section 9.1.1, RFC 8859 section 4.7).
+  describes that one differently (RFC 9143 section 9.1.1, RFC 8859 section 4.7). An answer keeps the
+  offer's payload types, so sections that share one agree on a description there, with the lowest
+  limits any of their preferences has.
+- Each media section keeps the payload types that the remote side has for it, also without codec
+  preferences ([#328](https://github.com/webrtc-rs/rtc/issues/328)). Every section had those of the
+  first one with that codec, so an answer to a section with others was wrong and media was sent with
+  a payload type the remote side had not offered there (RFC 9429 section 5.11). A section can also
+  have codecs that the first one does not, and one that offers no supported codec is rejected (RFC
+  9429 section 5.3.1), where `create_answer` failed with `ErrSenderWithNoCodecs` or the answer had
+  codecs that were not offered. A rollback brings the payload types before the offer back.
+- Retransmissions and FEC have the right payload type after a renegotiation changes it. Interceptors
+  kept the first one. `Interceptor::bind_local_stream` is now called again in that case, and the
+  sequence numbers of the RTX and FEC streams go on.
 - A remote media section whose `a=msid` has no track id gets a receiver track
   ([#339](https://github.com/webrtc-rs/rtc/issues/339)). RFC 8830 makes the appdata optional and
   RFC 9429 section 5.2.1 has senders omit it, but such sections had no track and their media was
