@@ -5,7 +5,7 @@ use crate::codec::av1::obu::{
     OBU_HAS_EXTENSION_BIT, OBU_TYPE_FRAME, OBU_TYPE_FRAME_HEADER, OBU_TYPE_METADATA,
     OBU_TYPE_SEQUENCE_HEADER, OBU_TYPE_TEMPORAL_DELIMITER, OBU_TYPE_TILE_GROUP, OBU_TYPE_TILE_LIST,
 };
-use shared::error::Result;
+use shared::error::{Error, Result};
 
 use super::*;
 
@@ -476,6 +476,53 @@ fn read_leb128_5_byte() {
     let (payload_size, leb128_size) = read_leb128(&(bytes.into()));
     assert_eq!(leb128_size, 5);
     assert_eq!(payload_size, 16451);
+}
+
+#[test]
+fn read_leb128_refuses_what_is_not_a_size() {
+    let invalid: [&[u8]; 5] = [
+        &[],
+        // No last byte.
+        &[0x80, 0x80],
+        // 2^32.
+        &[0x80, 0x80, 0x80, 0x80, 0x10],
+        // More than 8 bytes.
+        &[0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00],
+        &[0x80; 12],
+    ];
+    for bytes in invalid {
+        let read = read_leb128(&Bytes::from_static(bytes));
+        assert_eq!(read, (0, 0), "{bytes:02x?}");
+    }
+    // 8 bytes are allowed, however small the value is.
+    let longest = [0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00];
+    assert_eq!(read_leb128(&Bytes::copy_from_slice(&longest)), (1, 8));
+}
+
+#[test]
+fn truncated_obus_are_refused() {
+    use Error::{
+        ErrPayloadTooSmallForObuExtensionHeader as NoExtension,
+        ErrPayloadTooSmallForObuPayloadSize as BadSize,
+    };
+    let truncated: [(&[u8], Error); 8] = [
+        // No size, or one without its last byte.
+        (&[0x32], BadSize),
+        (&[0x32, 0x80], BadSize),
+        // More than there is: by one byte, by many, and by as many as can be told.
+        (&[0x32, 0x02, 0xAA], BadSize),
+        (&[0x32, 0x7F, 0xAA], BadSize),
+        (&[0x32, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0xAA], BadSize),
+        // After a whole OBU.
+        (&[0x32, 0x01, 0xAA, 0x32, 0x02, 0xAA], BadSize),
+        // With an extension header, and without the one announced.
+        (&[0x36, 0x28, 0x02, 0xAA], BadSize),
+        (&[0x36], NoExtension),
+    ];
+    for (bytes, want) in truncated {
+        let got = Av1Payloader::default().payload(1200, &Bytes::from_static(bytes));
+        assert_eq!(got, Err(want), "{bytes:02x?}");
+    }
 }
 
 #[test]

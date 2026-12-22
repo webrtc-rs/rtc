@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Several frames in one RTP packet**, for payload formats that allow it, such as mpeg4-generic
+  (RFC 3640) ([#323](https://github.com/webrtc-rs/rtc/issues/323)). `Payloader::payload_frames`,
+  `Packetizer::packetize_frames` and `Depacketizer::depacketize_frames` take or return `Frame`s,
+  and `SampleBuilder` gives a sample for each frame. By default they do the same as `payload`,
+  `packetize` and `depacketize`, so existing implementations need no change.
 - `SettingEngineBuilder::with_ice_restart_credentials` takes a function that provides the ICE
   credentials for each ICE restart ([webrtc#1001](https://github.com/webrtc-rs/webrtc/issues/1001)).
 - **`RTCTrackEvent::OnMute` and `RTCTrackEvent::OnUnmute`**
@@ -260,6 +265,13 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- The `a=extmap` lines of a media section are in the order of their ids, instead of one that
+  changed from run to run and from section to section.
+- Rolling back a remote offer no longer changes the ids of the transceivers added after those the
+  offer created. `RTCPeerConnection::get_senders` and `get_receivers` no longer list transceivers
+  that a rejected section or a rollback removed.
+- `Av1Payloader` returns an error instead of panicking when an OBU says it is longer than the data.
+- `SampleBuilder` no longer gives a sample a duration of 0 where the RTP sequence numbers wrap.
 - An ICE restart also replaces credentials set with `SettingEngineBuilder::with_ice_credentials`
   (RFC 8445 §9). It kept them, so the peer could not see the restart. The `ice_restart` option has no
   effect on an initial offer (RFC 9429 §5.2.3.1).

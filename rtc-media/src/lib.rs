@@ -72,7 +72,8 @@ pub struct Sample {
 
     /// The RTP packet timestamp of this sample.
     ///
-    /// For all RTP packets that contributed to a single sample the timestamp is the same.
+    /// For all RTP packets that contributed to a single sample the timestamp is the same. If a
+    /// packet carried several samples, this is the timestamp of this one, not of the packet.
     pub packet_timestamp: u32,
 
     /// The number of packets that were dropped prior to building this sample.

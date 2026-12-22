@@ -102,7 +102,7 @@ whole session reproducible in a test without a socket or a sleep.
 
 ```toml
 [dependencies]
-rtc = "0.22"
+rtc = "0.22.0-alpha.1"
 ```
 
 RTC requires Rust edition 2024.
@@ -114,10 +114,10 @@ Cargo features are **additive** — enabling both builds successfully, and `ring
 
 ```toml
 # Default: the ring provider, no C toolchain required.
-rtc = "0.22"
+rtc = "0.22.0-alpha.1"
 
 # aws-lc-rs instead (pulls in the aws-lc-sys C toolchain).
-rtc = { version = "0.22", default-features = false, features = ["crypto-aws-lc-rs"] }
+rtc = { version = "0.22.0-alpha.1", default-features = false, features = ["crypto-aws-lc-rs"] }
 ```
 
 There is **no process-global provider to install**. The provider is selected per peer connection through

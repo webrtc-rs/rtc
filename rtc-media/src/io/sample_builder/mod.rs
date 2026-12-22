@@ -10,9 +10,8 @@ pub mod sample_sequence_location;
 
 use self::sample_sequence_location::{Comparison, SampleSequenceLocation};
 use crate::Sample;
-use bytes::Bytes;
 use rtp::Packet;
-use rtp::packetizer::Depacketizer;
+use rtp::packetizer::{Depacketizer, Frame};
 use std::time::{Duration, Instant};
 
 fn is_padding(packet: &Packet) -> bool {
@@ -77,8 +76,9 @@ where
 {
     /// Constructs a builder with owned metadata for each assembled sample.
     ///
-    /// The handler runs after the first media packet is successfully depacketized,
-    /// before later packets can change the depacketizer. Its result is kept
+    /// The handler runs after the first media packet of a sample is successfully
+    /// depacketized, before later packets can change the depacketizer. If a packet
+    /// has several frames, it runs for each sample that starts there. Its result is kept
     /// with the sample only if the entire assembly succeeds; otherwise it is
     /// dropped. A sample containing only skipped padding has no metadata.
     /// Use [`Self::pop_with_metadata`] to retrieve the pair.
@@ -144,7 +144,8 @@ where
     /// before the first observed head, or verify codec-level frame boundaries.
     /// This policy also applies during expiry:
     /// incomplete partitions are discarded, never emitted as partial samples.
-    /// `duration` is zero when no following timestamp is available.
+    /// When no following timestamp is available, `duration` is what the payload
+    /// tells, or zero.
     pub fn with_complete_samples(mut self) -> Self {
         self.require_tail = true;
         self
@@ -502,7 +503,6 @@ where
         if !purging_buffers && after_timestamp.is_none() {
             return Err(BuildError::PendingTimestampPacket);
         }
-        let after_timestamp = after_timestamp.unwrap_or(sample_timestamp);
 
         // prior to decoding all the packets, check if this packet
         // would end being disposed anyway
@@ -539,7 +539,7 @@ where
 
         // Assembly can fail after invoking the head handler. Retire this
         // range once on either outcome so a later pop cannot replay it.
-        let result = self.assemble_payload(consume);
+        let result = self.assemble_frames(&consume);
         self.committed_head = true;
         self.purge_consumed_location(&consume, true);
         self.purge_consumed_buffers();
@@ -557,93 +557,125 @@ where
             }
         }
 
-        let (sample_data, metadata) = result.inspect_err(|_| {
+        let frames = result.inspect_err(|_| {
             self.dropped_packets = self.dropped_packets.saturating_add(consume.count());
         })?;
-        let samples = after_timestamp.wrapping_sub(sample_timestamp);
+        if frames.is_empty() {
+            self.dropped_packets = self.dropped_packets.saturating_add(consume.count());
+        }
+        let mut timestamp = sample_timestamp;
+        let mut left = frames.len();
+        for (frame, metadata) in frames {
+            left -= 1;
+            // The next packet tells how long the last frame is.
+            let samples = match after_timestamp {
+                Some(after) if left == 0 => {
+                    let total = after.wrapping_sub(sample_timestamp);
+                    let elapsed = timestamp.wrapping_sub(sample_timestamp);
+                    total.checked_sub(elapsed).unwrap_or(frame.samples)
+                }
+                _ => frame.samples,
+            };
 
-        let sample = Sample {
-            data: sample_data,
-            timestamp: now,
-            duration: Duration::from_secs_f64((samples as f64) / (self.sample_rate as f64)),
-            packet_timestamp: sample_timestamp,
-            prev_dropped_packets: self.dropped_packets,
-            prev_padding_packets: self.padding_packets,
-        };
-
-        self.dropped_packets = 0;
-        self.padding_packets = 0;
+            let sample = Sample {
+                data: frame.data,
+                timestamp: now,
+                duration: Duration::from_secs_f64((samples as f64) / (self.sample_rate as f64)),
+                packet_timestamp: timestamp,
+                prev_dropped_packets: std::mem::take(&mut self.dropped_packets),
+                prev_padding_packets: std::mem::take(&mut self.padding_packets),
+            };
+            self.prepared_samples[self.prepared.tail as usize] = Some((sample, metadata));
+            self.prepared.tail = self.prepared.tail.wrapping_add(1);
+            timestamp = timestamp.wrapping_add(frame.samples);
+        }
         self.last_sample_timestamp = Some(sample_timestamp);
-
-        self.prepared_samples[self.prepared.tail as usize] = Some((sample, metadata));
-        self.prepared.tail = self.prepared.tail.wrapping_add(1);
 
         Ok(consume)
     }
 
-    fn assemble_payload(
+    /// The frames in the packets of one partition, each with the metadata of the packet it
+    /// starts in.
+    fn assemble_frames(
         &mut self,
-        consume: SampleSequenceLocation,
-    ) -> Result<(Bytes, Option<M>), BuildError> {
-        // Assemble the sample payload from the consumed packets. For the common
-        // single-packet sample (all audio, and any frame that fits one RTP
-        // packet) hand back the depacketized `Bytes` directly — it is
-        // refcounted, so no copy is needed. Only multi-packet samples require
-        // concatenation, and even then `Bytes::from(data)` reuses the `Vec`'s
-        // buffer instead of copying it a second time.
-        let mut metadata = None;
-        let sample_data: Bytes = if consume.count() == 1 {
+        consume: &SampleSequenceLocation,
+    ) -> Result<Vec<(Frame, Option<M>)>, BuildError> {
+        // For the common single-packet sample (all audio, and any frame that fits one RTP
+        // packet) hand back the depacketized `Bytes` directly — it is refcounted, so no copy is
+        // needed. Only multi-packet samples require concatenation, and even then
+        // `Bytes::from(data)` reuses the `Vec`'s buffer instead of copying it a second time.
+        if consume.count() == 1 {
             let packet = self.buffer[consume.head as usize]
                 .as_ref()
                 .ok_or(BuildError::GapInSegment)?;
-            let data = self
+            let frames = self
                 .depacketizer
-                .depacketize(&packet.payload)
+                .depacketize_frames(&packet.payload)
                 .map_err(|_| BuildError::DepacketizerFailed)?;
-            metadata = Some((self.packet_head_handler)(&self.depacketizer, packet));
-            data
-        } else {
-            let mut data: Vec<u8> = Vec::new();
-            let mut i = consume.head;
-            while i != consume.tail {
-                let packet = self.buffer[i as usize]
-                    .as_ref()
-                    .ok_or(BuildError::GapInSegment)?;
-                // RTP padding occupies a sequence number but has no codec data.
-                if is_padding(packet) {
-                    i = i.wrapping_add(1);
-                    continue;
-                }
+            return Ok(frames
+                .into_iter()
+                .map(|frame| {
+                    let metadata = (self.packet_head_handler)(&self.depacketizer, packet);
+                    (frame, Some(metadata))
+                })
+                .collect());
+        }
 
-                let p = self
-                    .depacketizer
-                    .depacketize(&packet.payload)
-                    .map_err(|_| BuildError::DepacketizerFailed)?;
-
-                if metadata.is_none() {
-                    metadata = Some((self.packet_head_handler)(&self.depacketizer, packet));
-                }
-
-                data.extend_from_slice(&p);
-                i = i.wrapping_add(1);
+        let mut frames: Vec<(Vec<u8>, u32, Option<M>)> = vec![];
+        let mut only_padding = true;
+        for packet in consume.range(&self.buffer) {
+            let packet = packet.ok_or(BuildError::GapInSegment)?;
+            // RTP padding occupies a sequence number but has no codec data.
+            if is_padding(packet) {
+                continue;
             }
-            Bytes::from(data)
-        };
-        Ok((sample_data, metadata))
+            only_padding = false;
+
+            let payload = self
+                .depacketizer
+                .depacketize_frames(&packet.payload)
+                .map_err(|_| BuildError::DepacketizerFailed)?;
+            for (i, frame) in payload.into_iter().enumerate() {
+                match frames.last_mut() {
+                    // The first frame of a payload continues the one before it.
+                    Some((data, samples, _)) if i == 0 => {
+                        data.extend_from_slice(&frame.data);
+                        if frame.samples != 0 {
+                            *samples = frame.samples;
+                        }
+                    }
+                    _ => {
+                        let metadata = (self.packet_head_handler)(&self.depacketizer, packet);
+                        frames.push((frame.data.to_vec(), frame.samples, Some(metadata)));
+                    }
+                }
+            }
+        }
+        if only_padding {
+            frames.push((vec![], 0, None));
+        }
+        Ok(frames
+            .into_iter()
+            .map(|(data, samples, metadata)| (Frame::new(data.into(), samples), metadata))
+            .collect())
     }
 
     /// Compiles pushed RTP packets into media samples and then
     /// returns the next valid sample (or None if no sample is compiled).
+    ///
+    /// One packet can give several samples, so call this until it returns `None`.
     pub fn pop(&mut self, now: Instant) -> Option<Sample> {
         self.pop_with_metadata(now).map(|(sample, _)| sample)
     }
 
     /// Returns the next valid sample and its owned first-packet metadata.
     ///
-    /// Samples prepared during [`Self::push`] retain their own metadata even
-    /// if later samples are assembled before this call returns them.
+    /// Samples prepared during [`Self::push`] retain their own metadata.
+    ///
+    /// One packet can give several samples, so call this until it returns `None`.
     pub fn pop_with_metadata(&mut self, now: Instant) -> Option<(Sample, Option<M>)> {
-        let _ = self.build_sample(now, self.require_tail);
+        // A packet can also have no frame, and then the next one may have some.
+        while self.prepared.empty() && self.build_sample(now, self.require_tail).is_ok() {}
 
         if self.prepared.empty() {
             return None;
@@ -656,6 +688,8 @@ where
     /// Compiles pushed RTP packets into media samples and then
     /// returns the next valid sample with its associated RTP timestamp (or `None` if
     /// no sample is compiled).
+    ///
+    /// One packet can give several samples, so call this until it returns `None`.
     pub fn pop_with_timestamp(&mut self, now: Instant) -> Option<(Sample, u32)> {
         if let Some(sample) = self.pop(now) {
             let timestamp = sample.packet_timestamp;

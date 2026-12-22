@@ -110,22 +110,30 @@ impl Chrome {
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg("about:blank")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(crate::chrome_bin::log(&dir))?)
         .kill_on_drop(true);
-        let child = cmd.spawn().context("starting headless Google Chrome")?;
+        let mut child = cmd.spawn().context("starting headless Google Chrome")?;
         let port_file = profile.join("DevToolsActivePort");
         let text = timeout(Duration::from_secs(20), async {
             loop {
                 if let Ok(t) = std::fs::read_to_string(&port_file)
                     && t.lines().count() >= 2
                 {
-                    return t;
+                    return Ok(t);
+                }
+                if let Some(status) = child.try_wait()? {
+                    bail!("Chrome ended with {status}");
                 }
                 sleep(Duration::from_millis(50)).await;
             }
         })
         .await
-        .context("Chrome did not open its DevTools port within 20 seconds")?;
+        .context("Chrome did not open its DevTools port within 20 seconds")
+        .flatten()
+        .with_context(|| {
+            let output = crate::chrome_bin::last_output(&dir);
+            format!("Chrome did not start. Its error output:\n{output}")
+        })?;
         let mut lines = text.lines();
         let port = lines.next().unwrap().trim();
         let path = lines.next().unwrap().trim();

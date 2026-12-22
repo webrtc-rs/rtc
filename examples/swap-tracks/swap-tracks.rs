@@ -485,9 +485,12 @@ async fn run(
                 let now = Instant::now();
                 peer_connection.handle_timeout(now)?;
 
-                // Send PLI periodically for incoming streams
+                // Send PLI periodically for the forwarded stream. Not for the others: Chrome
+                // ignores a PLI right after another, which could be the one at the next switch.
                 if now > pli_last_sent + Duration::from_secs(3) {
-                    for (&receiver_id, &media_ssrc) in &receiver_id2ssrcs {
+                    if let Some(&receiver_id) = receiver_ids_in_order.get(curr_track_index)
+                        && let Some(&media_ssrc) = receiver_id2ssrcs.get(&receiver_id)
+                    {
                         let mut rtp_receiver = peer_connection
                             .rtp_receiver(receiver_id)
                             .ok_or(Error::ErrRTPReceiverNotExisted)?;

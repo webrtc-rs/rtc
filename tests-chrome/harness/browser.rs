@@ -51,7 +51,7 @@ impl Browser {
                 ))
                 .arg(page)
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(fs::File::create(super::chrome_bin::log(&browser.dir))?)
                 .spawn()
                 .context("starting headless Google Chrome")?,
         );
