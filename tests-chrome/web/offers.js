@@ -47,7 +47,7 @@ async function remoteOfferTest(mode) {
     try {
         const transceiver = pc.addTransceiver(video.track);
         preferVP8(transceiver);
-        if (["offer_unknown_type", "offer_new_type"].includes(mode))
+        if (["offer_unknown_type", "offer_new_type", "offer_transports", "offer_bundled_transports"].includes(mode))
             pc.addTransceiver(audioSource.track);
 
         if (mode === "offer_fingerprint") {
@@ -96,6 +96,23 @@ async function remoteOfferTest(mode) {
             const answer = await chromeOffers(sdp => without(sdp, /^a=group:/));
             check(!answer.includes("a=group:") && answer.includes("m=video 9 "), "answer: " + answer);
             await flowing(true, true, "without a BUNDLE group");
+        } else if (mode === "offer_transports" || mode === "offer_bundled_transports") {
+            // The second section has a transport of its own. In a group it is not used, and without
+            // one the section is rejected.
+            const isBundled = mode === "offer_bundled_transports";
+            const own = isBundled ? /^a=(ice-ufrag|ice-pwd|candidate):/
+                : /^a=(ice-ufrag|ice-pwd|candidate|fingerprint):/;
+            const other = `a=ice-ufrag:other\r\na=ice-pwd:${"o".repeat(24)}\r\n`
+                + "a=candidate:1 1 udp 2130706431 127.0.0.1 9 typ host\r\n"
+                + (isBundled ? "" : `a=fingerprint:sha-256 ${Array(32).fill("22").join(":")}\r\n`);
+            const answer = await chromeOffers(sdp => {
+                const changed = edit(sdp, 1, section => without(section, own) + other);
+                return isBundled ? changed : without(changed, /^a=group:/);
+            });
+            check(answer.includes("m=video 9 "), "video section: " + answer);
+            check(answer.includes(`m=audio ${isBundled ? 9 : 0} `), "audio section: " + answer);
+            check(answer.includes("a=group:") === isBundled, "group: " + answer);
+            await flowing(true, true, "beside another transport");
         } else if (mode === "offer_unknown_type" || mode === "offer_new_type") {
             const type = mode === "offer_new_type" ? "video" : "text";
             if (mode === "offer_new_type") {

@@ -1,6 +1,6 @@
 # Legacy test migration
 
-At `ada00b70`, 18 integration files used the old async peer. Of 27 functions, 26 ran by default and the browser-to-rtc simulcast predecessor was ignored. The table maps each to a runnable Chrome case. The additional `three_tracks` case, seven independently filterable transceiver cases and three replace_track cases bring the browser total to 38. Seven msid cases for rtc#339 bring it to 45, and six codec preference cases for rtc#328 to 51. Eleven remote offer cases for webrtc#994 to webrtc#1001 bring it to 62.
+At `ada00b70`, 18 integration files used the old async peer. Of 27 functions, 26 ran by default and the browser-to-rtc simulcast predecessor was ignored. The table maps each to a runnable Chrome case. The additional `three_tracks` case, seven independently filterable transceiver cases and three replace_track cases bring the browser total to 38. Seven msid cases for rtc#339 bring it to 45, and six codec preference cases for rtc#328 to 51. Thirteen remote offer cases for webrtc#994 to webrtc#1001 bring it to 64.
 
 Cases use a 90-second deadline, 20 seconds for media connection and 15 seconds for individual progress checks. Data batches contain three numbered strings per generation. No external ICE services are configured. Review the following differences when comparing peers.
 
