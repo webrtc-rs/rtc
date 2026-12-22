@@ -55,11 +55,9 @@ impl CcFeedbackRecorder {
         report_timestamp: u32,
         max_size: usize,
     ) -> CcFeedbackReport {
-        let mut report = CcFeedbackReport {
-            sender_ssrc,
-            report_blocks: Vec::new(),
-            report_timestamp,
-        };
+        let mut report = CcFeedbackReport::default()
+            .with_sender_ssrc(sender_ssrc)
+            .with_report_timestamp(report_timestamp);
 
         let stream_count = self.streams.len();
         if stream_count == 0 {

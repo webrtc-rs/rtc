@@ -17,6 +17,7 @@ const STALE_SEQUENCE_DISTANCE: u16 = 0x3FFF;
 
 /// Why a repair packet could not be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ParseError {
     /// Shorter than the fields it claims to carry.
     Truncated,

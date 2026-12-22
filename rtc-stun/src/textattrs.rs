@@ -36,6 +36,7 @@ pub type Software = TextAttribute;
 // TextAttribute is helper for adding and getting text attributes.
 #[derive(Clone, Default)]
 /// A text-valued attribute such as `USERNAME`, `REALM`, `NONCE` or `SOFTWARE`.
+#[non_exhaustive]
 pub struct TextAttribute {
     /// Which attribute this text belongs to.
     pub attr: AttrType,

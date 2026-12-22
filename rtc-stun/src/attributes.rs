@@ -23,7 +23,15 @@ use std::fmt;
 
 /// Attributes is list of message attributes.
 #[derive(Default, PartialEq, Eq, Debug, Clone)]
+#[non_exhaustive]
 pub struct Attributes(pub Vec<RawAttribute>);
+
+impl Attributes {
+    /// Wraps the value.
+    pub const fn new(value: Vec<RawAttribute>) -> Self {
+        Self(value)
+    }
+}
 
 impl Attributes {
     /// get returns first attribute from list by the type.
@@ -43,7 +51,15 @@ impl Attributes {
 
 /// AttrType is attribute type.
 #[derive(PartialEq, Debug, Eq, Default, Copy, Clone)]
+#[non_exhaustive]
 pub struct AttrType(pub u16);
+
+impl AttrType {
+    /// Wraps the value.
+    pub const fn new(value: u16) -> Self {
+        Self(value)
+    }
+}
 
 impl fmt::Display for AttrType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -224,6 +240,7 @@ pub const ATTR_DTLS_IN_STUN_ACK: AttrType = AttrType(0xC071);
 /// contains comprehension-required attributes that are not
 /// understood.
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RawAttribute {
     /// Which attribute this is.
     pub typ: AttrType,

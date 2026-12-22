@@ -10,7 +10,15 @@ use std::fmt;
 /// UNKNOWN-ATTRIBUTES attribute.
 ///
 /// RFC 5389 Section 15.9.
+#[non_exhaustive]
 pub struct UnknownAttributes(pub Vec<AttrType>);
+
+impl UnknownAttributes {
+    /// Wraps the value.
+    pub const fn new(value: Vec<AttrType>) -> Self {
+        Self(value)
+    }
+}
 
 impl fmt::Display for UnknownAttributes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

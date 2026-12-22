@@ -29,6 +29,7 @@ pub struct TestTlsServer {
 
 /// What the server learned from the client's bytes.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TestTlsObserved {
     /// The plaintext the client sent before it ended the connection, if it did.
     pub plaintext: Vec<u8>,

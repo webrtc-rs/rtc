@@ -98,6 +98,7 @@ impl fmt::Display for ProtoType {
 
 /// Represents a STUN (rfc7064) or TURN (rfc7065) URL.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct Url {
     /// The URL scheme: `stun`, `stuns`, `turn` or `turns`.
     pub scheme: SchemeType,

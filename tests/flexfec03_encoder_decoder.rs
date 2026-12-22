@@ -251,29 +251,26 @@ impl Interceptor for RecoveryRecorder {
 }
 
 fn video_codec() -> RTCRtpCodecParameters {
-    RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: MIME_TYPE_VP8.to_owned(),
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: "".to_owned(),
-            rtcp_feedback: vec![],
-        },
-        payload_type: VP8_PT,
-    }
+    RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(MIME_TYPE_VP8.to_owned())
+                .with_clock_rate(90000)
+                .with_channels(0),
+        )
+        .with_payload_type(VP8_PT)
 }
 
 fn fec_codec() -> RTCRtpCodecParameters {
-    RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: MIME_TYPE_FLEX_FEC03.to_owned(),
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: "repair-window=10000000".to_owned(),
-            rtcp_feedback: vec![],
-        },
-        payload_type: FLEX_FEC_PT,
-    }
+    RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(MIME_TYPE_FLEX_FEC03.to_owned())
+                .with_clock_rate(90000)
+                .with_channels(0)
+                .with_sdp_fmtp_line("repair-window=10000000".to_owned()),
+        )
+        .with_payload_type(FLEX_FEC_PT)
 }
 
 fn media_engine() -> Result<MediaEngine> {
@@ -319,10 +316,7 @@ async fn flexfec03_recovers_every_dropped_packet() -> Result<()> {
 
     answerer_pc.add_transceiver_from_kind(
         RtpCodecKind::Video,
-        Some(RTCRtpTransceiverInit {
-            direction: RTCRtpTransceiverDirection::Recvonly,
-            ..Default::default()
-        }),
+        Some(RTCRtpTransceiverInit::default().with_direction(RTCRtpTransceiverDirection::Recvonly)),
     )?;
     answerer_pc.add_local_candidate(
         RTCIceCandidate::from(&host_candidate(&answerer_local_addr)?).to_json()?,
@@ -359,15 +353,15 @@ async fn flexfec03_recovers_every_dropped_packet() -> Result<()> {
         "video".to_owned(),
         "video".to_owned(),
         RtpCodecKind::Video,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(MEDIA_SSRC),
-                fec: Some(RTCRtpFecParameters { ssrc: FEC_SSRC }),
-                ..Default::default()
-            },
-            codec: video_codec().rtp_codec,
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(
+                    RTCRtpCodingParameters::default()
+                        .with_ssrc(MEDIA_SSRC)
+                        .with_fec(RTCRtpFecParameters::default().with_ssrc(FEC_SSRC)),
+                )
+                .with_codec(video_codec().rtp_codec),
+        ],
     ))?;
     offerer_pc.add_local_candidate(
         RTCIceCandidate::from(&host_candidate(&offerer_local_addr)?).to_json()?,
@@ -476,19 +470,17 @@ async fn flexfec03_recovers_every_dropped_packet() -> Result<()> {
                 .ok_or(Error::ErrRTPSenderNotExisted)?;
             rtp_sender.write_rtp(
                 Instant::now(),
-                rtp::packet::Packet {
-                    header: rtp::header::Header {
-                        version: 2,
-                        payload_type: VP8_PT,
+                rtp::packet::Packet::new(
+                    rtp::header::Header::default()
+                        .with_version(2)
+                        .with_payload_type(VP8_PT)
                         // The identity under test. One per packet, from 1, so a reported
                         // sequence number names exactly one send.
-                        sequence_number: packets_sent,
-                        timestamp: u32::from(packets_sent) * 3000,
-                        ssrc: MEDIA_SSRC,
-                        ..Default::default()
-                    },
-                    payload: payload.clone(),
-                },
+                        .with_sequence_number(packets_sent)
+                        .with_timestamp(u32::from(packets_sent) * 3000)
+                        .with_ssrc(MEDIA_SSRC),
+                    payload.clone(),
+                ),
             )?;
 
             if packets_sent == MEDIA_PACKETS_TO_SEND {
@@ -530,29 +522,11 @@ async fn flexfec03_recovers_every_dropped_packet() -> Result<()> {
             }
             res = offerer_socket.recv_from(&mut offerer_buf) => {
                 let (n, peer_addr) = res?;
-                offerer_pc.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr: offerer_local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&offerer_buf[..n]),
-                })?;
+                offerer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(offerer_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&offerer_buf[..n])))?;
             }
             res = answerer_socket.recv_from(&mut answerer_buf) => {
                 let (n, peer_addr) = res?;
-                answerer_pc.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr: answerer_local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&answerer_buf[..n]),
-                })?;
+                answerer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(answerer_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&answerer_buf[..n])))?;
             }
         }
     }
@@ -640,15 +614,13 @@ async fn flexfec03_recovers_every_dropped_packet() -> Result<()> {
 }
 
 fn host_candidate(addr: &std::net::SocketAddr) -> Result<rtc::ice::candidate::Candidate> {
-    Ok(CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: addr.ip().to_string(),
-            port: addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?)
+    Ok(CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(addr.ip().to_string())
+                .with_port(addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?)
 }

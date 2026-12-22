@@ -125,10 +125,9 @@ fn binding_reply(request: &[u8], mapped: SocketAddr) -> Option<Vec<u8>> {
     if req.typ != BINDING_REQUEST {
         return None;
     }
-    let xor = XorMappedAddress {
-        ip: mapped.ip(),
-        port: mapped.port(),
-    };
+    let xor = XorMappedAddress::default()
+        .with_ip(mapped.ip())
+        .with_port(mapped.port());
     let mut res = Message::new();
     let setters: [Box<dyn Setter>; 3] = [
         Box::new(req.transaction_id),

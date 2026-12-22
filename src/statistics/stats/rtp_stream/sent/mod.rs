@@ -27,6 +27,7 @@ pub mod remote_outbound;
 /// See [RTCSentRtpStreamStats](https://www.w3.org/TR/webrtc-stats/#sentrtpstats-dict*)
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct RTCSentRtpStreamStats {
     /// Base RTP stream statistics.
     #[serde(flatten)]

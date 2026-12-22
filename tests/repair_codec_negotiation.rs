@@ -36,17 +36,15 @@ const VP9_RTX_PT: u8 = 99;
 const FLEX_FEC_PT: u8 = 49;
 
 fn video_codec(mime_type: &str, payload_type: u8, sdp_fmtp_line: &str) -> RTCRtpCodecParameters {
-    RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: mime_type.to_owned(),
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: sdp_fmtp_line.to_owned(),
-            rtcp_feedback: vec![],
-        },
-        payload_type,
-        ..Default::default()
-    }
+    RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(mime_type.to_owned())
+                .with_clock_rate(90000)
+                .with_channels(0)
+                .with_sdp_fmtp_line(sdp_fmtp_line.to_owned()),
+        )
+        .with_payload_type(payload_type)
 }
 
 fn video_media_engine(codecs: &[RTCRtpCodecParameters]) -> MediaEngine {
@@ -70,14 +68,11 @@ fn video_track(codec: &RTCRtpCodecParameters) -> MediaStreamTrack {
         "video".to_string(),
         "video".to_string(),
         RtpCodecKind::Video,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(MEDIA_SSRC),
-                ..Default::default()
-            },
-            codec: codec.rtp_codec.clone(),
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(MEDIA_SSRC))
+                .with_codec(codec.rtp_codec.clone()),
+        ],
     )
 }
 
@@ -92,16 +87,18 @@ fn video_track_with_repair_ssrcs(
         "video".to_string(),
         "video".to_string(),
         RtpCodecKind::Video,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(MEDIA_SSRC),
-                rtx: rtx_ssrc.map(|ssrc| RTCRtpRtxParameters { ssrc }),
-                fec: fec_ssrc.map(|ssrc| RTCRtpFecParameters { ssrc }),
-                ..Default::default()
-            },
-            codec: codec.rtp_codec.clone(),
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters({
+                    let mut coding = RTCRtpCodingParameters::default().with_ssrc(MEDIA_SSRC);
+                    coding.rtx =
+                        rtx_ssrc.map(|ssrc| RTCRtpRtxParameters::default().with_ssrc(ssrc));
+                    coding.fec =
+                        fec_ssrc.map(|ssrc| RTCRtpFecParameters::default().with_ssrc(ssrc));
+                    coding
+                })
+                .with_codec(codec.rtp_codec.clone()),
+        ],
     )
 }
 

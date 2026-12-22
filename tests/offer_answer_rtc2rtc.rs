@@ -54,10 +54,9 @@ async fn test_offer_answer_rtc_to_rtc() -> Result<()> {
         .build();
 
     let offer_config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_owned()],
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![
+            RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_owned()]),
+        ])
         .build();
 
     let mut offer_pc = RTCPeerConnectionBuilder::new()
@@ -72,17 +71,15 @@ async fn test_offer_answer_rtc_to_rtc() -> Result<()> {
     log::info!("Created data channel: {}", dc_label);
 
     // Add local candidate for offer peer
-    let offer_candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: offer_local_addr.ip().to_string(),
-            port: offer_local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let offer_candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(offer_local_addr.ip().to_string())
+                .with_port(offer_local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     let offer_candidate_init = RTCIceCandidate::from(&offer_candidate).to_json()?;
     offer_pc.add_local_candidate(offer_candidate_init)?;
 
@@ -104,10 +101,9 @@ async fn test_offer_answer_rtc_to_rtc() -> Result<()> {
         .build();
 
     let answer_config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_owned()],
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![
+            RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_owned()]),
+        ])
         .build();
 
     let mut answer_pc = RTCPeerConnectionBuilder::new()
@@ -121,17 +117,15 @@ async fn test_offer_answer_rtc_to_rtc() -> Result<()> {
     answer_pc.set_remote_description(Instant::now(), offer)?;
 
     // Add local candidate for answer peer
-    let answer_candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: answer_local_addr.ip().to_string(),
-            port: answer_local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let answer_candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(answer_local_addr.ip().to_string())
+                .with_port(answer_local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     let answer_candidate_init = RTCIceCandidate::from(&answer_candidate).to_json()?;
     answer_pc.add_local_candidate(answer_candidate_init)?;
 
@@ -149,25 +143,19 @@ async fn test_offer_answer_rtc_to_rtc() -> Result<()> {
 
     // Add remote candidates (these are actually local candidates for the remote peer)
     // In sansio API, we add the remote peer's local candidate as our remote candidate
-    let offer_remote_candidate_init = RTCIceCandidateInit {
-        candidate: format!(
-            "candidate:1 1 udp 2130706431 {} {} typ host",
-            answer_local_addr.ip(),
-            answer_local_addr.port()
-        ),
-        ..Default::default()
-    };
+    let offer_remote_candidate_init = RTCIceCandidateInit::default().with_candidate(format!(
+        "candidate:1 1 udp 2130706431 {} {} typ host",
+        answer_local_addr.ip(),
+        answer_local_addr.port()
+    ));
     offer_pc.add_local_candidate(offer_remote_candidate_init)?;
     log::info!("Offer peer added remote peer's candidate");
 
-    let answer_remote_candidate_init = RTCIceCandidateInit {
-        candidate: format!(
-            "candidate:1 1 udp 2130706431 {} {} typ host",
-            offer_local_addr.ip(),
-            offer_local_addr.port()
-        ),
-        ..Default::default()
-    };
+    let answer_remote_candidate_init = RTCIceCandidateInit::default().with_candidate(format!(
+        "candidate:1 1 udp 2130706431 {} {} typ host",
+        offer_local_addr.ip(),
+        offer_local_addr.port()
+    ));
     answer_pc.add_local_candidate(answer_remote_candidate_init)?;
     log::info!("Answer peer added remote peer's candidate");
 
@@ -347,28 +335,10 @@ async fn test_offer_answer_rtc_to_rtc() -> Result<()> {
                 answer_pc.handle_timeout(Instant::now()).ok();
             }
             Ok((n, peer_addr)) = offer_socket.recv_from(&mut offer_buf) => {
-                offer_pc.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr: offer_local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&offer_buf[..n]),
-                }).ok();
+                offer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(offer_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&offer_buf[..n]))).ok();
             }
             Ok((n, peer_addr)) = answer_socket.recv_from(&mut answer_buf) => {
-                answer_pc.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr: answer_local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&answer_buf[..n]),
-                }).ok();
+                answer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(answer_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&answer_buf[..n]))).ok();
             }
         }
     }

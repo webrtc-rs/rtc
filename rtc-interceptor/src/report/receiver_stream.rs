@@ -166,20 +166,20 @@ impl ReceiverStream {
             0
         };
 
-        let r = rtcp::receiver_report::ReceiverReport {
-            ssrc: self.receiver_ssrc,
-            reports: vec![rtcp::reception_report::ReceptionReport {
-                ssrc: self.ssrc,
-                last_sequence_number: (self.seq_num_cycles as u32) << 16
-                    | (self.last_seq_num as u32 & 0xFFFF),
-                last_sender_report: self.last_sender_report,
-                fraction_lost,
-                total_lost: self.total_lost,
-                delay,
-                jitter: self.jitter as u32,
-            }],
-            ..Default::default()
-        };
+        let r = rtcp::receiver_report::ReceiverReport::default()
+            .with_ssrc(self.receiver_ssrc)
+            .with_reports(vec![
+                rtcp::reception_report::ReceptionReport::default()
+                    .with_ssrc(self.ssrc)
+                    .with_last_sequence_number(
+                        (self.seq_num_cycles as u32) << 16 | (self.last_seq_num as u32 & 0xFFFF),
+                    )
+                    .with_last_sender_report(self.last_sender_report)
+                    .with_fraction_lost(fraction_lost)
+                    .with_total_lost(self.total_lost)
+                    .with_delay(delay)
+                    .with_jitter(self.jitter as u32),
+            ]);
 
         self.last_report_seq_num = self.last_seq_num;
 
@@ -193,14 +193,12 @@ mod tests {
     use std::time::Duration;
 
     fn make_rtp_packet(seq: u16, timestamp: u32) -> rtp::packet::Packet {
-        rtp::packet::Packet {
-            header: rtp::header::Header {
-                sequence_number: seq,
-                timestamp,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
+        rtp::packet::Packet::new(
+            rtp::header::Header::default()
+                .with_sequence_number(seq)
+                .with_timestamp(timestamp),
+            Default::default(),
+        )
     }
 
     #[test]
@@ -428,14 +426,12 @@ mod tests {
         let base_time = Instant::now();
 
         // Receive a sender report
-        let sr = rtcp::sender_report::SenderReport {
-            ssrc: 123456,
-            ntp_time: 0x1234_5678_0000_0000, // Some NTP time
-            rtp_time: 987654321,
-            packet_count: 0,
-            octet_count: 0,
-            ..Default::default()
-        };
+        let sr = rtcp::sender_report::SenderReport::default()
+            .with_ssrc(123456)
+            .with_ntp_time(0x1234_5678_0000_0000) // Some NTP time
+            .with_rtp_time(987654321)
+            .with_packet_count(0)
+            .with_octet_count(0);
         stream.process_sender_report(base_time, &sr);
 
         // Generate receiver report 1 second later

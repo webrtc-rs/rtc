@@ -60,10 +60,11 @@ impl Agent {
         response.build(&[
             Box::new(m.transaction_id),
             Box::new(BINDING_SUCCESS),
-            Box::new(XorMappedAddress {
-                ip: remote_addr.ip(),
-                port: remote_addr.port(),
-            }),
+            Box::new(
+                XorMappedAddress::default()
+                    .with_ip(remote_addr.ip())
+                    .with_port(remote_addr.port()),
+            ),
         ])?;
         if !duplicate && pending.len() < MAX_EARLY_CHECKS {
             pending.push(EarlyCheck {

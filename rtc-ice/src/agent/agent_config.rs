@@ -50,6 +50,7 @@ pub(crate) fn default_candidate_types() -> Vec<CandidateType> {
 /// Collects the arguments to `ice::Agent` construction into a single structure, for
 /// future-proofness of the interface.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct AgentConfig {
     /// The STUN and TURN servers to gather reflexive and relay candidates from.
     pub urls: Vec<Url>,
@@ -123,4 +124,135 @@ pub struct AgentConfig {
     /// Controls if self-signed certificates are accepted when connecting to TURN servers via TLS or
     /// DTLS.
     pub insecure_skip_verify: bool,
+}
+
+impl AgentConfig {
+    /// Sets [`urls`](Self::urls).
+    pub fn with_urls(mut self, urls: Vec<Url>) -> Self {
+        self.urls = urls;
+        self
+    }
+
+    /// Sets [`local_ufrag`](Self::local_ufrag).
+    pub fn with_local_ufrag(mut self, local_ufrag: String) -> Self {
+        self.local_ufrag = local_ufrag;
+        self
+    }
+
+    /// Sets [`local_pwd`](Self::local_pwd).
+    pub fn with_local_pwd(mut self, local_pwd: String) -> Self {
+        self.local_pwd = local_pwd;
+        self
+    }
+
+    /// Sets [`multicast_dns_query_timeout`](Self::multicast_dns_query_timeout).
+    pub fn with_multicast_dns_query_timeout(
+        mut self,
+        multicast_dns_query_timeout: Duration,
+    ) -> Self {
+        self.multicast_dns_query_timeout = Some(multicast_dns_query_timeout);
+        self
+    }
+
+    /// Sets [`multicast_dns_mode`](Self::multicast_dns_mode).
+    pub fn with_multicast_dns_mode(mut self, multicast_dns_mode: MulticastDnsMode) -> Self {
+        self.multicast_dns_mode = multicast_dns_mode;
+        self
+    }
+
+    /// Sets [`multicast_dns_local_name`](Self::multicast_dns_local_name).
+    pub fn with_multicast_dns_local_name(mut self, multicast_dns_local_name: String) -> Self {
+        self.multicast_dns_local_name = multicast_dns_local_name;
+        self
+    }
+
+    /// Sets [`multicast_dns_local_ip`](Self::multicast_dns_local_ip).
+    pub fn with_multicast_dns_local_ip(mut self, multicast_dns_local_ip: IpAddr) -> Self {
+        self.multicast_dns_local_ip = Some(multicast_dns_local_ip);
+        self
+    }
+
+    /// Sets [`disconnected_timeout`](Self::disconnected_timeout).
+    pub fn with_disconnected_timeout(mut self, disconnected_timeout: Duration) -> Self {
+        self.disconnected_timeout = Some(disconnected_timeout);
+        self
+    }
+
+    /// Sets [`failed_timeout`](Self::failed_timeout).
+    pub fn with_failed_timeout(mut self, failed_timeout: Duration) -> Self {
+        self.failed_timeout = Some(failed_timeout);
+        self
+    }
+
+    /// Sets [`keepalive_interval`](Self::keepalive_interval).
+    pub fn with_keepalive_interval(mut self, keepalive_interval: Duration) -> Self {
+        self.keepalive_interval = Some(keepalive_interval);
+        self
+    }
+
+    /// Sets [`candidate_types`](Self::candidate_types).
+    pub fn with_candidate_types(mut self, candidate_types: Vec<CandidateType>) -> Self {
+        self.candidate_types = candidate_types;
+        self
+    }
+
+    /// Sets [`network_types`](Self::network_types).
+    pub fn with_network_types(mut self, network_types: Vec<NetworkType>) -> Self {
+        self.network_types = network_types;
+        self
+    }
+
+    /// Sets [`check_interval`](Self::check_interval).
+    pub fn with_check_interval(mut self, check_interval: Duration) -> Self {
+        self.check_interval = check_interval;
+        self
+    }
+
+    /// Sets [`max_binding_requests`](Self::max_binding_requests).
+    pub fn with_max_binding_requests(mut self, max_binding_requests: u16) -> Self {
+        self.max_binding_requests = Some(max_binding_requests);
+        self
+    }
+
+    /// Sets [`is_controlling`](Self::is_controlling).
+    pub fn with_is_controlling(mut self, is_controlling: bool) -> Self {
+        self.is_controlling = is_controlling;
+        self
+    }
+
+    /// Sets [`lite`](Self::lite).
+    pub fn with_lite(mut self, lite: bool) -> Self {
+        self.lite = lite;
+        self
+    }
+
+    /// Sets [`host_acceptance_min_wait`](Self::host_acceptance_min_wait).
+    pub fn with_host_acceptance_min_wait(mut self, host_acceptance_min_wait: Duration) -> Self {
+        self.host_acceptance_min_wait = Some(host_acceptance_min_wait);
+        self
+    }
+
+    /// Sets [`srflx_acceptance_min_wait`](Self::srflx_acceptance_min_wait).
+    pub fn with_srflx_acceptance_min_wait(mut self, srflx_acceptance_min_wait: Duration) -> Self {
+        self.srflx_acceptance_min_wait = Some(srflx_acceptance_min_wait);
+        self
+    }
+
+    /// Sets [`prflx_acceptance_min_wait`](Self::prflx_acceptance_min_wait).
+    pub fn with_prflx_acceptance_min_wait(mut self, prflx_acceptance_min_wait: Duration) -> Self {
+        self.prflx_acceptance_min_wait = Some(prflx_acceptance_min_wait);
+        self
+    }
+
+    /// Sets [`relay_acceptance_min_wait`](Self::relay_acceptance_min_wait).
+    pub fn with_relay_acceptance_min_wait(mut self, relay_acceptance_min_wait: Duration) -> Self {
+        self.relay_acceptance_min_wait = Some(relay_acceptance_min_wait);
+        self
+    }
+
+    /// Sets [`insecure_skip_verify`](Self::insecure_skip_verify).
+    pub fn with_insecure_skip_verify(mut self, insecure_skip_verify: bool) -> Self {
+        self.insecure_skip_verify = insecure_skip_verify;
+        self
+    }
 }

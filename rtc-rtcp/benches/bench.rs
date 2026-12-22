@@ -15,34 +15,31 @@ use rtc_rtcp::{
 use shared::marshal::{Marshal, MarshalSize, Unmarshal};
 
 fn benchmark_sender_report(c: &mut Criterion) {
-    let sr = SenderReport {
-        ssrc: 0x902f9e2e,
-        ntp_time: 0xda8bd1fcdddda05a,
-        rtp_time: 0xaaf4edd5,
-        packet_count: 1000,
-        octet_count: 50000,
-        reports: vec![
-            ReceptionReport {
-                ssrc: 0xbc5e9a40,
-                fraction_lost: 10,
-                total_lost: 100,
-                last_sequence_number: 0x46e1,
-                jitter: 273,
-                last_sender_report: 0x9f36432,
-                delay: 150137,
-            },
-            ReceptionReport {
-                ssrc: 0xbc5e9a41,
-                fraction_lost: 5,
-                total_lost: 50,
-                last_sequence_number: 0x46e2,
-                jitter: 150,
-                last_sender_report: 0x9f36433,
-                delay: 150138,
-            },
-        ],
-        profile_extensions: Bytes::new(),
-    };
+    let sr = SenderReport::default()
+        .with_ssrc(0x902f9e2e)
+        .with_ntp_time(0xda8bd1fcdddda05a)
+        .with_rtp_time(0xaaf4edd5)
+        .with_packet_count(1000)
+        .with_octet_count(50000)
+        .with_reports(vec![
+            ReceptionReport::default()
+                .with_ssrc(0xbc5e9a40)
+                .with_fraction_lost(10)
+                .with_total_lost(100)
+                .with_last_sequence_number(0x46e1)
+                .with_jitter(273)
+                .with_last_sender_report(0x9f36432)
+                .with_delay(150137),
+            ReceptionReport::default()
+                .with_ssrc(0xbc5e9a41)
+                .with_fraction_lost(5)
+                .with_total_lost(50)
+                .with_last_sequence_number(0x46e2)
+                .with_jitter(150)
+                .with_last_sender_report(0x9f36433)
+                .with_delay(150138),
+        ])
+        .with_profile_extensions(Bytes::new());
 
     let raw = sr.marshal().unwrap();
     let buf = &mut raw.clone();
@@ -75,30 +72,27 @@ fn benchmark_sender_report(c: &mut Criterion) {
 }
 
 fn benchmark_receiver_report(c: &mut Criterion) {
-    let rr = ReceiverReport {
-        ssrc: 0x902f9e2e,
-        reports: vec![
-            ReceptionReport {
-                ssrc: 0xbc5e9a40,
-                fraction_lost: 10,
-                total_lost: 100,
-                last_sequence_number: 0x46e1,
-                jitter: 273,
-                last_sender_report: 0x9f36432,
-                delay: 150137,
-            },
-            ReceptionReport {
-                ssrc: 0xbc5e9a41,
-                fraction_lost: 5,
-                total_lost: 50,
-                last_sequence_number: 0x46e2,
-                jitter: 150,
-                last_sender_report: 0x9f36433,
-                delay: 150138,
-            },
-        ],
-        profile_extensions: Bytes::new(),
-    };
+    let rr = ReceiverReport::default()
+        .with_ssrc(0x902f9e2e)
+        .with_reports(vec![
+            ReceptionReport::default()
+                .with_ssrc(0xbc5e9a40)
+                .with_fraction_lost(10)
+                .with_total_lost(100)
+                .with_last_sequence_number(0x46e1)
+                .with_jitter(273)
+                .with_last_sender_report(0x9f36432)
+                .with_delay(150137),
+            ReceptionReport::default()
+                .with_ssrc(0xbc5e9a41)
+                .with_fraction_lost(5)
+                .with_total_lost(50)
+                .with_last_sequence_number(0x46e2)
+                .with_jitter(150)
+                .with_last_sender_report(0x9f36433)
+                .with_delay(150138),
+        ])
+        .with_profile_extensions(Bytes::new());
 
     let raw = rr.marshal().unwrap();
     let buf = &mut raw.clone();
@@ -131,10 +125,9 @@ fn benchmark_receiver_report(c: &mut Criterion) {
 }
 
 fn benchmark_picture_loss_indication(c: &mut Criterion) {
-    let pli = PictureLossIndication {
-        sender_ssrc: 0x902f9e2e,
-        media_ssrc: 0xbc5e9a40,
-    };
+    let pli = PictureLossIndication::default()
+        .with_sender_ssrc(0x902f9e2e)
+        .with_media_ssrc(0xbc5e9a40);
 
     let raw = pli.marshal().unwrap();
     let buf = &mut raw.clone();
@@ -167,24 +160,20 @@ fn benchmark_picture_loss_indication(c: &mut Criterion) {
 }
 
 fn benchmark_transport_layer_nack(c: &mut Criterion) {
-    let nack = TransportLayerNack {
-        sender_ssrc: 0x902f9e2e,
-        media_ssrc: 0xbc5e9a40,
-        nacks: vec![
-            NackPair {
-                packet_id: 1000,
-                lost_packets: 0b0101010101010101,
-            },
-            NackPair {
-                packet_id: 2000,
-                lost_packets: 0b1010101010101010,
-            },
-            NackPair {
-                packet_id: 3000,
-                lost_packets: 0b1111000011110000,
-            },
-        ],
-    };
+    let nack = TransportLayerNack::default()
+        .with_sender_ssrc(0x902f9e2e)
+        .with_media_ssrc(0xbc5e9a40)
+        .with_nacks(vec![
+            NackPair::default()
+                .with_packet_id(1000)
+                .with_lost_packets(0b0101010101010101),
+            NackPair::default()
+                .with_packet_id(2000)
+                .with_lost_packets(0b1010101010101010),
+            NackPair::default()
+                .with_packet_id(3000)
+                .with_lost_packets(0b1111000011110000),
+        ]);
 
     let raw = nack.marshal().unwrap();
     let buf = &mut raw.clone();
@@ -217,10 +206,9 @@ fn benchmark_transport_layer_nack(c: &mut Criterion) {
 }
 
 fn benchmark_goodbye(c: &mut Criterion) {
-    let goodbye = Goodbye {
-        sources: vec![0x902f9e2e, 0xbc5e9a40, 0x12345678],
-        reason: Bytes::from_static(b"Session ended"),
-    };
+    let goodbye = Goodbye::default()
+        .with_sources(vec![0x902f9e2e, 0xbc5e9a40, 0x12345678])
+        .with_reason(Bytes::from_static(b"Session ended"));
 
     let raw = goodbye.marshal().unwrap();
     let buf = &mut raw.clone();
@@ -253,30 +241,25 @@ fn benchmark_goodbye(c: &mut Criterion) {
 }
 
 fn benchmark_source_description(c: &mut Criterion) {
-    let sdes = SourceDescription {
-        chunks: vec![
-            rtc_rtcp::source_description::SourceDescriptionChunk {
-                source: 0x902f9e2e,
-                items: vec![
-                    rtc_rtcp::source_description::SourceDescriptionItem {
-                        sdes_type: SdesType::SdesCname,
-                        text: Bytes::from_static(b"user@example.com"),
-                    },
-                    rtc_rtcp::source_description::SourceDescriptionItem {
-                        sdes_type: SdesType::SdesName,
-                        text: Bytes::from_static(b"John Doe"),
-                    },
-                ],
-            },
-            rtc_rtcp::source_description::SourceDescriptionChunk {
-                source: 0xbc5e9a40,
-                items: vec![rtc_rtcp::source_description::SourceDescriptionItem {
-                    sdes_type: SdesType::SdesCname,
-                    text: Bytes::from_static(b"peer@example.com"),
-                }],
-            },
-        ],
-    };
+    let sdes = SourceDescription::default().with_chunks(vec![
+        rtc_rtcp::source_description::SourceDescriptionChunk::default()
+            .with_source(0x902f9e2e)
+            .with_items(vec![
+                rtc_rtcp::source_description::SourceDescriptionItem::default()
+                    .with_sdes_type(SdesType::SdesCname)
+                    .with_text(Bytes::from_static(b"user@example.com")),
+                rtc_rtcp::source_description::SourceDescriptionItem::default()
+                    .with_sdes_type(SdesType::SdesName)
+                    .with_text(Bytes::from_static(b"John Doe")),
+            ]),
+        rtc_rtcp::source_description::SourceDescriptionChunk::default()
+            .with_source(0xbc5e9a40)
+            .with_items(vec![
+                rtc_rtcp::source_description::SourceDescriptionItem::default()
+                    .with_sdes_type(SdesType::SdesCname)
+                    .with_text(Bytes::from_static(b"peer@example.com")),
+            ]),
+    ]);
 
     let raw = sdes.marshal().unwrap();
     let buf = &mut raw.clone();
@@ -314,27 +297,26 @@ fn benchmark_source_description(c: &mut Criterion) {
 fn benchmark_compound(c: &mut Criterion) {
     use rtc_rtcp::Packet;
 
-    let sr = SenderReport {
-        ssrc: 0x902f9e2e,
-        ntp_time: 0xda8bd1fcdddda05a,
-        rtp_time: 0xaaf4edd5,
-        packet_count: 1000,
-        octet_count: 50000,
-        reports: vec![ReceptionReport {
-            ssrc: 0xbc5e9a40,
-            fraction_lost: 10,
-            total_lost: 100,
-            last_sequence_number: 0x46e1,
-            jitter: 273,
-            last_sender_report: 0x9f36432,
-            delay: 150137,
-        }],
-        profile_extensions: Bytes::new(),
-    };
-    let pli = PictureLossIndication {
-        sender_ssrc: 0x902f9e2e,
-        media_ssrc: 0x902f9e2e,
-    };
+    let sr = SenderReport::default()
+        .with_ssrc(0x902f9e2e)
+        .with_ntp_time(0xda8bd1fcdddda05a)
+        .with_rtp_time(0xaaf4edd5)
+        .with_packet_count(1000)
+        .with_octet_count(50000)
+        .with_reports(vec![
+            ReceptionReport::default()
+                .with_ssrc(0xbc5e9a40)
+                .with_fraction_lost(10)
+                .with_total_lost(100)
+                .with_last_sequence_number(0x46e1)
+                .with_jitter(273)
+                .with_last_sender_report(0x9f36432)
+                .with_delay(150137),
+        ])
+        .with_profile_extensions(Bytes::new());
+    let pli = PictureLossIndication::default()
+        .with_sender_ssrc(0x902f9e2e)
+        .with_media_ssrc(0x902f9e2e);
     let packets: Vec<Box<dyn Packet>> = vec![Box::new(sr), Box::new(pli)];
 
     let raw = rtc_rtcp::packet::marshal(&packets).unwrap().freeze();

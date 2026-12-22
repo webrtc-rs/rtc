@@ -392,6 +392,7 @@ pub enum ClientAuthType {
 // will follow for the Extended Master Secret extension
 #[derive(Debug, Default, PartialEq, Eq, Copy, Clone)]
 /// How strictly to require the extended master secret extension ([RFC 7627]).
+#[non_exhaustive]
 pub enum ExtendedMasterSecretType {
     #[default]
     /// `REQUEST` (`0`).
@@ -412,6 +413,7 @@ pub enum ExtendedMasterSecretType {
 /// server's. The historical pion/webrtc-rs behavior iterates the client's
 /// list first.
 #[derive(Debug, Default, PartialEq, Eq, Copy, Clone)]
+#[non_exhaustive]
 pub enum SrtpProfileSelection {
     /// The client's `use_srtp` offer order wins (historical behavior).
     #[default]

@@ -19,10 +19,10 @@ fn test_h26x_writer_h265_single_nal_preserves_header() {
     let mut writer = H26xWriter::new(Vec::<u8>::new(), true);
 
     writer
-        .write_rtp(&Packet {
-            payload: vec![0x28, 0x01, 0xaa, 0xbb].into(),
-            ..Default::default()
-        })
+        .write_rtp(&Packet::new(
+            Default::default(),
+            vec![0x28, 0x01, 0xaa, 0xbb].into(),
+        ))
         .expect("write single nal");
 
     assert_eq!(
@@ -43,10 +43,7 @@ fn test_h26x_writer_h265_flushes_exact_full_tail_fragment() {
     let mut writer = H26xWriter::new(Vec::<u8>::new(), true);
 
     writer
-        .write_rtp(&Packet {
-            payload: packets[0].clone(),
-            ..Default::default()
-        })
+        .write_rtp(&Packet::new(Default::default(), packets[0].clone()))
         .expect("write first fragment");
     assert!(
         writer.writer.is_empty(),
@@ -58,10 +55,7 @@ fn test_h26x_writer_h265_flushes_exact_full_tail_fragment() {
     );
 
     writer
-        .write_rtp(&Packet {
-            payload: packets[1].clone(),
-            ..Default::default()
-        })
+        .write_rtp(&Packet::new(Default::default(), packets[1].clone()))
         .expect("write last fragment");
 
     assert!(
@@ -85,10 +79,10 @@ fn test_h26x_writer_h265_fragmentation_preserves_layer_and_tid_bits() {
 
 /// An H.265 fragmentation unit of an IDR slice.
 fn h265_fu(flags: u8, data: &[u8]) -> Packet {
-    Packet {
-        payload: [&[0x62, 0x01, flags | 19], data].concat().into(),
-        ..Default::default()
-    }
+    Packet::new(
+        Default::default(),
+        [&[0x62, 0x01, flags | 19], data].concat().into(),
+    )
 }
 
 const H265_FU_START: u8 = 0x80;

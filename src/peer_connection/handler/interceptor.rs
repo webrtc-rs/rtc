@@ -962,11 +962,11 @@ impl<'a>
                 _ => {}
             }
 
-            self.interceptor.handle_read(TaggedPacket {
-                now: msg.now,
-                transport: msg.transport,
-                message: packet.into(),
-            })?;
+            self.interceptor.handle_read(TaggedPacket::new(
+                msg.now,
+                msg.transport,
+                packet.into(),
+            ))?;
         } else {
             debug!("interceptor read bypass {:?}", msg.transport.peer_addr);
             self.ctx.read_outs.push_back(msg);
@@ -1019,11 +1019,11 @@ impl<'a>
         if self.ctx.is_dtls_handshake_complete
             && let RTCMessageInternal::Rtp(RTPMessage::Packet(packet)) = msg.message
         {
-            self.interceptor.handle_write(TaggedPacket {
-                now: msg.now,
-                transport: msg.transport,
-                message: packet.into(),
-            })?;
+            self.interceptor.handle_write(TaggedPacket::new(
+                msg.now,
+                msg.transport,
+                packet.into(),
+            ))?;
         } else {
             debug!("interceptor bypass {:?}", msg.transport.peer_addr);
             self.ctx.write_outs.push_back(msg);
@@ -1178,11 +1178,11 @@ mod boundary_tests {
     }
 
     fn carrier(attribute: Attribute) -> TaggedPacket {
-        TaggedPacket {
-            now: Instant::now(),
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtcp(Vec::new())).with(attribute),
-        }
+        TaggedPacket::new(
+            Instant::now(),
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtcp(Vec::new())).with(attribute),
+        )
     }
 
     /// A context past the handshake — before it, the handler bypasses the chain entirely.
@@ -1279,13 +1279,11 @@ mod boundary_tests {
         let mut stats = RTCStatsAccumulator::default();
 
         chain
-            .handle_read(TaggedPacket {
-                now: Instant::now(),
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(
-                    ReceiverReport::default(),
-                )])),
-            })
+            .handle_read(TaggedPacket::new(
+                Instant::now(),
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtcp(vec![Box::new(ReceiverReport::default())])),
+            ))
             .expect("seed");
 
         let mut transceivers = vec![];
@@ -1350,17 +1348,14 @@ mod boundary_tests {
         let reads = read_rtcp(
             &mut stats,
             now,
-            vec![Box::new(ReceiverReport {
-                reports: vec![ReceptionReport {
-                    ssrc: 7,
-                    fraction_lost: 64,
-                    total_lost: 3,
-                    last_sequence_number: 100,
-                    jitter: 9,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            })],
+            vec![Box::new(ReceiverReport::default().with_reports(
+                vec![ReceptionReport::default()
+                    .with_ssrc(7)
+                    .with_fraction_lost(64)
+                    .with_total_lost(3)
+                    .with_last_sequence_number(100)
+                    .with_jitter(9)],
+            ))],
         );
 
         assert_eq!(1, reads.len(), "the report must still go into the chain");
@@ -1386,21 +1381,11 @@ mod boundary_tests {
             &mut stats,
             Instant::now(),
             vec![
-                Box::new(PictureLossIndication {
-                    media_ssrc: 7,
-                    ..Default::default()
-                }),
-                Box::new(TransportLayerNack {
-                    media_ssrc: 7,
-                    ..Default::default()
-                }),
-                Box::new(FullIntraRequest {
-                    fir: vec![FirEntry {
-                        ssrc: 7,
-                        sequence_number: 1,
-                    }],
-                    ..Default::default()
-                }),
+                Box::new(PictureLossIndication::default().with_media_ssrc(7)),
+                Box::new(TransportLayerNack::default().with_media_ssrc(7)),
+                Box::new(FullIntraRequest::default().with_fir(vec![
+                    FirEntry::default().with_ssrc(7).with_sequence_number(1),
+                ])),
             ],
         );
 
@@ -1427,12 +1412,12 @@ mod boundary_tests {
         let reads = read_rtcp(
             &mut stats,
             now,
-            vec![Box::new(SenderReport {
-                ssrc: 9,
-                packet_count: 10,
-                octet_count: 1000,
-                ..Default::default()
-            })],
+            vec![Box::new(
+                SenderReport::default()
+                    .with_ssrc(9)
+                    .with_packet_count(10)
+                    .with_octet_count(1000),
+            )],
         );
 
         assert_eq!(1, reads.len(), "the report must still go into the chain");
@@ -1637,16 +1622,14 @@ mod stream_binding_tests {
         );
 
         for sequence_number in 1..=packets {
-            let packet = rtp::Packet {
-                header: rtp::Header {
-                    payload_type,
-                    sequence_number,
-                    timestamp: 12_345,
-                    ssrc,
-                    ..Default::default()
-                },
-                payload: Bytes::from_static(&[0xDE, 0xAD]),
-            };
+            let packet = rtp::Packet::new(
+                rtp::Header::default()
+                    .with_payload_type(payload_type)
+                    .with_sequence_number(sequence_number)
+                    .with_timestamp(12_345)
+                    .with_ssrc(ssrc),
+                Bytes::from_static(&[0xDE, 0xAD]),
+            );
             handler
                 .handle_read(TaggedRTCMessageInternal {
                     now: Instant::now(),
@@ -1852,17 +1835,15 @@ mod stream_binding_tests {
             ..Default::default()
         };
 
-        let mut header = rtp::Header {
-            extension: true,
+        let mut header = rtp::Header::default()
+            .with_extension(true)
             // One-byte extension form (RFC 8285). Without it the header is read as RFC 3550 and
             // rejects these ids outright.
-            extension_profile: 0xBEDE,
-            payload_type,
-            sequence_number: 1,
-            timestamp: 12_345,
-            ssrc,
-            ..Default::default()
-        };
+            .with_extension_profile(0xBEDE)
+            .with_payload_type(payload_type)
+            .with_sequence_number(1)
+            .with_timestamp(12_345)
+            .with_ssrc(ssrc);
         header
             .set_extension(mid_extension_id as u8, Bytes::from_static(b"0"))
             .expect("mid extension");
@@ -1883,10 +1864,7 @@ mod stream_binding_tests {
                     now: Instant::now(),
                     transport: TransportContext::default(),
                     message: RTCMessageInternal::Rtp(RTPMessage::Packet(Packet::Rtp(
-                        rtp::Packet {
-                            header,
-                            payload: Bytes::from_static(&[0xDE, 0xAD]),
-                        },
+                        rtp::Packet::new(header, Bytes::from_static(&[0xDE, 0xAD])),
                     ))),
                 })
                 .expect("handle_read");
@@ -1972,15 +1950,13 @@ mod stream_binding_tests {
                 &mut stats,
             );
             for (sequence_number, &(ssrc, payload_type, mid)) in (1u16..).zip(packets) {
-                let mut header = rtp::Header {
-                    extension: true,
-                    extension_profile: 0xBEDE,
-                    payload_type,
-                    sequence_number,
-                    timestamp: 12_345,
-                    ssrc,
-                    ..Default::default()
-                };
+                let mut header = rtp::Header::default()
+                    .with_extension(true)
+                    .with_extension_profile(0xBEDE)
+                    .with_payload_type(payload_type)
+                    .with_sequence_number(sequence_number)
+                    .with_timestamp(12_345)
+                    .with_ssrc(ssrc);
                 header
                     .set_extension(mid_extension_id as u8, Bytes::from(mid))
                     .expect("mid extension");
@@ -1989,10 +1965,7 @@ mod stream_binding_tests {
                         now: Instant::now(),
                         transport: TransportContext::default(),
                         message: RTCMessageInternal::Rtp(RTPMessage::Packet(Packet::Rtp(
-                            rtp::Packet {
-                                header,
-                                payload: Bytes::from_static(&[0xDE, 0xAD]),
-                            },
+                            rtp::Packet::new(header, Bytes::from_static(&[0xDE, 0xAD])),
                         ))),
                     })
                     .expect("handle_read");

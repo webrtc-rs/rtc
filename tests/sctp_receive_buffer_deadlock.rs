@@ -116,26 +116,22 @@ async fn large_message_is_delivered_when_it_exceeds_the_receive_buffer() -> Resu
         (&mut offer_pc, offer_local_addr),
         (&mut answer_pc, answer_local_addr),
     ] {
-        let candidate = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: addr.ip().to_string(),
-                port: addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let candidate = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(addr.ip().to_string())
+                    .with_port(addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
         pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
     }
 
     // Out-of-band so neither side depends on DCEP timing; this test is about SCTP flow control.
-    let init = RTCDataChannelInit {
-        ordered: true,
-        negotiated: Some(NEGOTIATED_ID),
-        ..Default::default()
-    };
+    let init = RTCDataChannelInit::default()
+        .with_ordered(true)
+        .with_negotiated(NEGOTIATED_ID);
     let offer_dc = offer_pc
         .create_data_channel("bulk", Some(init.clone()))?
         .id();
@@ -246,28 +242,10 @@ async fn large_message_is_delivered_when_it_exceeds_the_receive_buffer() -> Resu
                 answer_pc.handle_timeout(Instant::now()).ok();
             }
             Ok((n, peer_addr)) = offer_socket.recv_from(&mut offer_buf) => {
-                offer_pc.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr: offer_local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&offer_buf[..n]),
-                }).ok();
+                offer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(offer_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&offer_buf[..n]))).ok();
             }
             Ok((n, peer_addr)) = answer_socket.recv_from(&mut answer_buf) => {
-                answer_pc.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr: answer_local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&answer_buf[..n]),
-                }).ok();
+                answer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(answer_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&answer_buf[..n]))).ok();
             }
         }
     }

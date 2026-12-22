@@ -11,6 +11,7 @@ use crc::{CRC_32_ISO_HDLC, Crc, Table};
 /// FINGERPRINT attribute.
 ///
 /// RFC 5389 Section 15.5.
+#[non_exhaustive]
 pub struct FingerprintAttr;
 
 /// Shorthand for FingerprintAttr.

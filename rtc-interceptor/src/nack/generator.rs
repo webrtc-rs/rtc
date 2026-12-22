@@ -5,6 +5,9 @@ use super::stream_supports_nack;
 use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{AttributedPacket, Packet, TaggedPacket};
+use rtcp::transport_feedbacks::transport_layer_nack::{
+    TransportLayerNack, nack_pairs_from_sequence_numbers,
+};
 use sansio::Protocol;
 use shared::TransportContext;
 use shared::error::Error;
@@ -183,19 +186,16 @@ impl NackGeneratorInterceptor {
             nack_count.retain(|seq, _| missing.contains(seq));
 
             // Create NACK packet
-            let nack = rtcp::transport_feedbacks::transport_layer_nack::TransportLayerNack {
-                sender_ssrc: self.sender_ssrc,
-                media_ssrc: ssrc,
-                nacks: rtcp::transport_feedbacks::transport_layer_nack::nack_pairs_from_sequence_numbers(
-                    &filtered,
-                ),
-            };
+            let nack = TransportLayerNack::default()
+                .with_sender_ssrc(self.sender_ssrc)
+                .with_media_ssrc(ssrc)
+                .with_nacks(nack_pairs_from_sequence_numbers(&filtered));
 
-            self.write_queue.push_back(TaggedPacket {
+            self.write_queue.push_back(TaggedPacket::new(
                 now,
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(nack)])),
-            });
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtcp(vec![Box::new(nack)])),
+            ));
         }
     }
 }

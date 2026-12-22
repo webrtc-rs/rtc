@@ -19,6 +19,7 @@ pub(crate) const DELAY_OFFSET: usize = 20;
 /// A ReceptionReport block conveys statistics on the reception of RTP packets
 /// from a single synchronization source.
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
+#[non_exhaustive]
 pub struct ReceptionReport {
     /// The SSRC identifier of the source to which the information in this
     /// reception report block pertains.
@@ -46,6 +47,50 @@ pub struct ReceptionReport {
     /// last SR packet from source SSRC and sending this reception report block.
     /// If no SR packet has been received yet from SSRC, the field is set to zero.
     pub delay: u32,
+}
+
+impl ReceptionReport {
+    /// Sets [`ssrc`](Self::ssrc).
+    pub fn with_ssrc(mut self, ssrc: u32) -> Self {
+        self.ssrc = ssrc;
+        self
+    }
+
+    /// Sets [`fraction_lost`](Self::fraction_lost).
+    pub fn with_fraction_lost(mut self, fraction_lost: u8) -> Self {
+        self.fraction_lost = fraction_lost;
+        self
+    }
+
+    /// Sets [`total_lost`](Self::total_lost).
+    pub fn with_total_lost(mut self, total_lost: u32) -> Self {
+        self.total_lost = total_lost;
+        self
+    }
+
+    /// Sets [`last_sequence_number`](Self::last_sequence_number).
+    pub fn with_last_sequence_number(mut self, last_sequence_number: u32) -> Self {
+        self.last_sequence_number = last_sequence_number;
+        self
+    }
+
+    /// Sets [`jitter`](Self::jitter).
+    pub fn with_jitter(mut self, jitter: u32) -> Self {
+        self.jitter = jitter;
+        self
+    }
+
+    /// Sets [`last_sender_report`](Self::last_sender_report).
+    pub fn with_last_sender_report(mut self, last_sender_report: u32) -> Self {
+        self.last_sender_report = last_sender_report;
+        self
+    }
+
+    /// Sets [`delay`](Self::delay).
+    pub fn with_delay(mut self, delay: u32) -> Self {
+        self.delay = delay;
+        self
+    }
 }
 
 impl fmt::Display for ReceptionReport {

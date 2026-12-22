@@ -60,36 +60,31 @@ impl Side {
             .build(Instant::now())?;
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
         let addr = socket.local_addr()?;
-        let candidate = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: addr.ip().to_string(),
-                port: addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let candidate = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(addr.ip().to_string())
+                    .with_port(addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
         pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
         let sender = pc.add_track(MediaStreamTrack::new(
             "stream".to_owned(),
             format!("track-{ssrc}"),
             String::new(),
             RtpCodecKind::Audio,
-            vec![RTCRtpEncodingParameters {
-                rtp_coding_parameters: RTCRtpCodingParameters {
-                    ssrc: Some(ssrc),
-                    ..Default::default()
-                },
-                codec: RTCRtpCodec {
-                    mime_type: MIME_TYPE_OPUS.to_owned(),
-                    clock_rate: 48000,
-                    channels: 2,
-                    ..Default::default()
-                },
-                ..Default::default()
-            }],
+            vec![
+                RTCRtpEncodingParameters::default()
+                    .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc))
+                    .with_codec(
+                        RTCRtpCodec::default()
+                            .with_mime_type(MIME_TYPE_OPUS.to_owned())
+                            .with_clock_rate(48000)
+                            .with_channels(2),
+                    ),
+            ],
         ))?;
         Ok(Self {
             pc,
@@ -110,16 +105,14 @@ impl Side {
             return Ok(());
         };
         let codecs = sender.get_parameters().rtp_parameters.codecs.clone();
-        let header = rtp::header::Header {
-            version: 2,
-            payload_type: codecs.first().context("codec")?.payload_type,
-            sequence_number: self.sequence,
-            timestamp: u32::from(self.sequence) * 960,
-            ssrc: self.ssrc,
-            ..Default::default()
-        };
+        let header = rtp::header::Header::default()
+            .with_version(2)
+            .with_payload_type(codecs.first().context("codec")?.payload_type)
+            .with_sequence_number(self.sequence)
+            .with_timestamp(u32::from(self.sequence) * 960)
+            .with_ssrc(self.ssrc);
         let payload = Bytes::from_static(&[0; 32]);
-        sender.write_rtp(Instant::now(), rtp::packet::Packet { header, payload })?;
+        sender.write_rtp(Instant::now(), rtp::packet::Packet::new(header, payload))?;
         Ok(())
     }
 
@@ -135,16 +128,11 @@ impl Side {
         }
         let mut buf = [0u8; 2048];
         while let Ok((n, peer_addr)) = self.socket.try_recv_from(&mut buf) {
-            self.pc.handle_read(TaggedBytesMut {
-                now: Instant::now(),
-                transport: TransportContext {
-                    local_addr: self.socket.local_addr()?,
-                    peer_addr,
-                    ecn: None,
-                    transport_protocol: TransportProtocol::UDP,
-                },
-                message: BytesMut::from(&buf[..n]),
-            })?;
+            self.pc.handle_read(TaggedBytesMut::new(
+                Instant::now(),
+                TransportContext::new(self.socket.local_addr()?, peer_addr, TransportProtocol::UDP),
+                BytesMut::from(&buf[..n]),
+            ))?;
         }
         self.signaling_state();
         while let Some(msg) = self.pc.poll_read() {

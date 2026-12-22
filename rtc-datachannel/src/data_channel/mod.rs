@@ -29,6 +29,7 @@ const RECEIVE_MTU: usize = 8192;
 
 /// DataChannelConfig is used to configure the data channel.
 #[derive(Eq, PartialEq, Default, Clone, Debug)]
+#[non_exhaustive]
 pub struct DataChannelConfig {
     /// The reliability and ordering guarantees to request.
     pub channel_type: ChannelType,
@@ -48,8 +49,47 @@ pub struct DataChannelConfig {
     pub protocol: String,
 }
 
+impl DataChannelConfig {
+    /// Sets [`channel_type`](Self::channel_type).
+    pub fn with_channel_type(mut self, channel_type: ChannelType) -> Self {
+        self.channel_type = channel_type;
+        self
+    }
+
+    /// Sets [`negotiated`](Self::negotiated).
+    pub fn with_negotiated(mut self, negotiated: bool) -> Self {
+        self.negotiated = negotiated;
+        self
+    }
+
+    /// Sets [`priority`](Self::priority).
+    pub fn with_priority(mut self, priority: u16) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    /// Sets [`reliability_parameter`](Self::reliability_parameter).
+    pub fn with_reliability_parameter(mut self, reliability_parameter: u32) -> Self {
+        self.reliability_parameter = reliability_parameter;
+        self
+    }
+
+    /// Sets [`label`](Self::label).
+    pub fn with_label(mut self, label: String) -> Self {
+        self.label = label;
+        self
+    }
+
+    /// Sets [`protocol`](Self::protocol).
+    pub fn with_protocol(mut self, protocol: String) -> Self {
+        self.protocol = protocol;
+        self
+    }
+}
+
 /// DataChannelMessage is used to data sent over SCTP
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct DataChannelMessage {
     /// Identifies the SCTP association this message belongs to.
     pub association_handle: usize,
@@ -67,6 +107,38 @@ pub struct DataChannelMessage {
     /// transmitted to the peer, which already created its own channel with the
     /// pre-agreed stream id. Ignored for every other message.
     pub negotiated: bool,
+}
+
+impl DataChannelMessage {
+    /// Sets [`association_handle`](Self::association_handle).
+    pub fn with_association_handle(mut self, association_handle: usize) -> Self {
+        self.association_handle = association_handle;
+        self
+    }
+
+    /// Sets [`stream_id`](Self::stream_id).
+    pub fn with_stream_id(mut self, stream_id: u16) -> Self {
+        self.stream_id = stream_id;
+        self
+    }
+
+    /// Sets [`ppi`](Self::ppi).
+    pub fn with_ppi(mut self, ppi: PayloadProtocolIdentifier) -> Self {
+        self.ppi = ppi;
+        self
+    }
+
+    /// Sets [`payload`](Self::payload).
+    pub fn with_payload(mut self, payload: BytesMut) -> Self {
+        self.payload = payload;
+        self
+    }
+
+    /// Sets [`negotiated`](Self::negotiated).
+    pub fn with_negotiated(mut self, negotiated: bool) -> Self {
+        self.negotiated = negotiated;
+        self
+    }
 }
 
 /// DataChannel represents a data channel

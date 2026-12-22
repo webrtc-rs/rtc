@@ -351,6 +351,7 @@ use shared::error::{Error, Result};
 /// * [MDN RTCCertificate](https://developer.mozilla.org/en-US/docs/Web/API/RTCCertificate)
 /// * [W3C RTCCertificate](https://www.w3.org/TR/webrtc/#dom-rtccertificate)
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct RTCCertificate {
     /// DTLS certificate containing X.509 certificate chain and private key
     pub dtls_certificate: dtls::crypto::Certificate,

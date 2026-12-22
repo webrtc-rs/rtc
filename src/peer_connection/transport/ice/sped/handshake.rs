@@ -155,7 +155,7 @@ pub(crate) fn take_agent_events(
         HandshakePath::Ice => {}
         HandshakePath::Direct => return,
     }
-    while let Some(TaggedEvent { now, event }) = ice_transport.agent.poll_event() {
+    while let Some(TaggedEvent { now, event, .. }) = ice_transport.agent.poll_event() {
         match event {
             Event::EmbeddedDtlsPacket(packet) => {
                 read_outs.push_back(TaggedRTCMessageInternal {
@@ -167,7 +167,7 @@ pub(crate) fn take_agent_events(
                     ))),
                 });
             }
-            event => events.push_back(TaggedEvent { now, event }),
+            event => events.push_back(TaggedEvent::new(now, event)),
         }
     }
 }

@@ -29,17 +29,15 @@ fn addr(s: &str) -> SocketAddr {
 }
 
 fn host(local: &str) -> Result<RTCIceCandidateInit> {
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: addr(local).ip().to_string(),
-            port: addr(local).port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(addr(local).ip().to_string())
+                .with_port(addr(local).port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     Ok(RTCIceCandidate::from(&candidate).to_json()?)
 }
 
@@ -68,16 +66,11 @@ fn announced(pc: &mut RTCPeerConnection) -> Vec<RTCIceCandidate> {
 }
 
 fn deliver(to: &mut RTCPeerConnection, now: Instant, local: &str, peer: &str, bytes: &[u8]) {
-    let _ = to.handle_read(TaggedBytesMut {
+    let _ = to.handle_read(TaggedBytesMut::new(
         now,
-        transport: TransportContext {
-            local_addr: addr(local),
-            peer_addr: addr(peer),
-            ecn: None,
-            transport_protocol: TransportProtocol::UDP,
-        },
-        message: BytesMut::from(bytes),
-    });
+        TransportContext::new(addr(local), addr(peer), TransportProtocol::UDP),
+        BytesMut::from(bytes),
+    ));
 }
 
 /// Runs an offer/answer between a full offerer and `answer`, which has announced its candidates,
@@ -85,10 +78,7 @@ fn deliver(to: &mut RTCPeerConnection, now: Instant, local: &str, peer: &str, by
 fn connect(now: Instant, mut answer: RTCPeerConnection) -> Result<usize> {
     let mut offer = peer(now, SettingEngineBuilder::new().build())?;
     offer.add_local_candidate(host(OFFER)?)?;
-    let init = RTCDataChannelInit {
-        negotiated: Some(1),
-        ..Default::default()
-    };
+    let init = RTCDataChannelInit::default().with_negotiated(1);
     offer.create_data_channel("data", Some(init.clone()))?;
     answer.create_data_channel("data", Some(init))?;
 
@@ -229,10 +219,9 @@ fn a_tcp_host_candidate_gets_no_srflx_candidate() -> Result<()> {
         now,
         nat(&["203.0.113.1"], RTCIceCandidateType::Srflx).build(),
     )?;
-    pc.add_local_candidate(RTCIceCandidateInit {
-        candidate: "candidate:1 1 tcp 1671430143 10.0.0.1 9 typ host tcptype passive".to_owned(),
-        ..Default::default()
-    })?;
+    pc.add_local_candidate(RTCIceCandidateInit::default().with_candidate(
+        "candidate:1 1 tcp 1671430143 10.0.0.1 9 typ host tcptype passive".to_owned(),
+    ))?;
 
     let candidates = announced(&mut pc);
     assert_eq!(candidates.len(), 1, "{candidates:?}");

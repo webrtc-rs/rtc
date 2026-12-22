@@ -17,13 +17,12 @@ use sctp::StreamId;
 /// ```
 /// use rtc::data_channel::RTCDataChannelInit;
 ///
-/// let init = RTCDataChannelInit {
-///     ordered: false,
-///     max_retransmits: Some(3),
-///     ..Default::default()
-/// };
+/// let init = RTCDataChannelInit::default()
+///     .with_ordered(false)
+///     .with_max_retransmits(3);
 /// ```
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct RTCDataChannelInit {
     /// If set to `false`, data is allowed to be delivered out of order.
     ///
@@ -78,6 +77,38 @@ pub struct RTCDataChannelInit {
     ///
     /// [W3C specification]: https://www.w3.org/TR/webrtc/#dom-rtcdatachannelinit-negotiated
     pub negotiated: Option<StreamId>,
+}
+
+impl RTCDataChannelInit {
+    /// Sets [`ordered`](Self::ordered).
+    pub fn with_ordered(mut self, ordered: bool) -> Self {
+        self.ordered = ordered;
+        self
+    }
+
+    /// Sets [`max_packet_life_time`](Self::max_packet_life_time).
+    pub fn with_max_packet_life_time(mut self, max_packet_life_time: u16) -> Self {
+        self.max_packet_life_time = Some(max_packet_life_time);
+        self
+    }
+
+    /// Sets [`max_retransmits`](Self::max_retransmits).
+    pub fn with_max_retransmits(mut self, max_retransmits: u16) -> Self {
+        self.max_retransmits = Some(max_retransmits);
+        self
+    }
+
+    /// Sets [`protocol`](Self::protocol).
+    pub fn with_protocol(mut self, protocol: String) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// Sets [`negotiated`](Self::negotiated).
+    pub fn with_negotiated(mut self, negotiated: StreamId) -> Self {
+        self.negotiated = Some(negotiated);
+        self
+    }
 }
 
 impl Default for RTCDataChannelInit {

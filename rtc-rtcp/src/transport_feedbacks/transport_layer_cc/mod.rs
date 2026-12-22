@@ -55,6 +55,7 @@ use std::fmt;
 /// [draft-holmer-rmcat-transport-wide-cc-extensions-01, page 5]: https://tools.ietf.org/html/draft-holmer-rmcat-transport-wide-cc-extensions-01#page-5
 #[derive(Default, PartialEq, Eq, Debug, Clone)]
 #[repr(u16)]
+#[non_exhaustive]
 pub enum StatusChunkTypeTcc {
     #[default]
     /// A run-length chunk: one status repeated for a stated number of packets.
@@ -66,6 +67,7 @@ pub enum StatusChunkTypeTcc {
 /// type of packet status symbol and recv delta
 #[derive(Default, PartialEq, Eq, Debug, Copy, Clone)]
 #[repr(u16)]
+#[non_exhaustive]
 pub enum SymbolTypeTcc {
     /// <https://tools.ietf.org/html/draft-holmer-rmcat-transport-wide-cc-extensions-01#section-3.1.1>
     #[default]
@@ -82,6 +84,7 @@ pub enum SymbolTypeTcc {
 /// for status vector chunk
 #[derive(Default, PartialEq, Eq, Debug, Copy, Clone)]
 #[repr(u16)]
+#[non_exhaustive]
 pub enum SymbolSizeTypeTcc {
     /// <https://tools.ietf.org/html/draft-holmer-rmcat-transport-wide-cc-extensions-01#section-3.1.4>
     #[default]
@@ -122,6 +125,7 @@ impl From<u16> for SymbolTypeTcc {
 /// PacketStatusChunk has two kinds:
 /// RunLengthChunk and StatusVectorChunk
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PacketStatusChunk {
     /// A run-length encoded chunk.
     RunLengthChunk(RunLengthChunk),
@@ -155,6 +159,7 @@ impl Marshal for PacketStatusChunk {
 /// |T| S |       Run Length        |
 /// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct RunLengthChunk {
     /// T = TypeTCCRunLengthChunk
     pub type_tcc: StatusChunkTypeTcc,
@@ -163,6 +168,26 @@ pub struct RunLengthChunk {
     pub packet_status_symbol: SymbolTypeTcc,
     /// run_length: count of S
     pub run_length: u16,
+}
+
+impl RunLengthChunk {
+    /// Sets [`type_tcc`](Self::type_tcc).
+    pub fn with_type_tcc(mut self, type_tcc: StatusChunkTypeTcc) -> Self {
+        self.type_tcc = type_tcc;
+        self
+    }
+
+    /// Sets [`packet_status_symbol`](Self::packet_status_symbol).
+    pub fn with_packet_status_symbol(mut self, packet_status_symbol: SymbolTypeTcc) -> Self {
+        self.packet_status_symbol = packet_status_symbol;
+        self
+    }
+
+    /// Sets [`run_length`](Self::run_length).
+    pub fn with_run_length(mut self, run_length: u16) -> Self {
+        self.run_length = run_length;
+        self
+    }
 }
 
 impl MarshalSize for RunLengthChunk {
@@ -228,6 +253,7 @@ impl Unmarshal for RunLengthChunk {
 /// |T|S|       symbol list         |
 /// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct StatusVectorChunk {
     /// T = TypeTCCRunLengthChunk
     pub type_tcc: StatusChunkTypeTcc,
@@ -240,6 +266,26 @@ pub struct StatusVectorChunk {
     /// when symbol_size = TypeTCCSymbolSizeTwoBit, symbol_list is 7*2bit:
     /// TypeTCCPacketNotReceived TypeTCCPacketReceivedSmallDelta TypeTCCPacketReceivedLargeDelta or typePacketReserved
     pub symbol_list: Vec<SymbolTypeTcc>,
+}
+
+impl StatusVectorChunk {
+    /// Sets [`type_tcc`](Self::type_tcc).
+    pub fn with_type_tcc(mut self, type_tcc: StatusChunkTypeTcc) -> Self {
+        self.type_tcc = type_tcc;
+        self
+    }
+
+    /// Sets [`symbol_size`](Self::symbol_size).
+    pub fn with_symbol_size(mut self, symbol_size: SymbolSizeTypeTcc) -> Self {
+        self.symbol_size = symbol_size;
+        self
+    }
+
+    /// Sets [`symbol_list`](Self::symbol_list).
+    pub fn with_symbol_list(mut self, symbol_list: Vec<SymbolTypeTcc>) -> Self {
+        self.symbol_list = symbol_list;
+        self
+    }
 }
 
 impl MarshalSize for StatusVectorChunk {
@@ -325,11 +371,26 @@ impl Unmarshal for StatusVectorChunk {
 /// big delta is 2 bytes: [-8192.0, 8191.75]ms = [-8192000, 8191750]us = [-32768, 32767]*250us
 /// <https://tools.ietf.org/html/draft-holmer-rmcat-transport-wide-cc-extensions-01#section-3.1.5>
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct RecvDelta {
     /// Which symbol size this chunk uses.
     pub type_tcc_packet: SymbolTypeTcc,
     /// us
     pub delta: i64,
+}
+
+impl RecvDelta {
+    /// Sets [`type_tcc_packet`](Self::type_tcc_packet).
+    pub fn with_type_tcc_packet(mut self, type_tcc_packet: SymbolTypeTcc) -> Self {
+        self.type_tcc_packet = type_tcc_packet;
+        self
+    }
+
+    /// Sets [`delta`](Self::delta).
+    pub fn with_delta(mut self, delta: i64) -> Self {
+        self.delta = delta;
+        self
+    }
 }
 
 impl MarshalSize for RecvDelta {
@@ -447,6 +508,7 @@ const PACKET_STATUS_CHUNK_LENGTH: usize = 2;
 /// TransportLayerCC for sender-BWE
 /// <https://tools.ietf.org/html/draft-holmer-rmcat-transport-wide-cc-extensions-01#page-5>
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
+#[non_exhaustive]
 pub struct TransportLayerCc {
     /// SSRC of sender
     pub sender_ssrc: u32,
@@ -464,6 +526,56 @@ pub struct TransportLayerCc {
     pub packet_chunks: Vec<PacketStatusChunk>,
     /// recv_deltas
     pub recv_deltas: Vec<RecvDelta>,
+}
+
+impl TransportLayerCc {
+    /// Sets [`sender_ssrc`](Self::sender_ssrc).
+    pub fn with_sender_ssrc(mut self, sender_ssrc: u32) -> Self {
+        self.sender_ssrc = sender_ssrc;
+        self
+    }
+
+    /// Sets [`media_ssrc`](Self::media_ssrc).
+    pub fn with_media_ssrc(mut self, media_ssrc: u32) -> Self {
+        self.media_ssrc = media_ssrc;
+        self
+    }
+
+    /// Sets [`base_sequence_number`](Self::base_sequence_number).
+    pub fn with_base_sequence_number(mut self, base_sequence_number: u16) -> Self {
+        self.base_sequence_number = base_sequence_number;
+        self
+    }
+
+    /// Sets [`packet_status_count`](Self::packet_status_count).
+    pub fn with_packet_status_count(mut self, packet_status_count: u16) -> Self {
+        self.packet_status_count = packet_status_count;
+        self
+    }
+
+    /// Sets [`reference_time`](Self::reference_time).
+    pub fn with_reference_time(mut self, reference_time: u32) -> Self {
+        self.reference_time = reference_time;
+        self
+    }
+
+    /// Sets [`fb_pkt_count`](Self::fb_pkt_count).
+    pub fn with_fb_pkt_count(mut self, fb_pkt_count: u8) -> Self {
+        self.fb_pkt_count = fb_pkt_count;
+        self
+    }
+
+    /// Sets [`packet_chunks`](Self::packet_chunks).
+    pub fn with_packet_chunks(mut self, packet_chunks: Vec<PacketStatusChunk>) -> Self {
+        self.packet_chunks = packet_chunks;
+        self
+    }
+
+    /// Sets [`recv_deltas`](Self::recv_deltas).
+    pub fn with_recv_deltas(mut self, recv_deltas: Vec<RecvDelta>) -> Self {
+        self.recv_deltas = recv_deltas;
+        self
+    }
 }
 
 impl fmt::Display for TransportLayerCc {

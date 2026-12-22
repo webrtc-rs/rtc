@@ -26,20 +26,18 @@ fn create_rtp_packet(ssrc: u32, seq: u16, timestamp: u32, payload_len: usize) ->
         *byte = (i % 256) as u8;
     }
 
-    TaggedPacket {
-        now: Instant::now(),
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-            header: rtp::header::Header {
-                ssrc,
-                sequence_number: seq,
-                timestamp,
-                payload_type: 96,
-                ..Default::default()
-            },
-            payload: payload.into(),
-        })),
-    }
+    TaggedPacket::new(
+        Instant::now(),
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+            rtp::header::Header::default()
+                .with_ssrc(ssrc)
+                .with_sequence_number(seq)
+                .with_timestamp(timestamp)
+                .with_payload_type(96),
+            payload.into(),
+        ))),
+    )
 }
 
 /// Helper to create a tagged RTP packet with custom timestamp.
@@ -57,46 +55,33 @@ fn create_rtp_packet_with_time(
 
 /// Stream info with NACK support.
 fn nack_stream_info(ssrc: u32) -> StreamInfo {
-    StreamInfo {
-        ssrc,
-        clock_rate: 90000,
-        mime_type: "video/VP8".to_string(),
-        payload_type: 96,
-        rtcp_feedback: vec![RTCPFeedback {
-            typ: "nack".to_string(),
-            parameter: String::new(),
-        }],
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(ssrc)
+        .with_clock_rate(90000)
+        .with_mime_type("video/VP8".to_string())
+        .with_payload_type(96)
+        .with_rtcp_feedback(vec![RTCPFeedback::default().with_typ("nack".to_string())])
 }
 
 /// Stream info with NACK and RTX support.
 fn nack_rtx_stream_info(ssrc: u32, rtx_ssrc: u32, rtx_pt: u8) -> StreamInfo {
-    StreamInfo {
-        ssrc,
-        ssrc_rtx: Some(rtx_ssrc),
-        clock_rate: 90000,
-        mime_type: "video/VP8".to_string(),
-        payload_type: 96,
-        payload_type_rtx: Some(rtx_pt),
-        rtcp_feedback: vec![RTCPFeedback {
-            typ: "nack".to_string(),
-            parameter: String::new(),
-        }],
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(ssrc)
+        .with_ssrc_rtx(rtx_ssrc)
+        .with_clock_rate(90000)
+        .with_mime_type("video/VP8".to_string())
+        .with_payload_type(96)
+        .with_payload_type_rtx(rtx_pt)
+        .with_rtcp_feedback(vec![RTCPFeedback::default().with_typ("nack".to_string())])
 }
 
 /// Stream info without NACK support.
 fn no_nack_stream_info(ssrc: u32) -> StreamInfo {
-    StreamInfo {
-        ssrc,
-        clock_rate: 90000,
-        mime_type: "video/VP8".to_string(),
-        payload_type: 96,
-        rtcp_feedback: vec![],
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(ssrc)
+        .with_clock_rate(90000)
+        .with_mime_type("video/VP8".to_string())
+        .with_payload_type(96)
 }
 
 /// Create a NACK RTCP packet.
@@ -106,17 +91,16 @@ fn create_nack_packet(
     media_ssrc: u32,
     nacks: Vec<rtcp::transport_feedbacks::transport_layer_nack::NackPair>,
 ) -> TaggedPacket {
-    let nack = rtcp::transport_feedbacks::transport_layer_nack::TransportLayerNack {
-        sender_ssrc,
-        media_ssrc,
-        nacks,
-    };
+    let nack = rtcp::transport_feedbacks::transport_layer_nack::TransportLayerNack::default()
+        .with_sender_ssrc(sender_ssrc)
+        .with_media_ssrc(media_ssrc)
+        .with_nacks(nacks);
 
-    TaggedPacket {
+    TaggedPacket::new(
         now,
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(nack)])),
-    }
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtcp(vec![Box::new(nack)])),
+    )
 }
 
 // =============================================================================
@@ -321,10 +305,11 @@ fn test_nack_responder_retransmits_packet() {
         base_time,
         0x11111111,
         ssrc,
-        vec![rtcp::transport_feedbacks::transport_layer_nack::NackPair {
-            packet_id: 3,
-            lost_packets: 0b0000_0000_0000_0010, // bit 1 = packet 5 (3 + 1 + 1)
-        }],
+        vec![
+            rtcp::transport_feedbacks::transport_layer_nack::NackPair::default()
+                .with_packet_id(3)
+                .with_lost_packets(0b0000_0000_0000_0010), // bit 1 = packet 5 (3 + 1 + 1)
+        ],
     );
     chain.handle_read(nack).unwrap();
 
@@ -381,10 +366,11 @@ fn test_nack_responder_rtx_retransmission() {
         base_time,
         0x11111111,
         ssrc,
-        vec![rtcp::transport_feedbacks::transport_layer_nack::NackPair {
-            packet_id: 2,
-            lost_packets: 0,
-        }],
+        vec![
+            rtcp::transport_feedbacks::transport_layer_nack::NackPair::default()
+                .with_packet_id(2)
+                .with_lost_packets(0),
+        ],
     );
     chain.handle_read(nack).unwrap();
 
@@ -442,10 +428,11 @@ fn test_nack_responder_ignores_expired_packets() {
         base_time,
         0x11111111,
         ssrc,
-        vec![rtcp::transport_feedbacks::transport_layer_nack::NackPair {
-            packet_id: 0,
-            lost_packets: 0,
-        }],
+        vec![
+            rtcp::transport_feedbacks::transport_layer_nack::NackPair::default()
+                .with_packet_id(0)
+                .with_lost_packets(0),
+        ],
     );
     chain.handle_read(nack).unwrap();
     while chain.poll_read().is_some() {}
@@ -545,10 +532,11 @@ fn test_combined_nack_generator_and_responder() {
         base_time,
         remote_ssrc,
         local_ssrc,
-        vec![rtcp::transport_feedbacks::transport_layer_nack::NackPair {
-            packet_id: 2,
-            lost_packets: 0,
-        }],
+        vec![
+            rtcp::transport_feedbacks::transport_layer_nack::NackPair::default()
+                .with_packet_id(2)
+                .with_lost_packets(0),
+        ],
     );
     chain.handle_read(nack).unwrap();
     while chain.poll_read().is_some() {}
@@ -847,11 +835,11 @@ fn test_nack_example_simulation() {
     // === SENDER RECEIVES NACK AND RETRANSMITS ===
     // Pass NACK to sender (simulating RTCP being sent back)
     for nack in &nack_packets {
-        let nack_pkt = TaggedPacket {
-            now: base_time,
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(nack.clone())])),
-        };
+        let nack_pkt = TaggedPacket::new(
+            base_time,
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtcp(vec![Box::new(nack.clone())])),
+        );
         sender.handle_read(nack_pkt).unwrap();
     }
 
@@ -956,11 +944,11 @@ fn test_nack_example_with_rtx() {
 
     // === SENDER RECEIVES NACK AND RETRANSMITS VIA RTX ===
     for nack in &nack_packets {
-        let nack_pkt = TaggedPacket {
-            now: base_time,
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(nack.clone())])),
-        };
+        let nack_pkt = TaggedPacket::new(
+            base_time,
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtcp(vec![Box::new(nack.clone())])),
+        );
         sender.handle_read(nack_pkt).unwrap();
     }
 
@@ -1074,11 +1062,11 @@ fn test_continuous_stream_with_nack_recovery() {
             while let Some(nack_pkt) = receiver.poll_write() {
                 if let Packet::Rtcp(rtcp_packets) = nack_pkt.message.packet {
                     // Forward NACK to sender
-                    let sender_nack = TaggedPacket {
-                        now: pkt_time,
-                        transport: TransportContext::default(),
-                        message: AttributedPacket::new(Packet::Rtcp(rtcp_packets)),
-                    };
+                    let sender_nack = TaggedPacket::new(
+                        pkt_time,
+                        TransportContext::default(),
+                        AttributedPacket::new(Packet::Rtcp(rtcp_packets)),
+                    );
                     sender.handle_read(sender_nack).unwrap();
                     while sender.poll_read().is_some() {}
 
@@ -1100,11 +1088,11 @@ fn test_continuous_stream_with_nack_recovery() {
 
     while let Some(nack_pkt) = receiver.poll_write() {
         if let Packet::Rtcp(rtcp_packets) = nack_pkt.message.packet {
-            let sender_nack = TaggedPacket {
-                now: final_time,
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtcp(rtcp_packets)),
-            };
+            let sender_nack = TaggedPacket::new(
+                final_time,
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtcp(rtcp_packets)),
+            );
             sender.handle_read(sender_nack).unwrap();
             while sender.poll_read().is_some() {}
 
@@ -1220,11 +1208,11 @@ fn test_nack_sequence_wraparound() {
             }
 
             // Forward to sender
-            let nack_pkt = TaggedPacket {
-                now: base_time,
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtcp(rtcp_packets)),
-            };
+            let nack_pkt = TaggedPacket::new(
+                base_time,
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtcp(rtcp_packets)),
+            );
             sender.handle_read(nack_pkt).unwrap();
         }
     }
@@ -1299,10 +1287,11 @@ fn a_retransmission_is_tagged_and_an_original_is_not() {
             epoch,
             0,
             SSRC,
-            vec![rtcp::transport_feedbacks::transport_layer_nack::NackPair {
-                packet_id: 1,
-                lost_packets: 0,
-            }],
+            vec![
+                rtcp::transport_feedbacks::transport_layer_nack::NackPair::default()
+                    .with_packet_id(1)
+                    .with_lost_packets(0),
+            ],
         ))
         .expect("read");
     while chain.poll_read().is_some() {}
@@ -1335,9 +1324,10 @@ type NackPair = rtcp::transport_feedbacks::transport_layer_nack::NackPair;
 fn nack_pairs(first: u16, count: u16) -> Vec<NackPair> {
     (0..count)
         .step_by(17)
-        .map(|offset| NackPair {
-            packet_id: first.wrapping_add(offset),
-            lost_packets: u16::MAX,
+        .map(|offset| {
+            NackPair::default()
+                .with_packet_id(first.wrapping_add(offset))
+                .with_lost_packets(u16::MAX)
         })
         .collect()
 }
@@ -1404,10 +1394,11 @@ impl<C: Interceptor> NackSender<C> {
     fn nack_one(&mut self, millis: u64, packet_id: u16) -> Vec<u16> {
         self.nack(
             millis,
-            vec![NackPair {
-                packet_id,
-                lost_packets: 0,
-            }],
+            vec![
+                NackPair::default()
+                    .with_packet_id(packet_id)
+                    .with_lost_packets(0),
+            ],
         )
     }
 
@@ -1460,10 +1451,11 @@ fn test_nack_responder_goes_on_with_other_payload_types() {
         sender.at(500),
         1,
         ssrc,
-        vec![NackPair {
-            packet_id: after,
-            lost_packets: 0,
-        }],
+        vec![
+            NackPair::default()
+                .with_packet_id(after)
+                .with_lost_packets(0),
+        ],
     );
     sender.chain.handle_read(nack).unwrap();
     let packet = sender.chain.poll_write().unwrap().message.packet;
@@ -1539,10 +1531,9 @@ fn test_nack_responder_does_not_repeat_retransmissions() {
     for rtx in [false, true] {
         let mut sender = nack_sender(512, rtx);
         let packets: Vec<u16> = (0..10).map(|i| sender.send(i, 500)).collect();
-        let pair = NackPair {
-            packet_id: packets[3],
-            lost_packets: 0b101,
-        };
+        let pair = NackPair::default()
+            .with_packet_id(packets[3])
+            .with_lost_packets(0b101);
         // within a NACK, and in further ones
         let mut first = sender.nack(100, vec![pair; 50]);
         first.sort_unstable();
@@ -1678,9 +1669,10 @@ fn test_nack_responder_repairs_heavy_loss() {
             }
             let pairs = missing
                 .iter()
-                .map(|(packet_id, _)| NackPair {
-                    packet_id: *packet_id,
-                    lost_packets: 0,
+                .map(|(packet_id, _)| {
+                    NackPair::default()
+                        .with_packet_id(*packet_id)
+                        .with_lost_packets(0)
                 })
                 .collect();
             for packet in sender.nack(millis + 10, pairs) {

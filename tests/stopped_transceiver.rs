@@ -226,17 +226,15 @@ fn stopping_bundle_tag_moves_candidates_to_surviving_audio() -> Result<()> {
     let (mut a, mut b) = (peer()?, peer()?);
     let video = a.add_transceiver_from_kind(RtpCodecKind::Video, None)?;
     let audio = a.add_transceiver_from_kind(RtpCodecKind::Audio, None)?;
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".into(),
-            address: "192.0.2.1".into(),
-            port: 5555,
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".into())
+                .with_address("192.0.2.1".into())
+                .with_port(5555)
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     a.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
     exchange(&mut a, &mut b)?;
     a.rtp_transceiver(video).unwrap().stop()?;

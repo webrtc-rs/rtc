@@ -41,26 +41,22 @@ fn main() -> Result<(), Error> {
 
     let mut msg = Message::new();
     msg.build(&[Box::<TransactionId>::default(), Box::new(BINDING_REQUEST)])?;
-    client.handle_write(TaggedMessage {
-        now: Instant::now(),
-        message: msg,
-    })?;
+    client.handle_write(TaggedMessage::new(Instant::now(), msg))?;
     while let Some(transmit) = client.poll_write() {
         conn.send(&transmit.message)?;
     }
 
     let mut buf = vec![0u8; 1500];
     let n = conn.recv(&mut buf)?;
-    client.handle_read(TaggedBytesMut {
-        now: Instant::now(),
-        transport: TransportContext {
-            local_addr: conn.local_addr()?,
-            peer_addr: conn.peer_addr()?,
-            transport_protocol: TransportProtocol::UDP,
-            ecn: None,
-        },
-        message: BytesMut::from(&buf[..n]),
-    })?;
+    client.handle_read(TaggedBytesMut::new(
+        Instant::now(),
+        TransportContext::new(
+            conn.local_addr()?,
+            conn.peer_addr()?,
+            TransportProtocol::UDP,
+        ),
+        BytesMut::from(&buf[..n]),
+    ))?;
 
     if let Some(event) = client.poll_event() {
         if let StunEvent::Message(msg) = event {

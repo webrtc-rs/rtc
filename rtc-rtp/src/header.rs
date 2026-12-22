@@ -71,6 +71,7 @@ pub const CSRC_LENGTH: usize = 4;
 
 #[derive(Debug, Eq, PartialEq, Default, Clone)]
 /// One RTP header extension: an id and its payload bytes.
+#[non_exhaustive]
 pub struct Extension {
     /// The extension id, as negotiated by `a=extmap`.
     pub id: u8,
@@ -78,9 +79,24 @@ pub struct Extension {
     pub payload: Bytes,
 }
 
+impl Extension {
+    /// Sets [`id`](Self::id).
+    pub fn with_id(mut self, id: u8) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Sets [`payload`](Self::payload).
+    pub fn with_payload(mut self, payload: Bytes) -> Self {
+        self.payload = payload;
+        self
+    }
+}
+
 /// Header represents an RTP packet header
 /// NOTE: PayloadOffset is populated by Marshal/Unmarshal and should not be modified
 #[derive(Debug, Eq, PartialEq, Default, Clone)]
+#[non_exhaustive]
 pub struct Header {
     /// The RTP version, always 2.
     pub version: u8,
@@ -115,6 +131,86 @@ pub struct Header {
     pub extensions: Vec<Extension>,
     /// Padding bytes appended to the extension block so it ends on a 32-bit boundary.
     pub extensions_padding: usize,
+}
+
+impl Header {
+    /// Sets [`version`](Self::version).
+    pub fn with_version(mut self, version: u8) -> Self {
+        self.version = version;
+        self
+    }
+
+    /// Sets [`padding`](Self::padding).
+    pub fn with_padding(mut self, padding: bool) -> Self {
+        self.padding = padding;
+        self
+    }
+
+    /// Sets [`padding_size`](Self::padding_size).
+    pub fn with_padding_size(mut self, padding_size: u8) -> Self {
+        self.padding_size = padding_size;
+        self
+    }
+
+    /// Sets [`extension`](Self::extension).
+    pub fn with_extension(mut self, extension: bool) -> Self {
+        self.extension = extension;
+        self
+    }
+
+    /// Sets [`marker`](Self::marker).
+    pub fn with_marker(mut self, marker: bool) -> Self {
+        self.marker = marker;
+        self
+    }
+
+    /// Sets [`payload_type`](Self::payload_type).
+    pub fn with_payload_type(mut self, payload_type: u8) -> Self {
+        self.payload_type = payload_type;
+        self
+    }
+
+    /// Sets [`sequence_number`](Self::sequence_number).
+    pub fn with_sequence_number(mut self, sequence_number: u16) -> Self {
+        self.sequence_number = sequence_number;
+        self
+    }
+
+    /// Sets [`timestamp`](Self::timestamp).
+    pub fn with_timestamp(mut self, timestamp: u32) -> Self {
+        self.timestamp = timestamp;
+        self
+    }
+
+    /// Sets [`ssrc`](Self::ssrc).
+    pub fn with_ssrc(mut self, ssrc: u32) -> Self {
+        self.ssrc = ssrc;
+        self
+    }
+
+    /// Sets [`csrc`](Self::csrc).
+    pub fn with_csrc(mut self, csrc: Vec<u32>) -> Self {
+        self.csrc = csrc;
+        self
+    }
+
+    /// Sets [`extension_profile`](Self::extension_profile).
+    pub fn with_extension_profile(mut self, extension_profile: u16) -> Self {
+        self.extension_profile = extension_profile;
+        self
+    }
+
+    /// Sets [`extensions`](Self::extensions).
+    pub fn with_extensions(mut self, extensions: Vec<Extension>) -> Self {
+        self.extensions = extensions;
+        self
+    }
+
+    /// Sets [`extensions_padding`](Self::extensions_padding).
+    pub fn with_extensions_padding(mut self, extensions_padding: usize) -> Self {
+        self.extensions_padding = extensions_padding;
+        self
+    }
 }
 
 impl Unmarshal for Header {

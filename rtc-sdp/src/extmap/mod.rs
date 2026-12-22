@@ -47,6 +47,7 @@ pub const VIDEO_ORIENTATION_URI: &str = "urn:3gpp:video-orientation";
 
 /// ExtMap represents the activation of a single RTP header extension
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ExtMap {
     /// The id this extension is negotiated under, as it appears in RTP packets.
     pub value: u16,
@@ -56,6 +57,32 @@ pub struct ExtMap {
     pub uri: Option<Url>,
     /// Extension-specific attributes trailing the URI.
     pub ext_attr: Option<String>,
+}
+
+impl ExtMap {
+    /// Sets [`value`](Self::value).
+    pub fn with_value(mut self, value: u16) -> Self {
+        self.value = value;
+        self
+    }
+
+    /// Sets [`direction`](Self::direction).
+    pub fn with_direction(mut self, direction: Direction) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// Sets [`uri`](Self::uri).
+    pub fn with_uri(mut self, uri: Url) -> Self {
+        self.uri = Some(uri);
+        self
+    }
+
+    /// Sets [`ext_attr`](Self::ext_attr).
+    pub fn with_ext_attr(mut self, ext_attr: String) -> Self {
+        self.ext_attr = Some(ext_attr);
+        self
+    }
 }
 
 impl fmt::Display for ExtMap {

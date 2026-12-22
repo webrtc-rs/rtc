@@ -179,33 +179,27 @@ async fn run(input_sdp_file: String) -> Result<()> {
 
     // Register VP8 codec for video
     media_engine.register_codec(
-        RTCRtpCodecParameters {
-            rtp_codec: RTCRtpCodec {
-                mime_type: MIME_TYPE_VP8.to_string(),
-                clock_rate: 90000,
-                channels: 0,
-                sdp_fmtp_line: "".to_string(),
-                rtcp_feedback: vec![],
-            },
-            payload_type: 96,
-            ..Default::default()
-        },
+        RTCRtpCodecParameters::default()
+            .with_rtp_codec(
+                RTCRtpCodec::default()
+                    .with_mime_type(MIME_TYPE_VP8.to_string())
+                    .with_clock_rate(90000)
+                    .with_channels(0),
+            )
+            .with_payload_type(96),
         RtpCodecKind::Video,
     )?;
 
     // Register Opus codec for audio
     media_engine.register_codec(
-        RTCRtpCodecParameters {
-            rtp_codec: RTCRtpCodec {
-                mime_type: MIME_TYPE_OPUS.to_string(),
-                clock_rate: 48000,
-                channels: 2,
-                sdp_fmtp_line: "".to_string(),
-                rtcp_feedback: vec![],
-            },
-            payload_type: 111,
-            ..Default::default()
-        },
+        RTCRtpCodecParameters::default()
+            .with_rtp_codec(
+                RTCRtpCodec::default()
+                    .with_mime_type(MIME_TYPE_OPUS.to_string())
+                    .with_clock_rate(48000)
+                    .with_channels(2),
+            )
+            .with_payload_type(111),
         RtpCodecKind::Audio,
     )?;
 
@@ -218,10 +212,9 @@ async fn run(input_sdp_file: String) -> Result<()> {
     let registry = register_default_interceptors(registry, &mut media_engine)?;
 
     let config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_string()],
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![
+            RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_string()]),
+        ])
         .build();
 
     let mut peer_connection = RTCPeerConnectionBuilder::new()
@@ -243,17 +236,15 @@ async fn run(input_sdp_file: String) -> Result<()> {
 
     peer_connection.set_remote_description(Instant::now(), offer)?;
 
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: local_addr.ip().to_string(),
-            port: local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(local_addr.ip().to_string())
+                .with_port(local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     peer_connection.add_local_candidate(local_candidate_init)?;
 
@@ -403,7 +394,7 @@ async fn run(input_sdp_file: String) -> Result<()> {
             res = event_rx.recv() => {
                 match res {
                     Some(event) => {
-                        peer_connection.handle_event(TaggedRTCEvent { now: Instant::now(), event: event })?;
+                        peer_connection.handle_event(TaggedRTCEvent::new(Instant::now(), event))?;
                     }
                     None => {
                         eprintln!("event_rx closed");
@@ -418,16 +409,7 @@ async fn run(input_sdp_file: String) -> Result<()> {
                 match res {
                     Ok((n, peer_addr)) => {
                         trace!("socket read {} bytes from {}", n, peer_addr);
-                        peer_connection.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&buf[..n]),
-                        })?;
+                        peer_connection.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
                     }
                     Err(err) => {
                         eprintln!("socket read error {}", err);

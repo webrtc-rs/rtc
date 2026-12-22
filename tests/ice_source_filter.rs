@@ -32,17 +32,15 @@ fn is_stun(datagram: &[u8]) -> bool {
 
 fn new_peer(now: Instant, local: &str) -> Result<RTCPeerConnection> {
     let mut pc = RTCPeerConnectionBuilder::new().build(now)?;
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: addr(local).ip().to_string(),
-            port: addr(local).port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(addr(local).ip().to_string())
+                .with_port(addr(local).port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     let init: RTCIceCandidateInit = RTCIceCandidate::from(&candidate).to_json()?;
     pc.add_local_candidate(init)?;
     Ok(pc)
@@ -62,16 +60,11 @@ struct Net {
 }
 
 fn deliver(to: &mut RTCPeerConnection, now: Instant, local: &str, peer: SocketAddr, bytes: &[u8]) {
-    let _ = to.handle_read(TaggedBytesMut {
+    let _ = to.handle_read(TaggedBytesMut::new(
         now,
-        transport: TransportContext {
-            local_addr: addr(local),
-            peer_addr: peer,
-            ecn: None,
-            transport_protocol: TransportProtocol::UDP,
-        },
-        message: BytesMut::from(bytes),
-    });
+        TransportContext::new(addr(local), peer, TransportProtocol::UDP),
+        BytesMut::from(bytes),
+    ));
 }
 
 impl Net {
@@ -86,10 +79,7 @@ impl Net {
             open: 0,
             received: vec![],
         };
-        let init = RTCDataChannelInit {
-            negotiated: Some(1),
-            ..Default::default()
-        };
+        let init = RTCDataChannelInit::default().with_negotiated(1);
         let id = net
             .offer
             .create_data_channel("data", Some(init.clone()))?

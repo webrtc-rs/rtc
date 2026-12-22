@@ -396,33 +396,28 @@ async fn run(
     // Create a MediaEngine object to configure the supported codec
     let mut media_engine = MediaEngine::default();
 
-    let video_codec = RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: MIME_TYPE_VP8.to_owned(),
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: "".to_owned(),
-            rtcp_feedback: vec![],
-        },
-        payload_type: 96,
-        ..Default::default()
-    };
+    let video_codec = RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(MIME_TYPE_VP8.to_owned())
+                .with_clock_rate(90000)
+                .with_channels(0),
+        )
+        .with_payload_type(96);
     media_engine.register_codec(video_codec.clone(), RtpCodecKind::Video)?;
 
     // The repair stream is a codec in its own right, and both halves of the association have to be
     // negotiated: a FEC SSRC with no payload type is not a usable repair flow, and the encoder
     // declines to bind without both.
-    let fec_codec = RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: MIME_TYPE_FLEX_FEC03.to_owned(),
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: "repair-window=10000000".to_owned(),
-            rtcp_feedback: vec![],
-        },
-        payload_type: FLEX_FEC_PAYLOAD_TYPE,
-        ..Default::default()
-    };
+    let fec_codec = RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(MIME_TYPE_FLEX_FEC03.to_owned())
+                .with_clock_rate(90000)
+                .with_channels(0)
+                .with_sdp_fmtp_line("repair-window=10000000".to_owned()),
+        )
+        .with_payload_type(FLEX_FEC_PAYLOAD_TYPE);
     if !no_fec {
         media_engine.register_codec(fec_codec, RtpCodecKind::Video)?;
     }
@@ -460,10 +455,9 @@ async fn run(
 
     // Create RTC peer connection configuration
     let config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_string()],
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![
+            RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_string()]),
+        ])
         .build();
 
     // Create a new RTCPeerConnection
@@ -477,40 +471,37 @@ async fn run(
     let ssrc: SSRC = rand::random::<u32>();
     let fec_ssrc: SSRC = rand::random::<u32>();
 
+    let mut coding = RTCRtpCodingParameters::default().with_ssrc(ssrc);
+    // The other half of the repair association: the SSRC the encoder sends repair packets on,
+    // and the one `DropFilter` exempts. Naming it here rather than letting one be minted keeps
+    // every SSRC this example puts on the wire explicit.
+    coding.fec = (!no_fec).then_some(RTCRtpFecParameters::default().with_ssrc(fec_ssrc));
+
     let output_track = MediaStreamTrack::new(
         "webrtc-rs-stream-id-video".to_owned(),
         "webrtc-rs-track-id-video".to_owned(),
         "webrtc-rs-track-label-video".to_owned(),
         RtpCodecKind::Video,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(ssrc),
-                // The other half of the repair association: the SSRC the encoder sends repair
-                // packets on, and the one `DropFilter` exempts. Naming it here rather than
-                // letting one be minted keeps every SSRC this example puts on the wire explicit.
-                fec: (!no_fec).then_some(RTCRtpFecParameters { ssrc: fec_ssrc }),
-                ..Default::default()
-            },
-            codec: video_codec.rtp_codec.clone(),
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(coding)
+                .with_codec(video_codec.rtp_codec.clone()),
+        ],
     );
 
     // Add this newly created track to the PeerConnection
     let video_sender_id = peer_connection.add_track(output_track)?;
 
     // Add local candidate
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: local_addr.ip().to_string(),
-            port: local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(local_addr.ip().to_string())
+                .with_port(local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     peer_connection.add_local_candidate(local_candidate_init)?;
 
@@ -703,16 +694,7 @@ async fn run(
                 match res {
                     Ok((n, peer_addr)) => {
                         trace!("socket read {} bytes", n);
-                        peer_connection.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&buf[..n]),
-                        })?;
+                        peer_connection.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
                     }
                     Err(err) => {
                         eprintln!("socket read error {}", err);

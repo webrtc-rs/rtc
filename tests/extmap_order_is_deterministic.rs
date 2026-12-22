@@ -21,9 +21,7 @@ fn peer(extensions: impl Iterator<Item = u16>) -> RTCPeerConnection {
     let mut media = MediaEngine::default();
     media.register_default_codecs().unwrap();
     for extension in extensions {
-        let capability = RTCRtpHeaderExtensionCapability {
-            uri: uri(extension),
-        };
+        let capability = RTCRtpHeaderExtensionCapability::default().with_uri(uri(extension));
         media
             .register_header_extension(capability, RtpCodecKind::Video, None)
             .unwrap();

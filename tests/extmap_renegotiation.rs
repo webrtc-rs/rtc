@@ -20,7 +20,7 @@ fn peer() -> RTCPeerConnection {
         for uri in [MID, TWCC] {
             media
                 .register_header_extension(
-                    RTCRtpHeaderExtensionCapability { uri: uri.into() },
+                    RTCRtpHeaderExtensionCapability::default().with_uri(uri.into()),
                     kind,
                     None,
                 )

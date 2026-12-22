@@ -17,11 +17,9 @@
 //! # fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! let mut pc = RTCPeerConnectionBuilder::new().build(Instant::now())?;
 //!
-//! let init = RTCDataChannelInit {
-//!     ordered: true,
-//!     max_retransmits: Some(3),
-//!     ..Default::default()
-//! };
+//! let init = RTCDataChannelInit::default()
+//!     .with_ordered(true)
+//!     .with_max_retransmits(3);
 //!
 //! // Create a data channel with label "my-channel"
 //! let dc = pc.create_data_channel("my-channel", Some(init))?;

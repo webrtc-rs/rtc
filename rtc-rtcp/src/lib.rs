@@ -49,10 +49,9 @@
 //! use shared::marshal::Marshal;
 //!
 //! # fn example(sender_ssrc: u32, media_ssrc: u32) -> Result<(), Box<dyn std::error::Error>> {
-//! let pli = PictureLossIndication {
-//!     sender_ssrc,
-//!     media_ssrc,
-//! };
+//! let pli = PictureLossIndication::default()
+//!     .with_sender_ssrc(sender_ssrc)
+//!     .with_media_ssrc(media_ssrc);
 //! let pli_data = pli.marshal()?;
 //! # Ok(())
 //! # }

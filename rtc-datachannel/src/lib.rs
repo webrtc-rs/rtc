@@ -26,13 +26,13 @@
 //! use shared::marshal::{Marshal, Unmarshal};
 //!
 //! # fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! let open = Message::DataChannelOpen(DataChannelOpen {
-//!     channel_type: ChannelType::PartialReliableRexmit,
-//!     priority: 256,
-//!     reliability_parameter: 3, // give up after 3 retransmissions
-//!     label: b"chat".to_vec(),
-//!     protocol: Vec::new(),
-//! });
+//! let open = Message::DataChannelOpen(DataChannelOpen::new(
+//!     ChannelType::PartialReliableRexmit,
+//!     256,
+//!     3, // give up after 3 retransmissions
+//!     b"chat".to_vec(),
+//!     Vec::new(),
+//! ));
 //! assert_eq!(open.message_type(), MessageType::DataChannelOpen);
 //!
 //! let encoded = open.marshal()?;

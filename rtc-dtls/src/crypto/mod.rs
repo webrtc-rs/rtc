@@ -59,6 +59,7 @@ fn signature_verification_error(error: crypto::CryptoError) -> Error {
 
 /// A X.509 certificate(s) used to authenticate a DTLS connection.
 #[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
 pub struct Certificate {
     /// DER-encoded certificates.
     pub certificate: Vec<CertificateDer<'static>>,
@@ -202,6 +203,7 @@ pub(crate) fn value_key_message(
 
 /// Provider-neutral DTLS signing key.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct CryptoPrivateKey {
     /// Provider-owned signing key. It may be non-exportable.
     pub signing_key: Arc<dyn SigningKey>,
@@ -348,10 +350,7 @@ fn verify_signature(
     crypto
         .verify_signature(
             scheme,
-            PublicKey {
-                encoding,
-                bytes: &subject_pki.subject_public_key.data,
-            },
+            PublicKey::new(encoding, &subject_pki.subject_public_key.data),
             message,
             remote_key_signature,
         )

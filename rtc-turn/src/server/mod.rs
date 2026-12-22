@@ -303,11 +303,10 @@ impl Server {
                 return self.error_response(tuple, &request, CODE_UNKNOWN_ATTRIBUTE, None, unknown);
             }
             let mut response = message::response(&request, CLASS_SUCCESS_RESPONSE);
-            XorMappedAddress {
-                ip: tuple.peer_addr.ip(),
-                port: tuple.peer_addr.port(),
-            }
-            .add_to(&mut response)?;
+            XorMappedAddress::default()
+                .with_ip(tuple.peer_addr.ip())
+                .with_port(tuple.peer_addr.port())
+                .add_to(&mut response)?;
             return self.send_response(tuple, &request, response, None, false);
         }
         let identity = match self.authenticate(now, tuple, &mut request) {
@@ -447,11 +446,10 @@ impl Server {
             port: address.port(),
         }
         .add_to(&mut response)?;
-        XorMappedAddress {
-            ip: tuple.peer_addr.ip(),
-            port: tuple.peer_addr.port(),
-        }
-        .add_to(&mut response)?;
+        XorMappedAddress::default()
+            .with_ip(tuple.peer_addr.ip())
+            .with_port(tuple.peer_addr.port())
+            .add_to(&mut response)?;
         Lifetime(pending.lifetime).add_to(&mut response)?;
         // Encode before admitting state, so crypto failures cannot leave an unreported relay.
         let encoded = match self.finish_response(response, Some(pending.key.as_ref())) {
@@ -745,7 +743,7 @@ impl Server {
             self.add_challenge(self.now, tuple, &mut response)?;
         }
         if !unknown.is_empty() {
-            UnknownAttributes(unknown).add_to(&mut response)?;
+            UnknownAttributes::new(unknown).add_to(&mut response)?;
         }
         // Authenticated failures complete a transaction too: replay their exact bytes rather
         // than reevaluating it after credentials, quotas, permissions or host capacity change.
@@ -755,12 +753,11 @@ impl Server {
 
     fn send_client(&mut self, tuple: FiveTuple, data: &[u8]) {
         self.events.push_back(Event::SendToClient {
-            transport: TransportContext {
-                local_addr: tuple.local_addr,
-                peer_addr: tuple.peer_addr,
-                transport_protocol: tuple.transport_protocol,
-                ecn: None,
-            },
+            transport: TransportContext::new(
+                tuple.local_addr,
+                tuple.peer_addr,
+                tuple.transport_protocol,
+            ),
             data: BytesMut::from(data),
         });
     }

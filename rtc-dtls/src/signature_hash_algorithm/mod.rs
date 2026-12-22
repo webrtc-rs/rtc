@@ -106,6 +106,7 @@ impl From<u8> for SignatureAlgorithm {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 /// A signature and hash pair, as negotiated for certificate verification.
+#[non_exhaustive]
 pub struct SignatureHashAlgorithm {
     /// The hash to digest the signed data with.
     pub hash: HashAlgorithm,

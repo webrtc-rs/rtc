@@ -119,10 +119,9 @@ async fn run_peer_connection(offer: RTCSessionDescription, rtp_listener: UdpSock
 
     // Create configuration with STUN server
     let config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_owned()],
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![
+            RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_owned()]),
+        ])
         .build();
 
     // Create PeerConnection
@@ -149,37 +148,31 @@ async fn run_peer_connection(offer: RTCSessionDescription, rtp_listener: UdpSock
         format!("webrtc-rs-track-id-{}", rand::random::<u32>()),
         format!("webrtc-rs-track-label-{}", rand::random::<u32>()),
         RtpCodecKind::Video,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(video_ssrc),
-                ..Default::default()
-            },
-            codec: RTCRtpCodec {
-                mime_type: MIME_TYPE_VP8.to_owned(),
-                clock_rate: 90000,
-                channels: 0,
-                sdp_fmtp_line: "".to_owned(),
-                rtcp_feedback: vec![],
-            },
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(video_ssrc))
+                .with_codec(
+                    RTCRtpCodec::default()
+                        .with_mime_type(MIME_TYPE_VP8.to_owned())
+                        .with_clock_rate(90000)
+                        .with_channels(0),
+                ),
+        ],
     );
 
     let sender_id = peer_connection.add_track(video_track)?;
     println!("Added video track with sender_id: {:?}", sender_id);
 
     // Add local candidate
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: local_addr.ip().to_string(),
-            port: local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(local_addr.ip().to_string())
+                .with_port(local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     peer_connection.add_local_candidate(local_candidate_init)?;
 
@@ -286,16 +279,7 @@ async fn run_peer_connection(offer: RTCSessionDescription, rtp_listener: UdpSock
                 match result {
                     Ok((n, peer_addr)) => {
                         trace!("socket read from {} with bytes {}", peer_addr, n);
-                        if let Err(err) = peer_connection.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&buf[..n]),
-                        }) {
+                        if let Err(err) = peer_connection.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n]))) {
                             if err.to_string().contains("AlreadyClosed") {
                                 debug!("Connection already closed");
                                 break 'EventLoop;

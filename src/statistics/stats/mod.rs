@@ -123,6 +123,7 @@ pub type RTCStatsId = String;
 /// The `timestamp` field is serialized as milliseconds since the Unix epoch,
 /// and `typ` is serialized as `"type"` with the W3C-specified string value.
 #[derive(Debug, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RTCStats {
     /// The timestamp when this statistics object was generated.
     ///

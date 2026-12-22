@@ -197,20 +197,18 @@ async fn run_requester(
     mut answer_rx: tokio::sync::mpsc::Receiver<RTCSessionDescription>,
 ) -> Result<()> {
     let requester_config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![RTCIceServer::default()])
         .build();
 
     // Create requester (sender) peer connection
     let mut requester = RTCPeerConnectionBuilder::new()
         .with_configuration(requester_config)
         .build(Instant::now())?;
-    let options = Some(RTCDataChannelInit {
-        ordered: false,
-        max_retransmits: Some(0u16),
-        ..Default::default()
-    });
+    let options = Some(
+        RTCDataChannelInit::default()
+            .with_ordered(false)
+            .with_max_retransmits(0u16),
+    );
     let mut dc = requester.create_data_channel("data", options)?;
     dc.set_buffered_amount_low_threshold(BUFFERED_AMOUNT_LOW_THRESHOLD);
     dc.set_buffered_amount_high_threshold(BUFFERED_AMOUNT_HIGH_THRESHOLD);
@@ -222,17 +220,15 @@ async fn run_requester(
     println!("Requester listening on {}", req_local_addr);
 
     // Add ICE candidates
-    let req_candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: req_local_addr.ip().to_string(),
-            port: req_local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let req_candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(req_local_addr.ip().to_string())
+                .with_port(req_local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
 
     // Add local candidates
     requester.add_local_candidate(RTCIceCandidate::from(&req_candidate).to_json()?)?;
@@ -330,16 +326,11 @@ async fn run_requester(
             }
             // Take whatever has arrived without waiting, then send more.
             while let Ok((n, peer_addr)) = req_socket.try_recv_from(&mut req_buf) {
-                requester.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr: req_local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&req_buf[..n]),
-                })?;
+                requester.handle_read(TaggedBytesMut::new(
+                    Instant::now(),
+                    TransportContext::new(req_local_addr, peer_addr, TransportProtocol::UDP),
+                    BytesMut::from(&req_buf[..n]),
+                ))?;
             }
             if delay_from_now.is_zero() {
                 requester.handle_timeout(Instant::now())?;
@@ -368,16 +359,7 @@ async fn run_requester(
             res = req_socket.recv_from(&mut req_buf) => {
                 match res {
                     Ok((n, peer_addr)) => {
-                        requester.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr: req_local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&req_buf[..n]),
-                        })?;
+                        requester.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(req_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&req_buf[..n])))?;
                     }
                     Err(err) => {
                         eprintln!("requester socket read error: {}", err);
@@ -399,9 +381,7 @@ async fn run_responder(
     answer_tx: tokio::sync::mpsc::Sender<RTCSessionDescription>,
 ) -> Result<()> {
     let responder_config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![RTCIceServer::default()])
         .build();
 
     // Create responder (receiver) peer connection
@@ -416,17 +396,15 @@ async fn run_responder(
     println!("Responder listening on {}", resp_local_addr);
 
     // Add ICE candidates
-    let resp_candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: resp_local_addr.ip().to_string(),
-            port: resp_local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let resp_candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(resp_local_addr.ip().to_string())
+                .with_port(resp_local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
 
     // Add local candidates
     responder.add_local_candidate(RTCIceCandidate::from(&resp_candidate).to_json()?)?;
@@ -536,16 +514,7 @@ async fn run_responder(
             res = resp_socket.recv_from(&mut resp_buf) => {
                 match res {
                     Ok((n, peer_addr)) => {
-                        responder.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr: resp_local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&resp_buf[..n]),
-                        })?;
+                        responder.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(resp_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&resp_buf[..n])))?;
                     }
                     Err(err) => {
                         eprintln!("responder socket read error: {}", err);

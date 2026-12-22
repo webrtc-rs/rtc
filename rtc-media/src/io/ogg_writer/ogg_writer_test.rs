@@ -9,25 +9,22 @@ fn test_ogg_writer_add_packet_and_close() -> Result<()> {
         0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x98, 0x36, 0xbe, 0x88, 0x9e,
     ]);
 
-    let mut valid_packet = rtp::Packet {
-        header: rtp::Header {
-            marker: true,
-            extension: true,
-            extension_profile: 1,
-            version: 2,
+    let mut valid_packet = rtp::Packet::new(
+        rtp::Header::default()
+            .with_marker(true)
+            .with_extension(true)
+            .with_extension_profile(1)
+            .with_version(2)
             //PayloadOffset:    20,
-            payload_type: 111,
-            sequence_number: 27023,
-            timestamp: 3653407706,
-            ssrc: 476325762,
-            csrc: vec![],
-            padding: false,
-            padding_size: 0,
-            extensions: vec![],
-            extensions_padding: 0,
-        },
-        payload: raw_pkt.slice(20..),
-    };
+            .with_payload_type(111)
+            .with_sequence_number(27023)
+            .with_timestamp(3653407706)
+            .with_ssrc(476325762)
+            .with_padding(false)
+            .with_padding_size(0)
+            .with_extensions_padding(0),
+        raw_pkt.slice(20..),
+    );
     valid_packet
         .header
         .set_extension(0, Bytes::from_static(&[0xFF, 0xFF, 0xFF, 0xFF]))?;
@@ -61,24 +58,21 @@ fn test_ogg_writer_add_packet_and_close() -> Result<()> {
 fn test_ogg_writer_add_packet() -> Result<()> {
     let raw_pkt = Bytes::from_iter(std::iter::repeat_n(0x45, 235));
 
-    let mut valid_packet = rtp::Packet {
-        header: rtp::Header {
-            marker: true,
-            extension: true,
-            extension_profile: 1,
-            version: 2,
-            payload_type: 111,
-            sequence_number: 27023,
-            timestamp: 3653407706,
-            ssrc: 476325762,
-            csrc: vec![],
-            padding: false,
-            padding_size: 0,
-            extensions: vec![],
-            extensions_padding: 0,
-        },
-        payload: raw_pkt,
-    };
+    let mut valid_packet = rtp::Packet::new(
+        rtp::Header::default()
+            .with_marker(true)
+            .with_extension(true)
+            .with_extension_profile(1)
+            .with_version(2)
+            .with_payload_type(111)
+            .with_sequence_number(27023)
+            .with_timestamp(3653407706)
+            .with_ssrc(476325762)
+            .with_padding(false)
+            .with_padding_size(0)
+            .with_extensions_padding(0),
+        raw_pkt,
+    );
     valid_packet
         .header
         .set_extension(0, Bytes::from_static(&[0xFF, 0xFF, 0xFF, 0xFF]))?;
@@ -103,24 +97,21 @@ fn test_ogg_writer_add_packet() -> Result<()> {
 fn test_ogg_writer_add_packet_of_255() -> Result<()> {
     let raw_pkt = Bytes::from_iter(std::iter::repeat_n(0x45, 255));
 
-    let mut valid_packet = rtp::Packet {
-        header: rtp::Header {
-            marker: true,
-            extension: true,
-            extension_profile: 1,
-            version: 2,
-            payload_type: 111,
-            sequence_number: 27023,
-            timestamp: 3653407706,
-            ssrc: 476325762,
-            csrc: vec![],
-            padding: false,
-            padding_size: 0,
-            extensions: vec![],
-            extensions_padding: 0,
-        },
-        payload: raw_pkt,
-    };
+    let mut valid_packet = rtp::Packet::new(
+        rtp::Header::default()
+            .with_marker(true)
+            .with_extension(true)
+            .with_extension_profile(1)
+            .with_version(2)
+            .with_payload_type(111)
+            .with_sequence_number(27023)
+            .with_timestamp(3653407706)
+            .with_ssrc(476325762)
+            .with_padding(false)
+            .with_padding_size(0)
+            .with_extensions_padding(0),
+        raw_pkt,
+    );
     valid_packet
         .header
         .set_extension(0, Bytes::from_static(&[0xFF, 0xFF, 0xFF, 0xFF]))?;
@@ -145,24 +136,21 @@ fn test_ogg_writer_add_packet_of_255() -> Result<()> {
 fn test_ogg_writer_add_large_packet() -> Result<()> {
     let raw_pkt = Bytes::from_iter(std::iter::repeat_n(0x45, 1000));
 
-    let mut valid_packet = rtp::Packet {
-        header: rtp::Header {
-            marker: true,
-            extension: true,
-            extension_profile: 1,
-            version: 2,
-            payload_type: 111,
-            sequence_number: 27023,
-            timestamp: 3653407706,
-            ssrc: 476325762,
-            csrc: vec![],
-            padding: false,
-            padding_size: 0,
-            extensions: vec![],
-            extensions_padding: 0,
-        },
-        payload: raw_pkt,
-    };
+    let mut valid_packet = rtp::Packet::new(
+        rtp::Header::default()
+            .with_marker(true)
+            .with_extension(true)
+            .with_extension_profile(1)
+            .with_version(2)
+            .with_payload_type(111)
+            .with_sequence_number(27023)
+            .with_timestamp(3653407706)
+            .with_ssrc(476325762)
+            .with_padding(false)
+            .with_padding_size(0)
+            .with_extensions_padding(0),
+        raw_pkt,
+    );
     valid_packet
         .header
         .set_extension(0, Bytes::from_static(&[0xFF, 0xFF, 0xFF, 0xFF]))?;
@@ -187,24 +175,21 @@ fn test_ogg_writer_add_large_packet() -> Result<()> {
 fn test_ogg_writer_add_large_packet_with_multiple_of_255() -> Result<()> {
     let raw_pkt = Bytes::from_iter(std::iter::repeat_n(0x45, 255 * 4));
 
-    let mut valid_packet = rtp::Packet {
-        header: rtp::Header {
-            marker: true,
-            extension: true,
-            extension_profile: 1,
-            version: 2,
-            payload_type: 111,
-            sequence_number: 27023,
-            timestamp: 3653407706,
-            ssrc: 476325762,
-            csrc: vec![],
-            padding: false,
-            padding_size: 0,
-            extensions: vec![],
-            extensions_padding: 0,
-        },
-        payload: raw_pkt,
-    };
+    let mut valid_packet = rtp::Packet::new(
+        rtp::Header::default()
+            .with_marker(true)
+            .with_extension(true)
+            .with_extension_profile(1)
+            .with_version(2)
+            .with_payload_type(111)
+            .with_sequence_number(27023)
+            .with_timestamp(3653407706)
+            .with_ssrc(476325762)
+            .with_padding(false)
+            .with_padding_size(0)
+            .with_extensions_padding(0),
+        raw_pkt,
+    );
     valid_packet
         .header
         .set_extension(0, Bytes::from_static(&[0xFF, 0xFF, 0xFF, 0xFF]))?;
@@ -242,13 +227,10 @@ fn test_ogg_writer_timestamps_that_wrap_or_go_back() -> Result<()> {
             (2880, 2880),
             (3840, 3840),
         ] {
-            let packet = rtp::Packet {
-                header: rtp::Header {
-                    timestamp: start.wrapping_add(offset),
-                    ..Default::default()
-                },
-                payload: Bytes::from_static(&[0x45; 10]),
-            };
+            let packet = rtp::Packet::new(
+                rtp::Header::default().with_timestamp(start.wrapping_add(offset)),
+                Bytes::from_static(&[0x45; 10]),
+            );
             writer.write_rtp(&packet)?;
             let base = *expected.get_or_insert(writer.previous_granule_position);
             assert_eq!(

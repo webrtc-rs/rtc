@@ -39,6 +39,7 @@ fn ext_map_uri() -> HashMap<u16, &'static str> {
 ///
 /// [RFC 4566 §5.14]: https://tools.ietf.org/html/rfc4566#section-5.14
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct MediaDescription {
     /// `m=<media> <port>/<number of ports> <proto> <fmt> ...`
     ///
@@ -73,6 +74,47 @@ pub struct MediaDescription {
     ///
     /// <https://tools.ietf.org/html/rfc4566#section-5.12>
     pub attributes: Vec<Attribute>,
+}
+
+impl MediaDescription {
+    /// Sets [`media_name`](Self::media_name).
+    pub fn with_media_name(mut self, media_name: MediaName) -> Self {
+        self.media_name = media_name;
+        self
+    }
+
+    /// Sets [`media_title`](Self::media_title).
+    pub fn with_media_title(mut self, media_title: Information) -> Self {
+        self.media_title = Some(media_title);
+        self
+    }
+
+    /// Sets [`connection_information`](Self::connection_information).
+    pub fn with_connection_information(
+        mut self,
+        connection_information: ConnectionInformation,
+    ) -> Self {
+        self.connection_information = Some(connection_information);
+        self
+    }
+
+    /// Sets [`bandwidth`](Self::bandwidth).
+    pub fn with_bandwidth(mut self, bandwidth: Vec<Bandwidth>) -> Self {
+        self.bandwidth = bandwidth;
+        self
+    }
+
+    /// Sets [`encryption_key`](Self::encryption_key).
+    pub fn with_encryption_key(mut self, encryption_key: EncryptionKey) -> Self {
+        self.encryption_key = Some(encryption_key);
+        self
+    }
+
+    /// Sets [`attributes`](Self::attributes).
+    pub fn with_attributes(mut self, attributes: Vec<Attribute>) -> Self {
+        self.attributes = attributes;
+        self
+    }
 }
 
 impl MediaDescription {
@@ -252,11 +294,26 @@ impl MediaDescription {
 /// to write it as: `<port>/<number of ports>` where number of ports is a an
 /// offsetting range.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct RangedPort {
     /// The first port number.
     pub value: isize,
     /// How many consecutive ports the media uses, for `<port>/<count>` form.
     pub range: Option<isize>,
+}
+
+impl RangedPort {
+    /// Sets [`value`](Self::value).
+    pub fn with_value(mut self, value: isize) -> Self {
+        self.value = value;
+        self
+    }
+
+    /// Sets [`range`](Self::range).
+    pub fn with_range(mut self, range: isize) -> Self {
+        self.range = Some(range);
+        self
+    }
 }
 
 impl fmt::Display for RangedPort {
@@ -271,6 +328,7 @@ impl fmt::Display for RangedPort {
 
 /// MediaName describes the "m=" field storage structure.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct MediaName {
     /// The media type: `audio`, `video`, or `application` for data channels.
     pub media: String,
@@ -280,6 +338,32 @@ pub struct MediaName {
     pub protos: Vec<String>,
     /// The payload types (for RTP media) or format tokens this section offers.
     pub formats: Vec<String>,
+}
+
+impl MediaName {
+    /// Sets [`media`](Self::media).
+    pub fn with_media(mut self, media: String) -> Self {
+        self.media = media;
+        self
+    }
+
+    /// Sets [`port`](Self::port).
+    pub fn with_port(mut self, port: RangedPort) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// Sets [`protos`](Self::protos).
+    pub fn with_protos(mut self, protos: Vec<String>) -> Self {
+        self.protos = protos;
+        self
+    }
+
+    /// Sets [`formats`](Self::formats).
+    pub fn with_formats(mut self, formats: Vec<String>) -> Self {
+        self.formats = formats;
+        self
+    }
 }
 
 impl fmt::Display for MediaName {

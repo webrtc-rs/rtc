@@ -22,11 +22,26 @@ use std::fmt;
 // RFC 5389 Section 15.6
 #[derive(Default)]
 /// The `ERROR-CODE` attribute: a numeric code and a human-readable reason.
+#[non_exhaustive]
 pub struct ErrorCodeAttribute {
     /// The numeric error code.
     pub code: ErrorCode,
     /// The reason phrase, as UTF-8 bytes.
     pub reason: Vec<u8>,
+}
+
+impl ErrorCodeAttribute {
+    /// Sets [`code`](Self::code).
+    pub fn with_code(mut self, code: ErrorCode) -> Self {
+        self.code = code;
+        self
+    }
+
+    /// Sets [`reason`](Self::reason).
+    pub fn with_reason(mut self, reason: Vec<u8>) -> Self {
+        self.reason = reason;
+        self
+    }
 }
 
 impl fmt::Display for ErrorCodeAttribute {
@@ -102,7 +117,15 @@ impl Getter for ErrorCodeAttribute {
 // ErrorCode is code for ERROR-CODE attribute.
 #[derive(PartialEq, Eq, Hash, Copy, Clone, Default, Debug)]
 /// A STUN error code, as carried in `ERROR-CODE`.
+#[non_exhaustive]
 pub struct ErrorCode(pub u16);
+
+impl ErrorCode {
+    /// Wraps the value.
+    pub const fn new(value: u16) -> Self {
+        Self(value)
+    }
+}
 
 impl Setter for ErrorCode {
     // add_to adds ERROR-CODE with default reason to m. If there

@@ -199,6 +199,7 @@ impl ReplayDetector for WrappedSlidingWindowDetector {
 /// A detector that accepts everything.
 ///
 /// For contexts where replay protection is disabled or handled elsewhere.
+#[non_exhaustive]
 pub struct NoOpReplayDetector;
 
 impl ReplayDetector for NoOpReplayDetector {

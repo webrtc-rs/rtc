@@ -46,13 +46,10 @@ enum Track {
 }
 
 fn vp8() -> RTCRtpCodec {
-    RTCRtpCodec {
-        mime_type: MIME_TYPE_VP8.to_owned(),
-        clock_rate: 90000,
-        channels: 0,
-        sdp_fmtp_line: String::new(),
-        rtcp_feedback: vec![],
-    }
+    RTCRtpCodec::default()
+        .with_mime_type(MIME_TYPE_VP8.to_owned())
+        .with_clock_rate(90000)
+        .with_channels(0)
 }
 
 struct Side {
@@ -66,23 +63,21 @@ impl Side {
     async fn new(role: RTCDtlsRole) -> Result<Self> {
         let mut media_engine = MediaEngine::default();
         media_engine.register_codec(
-            RTCRtpCodecParameters {
-                rtp_codec: vp8(),
-                payload_type: 96,
-            },
+            RTCRtpCodecParameters::default()
+                .with_rtp_codec(vp8())
+                .with_payload_type(96),
             RtpCodecKind::Video,
         )?;
         media_engine.register_codec(
-            RTCRtpCodecParameters {
-                rtp_codec: RTCRtpCodec {
-                    mime_type: MIME_TYPE_RTX.to_owned(),
-                    clock_rate: 90000,
-                    channels: 0,
-                    sdp_fmtp_line: "apt=96".to_owned(),
-                    rtcp_feedback: vec![],
-                },
-                payload_type: 97,
-            },
+            RTCRtpCodecParameters::default()
+                .with_rtp_codec(
+                    RTCRtpCodec::default()
+                        .with_mime_type(MIME_TYPE_RTX.to_owned())
+                        .with_clock_rate(90000)
+                        .with_channels(0)
+                        .with_sdp_fmtp_line("apt=96".to_owned()),
+                )
+                .with_payload_type(97),
             RtpCodecKind::Video,
         )?;
         let mut pc = RTCPeerConnectionBuilder::new()
@@ -96,17 +91,15 @@ impl Side {
             .build(Instant::now())?;
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
         let addr = socket.local_addr()?;
-        let candidate = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: addr.ip().to_string(),
-                port: addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let candidate = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(addr.ip().to_string())
+                    .with_port(addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
         pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
         Ok(Self {
             pc,
@@ -126,16 +119,11 @@ impl Side {
     }
 
     fn read(&mut self, buf: &[u8], peer_addr: SocketAddr) -> Result<()> {
-        self.pc.handle_read(TaggedBytesMut {
-            now: Instant::now(),
-            transport: TransportContext {
-                local_addr: self.addr,
-                peer_addr,
-                ecn: None,
-                transport_protocol: TransportProtocol::UDP,
-            },
-            message: BytesMut::from(buf),
-        })?;
+        self.pc.handle_read(TaggedBytesMut::new(
+            Instant::now(),
+            TransportContext::new(self.addr, peer_addr, TransportProtocol::UDP),
+            BytesMut::from(buf),
+        ))?;
         Ok(())
     }
 }
@@ -163,14 +151,11 @@ impl Pair {
             "video".to_owned(),
             "video".to_owned(),
             RtpCodecKind::Video,
-            vec![RTCRtpEncodingParameters {
-                rtp_coding_parameters: RTCRtpCodingParameters {
-                    ssrc: Some(ssrc),
-                    ..Default::default()
-                },
-                codec: vp8(),
-                ..Default::default()
-            }],
+            vec![
+                RTCRtpEncodingParameters::default()
+                    .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc))
+                    .with_codec(vp8()),
+            ],
         ))?;
         let mut pair = Self {
             offerer,
@@ -217,17 +202,15 @@ impl Pair {
         let payload_type = sender.get_parameters().rtp_parameters.codecs[0].payload_type;
         sender.write_rtp(
             Instant::now(),
-            rtp::packet::Packet {
-                header: rtp::header::Header {
-                    version: 2,
-                    payload_type,
-                    sequence_number: sequence,
-                    timestamp: sequence as u32 * 3000,
-                    ssrc,
-                    ..Default::default()
-                },
-                payload: bytes::Bytes::from(vec![0xAA; 200]),
-            },
+            rtp::packet::Packet::new(
+                rtp::header::Header::default()
+                    .with_version(2)
+                    .with_payload_type(payload_type)
+                    .with_sequence_number(sequence)
+                    .with_timestamp(sequence as u32 * 3000)
+                    .with_ssrc(ssrc),
+                bytes::Bytes::from(vec![0xAA; 200]),
+            ),
         )?;
         Ok(())
     }
@@ -322,10 +305,7 @@ fn track(id: &str, stream: &str, kind: RtpCodecKind, ssrc: u32) -> MediaStreamTr
         id,
         stream,
         kind,
-        RTCRtpCodingParameters {
-            ssrc: Some(ssrc),
-            ..Default::default()
-        },
+        RTCRtpCodingParameters::default().with_ssrc(ssrc),
     )
 }
 
@@ -341,11 +321,11 @@ fn coded(
         id.to_owned(),
         id.to_owned(),
         kind,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters,
-            codec: vp8(),
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(rtp_coding_parameters)
+                .with_codec(vp8()),
+        ],
     )
 }
 
@@ -444,11 +424,9 @@ async fn a_track_with_the_senders_ssrcs_replaces_it() -> Result<()> {
     let Some((Some(ssrc), Some(rtx))) = sent else {
         bail!("the sender minted no RTX SSRC: {sent:?}");
     };
-    let camera = RTCRtpCodingParameters {
-        ssrc: Some(ssrc),
-        rtx: Some(RTCRtpRtxParameters { ssrc: rtx }),
-        ..Default::default()
-    };
+    let camera = RTCRtpCodingParameters::default()
+        .with_ssrc(ssrc)
+        .with_rtx(RTCRtpRtxParameters::default().with_ssrc(rtx));
     // And a track that leaves its SSRC unset takes the sender's too.
     let unset = RTCRtpCodingParameters::default();
     for parameters in [camera, unset] {
@@ -471,13 +449,9 @@ async fn a_track_on_another_rtx_ssrc_is_refused() -> Result<()> {
         "camera",
         "stream",
         RtpCodecKind::Video,
-        RTCRtpCodingParameters {
-            ssrc: Some(ssrc),
-            rtx: Some(RTCRtpRtxParameters {
-                ssrc: rtx.wrapping_add(1),
-            }),
-            ..Default::default()
-        },
+        RTCRtpCodingParameters::default()
+            .with_ssrc(ssrc)
+            .with_rtx(RTCRtpRtxParameters::default().with_ssrc(rtx.wrapping_add(1))),
     ));
     ensure!(
         result == Err(Error::ErrRTPSenderNewTrackHasIncorrectEnvelope),

@@ -35,6 +35,7 @@ use std::time::Instant;
 ///     .build();
 /// ```
 #[derive(Default)]
+#[non_exhaustive]
 pub struct FlexFec03ReceiveBuilder {}
 
 impl FlexFec03ReceiveBuilder {
@@ -196,11 +197,8 @@ impl FlexFec03ReceiveInterceptor {
             // Says how it got here: it was never on the wire in this form, so anything measuring
             // the network — arrival times, loss — can tell it apart from a packet that was.
             message.add(Attribute::RecoveredByFec);
-            self.read_queue.push_back(TaggedPacket {
-                now,
-                transport,
-                message,
-            });
+            self.read_queue
+                .push_back(TaggedPacket::new(now, transport, message));
         }
     }
 }

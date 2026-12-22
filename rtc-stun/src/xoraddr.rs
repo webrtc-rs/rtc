@@ -66,11 +66,26 @@ pub fn xor_bytes(dst: &mut [u8], a: &[u8], b: &[u8]) -> usize {
 /// XORMappedAddress implements XOR-MAPPED-ADDRESS attribute.
 ///
 /// RFC 5389 Section 15.2
+#[non_exhaustive]
 pub struct XorMappedAddress {
     /// The IP address.
     pub ip: IpAddr,
     /// The port.
     pub port: u16,
+}
+
+impl XorMappedAddress {
+    /// Sets [`ip`](Self::ip).
+    pub fn with_ip(mut self, ip: IpAddr) -> Self {
+        self.ip = ip;
+        self
+    }
+
+    /// Sets [`port`](Self::port).
+    pub fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
 }
 
 impl Default for XorMappedAddress {

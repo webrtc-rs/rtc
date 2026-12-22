@@ -3,6 +3,7 @@ use super::*;
 /// UnknownReportBlock is used to store bytes for any report block
 /// that has an unknown Report Block Type.
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
+#[non_exhaustive]
 pub struct UnknownReportBlock {
     /// The block's bytes, left unparsed.
     pub bytes: Bytes,

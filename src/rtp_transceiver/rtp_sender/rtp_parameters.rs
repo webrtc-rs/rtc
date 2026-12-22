@@ -8,6 +8,7 @@ use crate::rtp_transceiver::rtp_sender::rtp_header_extension_parameters::RTCRtpH
 ///
 /// * [W3C](https://www.w3.org/TR/webrtc/#dictionary-rtcrtpparameters-members)
 #[derive(Default, Debug, Clone)]
+#[non_exhaustive]
 pub struct RTCRtpParameters {
     /// Negotiated RTP header extensions
     pub header_extensions: Vec<RTCRtpHeaderExtensionParameters>,

@@ -831,12 +831,11 @@ mod allocate_through_tls {
     /// The transport the front presents to the server, which accepts only UDP control: each TURN
     /// message reassembled from the TLS stream is handed over as a UDP datagram.
     fn transport_presented_to_server() -> TransportContext {
-        TransportContext {
-            local_addr: SERVER_ADDR.parse().unwrap(),
-            peer_addr: CLIENT_ADDR.parse().unwrap(),
-            transport_protocol: TransportProtocol::UDP,
-            ecn: None,
-        }
+        TransportContext::new(
+            SERVER_ADDR.parse().unwrap(),
+            CLIENT_ADDR.parse().unwrap(),
+            TransportProtocol::UDP,
+        )
     }
 
     /// A TCP TURN client completes an Allocate with every byte carried through the TLS session,
@@ -902,16 +901,15 @@ mod allocate_through_tls {
             client_decoder.extend_from_slice(&stream.decrypt(&server.tls.take_outgoing()).unwrap());
             while let Some(frame) = client_decoder.next_message().unwrap() {
                 client
-                    .handle_read(TransportMessage {
+                    .handle_read(TransportMessage::new(
                         now,
-                        transport: TransportContext {
-                            local_addr: CLIENT_ADDR.parse().unwrap(),
-                            peer_addr: SERVER_ADDR.parse().unwrap(),
-                            transport_protocol: TransportProtocol::TCP,
-                            ecn: None,
-                        },
-                        message: BytesMut::from(&frame[..]),
-                    })
+                        TransportContext::new(
+                            CLIENT_ADDR.parse().unwrap(),
+                            SERVER_ADDR.parse().unwrap(),
+                            TransportProtocol::TCP,
+                        ),
+                        BytesMut::from(&frame[..]),
+                    ))
                     .unwrap();
             }
             while let Some(event) = client.poll_event() {

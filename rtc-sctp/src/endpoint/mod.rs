@@ -147,19 +147,13 @@ impl Endpoint {
         };
 
         if let Some(ch) = known_ch {
+            let mut transport =
+                TransportContext::new(self.local_addr, remote, self.transport_protocol);
+            transport.ecn = ecn;
             return Some((
                 ch,
                 DatagramEvent::AssociationEvent(AssociationEvent(AssociationEventInner::Datagram(
-                    TransportMessage {
-                        now,
-                        transport: TransportContext {
-                            local_addr: self.local_addr,
-                            peer_addr: remote,
-                            ecn,
-                            transport_protocol: self.transport_protocol,
-                        },
-                        message: Payload::PartialDecode(partial_decode),
-                    },
+                    TransportMessage::new(now, transport, Payload::PartialDecode(partial_decode)),
                 ))),
             ));
         }
@@ -293,17 +287,10 @@ impl Endpoint {
             transport_config,
         );
 
+        let mut transport = TransportContext::new(self.local_addr, remote, self.transport_protocol);
+        transport.ecn = ecn;
         conn.handle_event(AssociationEvent(AssociationEventInner::Datagram(
-            TransportMessage {
-                now,
-                transport: TransportContext {
-                    local_addr: self.local_addr,
-                    peer_addr: remote,
-                    ecn,
-                    transport_protocol: self.transport_protocol,
-                },
-                message: Payload::PartialDecode(partial_decode),
-            },
+            TransportMessage::new(now, transport, Payload::PartialDecode(partial_decode)),
         )));
 
         Some((ch, conn))
@@ -386,7 +373,15 @@ pub(crate) struct AssociationMeta {
 
 /// Internal identifier for an `Association` currently associated with an endpoint
 #[derive(Default, Debug, Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[non_exhaustive]
 pub struct AssociationHandle(pub usize);
+
+impl AssociationHandle {
+    /// Wraps the value.
+    pub const fn new(value: usize) -> Self {
+        Self(value)
+    }
+}
 
 impl From<AssociationHandle> for usize {
     fn from(x: AssociationHandle) -> usize {

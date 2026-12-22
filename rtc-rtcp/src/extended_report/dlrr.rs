@@ -4,6 +4,7 @@ const DLRR_REPORT_LENGTH: u16 = 12;
 
 /// DLRRReport encodes a single report inside a DLRRReportBlock.
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
+#[non_exhaustive]
 pub struct DLRRReport {
     /// The SSRC this sub-block reports on.
     pub ssrc: u32,
@@ -38,6 +39,7 @@ impl fmt::Display for DLRRReport {
 /// :                               ...                             :   2
 /// +=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
+#[non_exhaustive]
 pub struct DLRRReportBlock {
     /// One sub-block per SSRC reported on.
     pub reports: Vec<DLRRReport>,

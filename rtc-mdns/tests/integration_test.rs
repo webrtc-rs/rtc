@@ -12,12 +12,7 @@ use std::time::{Duration, Instant};
 
 /// Helper to create a transport context for a message
 fn create_transport_context(local: SocketAddr, peer: SocketAddr) -> TransportContext {
-    TransportContext {
-        local_addr: local,
-        peer_addr: peer,
-        transport_protocol: TransportProtocol::UDP,
-        ecn: None,
-    }
+    TransportContext::new(local, peer, TransportProtocol::UDP)
 }
 
 /// Helper to create a TaggedBytesMut from a packet
@@ -27,11 +22,11 @@ fn create_message(
     peer: SocketAddr,
     data: &[u8],
 ) -> TaggedBytesMut {
-    TaggedBytesMut {
+    TaggedBytesMut::new(
         now,
-        transport: create_transport_context(local, peer),
-        message: BytesMut::from(data),
-    }
+        create_transport_context(local, peer),
+        BytesMut::from(data),
+    )
 }
 
 /// Simulates packet delivery between two mDNS connections.

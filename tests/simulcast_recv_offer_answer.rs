@@ -73,9 +73,7 @@ fn build_simulcast_sender_answerer() -> Result<rtc::peer_connection::RTCPeerConn
         "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id",
     ] {
         media_engine.register_header_extension(
-            RTCRtpHeaderExtensionCapability {
-                uri: uri.to_owned(),
-            },
+            RTCRtpHeaderExtensionCapability::default().with_uri(uri.to_owned()),
             RtpCodecKind::Video,
             None,
         )?;
@@ -90,24 +88,21 @@ fn build_simulcast_sender_answerer() -> Result<rtc::peer_connection::RTCPeerConn
         .with_interceptor_registry(registry)
         .build(Instant::now())?;
 
-    let video_codec = RTCRtpCodec {
-        mime_type: MIME_TYPE_VP8.to_owned(),
-        clock_rate: 90000,
-        channels: 0,
-        sdp_fmtp_line: "".to_owned(),
-        rtcp_feedback: vec![],
-    };
+    let video_codec = RTCRtpCodec::default()
+        .with_mime_type(MIME_TYPE_VP8.to_owned())
+        .with_clock_rate(90000)
+        .with_channels(0);
     let mut codings = vec![];
     for (i, rid) in ["f", "h", "q"].into_iter().enumerate() {
-        codings.push(RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                rid: rid.to_owned(),
-                ssrc: Some(3141590 + i as u32),
-                ..Default::default()
-            },
-            codec: video_codec.clone(),
-            ..Default::default()
-        });
+        codings.push(
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(
+                    RTCRtpCodingParameters::default()
+                        .with_rid(rid.to_owned())
+                        .with_ssrc(3141590 + i as u32),
+                )
+                .with_codec(video_codec.clone()),
+        );
     }
     let track = MediaStreamTrack::new(
         "simulcast_stream".to_owned(),

@@ -175,10 +175,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut pc = RTCPeerConnectionBuilder::new()
         .with_configuration(
             RTCConfigurationBuilder::new()
-                .with_ice_servers(vec![RTCIceServer {
-                    urls: vec!["stun:stun.l.google.com:19302".to_string()],
-                    ..Default::default()
-                }])
+                .with_ice_servers(vec![RTCIceServer::default()
+                    .with_urls(vec!["stun:stun.l.google.com:19302".to_string()])])
                 .build(),
         )
         .build(Instant::now())?;
@@ -221,7 +219,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // Drain inbound application messages. `poll_read` yields a *tagged* message:
         // `now` is when the packet was observed at the socket, not when you drained it.
-        while let Some(TaggedRTCMessage { now, message }) = pc.poll_read() {
+        while let Some(TaggedRTCMessage { now, message, .. }) = pc.poll_read() {
             match message {
                 RTCMessage::RtpPacket(track_id, _packet) => {
                     println!("RTP on track {track_id} at {now:?}");
@@ -252,16 +250,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 pc.handle_timeout(Instant::now())?;
             }
             Ok((n, peer_addr)) = socket.recv_from(&mut buf) => {
-                pc.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&buf[..n]),
-                })?;
+                pc.handle_read(TaggedBytesMut::new(
+                    Instant::now(),
+                    TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP),
+                    BytesMut::from(&buf[..n]),
+                ))?;
             }
         }
     }
@@ -282,17 +275,15 @@ use rtc::peer_connection::transport::{
 use std::time::Instant;
 
 fn gather(pc: &mut rtc::peer_connection::RTCPeerConnection) -> Result<(), Box<dyn std::error::Error>> {
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: "192.168.1.100".to_string(),
-            port: 8080,
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address("192.168.1.100".to_string())
+                .with_port(8080)
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
 
     // An EMPTY candidate string is the end-of-gathering sentinel: it moves the ICE gathering
@@ -433,11 +424,7 @@ use rtc::sansio::Protocol;
 use std::time::Instant;
 
 fn open(pc: &mut RTCPeerConnection) -> Result<RTCDataChannelId, Box<dyn std::error::Error>> {
-    let init = RTCDataChannelInit {
-        ordered: true,
-        max_retransmits: None,
-        ..Default::default()
-    };
+    let init = RTCDataChannelInit::default().with_ordered(true);
     // The handle borrows `pc`, so keep the id to reach the channel again later.
     let id = pc.create_data_channel("my-channel", Some(init))?.id();
     Ok(id)
@@ -481,14 +468,9 @@ fn add_video(
         "track-id".to_string(),
         "Camera".to_string(),
         RtpCodecKind::Video,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(ssrc),
-                ..Default::default()
-            },
-            codec: RTCRtpCodec::default(),
-            ..Default::default()
-        }],
+        vec![RTCRtpEncodingParameters::default()
+            .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc))
+            .with_codec(RTCRtpCodec::default())],
     );
 
     Ok(pc.add_track(track)?)

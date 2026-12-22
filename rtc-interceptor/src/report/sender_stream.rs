@@ -85,16 +85,17 @@ impl SenderStream {
         if let (Some(last_rtp_time_time), Some(time_baseline)) =
             (self.last_rtp_time_time, self.time_baseline)
         {
-            Some(rtcp::sender_report::SenderReport {
-                ssrc: self.ssrc,
-                ntp_time: time_baseline.ntp(now),
-                rtp_time: self.last_rtp_time_rtp.wrapping_add(
-                    (now.duration_since(last_rtp_time_time).as_secs_f64() * self.clock_rate) as u32,
-                ),
-                packet_count: self.counters.packet_count(),
-                octet_count: self.counters.octet_count(),
-                ..Default::default()
-            })
+            Some(
+                rtcp::sender_report::SenderReport::default()
+                    .with_ssrc(self.ssrc)
+                    .with_ntp_time(time_baseline.ntp(now))
+                    .with_rtp_time(self.last_rtp_time_rtp.wrapping_add(
+                        (now.duration_since(last_rtp_time_time).as_secs_f64() * self.clock_rate)
+                            as u32,
+                    ))
+                    .with_packet_count(self.counters.packet_count())
+                    .with_octet_count(self.counters.octet_count()),
+            )
         } else {
             None
         }
@@ -143,15 +144,12 @@ mod tests {
     use super::*;
 
     fn make_rtp_packet(seq: u16, timestamp: u32, payload_len: usize) -> rtp::packet::Packet {
-        rtp::packet::Packet {
-            header: rtp::header::Header {
-                sequence_number: seq,
-                timestamp,
-                ..Default::default()
-            },
-            payload: vec![0u8; payload_len].into(),
-            ..Default::default()
-        }
+        rtp::packet::Packet::new(
+            rtp::header::Header::default()
+                .with_sequence_number(seq)
+                .with_timestamp(timestamp),
+            vec![0u8; payload_len].into(),
+        )
     }
 
     #[test]

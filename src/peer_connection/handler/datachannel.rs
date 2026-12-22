@@ -840,26 +840,24 @@ mod tests {
     }
 
     fn ack(association_handle: usize, stream_id: u16) -> DataChannelMessage {
-        let ack = Message::DataChannelAck(DataChannelAck {})
+        let ack = Message::DataChannelAck(DataChannelAck::default())
             .marshal()
             .unwrap();
-        DataChannelMessage {
-            association_handle,
-            stream_id,
-            ppi: PayloadProtocolIdentifier::Dcep,
-            payload: BytesMut::from(&ack[..]),
-            negotiated: false,
-        }
+        DataChannelMessage::default()
+            .with_association_handle(association_handle)
+            .with_stream_id(stream_id)
+            .with_ppi(PayloadProtocolIdentifier::Dcep)
+            .with_payload(BytesMut::from(&ack[..]))
+            .with_negotiated(false)
     }
 
     fn data_message(association_handle: usize, stream_id: u16, data: &[u8]) -> DataChannelMessage {
-        DataChannelMessage {
-            association_handle,
-            stream_id,
-            ppi: PayloadProtocolIdentifier::String,
-            payload: BytesMut::from(data),
-            negotiated: false,
-        }
+        DataChannelMessage::default()
+            .with_association_handle(association_handle)
+            .with_stream_id(stream_id)
+            .with_ppi(PayloadProtocolIdentifier::String)
+            .with_payload(BytesMut::from(data))
+            .with_negotiated(false)
     }
 
     fn message_events(ctx: &DataChannelHandlerContext) -> Vec<DataChannelEvent> {
@@ -1753,22 +1751,21 @@ mod tests {
         use datachannel::message::message_channel_open::{
             CHANNEL_PRIORITY_NORMAL, ChannelType, DataChannelOpen,
         };
-        let open = Message::DataChannelOpen(DataChannelOpen {
-            channel_type: ChannelType::Reliable,
-            priority: CHANNEL_PRIORITY_NORMAL,
-            reliability_parameter: 0,
-            label: b"peer".to_vec(),
-            protocol: vec![],
-        })
+        let open = Message::DataChannelOpen(DataChannelOpen::new(
+            ChannelType::Reliable,
+            CHANNEL_PRIORITY_NORMAL,
+            0,
+            b"peer".to_vec(),
+            vec![],
+        ))
         .marshal()
         .unwrap();
-        DataChannelMessage {
-            association_handle: 0,
-            stream_id,
-            ppi: PayloadProtocolIdentifier::Dcep,
-            payload: BytesMut::from(&open[..]),
-            negotiated: false,
-        }
+        DataChannelMessage::default()
+            .with_association_handle(0)
+            .with_stream_id(stream_id)
+            .with_ppi(PayloadProtocolIdentifier::Dcep)
+            .with_payload(BytesMut::from(&open[..]))
+            .with_negotiated(false)
     }
 
     /// The DTLS client opens channels on even stream ids and the server on odd ones (RFC 8832
@@ -1877,15 +1874,13 @@ mod tests {
             for _ in 0..1000 {
                 let mut open = open_message(1);
                 let marshaled = Message::DataChannelOpen(
-                    datachannel::message::message_channel_open::DataChannelOpen {
-                        channel_type:
-                            datachannel::message::message_channel_open::ChannelType::Reliable,
-                        priority:
-                            datachannel::message::message_channel_open::CHANNEL_PRIORITY_NORMAL,
-                        reliability_parameter: 0,
-                        label: long.as_bytes().to_vec(),
-                        protocol: long.as_bytes().to_vec(),
-                    },
+                    datachannel::message::message_channel_open::DataChannelOpen::new(
+                        datachannel::message::message_channel_open::ChannelType::Reliable,
+                        datachannel::message::message_channel_open::CHANNEL_PRIORITY_NORMAL,
+                        0,
+                        long.as_bytes().to_vec(),
+                        long.as_bytes().to_vec(),
+                    ),
                 )
                 .marshal()
                 .unwrap();

@@ -207,18 +207,16 @@ async fn run_main_loop(
     );
 
     // Initialize TURN client
-    let cfg = ClientConfig {
-        stun_serv_addr: turn_server_addr.clone(),
-        turn_serv_addr: turn_server_addr,
-        local_addr,
-        transport_protocol: TransportProtocol::UDP,
-        username: cred[0].to_string(),
-        password: cred[1].to_string(),
-        realm: turn_realm.to_string(),
-        software: String::new(),
-        rto_in_ms: 0,
-        allocation_refresh_interval_cap: None,
-    };
+    let cfg = ClientConfig::default()
+        .with_stun_serv_addr(turn_server_addr.clone())
+        .with_turn_serv_addr(turn_server_addr)
+        .with_local_addr(local_addr)
+        .with_transport_protocol(TransportProtocol::UDP)
+        .with_username(cred[0].to_string())
+        .with_password(cred[1].to_string())
+        .with_realm(turn_realm.to_string())
+        .with_software(String::new())
+        .with_rto_in_ms(0);
 
     // An application is the outside caller, so it selects the crypto provider explicitly.
     // Library code never resolves a default.
@@ -323,16 +321,11 @@ async fn run_main_loop(
                     // Forward to peer connection
                     if let Some(pc) = peer_connection.as_mut() {
                         if let Some(relay) = relay_addr {
-                            pc.handle_read(TaggedBytesMut {
-                                now: Instant::now(),
-                                transport: TransportContext {
-                                    local_addr: relay,
-                                    peer_addr: from,
-                                    ecn: None,
-                                    transport_protocol: TransportProtocol::UDP,
-                                },
-                                message: BytesMut::from(&data[..]),
-                            })?;
+                            pc.handle_read(TaggedBytesMut::new(
+                                Instant::now(),
+                                TransportContext::new(relay, from, TransportProtocol::UDP),
+                                BytesMut::from(&data[..]),
+                            ))?;
                         }
                     }
                 }
@@ -471,16 +464,7 @@ async fn run_main_loop(
                 res = udp_socket.recv_from(&mut buf) => {
                     if let Ok((n, peer_addr)) = res {
                         trace!("udp_socket read {} bytes from {} to {}", n, peer_addr, local_addr);
-                        turn_client.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&buf[..n]),
-                        })?;
+                        turn_client.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
                     }
                 }
                 // Handle WebSocket messages
@@ -586,151 +570,140 @@ async fn run_main_loop(
             tokio::pin!(timer);
 
             tokio::select! {
-                _ = timer => {
-                    turn_client.handle_timeout(Instant::now()).ok();
-                }
-                // Handle UDP data for TURN client
-                res = udp_socket.recv_from(&mut buf) => {
-                    if let Ok((n, peer_addr)) = res {
-                        trace!("udp_socket read {} bytes from {}", n, peer_addr);
-                        turn_client.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&buf[..n]),
-                        })?;
-                    }
-                }
-                // Handle WebSocket messages (waiting for offer)
-                msg = async {
-                    if let Some(text) = pending_offer.take() {
-                        return Some(Ok(Message::Text(text.into())));
-                    }
-                    if let Some(ref mut ws) = ws_stream {
-                        ws.next().await
-                    } else {
-                        std::future::pending().await
-                    }
-                } => {
-                    match msg {
-                        Some(Ok(Message::Text(text))) => {
-                            if let Some(ws_msg) = parse_ws_message(&text) {
-                                match ws_msg {
-                                    WsMessage::Offer(offer) => {
-                                        println!("Received offer, creating peer connection");
-                                        // Candidates belong to one peer connection; a new one needs them again.
-                                        relay_candidate_added = false;
+                            _ = timer => {
+                                turn_client.handle_timeout(Instant::now()).ok();
+                            }
+                            // Handle UDP data for TURN client
+                            res = udp_socket.recv_from(&mut buf) => {
+                                if let Ok((n, peer_addr)) = res {
+                                    trace!("udp_socket read {} bytes from {}", n, peer_addr);
+                                    turn_client.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
+                                }
+                            }
+                            // Handle WebSocket messages (waiting for offer)
+                            msg = async {
+                                if let Some(text) = pending_offer.take() {
+                                    return Some(Ok(Message::Text(text.into())));
+                                }
+                                if let Some(ref mut ws) = ws_stream {
+                                    ws.next().await
+                                } else {
+                                    std::future::pending().await
+                                }
+                            } => {
+                                match msg {
+                                    Some(Ok(Message::Text(text))) => {
+                                        if let Some(ws_msg) = parse_ws_message(&text) {
+                                            match ws_msg {
+                                                WsMessage::Offer(offer) => {
+                                                    println!("Received offer, creating peer connection");
+                                                    // Candidates belong to one peer connection; a new one needs them again.
+                                                    relay_candidate_added = false;
 
-                                        let setting_engine = SettingEngineBuilder::new()
-                                            .with_answering_dtls_role(RTCDtlsRole::Server)
-                                            .build();
+                                                    let setting_engine = SettingEngineBuilder::new()
+                                                        .with_answering_dtls_role(RTCDtlsRole::Server)
+                                                        .build();
 
-                                        let config = RTCConfigurationBuilder::new()
-                                            .with_ice_servers(vec![RTCIceServer {
-                                                urls: vec![format!("turn:{}:{}?transport=udp", turn_host, turn_port)],
-                                                username: cred[0].to_string(),
-                                                credential: cred[1].to_string(),
-                                                ..Default::default()
-                                            }])
+                                                    let config = RTCConfigurationBuilder::new()
+                                                        .with_ice_servers(vec![RTCIceServer::default()
+            .with_urls(vec![format!("turn:{}:{}?transport=udp", turn_host, turn_port)])
+            .with_username(cred[0].to_string())
+            .with_credential(cred[1].to_string())])
 
-                                            .build();
+                                                        .build();
 
-                                        let mut pc = RTCPeerConnectionBuilder::new().with_configuration(config) .with_setting_engine(setting_engine).build(Instant::now())?;
-                                        println!("Created peer connection");
+                                                    let mut pc = RTCPeerConnectionBuilder::new().with_configuration(config) .with_setting_engine(setting_engine).build(Instant::now())?;
+                                                    println!("Created peer connection");
 
-                                        // Set remote description
-                                        println!("Setting remote description {}", offer);
-                                        pc.set_remote_description(Instant::now(), offer)?;
+                                                    // Set remote description
+                                                    println!("Setting remote description {}", offer);
+                                                    pc.set_remote_description(Instant::now(), offer)?;
 
-                                        // Create answer
-                                        let answer = pc.create_answer(None)?;
-                                        pc.set_local_description(Instant::now(), answer.clone())?;
-                                        println!("Created and set answer {}", answer);
+                                                    // Create answer
+                                                    let answer = pc.create_answer(None)?;
+                                                    pc.set_local_description(Instant::now(), answer.clone())?;
+                                                    println!("Created and set answer {}", answer);
 
-                                        // Now that both local and remote descriptions are set,
-                                        // gather and add local relay candidate (simulates trickle ICE gathering)
-                                        // Only add if relay is already allocated
-                                        if let Some(relay) = relay_addr {
-                                            if !relay_candidate_added {
-                                                match add_relay_candidate(&mut pc, relay, relay_local_addr) {
-                                                    Ok(local_candidate_init) => {
-                                                        relay_candidate_added = true;
-                                                        println!("Added local Relay ICE candidate: {}", local_candidate_init.candidate);
+                                                    // Now that both local and remote descriptions are set,
+                                                    // gather and add local relay candidate (simulates trickle ICE gathering)
+                                                    // Only add if relay is already allocated
+                                                    if let Some(relay) = relay_addr {
+                                                        if !relay_candidate_added {
+                                                            match add_relay_candidate(&mut pc, relay, relay_local_addr) {
+                                                                Ok(local_candidate_init) => {
+                                                                    relay_candidate_added = true;
+                                                                    println!("Added local Relay ICE candidate: {}", local_candidate_init.candidate);
 
-                                                        // Send answer to browser
+                                                                    // Send answer to browser
+                                                                    if let Some(ref mut ws) = ws_stream {
+                                                                        let json = serde_json::to_string(&answer)?;
+                                                                        info!("Sending SDP answer");
+                                                                        ws.send(Message::Text(json.into())).await?;
+
+                                                                        // Send our local ICE candidate to browser (trickle ICE)
+                                                                        let json = serde_json::to_string(&local_candidate_init)?;
+                                                                        info!("Sending local ICE candidate: {}", local_candidate_init.candidate);
+                                                                        ws.send(Message::Text(json.into())).await?;
+                                                                    }
+                                                                }
+                                                                Err(e) => {
+                                                                    error!("Failed to add relay candidate: {}", e);
+                                                                    // Still send answer even if relay candidate failed
+                                                                    if let Some(ref mut ws) = ws_stream {
+                                                                        let json = serde_json::to_string(&answer)?;
+                                                                        info!("Sending SDP answer");
+                                                                        ws.send(Message::Text(json.into())).await?;
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        println!("Relay address not yet allocated, will add candidate when ready");
+                                                        // Send answer immediately, relay candidate will be trickled later
                                                         if let Some(ref mut ws) = ws_stream {
                                                             let json = serde_json::to_string(&answer)?;
                                                             info!("Sending SDP answer");
                                                             ws.send(Message::Text(json.into())).await?;
+                                                        }
+                                                    }
 
-                                                            // Send our local ICE candidate to browser (trickle ICE)
-                                                            let json = serde_json::to_string(&local_candidate_init)?;
-                                                            info!("Sending local ICE candidate: {}", local_candidate_init.candidate);
-                                                            ws.send(Message::Text(json.into())).await?;
-                                                        }
-                                                    }
-                                                    Err(e) => {
-                                                        error!("Failed to add relay candidate: {}", e);
-                                                        // Still send answer even if relay candidate failed
-                                                        if let Some(ref mut ws) = ws_stream {
-                                                            let json = serde_json::to_string(&answer)?;
-                                                            info!("Sending SDP answer");
-                                                            ws.send(Message::Text(json.into())).await?;
-                                                        }
-                                                    }
+                                                    peer_connection = Some(pc);
+                                                }
+                                                WsMessage::IceCandidate(_candidate) => {
+                                                    info!("Received ICE candidate before offer, ignoring");
                                                 }
                                             }
-                                        } else {
-                                            println!("Relay address not yet allocated, will add candidate when ready");
-                                            // Send answer immediately, relay candidate will be trickled later
-                                            if let Some(ref mut ws) = ws_stream {
-                                                let json = serde_json::to_string(&answer)?;
-                                                info!("Sending SDP answer");
-                                                ws.send(Message::Text(json.into())).await?;
-                                            }
                                         }
-
-                                        peer_connection = Some(pc);
                                     }
-                                    WsMessage::IceCandidate(_candidate) => {
-                                        info!("Received ICE candidate before offer, ignoring");
+                                    Some(Ok(Message::Close(_))) | None => {
+                                        info!("WebSocket closed");
+                                        ws_stream = None;
+                                    }
+                                    Some(Err(e)) => {
+                                        error!("WebSocket error: {}", e);
+                                        ws_stream = None;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            // Accept new WebSocket connections
+                            Ok((stream, addr)) = ws_listener.accept() => {
+                                info!("New WebSocket connection from {}", addr);
+                                if ws_stream.is_none() {
+                                    match tokio_tungstenite::accept_async(stream).await {
+                                        Ok(ws) => {
+                                            ws_stream = Some(ws);
+                                            info!("WebSocket handshake completed");
+                                        }
+                                        Err(e) => error!("WebSocket handshake failed: {}", e),
                                     }
                                 }
                             }
-                        }
-                        Some(Ok(Message::Close(_))) | None => {
-                            info!("WebSocket closed");
-                            ws_stream = None;
-                        }
-                        Some(Err(e)) => {
-                            error!("WebSocket error: {}", e);
-                            ws_stream = None;
-                        }
-                        _ => {}
-                    }
-                }
-                // Accept new WebSocket connections
-                Ok((stream, addr)) = ws_listener.accept() => {
-                    info!("New WebSocket connection from {}", addr);
-                    if ws_stream.is_none() {
-                        match tokio_tungstenite::accept_async(stream).await {
-                            Ok(ws) => {
-                                ws_stream = Some(ws);
-                                info!("WebSocket handshake completed");
+                            _ = &mut ctrl_c => {
+                                println!();
+                                break;
                             }
-                            Err(e) => error!("WebSocket handshake failed: {}", e),
                         }
-                    }
-                }
-                _ = &mut ctrl_c => {
-                    println!();
-                    break;
-                }
-            }
         }
     }
 
@@ -749,19 +722,17 @@ fn add_relay_candidate(
     relay_addr: SocketAddr,
     relay_local_addr: SocketAddr,
 ) -> Result<RTCIceCandidateInit> {
-    let candidate = CandidateRelayConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: relay_addr.ip().to_string(),
-            port: relay_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        rel_addr: relay_local_addr.ip().to_string(),
-        rel_port: relay_local_addr.port(),
-        ..Default::default()
-    }
-    .new_candidate_relay()?;
+    let candidate = CandidateRelayConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(relay_addr.ip().to_string())
+                .with_port(relay_addr.port())
+                .with_component(1),
+        )
+        .with_rel_addr(relay_local_addr.ip().to_string())
+        .with_rel_port(relay_local_addr.port())
+        .new_candidate_relay()?;
 
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     pc.add_local_candidate(local_candidate_init.clone())?;

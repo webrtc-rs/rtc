@@ -19,20 +19,17 @@ use rtc::rtp_transceiver::rtp_sender::{
 use std::time::Instant;
 
 fn vp8() -> RTCRtpCodec {
-    RTCRtpCodec {
-        mime_type: MIME_TYPE_VP8.to_owned(),
-        clock_rate: 90000,
-        ..Default::default()
-    }
+    RTCRtpCodec::default()
+        .with_mime_type(MIME_TYPE_VP8.to_owned())
+        .with_clock_rate(90000)
 }
 
 fn peer() -> Result<RTCPeerConnection> {
     let mut media_engine = MediaEngine::default();
     media_engine.register_codec(
-        RTCRtpCodecParameters {
-            rtp_codec: vp8(),
-            payload_type: 96,
-        },
+        RTCRtpCodecParameters::default()
+            .with_rtp_codec(vp8())
+            .with_payload_type(96),
         RtpCodecKind::Video,
     )?;
     Ok(RTCPeerConnectionBuilder::new()
@@ -49,14 +46,11 @@ fn offerer() -> Result<RTCPeerConnection> {
             track_id.to_owned(),
             track_id.to_owned(),
             RtpCodecKind::Video,
-            vec![RTCRtpEncodingParameters {
-                rtp_coding_parameters: RTCRtpCodingParameters {
-                    ssrc: Some(ssrc),
-                    ..Default::default()
-                },
-                codec: vp8(),
-                ..Default::default()
-            }],
+            vec![
+                RTCRtpEncodingParameters::default()
+                    .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc))
+                    .with_codec(vp8()),
+            ],
         ))?;
     }
     Ok(pc)

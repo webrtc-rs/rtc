@@ -83,6 +83,8 @@ pub fn convert_twcc(feedback: &TransportLayerCc) -> Vec<Acknowledgement> {
                     Ecn::NotEct,
                 ));
             }
+            // A symbol this crate does not know says nothing about the packet.
+            _ => {}
         }
     };
 
@@ -110,6 +112,8 @@ pub fn convert_twcc(feedback: &TransportLayerCc) -> Vec<Acknowledgement> {
                     );
                 }
             }
+            // Without knowing how many packets a chunk covers, those after it have no number.
+            _ => break,
         }
     }
 
@@ -178,25 +182,19 @@ mod tests {
     };
 
     fn run_length(symbol: SymbolTypeTcc, run_length: u16) -> PacketStatusChunk {
-        PacketStatusChunk::RunLengthChunk(RunLengthChunk {
-            packet_status_symbol: symbol,
-            run_length,
-            ..Default::default()
-        })
+        PacketStatusChunk::RunLengthChunk(
+            RunLengthChunk::default()
+                .with_packet_status_symbol(symbol)
+                .with_run_length(run_length),
+        )
     }
 
     fn status_vector(symbols: Vec<SymbolTypeTcc>) -> PacketStatusChunk {
-        PacketStatusChunk::StatusVectorChunk(StatusVectorChunk {
-            symbol_list: symbols,
-            ..Default::default()
-        })
+        PacketStatusChunk::StatusVectorChunk(StatusVectorChunk::default().with_symbol_list(symbols))
     }
 
     fn delta(microseconds: i64) -> RecvDelta {
-        RecvDelta {
-            delta: microseconds,
-            ..Default::default()
-        }
+        RecvDelta::default().with_delta(microseconds)
     }
 
     // ---------------------------------------------------------------------------------------
@@ -205,13 +203,10 @@ mod tests {
 
     #[test]
     fn a_run_of_lost_packets_converts_to_losses() {
-        let feedback = TransportLayerCc {
-            base_sequence_number: 100,
-            reference_time: 0,
-            packet_chunks: vec![run_length(SymbolTypeTcc::PacketNotReceived, 3)],
-            recv_deltas: vec![],
-            ..Default::default()
-        };
+        let feedback = TransportLayerCc::default()
+            .with_base_sequence_number(100)
+            .with_reference_time(0)
+            .with_packet_chunks(vec![run_length(SymbolTypeTcc::PacketNotReceived, 3)]);
 
         let acknowledgements = convert_twcc(&feedback);
         assert_eq!(
@@ -228,14 +223,12 @@ mod tests {
     /// *sequence* of arrivals rather than independent timestamps.
     #[test]
     fn deltas_accumulate_from_the_reference_time() {
-        let feedback = TransportLayerCc {
-            base_sequence_number: 10,
+        let feedback = TransportLayerCc::default()
+            .with_base_sequence_number(10)
             // One tick of 64 ms.
-            reference_time: 1,
-            packet_chunks: vec![run_length(SymbolTypeTcc::PacketReceivedSmallDelta, 3)],
-            recv_deltas: vec![delta(1000), delta(2000), delta(500)],
-            ..Default::default()
-        };
+            .with_reference_time(1)
+            .with_packet_chunks(vec![run_length(SymbolTypeTcc::PacketReceivedSmallDelta, 3)])
+            .with_recv_deltas(vec![delta(1000), delta(2000), delta(500)]);
 
         let acknowledgements = convert_twcc(&feedback);
         let arrivals: Vec<Duration> = acknowledgements
@@ -258,13 +251,11 @@ mod tests {
     /// positive would report the path as *less* delayed than it is.
     #[test]
     fn a_negative_delta_moves_the_arrival_backwards() {
-        let feedback = TransportLayerCc {
-            base_sequence_number: 0,
-            reference_time: 1,
-            packet_chunks: vec![run_length(SymbolTypeTcc::PacketReceivedSmallDelta, 2)],
-            recv_deltas: vec![delta(5000), delta(-2000)],
-            ..Default::default()
-        };
+        let feedback = TransportLayerCc::default()
+            .with_base_sequence_number(0)
+            .with_reference_time(1)
+            .with_packet_chunks(vec![run_length(SymbolTypeTcc::PacketReceivedSmallDelta, 2)])
+            .with_recv_deltas(vec![delta(5000), delta(-2000)]);
 
         let arrivals: Vec<Duration> = convert_twcc(&feedback)
             .iter()
@@ -284,17 +275,15 @@ mod tests {
 
     #[test]
     fn a_status_vector_converts_symbol_by_symbol() {
-        let feedback = TransportLayerCc {
-            base_sequence_number: 500,
-            reference_time: 0,
-            packet_chunks: vec![status_vector(vec![
+        let feedback = TransportLayerCc::default()
+            .with_base_sequence_number(500)
+            .with_reference_time(0)
+            .with_packet_chunks(vec![status_vector(vec![
                 SymbolTypeTcc::PacketReceivedSmallDelta,
                 SymbolTypeTcc::PacketNotReceived,
                 SymbolTypeTcc::PacketReceivedLargeDelta,
-            ])],
-            recv_deltas: vec![delta(100), delta(200)],
-            ..Default::default()
-        };
+            ])])
+            .with_recv_deltas(vec![delta(100), delta(200)]);
 
         let acknowledgements = convert_twcc(&feedback);
         assert_eq!(
@@ -317,13 +306,13 @@ mod tests {
     /// invented time would feed congestion control a measurement nobody made.
     #[test]
     fn a_packet_received_without_a_delta_has_no_arrival_time() {
-        let feedback = TransportLayerCc {
-            base_sequence_number: 0,
-            reference_time: 0,
-            packet_chunks: vec![run_length(SymbolTypeTcc::PacketReceivedWithoutDelta, 1)],
-            recv_deltas: vec![],
-            ..Default::default()
-        };
+        let feedback = TransportLayerCc::default()
+            .with_base_sequence_number(0)
+            .with_reference_time(0)
+            .with_packet_chunks(vec![run_length(
+                SymbolTypeTcc::PacketReceivedWithoutDelta,
+                1,
+            )]);
 
         let acknowledgements = convert_twcc(&feedback);
         assert!(acknowledgements[0].arrived);
@@ -334,13 +323,11 @@ mod tests {
     /// packets are still reported as arrived, without times, rather than panicking on the index.
     #[test]
     fn more_received_packets_than_deltas_does_not_panic() {
-        let feedback = TransportLayerCc {
-            base_sequence_number: 0,
-            reference_time: 0,
-            packet_chunks: vec![run_length(SymbolTypeTcc::PacketReceivedSmallDelta, 4)],
-            recv_deltas: vec![delta(100)],
-            ..Default::default()
-        };
+        let feedback = TransportLayerCc::default()
+            .with_base_sequence_number(0)
+            .with_reference_time(0)
+            .with_packet_chunks(vec![run_length(SymbolTypeTcc::PacketReceivedSmallDelta, 4)])
+            .with_recv_deltas(vec![delta(100)]);
 
         let acknowledgements = convert_twcc(&feedback);
         assert_eq!(4, acknowledgements.len());
@@ -355,13 +342,10 @@ mod tests {
 
     #[test]
     fn sequence_numbers_wrap_across_a_report() {
-        let feedback = TransportLayerCc {
-            base_sequence_number: 65534,
-            reference_time: 0,
-            packet_chunks: vec![run_length(SymbolTypeTcc::PacketNotReceived, 4)],
-            recv_deltas: vec![],
-            ..Default::default()
-        };
+        let feedback = TransportLayerCc::default()
+            .with_base_sequence_number(65534)
+            .with_reference_time(0)
+            .with_packet_chunks(vec![run_length(SymbolTypeTcc::PacketNotReceived, 4)]);
 
         assert_eq!(
             vec![65534, 65535, 0, 1],
@@ -383,34 +367,30 @@ mod tests {
     // ---------------------------------------------------------------------------------------
 
     fn metric(received: bool, offset: u16, ecn: Ecn) -> CcFeedbackMetricBlock {
-        CcFeedbackMetricBlock {
-            received,
-            ecn,
-            arrival_time_offset: offset,
-        }
+        CcFeedbackMetricBlock::default()
+            .with_received(received)
+            .with_ecn(ecn)
+            .with_arrival_time_offset(offset)
     }
 
     #[test]
     fn a_ccfb_report_converts_per_stream() {
-        let feedback = CcFeedbackReport {
-            sender_ssrc: 1,
-            report_blocks: vec![
-                CcFeedbackReportBlock {
-                    media_ssrc: 10,
-                    begin_sequence: 100,
-                    metric_blocks: vec![
+        let feedback = CcFeedbackReport::default()
+            .with_sender_ssrc(1)
+            .with_report_blocks(vec![
+                CcFeedbackReportBlock::default()
+                    .with_media_ssrc(10)
+                    .with_begin_sequence(100)
+                    .with_metric_blocks(vec![
                         metric(true, 512, Ecn::NotEct),
                         metric(false, 0, Ecn::NotEct),
-                    ],
-                },
-                CcFeedbackReportBlock {
-                    media_ssrc: 20,
-                    begin_sequence: 5,
-                    metric_blocks: vec![metric(true, 256, Ecn::Ce)],
-                },
-            ],
-            report_timestamp: 0,
-        };
+                    ]),
+                CcFeedbackReportBlock::default()
+                    .with_media_ssrc(20)
+                    .with_begin_sequence(5)
+                    .with_metric_blocks(vec![metric(true, 256, Ecn::Ce)]),
+            ])
+            .with_report_timestamp(0);
 
         let (_, per_stream) = convert_ccfb(&feedback);
 
@@ -428,19 +408,19 @@ mod tests {
     /// trip includes however long the receiver sat on the report before sending it.
     #[test]
     fn the_reporting_delay_is_the_gap_to_the_newest_arrival() {
-        let feedback = CcFeedbackReport {
-            sender_ssrc: 1,
-            report_blocks: vec![CcFeedbackReportBlock {
-                media_ssrc: 10,
-                begin_sequence: 0,
-                // 1024 units = 1 s ago, 102 ≈ 100 ms ago. The newest is the smaller offset.
-                metric_blocks: vec![
-                    metric(true, 1024, Ecn::NotEct),
-                    metric(true, 102, Ecn::NotEct),
-                ],
-            }],
-            report_timestamp: 0,
-        };
+        let feedback = CcFeedbackReport::default()
+            .with_sender_ssrc(1)
+            .with_report_blocks(vec![
+                CcFeedbackReportBlock::default()
+                    .with_media_ssrc(10)
+                    .with_begin_sequence(0)
+                    // 1024 units = 1 s ago, 102 ≈ 100 ms ago. The newest is the smaller offset.
+                    .with_metric_blocks(vec![
+                        metric(true, 1024, Ecn::NotEct),
+                        metric(true, 102, Ecn::NotEct),
+                    ]),
+            ])
+            .with_report_timestamp(0);
 
         let (delay, _) = convert_ccfb(&feedback);
         assert!(
@@ -453,18 +433,18 @@ mod tests {
     /// usable time — and it must not be taken as the newest arrival either.
     #[test]
     fn the_reserved_offset_yields_no_arrival_time() {
-        let feedback = CcFeedbackReport {
-            sender_ssrc: 1,
-            report_blocks: vec![CcFeedbackReportBlock {
-                media_ssrc: 10,
-                begin_sequence: 0,
-                metric_blocks: vec![
-                    metric(true, CCFB_OFFSET_AFTER_REPORT, Ecn::NotEct),
-                    metric(true, 512, Ecn::NotEct),
-                ],
-            }],
-            report_timestamp: 0,
-        };
+        let feedback = CcFeedbackReport::default()
+            .with_sender_ssrc(1)
+            .with_report_blocks(vec![
+                CcFeedbackReportBlock::default()
+                    .with_media_ssrc(10)
+                    .with_begin_sequence(0)
+                    .with_metric_blocks(vec![
+                        metric(true, CCFB_OFFSET_AFTER_REPORT, Ecn::NotEct),
+                        metric(true, 512, Ecn::NotEct),
+                    ]),
+            ])
+            .with_report_timestamp(0);
 
         let (delay, per_stream) = convert_ccfb(&feedback);
         assert!(per_stream[&10][0].arrived);
@@ -478,15 +458,15 @@ mod tests {
 
     #[test]
     fn a_report_with_no_arrivals_has_no_reporting_delay() {
-        let feedback = CcFeedbackReport {
-            sender_ssrc: 1,
-            report_blocks: vec![CcFeedbackReportBlock {
-                media_ssrc: 10,
-                begin_sequence: 0,
-                metric_blocks: vec![metric(false, 0, Ecn::NotEct)],
-            }],
-            report_timestamp: 0,
-        };
+        let feedback = CcFeedbackReport::default()
+            .with_sender_ssrc(1)
+            .with_report_blocks(vec![
+                CcFeedbackReportBlock::default()
+                    .with_media_ssrc(10)
+                    .with_begin_sequence(0)
+                    .with_metric_blocks(vec![metric(false, 0, Ecn::NotEct)]),
+            ])
+            .with_report_timestamp(0);
 
         let (delay, per_stream) = convert_ccfb(&feedback);
         assert_eq!(Duration::ZERO, delay);
@@ -495,15 +475,18 @@ mod tests {
 
     #[test]
     fn ccfb_sequence_numbers_wrap_within_a_block() {
-        let feedback = CcFeedbackReport {
-            sender_ssrc: 1,
-            report_blocks: vec![CcFeedbackReportBlock {
-                media_ssrc: 10,
-                begin_sequence: 65535,
-                metric_blocks: vec![metric(false, 0, Ecn::NotEct), metric(false, 0, Ecn::NotEct)],
-            }],
-            report_timestamp: 0,
-        };
+        let feedback = CcFeedbackReport::default()
+            .with_sender_ssrc(1)
+            .with_report_blocks(vec![
+                CcFeedbackReportBlock::default()
+                    .with_media_ssrc(10)
+                    .with_begin_sequence(65535)
+                    .with_metric_blocks(vec![
+                        metric(false, 0, Ecn::NotEct),
+                        metric(false, 0, Ecn::NotEct),
+                    ]),
+            ])
+            .with_report_timestamp(0);
 
         let (_, per_stream) = convert_ccfb(&feedback);
         assert_eq!(

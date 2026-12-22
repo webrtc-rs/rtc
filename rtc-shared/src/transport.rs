@@ -5,6 +5,7 @@ use std::time::Instant;
 /// Explicit congestion notification codepoint
 #[repr(u8)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum EcnCodepoint {
     #[doc(hidden)]
     Ect0 = 0b10,
@@ -42,6 +43,7 @@ pub enum TransportProtocol {
 
 /// Transport Context with local address, peer address, ECN, protocol, etc.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub struct TransportContext {
     /// Local socket address, either IPv4 or IPv6
     pub local_addr: SocketAddr,
@@ -51,6 +53,28 @@ pub struct TransportContext {
     pub transport_protocol: TransportProtocol,
     /// Explicit congestion notification bits to set on the packet
     pub ecn: Option<EcnCodepoint>,
+}
+
+impl TransportContext {
+    /// Creates the context of a packet without an ECN codepoint.
+    pub fn new(
+        local_addr: SocketAddr,
+        peer_addr: SocketAddr,
+        transport_protocol: TransportProtocol,
+    ) -> Self {
+        Self {
+            local_addr,
+            peer_addr,
+            transport_protocol,
+            ecn: None,
+        }
+    }
+
+    /// Sets [`ecn`](Self::ecn).
+    pub fn with_ecn(mut self, ecn: EcnCodepoint) -> Self {
+        self.ecn = Some(ecn);
+        self
+    }
 }
 
 impl Default for TransportContext {
@@ -65,6 +89,7 @@ impl Default for TransportContext {
 }
 
 /// A generic transmit with [TransportContext]
+#[non_exhaustive]
 pub struct TransportMessage<T> {
     /// Received/Sent time
     pub now: Instant,
@@ -72,6 +97,17 @@ pub struct TransportMessage<T> {
     pub transport: TransportContext,
     /// Message body with generic type
     pub message: T,
+}
+
+impl<T> TransportMessage<T> {
+    /// Creates one from its parts.
+    pub fn new(now: Instant, transport: TransportContext, message: T) -> Self {
+        Self {
+            now,
+            transport,
+            message,
+        }
+    }
 }
 
 /// BytesMut type transmit with [TransportContext]
@@ -82,11 +118,22 @@ pub type TaggedString = TransportMessage<String>;
 
 /// Four Tuple consists of local address and peer address
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[non_exhaustive]
 pub struct FourTuple {
     /// Local socket address, either IPv4 or IPv6
     pub local_addr: SocketAddr,
     /// Peer socket address, either IPv4 or IPv6
     pub peer_addr: SocketAddr,
+}
+
+impl FourTuple {
+    /// Creates one from its parts.
+    pub fn new(local_addr: SocketAddr, peer_addr: SocketAddr) -> Self {
+        Self {
+            local_addr,
+            peer_addr,
+        }
+    }
 }
 
 impl From<&TransportContext> for FourTuple {
@@ -109,6 +156,7 @@ impl From<TransportContext> for FourTuple {
 
 /// Five Tuple consists of local address, peer address and protocol
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[non_exhaustive]
 pub struct FiveTuple {
     /// Local socket address, either IPv4 or IPv6
     pub local_addr: SocketAddr,
@@ -116,6 +164,21 @@ pub struct FiveTuple {
     pub peer_addr: SocketAddr,
     /// Type of protocol, either UDP or TCP
     pub transport_protocol: TransportProtocol,
+}
+
+impl FiveTuple {
+    /// Creates one from its parts.
+    pub fn new(
+        local_addr: SocketAddr,
+        peer_addr: SocketAddr,
+        transport_protocol: TransportProtocol,
+    ) -> Self {
+        Self {
+            local_addr,
+            peer_addr,
+            transport_protocol,
+        }
+    }
 }
 
 impl From<&TransportContext> for FiveTuple {

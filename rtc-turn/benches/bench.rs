@@ -19,11 +19,9 @@ fn benchmark_chan_data(c: &mut Criterion) {
     }
 
     {
-        let mut d = ChannelData {
-            data: vec![1, 2, 3, 4],
-            number: ChannelNumber(MIN_CHANNEL_NUMBER + 1),
-            raw: vec![],
-        };
+        let mut d = ChannelData::default()
+            .with_data(vec![1, 2, 3, 4])
+            .with_number(ChannelNumber::new(MIN_CHANNEL_NUMBER + 1));
         c.bench_function("BenchmarkChannelData_Encode", |b| {
             b.iter(|| {
                 d.encode();
@@ -33,11 +31,9 @@ fn benchmark_chan_data(c: &mut Criterion) {
     }
 
     {
-        let mut d = ChannelData {
-            data: vec![1, 2, 3, 4],
-            number: ChannelNumber(MIN_CHANNEL_NUMBER + 1),
-            raw: vec![],
-        };
+        let mut d = ChannelData::default()
+            .with_data(vec![1, 2, 3, 4])
+            .with_number(ChannelNumber::new(MIN_CHANNEL_NUMBER + 1));
         d.encode();
         let mut buf = vec![0u8; d.raw.len()];
         buf.copy_from_slice(&d.raw);
@@ -56,7 +52,7 @@ fn benchmark_chan(c: &mut Criterion) {
         let mut m = Message::new();
         c.bench_function("BenchmarkChannelNumber/AddTo", |b| {
             b.iter(|| {
-                let n = ChannelNumber(12);
+                let n = ChannelNumber::new(12);
                 n.add_to(&mut m).unwrap();
                 m.reset();
             })
@@ -65,7 +61,7 @@ fn benchmark_chan(c: &mut Criterion) {
 
     {
         let mut m = Message::new();
-        let expected = ChannelNumber(12);
+        let expected = ChannelNumber::new(12);
         expected.add_to(&mut m).unwrap();
         let mut n = ChannelNumber::default();
         c.bench_function("BenchmarkChannelNumber/GetFrom", |b| {
@@ -80,7 +76,7 @@ fn benchmark_chan(c: &mut Criterion) {
 fn benchmark_data(c: &mut Criterion) {
     {
         let mut m = Message::new();
-        let d = Data(vec![0u8; 10]);
+        let d = Data::new(vec![0u8; 10]);
         c.bench_function("BenchmarkData/AddTo", |b| {
             b.iter(|| {
                 d.add_to(&mut m).unwrap();
@@ -91,7 +87,7 @@ fn benchmark_data(c: &mut Criterion) {
 
     {
         let mut m = Message::new();
-        let d = Data(vec![0u8; 10]);
+        let d = Data::new(vec![0u8; 10]);
         c.bench_function("BenchmarkData/AddToRaw", |b| {
             b.iter(|| {
                 m.add(ATTR_DATA, &d.0);
@@ -104,7 +100,7 @@ fn benchmark_data(c: &mut Criterion) {
 fn benchmark_lifetime(c: &mut Criterion) {
     {
         let mut m = Message::new();
-        let l = Lifetime(Duration::from_secs(1));
+        let l = Lifetime::new(Duration::from_secs(1));
         c.bench_function("BenchmarkLifetime/AddTo", |b| {
             b.iter(|| {
                 l.add_to(&mut m).unwrap();
@@ -115,7 +111,7 @@ fn benchmark_lifetime(c: &mut Criterion) {
 
     {
         let mut m = Message::new();
-        let expected = Lifetime(Duration::from_secs(60));
+        let expected = Lifetime::new(Duration::from_secs(60));
         expected.add_to(&mut m).unwrap();
         let mut l = Lifetime::default();
         c.bench_function("BenchmarkLifetime/GetFrom", |b| {

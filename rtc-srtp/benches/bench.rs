@@ -40,20 +40,18 @@ fn benchmark_encrypt_rtp_aes_128_cm_hmac_sha1(g: &mut BenchmarkGroup<WallTime>) 
         let mut seq = 1;
         b.iter_batched(
             || {
-                let pkt = rtp::packet::Packet {
-                    header: rtp::header::Header {
-                        version: RTP_VERSION,
-                        sequence_number: seq,
-                        timestamp: seq.into(),
-                        extension_profile: 48862,
-                        marker: true,
-                        padding: false,
-                        extension: true,
-                        payload_type: 96,
-                        ..Default::default()
-                    },
-                    payload: pld.clone().into(),
-                };
+                let pkt = rtp::packet::Packet::new(
+                    rtp::header::Header::default()
+                        .with_version(RTP_VERSION)
+                        .with_sequence_number(seq)
+                        .with_timestamp(seq.into())
+                        .with_extension_profile(48862)
+                        .with_marker(true)
+                        .with_padding(false)
+                        .with_extension(true)
+                        .with_payload_type(96),
+                    pld.clone().into(),
+                );
                 seq += 1;
                 pkt.marshal().unwrap()
             },
@@ -95,20 +93,18 @@ fn benchmark_decrypt_rtp_aes_128_cm_hmac_sha1(g: &mut BenchmarkGroup<WallTime>) 
         let mut seq = 1;
         b.iter_batched(
             || {
-                let pkt = rtp::packet::Packet {
-                    header: rtp::header::Header {
-                        version: RTP_VERSION,
-                        sequence_number: seq,
-                        timestamp: seq.into(),
-                        extension_profile: 48862,
-                        marker: true,
-                        padding: false,
-                        extension: true,
-                        payload_type: 96,
-                        ..Default::default()
-                    },
-                    payload: pld.clone().into(),
-                };
+                let pkt = rtp::packet::Packet::new(
+                    rtp::header::Header::default()
+                        .with_version(RTP_VERSION)
+                        .with_sequence_number(seq)
+                        .with_timestamp(seq.into())
+                        .with_extension_profile(48862)
+                        .with_marker(true)
+                        .with_padding(false)
+                        .with_extension(true)
+                        .with_payload_type(96),
+                    pld.clone().into(),
+                );
                 seq += 1;
                 setup_ctx.encrypt_rtp(&pkt.marshal().unwrap()).unwrap()
             },
@@ -234,16 +230,14 @@ fn benchmark_aead_aes_128_gcm(g: &mut BenchmarkGroup<WallTime>) {
             let mut seq = 1;
             b.iter_batched(
                 || {
-                    let pkt = rtp::packet::Packet {
-                        header: rtp::header::Header {
-                            version: RTP_VERSION,
-                            sequence_number: seq,
-                            timestamp: seq.into(),
-                            ssrc: 0xcafebabe,
-                            ..Default::default()
-                        },
-                        payload: pld.clone().freeze(),
-                    };
+                    let pkt = rtp::packet::Packet::new(
+                        rtp::header::Header::default()
+                            .with_version(RTP_VERSION)
+                            .with_sequence_number(seq)
+                            .with_timestamp(seq.into())
+                            .with_ssrc(0xcafebabe),
+                        pld.clone().freeze(),
+                    );
                     seq = seq.wrapping_add(1);
                     pkt.marshal().unwrap()
                 },
@@ -256,16 +250,14 @@ fn benchmark_aead_aes_128_gcm(g: &mut BenchmarkGroup<WallTime>) {
         // detector would reject.
         let mut encrypted = Vec::new();
         for seq in 1..=1024u16 {
-            let pkt = rtp::packet::Packet {
-                header: rtp::header::Header {
-                    version: RTP_VERSION,
-                    sequence_number: seq,
-                    timestamp: seq.into(),
-                    ssrc: 0xcafebabe,
-                    ..Default::default()
-                },
-                payload: pld.clone().freeze(),
-            };
+            let pkt = rtp::packet::Packet::new(
+                rtp::header::Header::default()
+                    .with_version(RTP_VERSION)
+                    .with_sequence_number(seq)
+                    .with_timestamp(seq.into())
+                    .with_ssrc(0xcafebabe),
+                pld.clone().freeze(),
+            );
             let raw = pkt.marshal().unwrap();
             encrypted.push(encrypt_ctx.encrypt_rtp(&raw).unwrap());
         }
@@ -309,15 +301,13 @@ fn benchmark_in_place_vs_allocating(g: &mut BenchmarkGroup<WallTime>) {
             pld.extend_from_slice(&[i as u8]);
         }
 
-        let mut header = rtp::header::Header {
-            version: RTP_VERSION,
-            sequence_number: 1,
-            timestamp: 1u32,
-            marker: true,
-            payload_type: 96,
-            ssrc: 0x1122_3344,
-            ..Default::default()
-        };
+        let mut header = rtp::header::Header::default()
+            .with_version(RTP_VERSION)
+            .with_sequence_number(1)
+            .with_timestamp(1u32)
+            .with_marker(true)
+            .with_payload_type(96)
+            .with_ssrc(0x1122_3344);
         let name = format!("{profile:?}");
 
         g.bench_function(format!("Encrypt/RTP/allocating/{name}"), |b| {

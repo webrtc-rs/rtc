@@ -271,10 +271,7 @@ async fn run_main_loop(cli: Cli, ws_addr: SocketAddr) -> Result<()> {
 
             stun_client = Some(client);
             if let Some(ref mut client) = stun_client {
-                client.handle_write(TaggedMessage {
-                    now: Instant::now(),
-                    message: msg,
-                })?;
+                client.handle_write(TaggedMessage::new(Instant::now(), msg))?;
             }
         } else {
             warn!("Failed to resolve STUN server: {}", cli.stun_server);
@@ -308,18 +305,16 @@ async fn run_main_loop(cli: Cli, ws_addr: SocketAddr) -> Result<()> {
                     turn_server_str, addr
                 );
 
-                let cfg = TurnClientConfig {
-                    stun_serv_addr: turn_server_str.clone(),
-                    turn_serv_addr: turn_server_str.clone(),
-                    local_addr,
-                    transport_protocol: TransportProtocol::UDP,
-                    username: cred[0].to_string(),
-                    password: cred[1].to_string(),
-                    realm: cli.turn_realm.to_string(),
-                    software: String::new(),
-                    rto_in_ms: 0,
-                    allocation_refresh_interval_cap: None,
-                };
+                let cfg = TurnClientConfig::default()
+                    .with_stun_serv_addr(turn_server_str.clone())
+                    .with_turn_serv_addr(turn_server_str.clone())
+                    .with_local_addr(local_addr)
+                    .with_transport_protocol(TransportProtocol::UDP)
+                    .with_username(cred[0].to_string())
+                    .with_password(cred[1].to_string())
+                    .with_realm(cli.turn_realm.to_string())
+                    .with_software(String::new())
+                    .with_rto_in_ms(0);
 
                 let mut client = TurnClient::new(cfg, crypto::default_provider()?)?;
                 let tid = client.allocate(Instant::now())?;
@@ -372,10 +367,11 @@ async fn run_main_loop(cli: Cli, ws_addr: SocketAddr) -> Result<()> {
                                 println!("Got STUN response: {}", xor_addr);
 
                                 // Store it first
-                                stun_xor_addr = Some(XorMappedAddress {
-                                    ip: xor_addr.ip,
-                                    port: xor_addr.port,
-                                });
+                                stun_xor_addr = Some(
+                                    XorMappedAddress::default()
+                                        .with_ip(xor_addr.ip)
+                                        .with_port(xor_addr.port),
+                                );
 
                                 // Add srflx candidate if peer connection exists
                                 if let Some(pc) = peer_connection.as_mut() {
@@ -466,16 +462,11 @@ async fn run_main_loop(cli: Cli, ws_addr: SocketAddr) -> Result<()> {
                         // Forward to peer connection
                         if let Some(pc) = peer_connection.as_mut() {
                             if let Some(relay) = relay_addr {
-                                pc.handle_read(TaggedBytesMut {
-                                    now: Instant::now(),
-                                    transport: TransportContext {
-                                        local_addr: relay,
-                                        peer_addr: from,
-                                        ecn: None,
-                                        transport_protocol: TransportProtocol::UDP,
-                                    },
-                                    message: BytesMut::from(&data[..]),
-                                })?;
+                                pc.handle_read(TaggedBytesMut::new(
+                                    Instant::now(),
+                                    TransportContext::new(relay, from, TransportProtocol::UDP),
+                                    BytesMut::from(&data[..]),
+                                ))?;
                             }
                         }
                     }
@@ -650,16 +641,7 @@ async fn run_main_loop(cli: Cli, ws_addr: SocketAddr) -> Result<()> {
                         if let Some(ref mut client) = stun_client {
                             if let Some(stun_addr) = stun_server_addr {
                                 if peer_addr == stun_addr {
-                                    client.handle_read(TaggedBytesMut {
-                                        now: Instant::now(),
-                                        transport: TransportContext {
-                                            local_addr,
-                                            peer_addr,
-                                            transport_protocol: TransportProtocol::UDP,
-                                            ecn: None,
-                                        },
-                                        message: BytesMut::from(&buf[..n]),
-                                    })?;
+                                    client.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
                                     continue;
                                 }
                             }
@@ -669,16 +651,7 @@ async fn run_main_loop(cli: Cli, ws_addr: SocketAddr) -> Result<()> {
                         if let Some(ref mut client) = turn_client {
                             if let Some(turn_addr) = turn_server_addr {
                                 if peer_addr == turn_addr {
-                                    client.handle_read(TaggedBytesMut {
-                                        now: Instant::now(),
-                                        transport: TransportContext {
-                                            local_addr,
-                                            peer_addr,
-                                            ecn: None,
-                                            transport_protocol: TransportProtocol::UDP,
-                                        },
-                                        message: BytesMut::from(&buf[..n]),
-                                    })?;
+                                    client.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
                                     continue;
                                 }
                             }
@@ -686,16 +659,7 @@ async fn run_main_loop(cli: Cli, ws_addr: SocketAddr) -> Result<()> {
 
                         // Otherwise, it's WebRTC data, received on the base of
                         // the host and server reflexive candidates.
-                        pc.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr: host_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&buf[..n]),
-                        })?;
+                        pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(host_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
                     }
                 }
                 // Handle WebSocket messages
@@ -809,215 +773,195 @@ async fn run_main_loop(cli: Cli, ws_addr: SocketAddr) -> Result<()> {
             tokio::pin!(timer);
 
             tokio::select! {
-                _ = timer => {
-                    if let Some(ref mut client) = stun_client {
-                        client.handle_timeout(Instant::now()).ok();
-                    }
-                    if let Some(ref mut client) = turn_client {
-                        client.handle_timeout(Instant::now()).ok();
-                    }
-                }
-                // Handle UDP data for STUN/TURN
-                res = udp_socket.recv_from(&mut buf) => {
-                    if let Ok((n, peer_addr)) = res {
-                        trace!("udp_socket read {} bytes from {}", n, peer_addr);
-
-                        // Check if this is STUN response
-                        if let Some(ref mut client) = stun_client {
-                            if let Some(stun_addr) = stun_server_addr {
-                                if peer_addr == stun_addr {
-                                    client.handle_read(TaggedBytesMut {
-                                        now: Instant::now(),
-                                        transport: TransportContext {
-                                            local_addr,
-                                            peer_addr,
-                                            transport_protocol: TransportProtocol::UDP,
-                                            ecn: None,
-                                        },
-                                        message: BytesMut::from(&buf[..n]),
-                                    })?;
+                            _ = timer => {
+                                if let Some(ref mut client) = stun_client {
+                                    client.handle_timeout(Instant::now()).ok();
+                                }
+                                if let Some(ref mut client) = turn_client {
+                                    client.handle_timeout(Instant::now()).ok();
                                 }
                             }
-                        }
+                            // Handle UDP data for STUN/TURN
+                            res = udp_socket.recv_from(&mut buf) => {
+                                if let Ok((n, peer_addr)) = res {
+                                    trace!("udp_socket read {} bytes from {}", n, peer_addr);
 
-                        // Check if this is TURN response
-                        if let Some(ref mut client) = turn_client {
-                            if let Some(turn_addr) = turn_server_addr {
-                                if peer_addr == turn_addr {
-                                    client.handle_read(TaggedBytesMut {
-                                        now: Instant::now(),
-                                        transport: TransportContext {
-                                            local_addr,
-                                            peer_addr,
-                                            ecn: None,
-                                            transport_protocol: TransportProtocol::UDP,
-                                        },
-                                        message: BytesMut::from(&buf[..n]),
-                                    })?;
-                                }
-                            }
-                        }
-                    }
-                }
-                // Handle WebSocket messages (waiting for offer)
-                msg = async {
-                    if let Some(text) = pending_offer.take() {
-                        return Some(Ok(Message::Text(text.into())));
-                    }
-                    if let Some(ref mut ws) = ws_stream {
-                        ws.next().await
-                    } else {
-                        std::future::pending().await
-                    }
-                } => {
-                    match msg {
-                        Some(Ok(Message::Text(text))) => {
-                            if let Some(ws_msg) = parse_ws_message(&text) {
-                                match ws_msg {
-                                    WsMessage::Offer(offer) => {
-                                        println!("Received offer, creating peer connection");
-                                        // Candidates belong to one peer connection; a new one needs them again.
-                                        srflx_candidate_added = false;
-                                        relay_candidate_added = false;
-
-                                        let setting_engine = SettingEngineBuilder::new()
-                                            .with_answering_dtls_role(RTCDtlsRole::Server)
-                                            .build();
-
-                                        let mut ice_servers = vec![];
-                                        if cli.enable_srflx {
-                                            ice_servers.push(RTCIceServer {
-                                                urls: vec![format!("stun:{}", cli.stun_server)],
-                                                ..Default::default()
-                                            });
-                                        }
-                                        if cli.enable_relay && !cli.turn_host.is_empty() && !cli.turn_user.is_empty() {
-                                            let cred: Vec<&str> = cli.turn_user.splitn(2, '=').collect();
-                                            if cred.len() == 2 {
-                                                ice_servers.push(RTCIceServer {
-                                                    urls: vec![format!("turn:{}:{}?transport=udp", cli.turn_host, cli.turn_port)],
-                                                    username: cred[0].to_string(),
-                                                    credential: cred[1].to_string(),
-                                                    ..Default::default()
-                                                });
+                                    // Check if this is STUN response
+                                    if let Some(ref mut client) = stun_client {
+                                        if let Some(stun_addr) = stun_server_addr {
+                                            if peer_addr == stun_addr {
+                                                client.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
                                             }
                                         }
-
-                                        let config = RTCConfigurationBuilder::new()
-                                            .with_ice_servers(ice_servers)
-
-                                            .build();
-
-                                        let mut pc = RTCPeerConnectionBuilder::new().with_configuration(config)
-                                         .with_setting_engine(setting_engine).build(Instant::now())?;
-                                        println!("Created peer connection");
-
-                                        // Set remote description
-                                        println!("Setting remote description");
-                                        pc.set_remote_description(Instant::now(), offer)?;
-
-                                        // Create answer
-                                        let answer = pc.create_answer(None)?;
-                                        pc.set_local_description(Instant::now(), answer.clone())?;
-                                        println!("Created and set answer");
-
-                                        // Add all available candidates
-                                        let mut candidates_to_send = vec![];
-
-                                        // Host candidate
-                                        if cli.enable_host {
-                                            match add_host_candidate_internal(&mut pc, host_addr) {
-                                                Ok(cand) => {
-                                                    candidates_to_send.push(cand);
-                                                    println!("Added local Host ICE candidate");
-                                                }
-                                                Err(e) => error!("Failed to add host candidate: {}", e),
-                                            }
-                                        }
-
-                                        // ServerReflexive candidate (if STUN completed)
-                                        if cli.enable_srflx && !srflx_candidate_added {
-                                            if let Some(ref xor_addr) = stun_xor_addr {
-                                                let xor_copy = XorMappedAddress { ip: xor_addr.ip, port: xor_addr.port };
-                                                match add_srflx_candidate_internal(&mut pc, xor_copy, host_addr) {
-                                                    Ok(cand) => {
-                                                        candidates_to_send.push(cand);
-                                                        srflx_candidate_added = true;
-                                                        println!("Added local ServerReflexive ICE candidate");
-                                                    }
-                                                    Err(e) => error!("Failed to add srflx candidate: {}", e),
-                                                }
-                                            } else {
-                                                println!("STUN not yet completed, srflx candidate will be added later");
-                                            }
-                                        }
-
-                                        // Relay candidate (if TURN completed)
-                                        if cli.enable_relay && !relay_candidate_added {
-                                            if let Some(relay) = relay_addr {
-                                                match add_relay_candidate_internal(&mut pc, relay, local_addr) {
-                                                    Ok(cand) => {
-                                                        candidates_to_send.push(cand);
-                                                        relay_candidate_added = true;
-                                                        println!("Added local Relay ICE candidate");
-                                                    }
-                                                    Err(e) => error!("Failed to add relay candidate: {}", e),
-                                                }
-                                            } else {
-                                                println!("TURN not yet allocated, relay candidate will be added later");
-                                            }
-                                        }
-
-                                        // Send answer and all gathered candidates to browser
-                                        if let Some(ref mut ws) = ws_stream {
-                                            let json = serde_json::to_string(&answer)?;
-                                            info!("Sending SDP answer");
-                                            ws.send(Message::Text(json.into())).await?;
-
-                                            for candidate in candidates_to_send {
-                                                let json = serde_json::to_string(&candidate)?;
-                                                info!("Sending local ICE candidate: {}", candidate.candidate);
-                                                ws.send(Message::Text(json.into())).await?;
-                                            }
-                                        }
-
-                                        peer_connection = Some(pc);
                                     }
-                                    WsMessage::IceCandidate(_) => {
-                                        info!("Received ICE candidate before offer, ignoring");
+
+                                    // Check if this is TURN response
+                                    if let Some(ref mut client) = turn_client {
+                                        if let Some(turn_addr) = turn_server_addr {
+                                            if peer_addr == turn_addr {
+                                                client.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
-                        Some(Ok(Message::Close(_))) | None => {
-                            info!("WebSocket closed");
-                            ws_stream = None;
-                        }
-                        Some(Err(e)) => {
-                            error!("WebSocket error: {}", e);
-                            ws_stream = None;
-                        }
-                        _ => {}
-                    }
-                }
-                // Accept new WebSocket connections
-                Ok((stream, addr)) = ws_listener.accept() => {
-                    info!("New WebSocket connection from {}", addr);
-                    if ws_stream.is_none() {
-                        match tokio_tungstenite::accept_async(stream).await {
-                            Ok(ws) => {
-                                ws_stream = Some(ws);
-                                info!("WebSocket handshake completed");
+                            // Handle WebSocket messages (waiting for offer)
+                            msg = async {
+                                if let Some(text) = pending_offer.take() {
+                                    return Some(Ok(Message::Text(text.into())));
+                                }
+                                if let Some(ref mut ws) = ws_stream {
+                                    ws.next().await
+                                } else {
+                                    std::future::pending().await
+                                }
+                            } => {
+                                match msg {
+                                    Some(Ok(Message::Text(text))) => {
+                                        if let Some(ws_msg) = parse_ws_message(&text) {
+                                            match ws_msg {
+                                                WsMessage::Offer(offer) => {
+                                                    println!("Received offer, creating peer connection");
+                                                    // Candidates belong to one peer connection; a new one needs them again.
+                                                    srflx_candidate_added = false;
+                                                    relay_candidate_added = false;
+
+                                                    let setting_engine = SettingEngineBuilder::new()
+                                                        .with_answering_dtls_role(RTCDtlsRole::Server)
+                                                        .build();
+
+                                                    let mut ice_servers = vec![];
+                                                    if cli.enable_srflx {
+                                                        ice_servers.push(RTCIceServer::default()
+            .with_urls(vec![format!("stun:{}", cli.stun_server)]));
+                                                    }
+                                                    if cli.enable_relay && !cli.turn_host.is_empty() && !cli.turn_user.is_empty() {
+                                                        let cred: Vec<&str> = cli.turn_user.splitn(2, '=').collect();
+                                                        if cred.len() == 2 {
+                                                            ice_servers.push(RTCIceServer::default()
+            .with_urls(vec![format!("turn:{}:{}?transport=udp", cli.turn_host, cli.turn_port)])
+            .with_username(cred[0].to_string())
+            .with_credential(cred[1].to_string()));
+                                                        }
+                                                    }
+
+                                                    let config = RTCConfigurationBuilder::new()
+                                                        .with_ice_servers(ice_servers)
+
+                                                        .build();
+
+                                                    let mut pc = RTCPeerConnectionBuilder::new().with_configuration(config)
+                                                     .with_setting_engine(setting_engine).build(Instant::now())?;
+                                                    println!("Created peer connection");
+
+                                                    // Set remote description
+                                                    println!("Setting remote description");
+                                                    pc.set_remote_description(Instant::now(), offer)?;
+
+                                                    // Create answer
+                                                    let answer = pc.create_answer(None)?;
+                                                    pc.set_local_description(Instant::now(), answer.clone())?;
+                                                    println!("Created and set answer");
+
+                                                    // Add all available candidates
+                                                    let mut candidates_to_send = vec![];
+
+                                                    // Host candidate
+                                                    if cli.enable_host {
+                                                        match add_host_candidate_internal(&mut pc, host_addr) {
+                                                            Ok(cand) => {
+                                                                candidates_to_send.push(cand);
+                                                                println!("Added local Host ICE candidate");
+                                                            }
+                                                            Err(e) => error!("Failed to add host candidate: {}", e),
+                                                        }
+                                                    }
+
+                                                    // ServerReflexive candidate (if STUN completed)
+                                                    if cli.enable_srflx && !srflx_candidate_added {
+                                                        if let Some(ref xor_addr) = stun_xor_addr {
+                                                            let xor_copy = XorMappedAddress::default()
+            .with_ip(xor_addr.ip)
+            .with_port(xor_addr.port);
+                                                            match add_srflx_candidate_internal(&mut pc, xor_copy, host_addr) {
+                                                                Ok(cand) => {
+                                                                    candidates_to_send.push(cand);
+                                                                    srflx_candidate_added = true;
+                                                                    println!("Added local ServerReflexive ICE candidate");
+                                                                }
+                                                                Err(e) => error!("Failed to add srflx candidate: {}", e),
+                                                            }
+                                                        } else {
+                                                            println!("STUN not yet completed, srflx candidate will be added later");
+                                                        }
+                                                    }
+
+                                                    // Relay candidate (if TURN completed)
+                                                    if cli.enable_relay && !relay_candidate_added {
+                                                        if let Some(relay) = relay_addr {
+                                                            match add_relay_candidate_internal(&mut pc, relay, local_addr) {
+                                                                Ok(cand) => {
+                                                                    candidates_to_send.push(cand);
+                                                                    relay_candidate_added = true;
+                                                                    println!("Added local Relay ICE candidate");
+                                                                }
+                                                                Err(e) => error!("Failed to add relay candidate: {}", e),
+                                                            }
+                                                        } else {
+                                                            println!("TURN not yet allocated, relay candidate will be added later");
+                                                        }
+                                                    }
+
+                                                    // Send answer and all gathered candidates to browser
+                                                    if let Some(ref mut ws) = ws_stream {
+                                                        let json = serde_json::to_string(&answer)?;
+                                                        info!("Sending SDP answer");
+                                                        ws.send(Message::Text(json.into())).await?;
+
+                                                        for candidate in candidates_to_send {
+                                                            let json = serde_json::to_string(&candidate)?;
+                                                            info!("Sending local ICE candidate: {}", candidate.candidate);
+                                                            ws.send(Message::Text(json.into())).await?;
+                                                        }
+                                                    }
+
+                                                    peer_connection = Some(pc);
+                                                }
+                                                WsMessage::IceCandidate(_) => {
+                                                    info!("Received ICE candidate before offer, ignoring");
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Some(Ok(Message::Close(_))) | None => {
+                                        info!("WebSocket closed");
+                                        ws_stream = None;
+                                    }
+                                    Some(Err(e)) => {
+                                        error!("WebSocket error: {}", e);
+                                        ws_stream = None;
+                                    }
+                                    _ => {}
+                                }
                             }
-                            Err(e) => error!("WebSocket handshake failed: {}", e),
+                            // Accept new WebSocket connections
+                            Ok((stream, addr)) = ws_listener.accept() => {
+                                info!("New WebSocket connection from {}", addr);
+                                if ws_stream.is_none() {
+                                    match tokio_tungstenite::accept_async(stream).await {
+                                        Ok(ws) => {
+                                            ws_stream = Some(ws);
+                                            info!("WebSocket handshake completed");
+                                        }
+                                        Err(e) => error!("WebSocket handshake failed: {}", e),
+                                    }
+                                }
+                            }
+                            _ = &mut ctrl_c => {
+                                println!();
+                                break;
+                            }
                         }
-                    }
-                }
-                _ = &mut ctrl_c => {
-                    println!();
-                    break;
-                }
-            }
         }
     }
 
@@ -1052,17 +996,15 @@ fn add_host_candidate_internal(
     pc: &mut RTCPeerConnection,
     local_addr: SocketAddr,
 ) -> Result<RTCIceCandidateInit> {
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: local_addr.ip().to_string(),
-            port: local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(local_addr.ip().to_string())
+                .with_port(local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
 
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     pc.add_local_candidate(local_candidate_init.clone())?;
@@ -1075,19 +1017,17 @@ fn add_srflx_candidate_internal(
     xor_addr: XorMappedAddress,
     local_addr: SocketAddr,
 ) -> Result<RTCIceCandidateInit> {
-    let candidate = CandidateServerReflexiveConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: xor_addr.ip.to_string(),
-            port: xor_addr.port,
-            component: 1,
-            ..Default::default()
-        },
-        rel_addr: local_addr.ip().to_string(),
-        rel_port: local_addr.port(),
-        ..Default::default()
-    }
-    .new_candidate_server_reflexive()?;
+    let candidate = CandidateServerReflexiveConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(xor_addr.ip.to_string())
+                .with_port(xor_addr.port)
+                .with_component(1),
+        )
+        .with_rel_addr(local_addr.ip().to_string())
+        .with_rel_port(local_addr.port())
+        .new_candidate_server_reflexive()?;
 
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     pc.add_local_candidate(local_candidate_init.clone())?;
@@ -1124,19 +1064,17 @@ fn add_relay_candidate_internal(
     relay_addr: SocketAddr,
     relay_local_addr: SocketAddr,
 ) -> Result<RTCIceCandidateInit> {
-    let candidate = CandidateRelayConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: relay_addr.ip().to_string(),
-            port: relay_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        rel_addr: relay_local_addr.ip().to_string(),
-        rel_port: relay_local_addr.port(),
-        ..Default::default()
-    }
-    .new_candidate_relay()?;
+    let candidate = CandidateRelayConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(relay_addr.ip().to_string())
+                .with_port(relay_addr.port())
+                .with_component(1),
+        )
+        .with_rel_addr(relay_local_addr.ip().to_string())
+        .with_rel_port(relay_local_addr.port())
+        .new_candidate_relay()?;
 
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     pc.add_local_candidate(local_candidate_init.clone())?;

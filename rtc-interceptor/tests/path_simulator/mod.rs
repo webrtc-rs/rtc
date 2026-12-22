@@ -293,37 +293,38 @@ pub fn twcc_feedback_for(
                 previous = Some(at);
                 // 250 µs ticks, the small-delta resolution.
                 let ticks = (since.as_micros() / 250).min(255) as u16;
-                recv_deltas.push(RecvDelta {
-                    type_tcc_packet: SymbolTypeTcc::PacketReceivedSmallDelta,
-                    delta: i64::from(ticks) * 250,
-                });
+                recv_deltas.push(
+                    RecvDelta::default()
+                        .with_type_tcc_packet(SymbolTypeTcc::PacketReceivedSmallDelta)
+                        .with_delta(i64::from(ticks) * 250),
+                );
                 SymbolTypeTcc::PacketReceivedSmallDelta
             }
             None => SymbolTypeTcc::PacketNotReceived,
         };
 
         // One run-length chunk per packet: verbose on the wire, unambiguous in a test.
-        packet_chunks.push(PacketStatusChunk::RunLengthChunk(RunLengthChunk {
-            type_tcc: StatusChunkTypeTcc::RunLengthChunk,
-            packet_status_symbol: symbol,
-            run_length: 1,
-        }));
+        packet_chunks.push(PacketStatusChunk::RunLengthChunk(
+            RunLengthChunk::default()
+                .with_type_tcc(StatusChunkTypeTcc::RunLengthChunk)
+                .with_packet_status_symbol(symbol)
+                .with_run_length(1),
+        ));
     }
 
-    let feedback = TransportLayerCc {
-        sender_ssrc: 0,
-        media_ssrc,
-        base_sequence_number: base,
-        packet_status_count: arrivals.len() as u16,
-        reference_time: (now.saturating_duration_since(epoch).as_millis() / 64) as u32,
-        fb_pkt_count: 0,
-        packet_chunks,
-        recv_deltas,
-    };
+    let feedback = TransportLayerCc::default()
+        .with_sender_ssrc(0)
+        .with_media_ssrc(media_ssrc)
+        .with_base_sequence_number(base)
+        .with_packet_status_count(arrivals.len() as u16)
+        .with_reference_time((now.saturating_duration_since(epoch).as_millis() / 64) as u32)
+        .with_fb_pkt_count(0)
+        .with_packet_chunks(packet_chunks)
+        .with_recv_deltas(recv_deltas);
 
-    Some(TaggedPacket {
+    Some(TaggedPacket::new(
         now,
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(feedback)])),
-    })
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtcp(vec![Box::new(feedback)])),
+    ))
 }

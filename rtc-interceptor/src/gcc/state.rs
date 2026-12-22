@@ -4,6 +4,7 @@ use super::overuse::Usage;
 
 /// What the rate controller should be doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum RateControlState {
     /// Hold the current rate — used immediately after a decrease, so the effect of the backoff can
     /// be observed before changing anything again.

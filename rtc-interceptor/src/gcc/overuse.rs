@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 /// What the delay signal currently says about the path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Usage {
     /// The queue is neither growing nor draining meaningfully.
     #[default]

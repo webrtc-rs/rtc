@@ -28,22 +28,20 @@ fn codec(mime_type: &str, fmtp: &str, fb: &[&str], payload_type: u8) -> RTCRtpCo
     } else {
         (90000, 0)
     };
-    RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: mime_type.to_owned(),
-            clock_rate,
-            channels,
-            sdp_fmtp_line: fmtp.to_owned(),
-            rtcp_feedback: fb
-                .iter()
-                .map(|typ| RTCPFeedback {
-                    typ: (*typ).to_owned(),
-                    parameter: String::new(),
-                })
-                .collect(),
-        },
-        payload_type,
-    }
+    RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(mime_type.to_owned())
+                .with_clock_rate(clock_rate)
+                .with_channels(channels)
+                .with_sdp_fmtp_line(fmtp.to_owned())
+                .with_rtcp_feedback(
+                    fb.iter()
+                        .map(|typ| RTCPFeedback::default().with_typ((*typ).to_owned()))
+                        .collect(),
+                ),
+        )
+        .with_payload_type(payload_type)
 }
 
 /// Opus as registered, with the payload type given.
@@ -112,13 +110,13 @@ fn track(kind: RtpCodecKind) -> MediaStreamTrack {
         kind.to_string(),
         kind.to_string(),
         kind,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc,
-                ..Default::default()
-            },
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default().with_rtp_coding_parameters({
+                let mut coding = RTCRtpCodingParameters::default();
+                coding.ssrc = ssrc;
+                coding
+            }),
+        ],
     )
 }
 
@@ -860,11 +858,11 @@ fn without_preferences_a_tracks_codec_keeps_its_rtx() {
     encoding.codec = vp8(96).rtp_codec;
     pc.add_transceiver_from_kind(
         RtpCodecKind::Video,
-        Some(RTCRtpTransceiverInit {
-            direction: RTCRtpTransceiverDirection::Sendrecv,
-            streams: vec![],
-            send_encodings: vec![encoding],
-        }),
+        Some(
+            RTCRtpTransceiverInit::default()
+                .with_direction(RTCRtpTransceiverDirection::Sendrecv)
+                .with_send_encodings(vec![encoding]),
+        ),
     )
     .unwrap();
     let [offer, answer] = negotiate(&mut pc, &mut other);

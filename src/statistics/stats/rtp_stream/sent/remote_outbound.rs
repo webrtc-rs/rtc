@@ -21,6 +21,7 @@ use shared::time::SystemInstant;
 /// See [RTCRemoteOutboundRtpStreamStats](https://www.w3.org/TR/webrtc-stats/#remoteoutboundrtpstats-dict*)
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct RTCRemoteOutboundRtpStreamStats {
     /// Base sent RTP stream statistics.
     #[serde(flatten)]

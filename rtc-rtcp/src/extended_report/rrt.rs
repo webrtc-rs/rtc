@@ -15,6 +15,7 @@ const RRT_REPORT_BLOCK_LENGTH: u16 = 8;
 /// |             NTP timestamp, least significant word             |
 /// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
+#[non_exhaustive]
 pub struct ReceiverReferenceTimeReportBlock {
     /// The receiver's NTP timestamp, which DLRR blocks refer back to.
     pub ntp_timestamp: u64,

@@ -11,6 +11,7 @@ use shared::error::{Error, Result};
 ///
 /// [W3C]: https://www.w3.org/TR/webrtc/#dom-rtciceserver
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Hash)]
+#[non_exhaustive]
 pub struct RTCIceServer {
     /// The URLs representing the STUN or TURN servers.
     pub urls: Vec<String>,
@@ -18,6 +19,26 @@ pub struct RTCIceServer {
     pub username: String,
     /// The credential (password or token) to use when authenticating with a TURN server.
     pub credential: String,
+}
+
+impl RTCIceServer {
+    /// Sets [`urls`](Self::urls).
+    pub fn with_urls(mut self, urls: Vec<String>) -> Self {
+        self.urls = urls;
+        self
+    }
+
+    /// Sets [`username`](Self::username).
+    pub fn with_username(mut self, username: String) -> Self {
+        self.username = username;
+        self
+    }
+
+    /// Sets [`credential`](Self::credential).
+    pub fn with_credential(mut self, credential: String) -> Self {
+        self.credential = credential;
+        self
+    }
 }
 
 impl RTCIceServer {

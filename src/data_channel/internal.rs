@@ -132,14 +132,13 @@ impl RTCDataChannelInternal {
                 self.max_packet_life_time,
             );
 
-        let config = ::datachannel::data_channel::DataChannelConfig {
-            channel_type,
-            priority: ::datachannel::message::message_channel_open::CHANNEL_PRIORITY_NORMAL,
-            reliability_parameter,
-            label: self.label.clone(),
-            protocol: self.protocol.clone(),
-            negotiated: self.negotiated,
-        };
+        let config = ::datachannel::data_channel::DataChannelConfig::default()
+            .with_channel_type(channel_type)
+            .with_priority(::datachannel::message::message_channel_open::CHANNEL_PRIORITY_NORMAL)
+            .with_reliability_parameter(reliability_parameter)
+            .with_label(self.label.clone())
+            .with_protocol(self.protocol.clone())
+            .with_negotiated(self.negotiated);
 
         let mut data_channel =
             ::datachannel::data_channel::DataChannel::dial(config, association_handle, stream_id)?;
@@ -241,13 +240,13 @@ mod tests {
         channel_type: ChannelType,
         reliability_parameter: u32,
     ) -> RTCDataChannelInternal {
-        let open = Message::DataChannelOpen(DataChannelOpen {
+        let open = Message::DataChannelOpen(DataChannelOpen::new(
             channel_type,
-            priority: CHANNEL_PRIORITY_NORMAL,
+            CHANNEL_PRIORITY_NORMAL,
             reliability_parameter,
-            label: b"peer".to_vec(),
-            protocol: b"proto".to_vec(),
-        })
+            b"peer".to_vec(),
+            b"proto".to_vec(),
+        ))
         .marshal()
         .expect("DCEP OPEN");
         RTCDataChannelInternal::accept(0, PEER_STREAM, PayloadProtocolIdentifier::Dcep, &open)

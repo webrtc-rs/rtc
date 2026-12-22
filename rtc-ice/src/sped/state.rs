@@ -430,7 +430,7 @@ fn accept(acks: &mut AckList, data: EmbeddedDtls) -> Option<DtlsPacket> {
             acks.record(packet.digest());
             Some(packet)
         }
-        EmbeddedDtls::Absent | EmbeddedDtls::Empty | EmbeddedDtls::Malformed => None,
+        _ => None,
     }
 }
 

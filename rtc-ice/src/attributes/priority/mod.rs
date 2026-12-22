@@ -8,7 +8,15 @@ use stun::message::*;
 
 /// Represents PRIORITY attribute.
 #[derive(Default, PartialEq, Eq, Debug, Copy, Clone)]
+#[non_exhaustive]
 pub struct PriorityAttr(pub u32);
+
+impl PriorityAttr {
+    /// Wraps the value.
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
+}
 
 const PRIORITY_SIZE: usize = 4; // 32 bit
 

@@ -23,11 +23,20 @@ pub const TRANSPORT_CC_EXTENSION_SIZE: usize = 2;
 /// |  ID   | L=1   |transport-wide sequence number | zero padding  |
 /// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 #[derive(PartialEq, Eq, Debug, Default, Copy, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TransportCcExtension {
     /// A sequence number counting every packet sent on the transport, across all streams.
     ///
     /// TWCC feedback reports arrival times against these, which is why it spans SSRCs.
     pub transport_sequence: u16,
+}
+
+impl TransportCcExtension {
+    /// Sets [`transport_sequence`](Self::transport_sequence).
+    pub fn with_transport_sequence(mut self, transport_sequence: u16) -> Self {
+        self.transport_sequence = transport_sequence;
+        self
+    }
 }
 
 impl Unmarshal for TransportCcExtension {

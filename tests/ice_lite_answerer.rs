@@ -41,22 +41,17 @@ impl Peer {
             .with_configuration(RTCConfigurationBuilder::new().build())
             .with_setting_engine(SettingEngineBuilder::new().with_lite(lite).build())
             .build(Instant::now())?;
-        let candidate = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: addr.ip().to_string(),
-                port: addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let candidate = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(addr.ip().to_string())
+                    .with_port(addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
         pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
-        let init = RTCDataChannelInit {
-            negotiated: Some(NEGOTIATED_ID),
-            ..Default::default()
-        };
+        let init = RTCDataChannelInit::default().with_negotiated(NEGOTIATED_ID);
         let dc = pc.create_data_channel("lite", Some(init))?.id();
         Ok(Self {
             pc,
@@ -81,16 +76,11 @@ impl Peer {
 
     fn handle_datagram(&mut self, n: usize, peer_addr: SocketAddr) {
         self.pc
-            .handle_read(TaggedBytesMut {
-                now: Instant::now(),
-                transport: TransportContext {
-                    local_addr: self.addr,
-                    peer_addr,
-                    ecn: None,
-                    transport_protocol: TransportProtocol::UDP,
-                },
-                message: BytesMut::from(&self.buf[..n]),
-            })
+            .handle_read(TaggedBytesMut::new(
+                Instant::now(),
+                TransportContext::new(self.addr, peer_addr, TransportProtocol::UDP),
+                BytesMut::from(&self.buf[..n]),
+            ))
             .ok();
     }
 

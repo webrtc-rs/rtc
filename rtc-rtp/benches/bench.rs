@@ -7,26 +7,21 @@ use rtc_rtp::{header::*, packet::*};
 use shared::marshal::{Marshal, MarshalSize, Unmarshal};
 
 fn benchmark_packet(c: &mut Criterion) {
-    let pkt = Packet {
-        header: Header {
-            extension: true,
-            csrc: vec![1, 2],
-            extension_profile: EXTENSION_PROFILE_TWO_BYTE,
-            extensions: vec![
-                Extension {
-                    id: 1,
-                    payload: Bytes::from_static(&[3, 4]),
-                },
-                Extension {
-                    id: 2,
-                    payload: Bytes::from_static(&[5, 6]),
-                },
-            ],
-            ..Default::default()
-        },
-        payload: Bytes::from_static(&[0xFFu8; 15]), //vec![0x07, 0x08, 0x09, 0x0a], //MTU=1500
-        ..Default::default()
-    };
+    let pkt = Packet::new(
+        Header::default()
+            .with_extension(true)
+            .with_csrc(vec![1, 2])
+            .with_extension_profile(EXTENSION_PROFILE_TWO_BYTE)
+            .with_extensions(vec![
+                Extension::default()
+                    .with_id(1)
+                    .with_payload(Bytes::from_static(&[3, 4])),
+                Extension::default()
+                    .with_id(2)
+                    .with_payload(Bytes::from_static(&[5, 6])),
+            ]),
+        Bytes::from_static(&[0xFFu8; 15]), //vec![0x07, 0x08, 0x09, 0x0a], //MTU=1500
+    );
     let raw = pkt.marshal().unwrap();
     let buf = &mut raw.clone();
     let p = Packet::unmarshal(buf).unwrap();

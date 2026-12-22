@@ -112,6 +112,7 @@ impl RTCIceServerTransportProtocol {
 /// [MDN]: https://developer.mozilla.org/en-US/docs/Web/API/RTCIceCandidate
 /// [W3C]: https://www.w3.org/TR/webrtc/#rtcicecandidate-interface
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RTCIceCandidate {
     /// The unique identifier of this candidate.
     pub id: String,
@@ -139,6 +140,86 @@ pub struct RTCIceCandidate {
     pub relay_protocol: RTCIceServerTransportProtocol,
     /// The URL of the STUN/TURN server used to gather this candidate, if any.
     pub url: Option<String>,
+}
+
+impl RTCIceCandidate {
+    /// Sets [`id`](Self::id).
+    pub fn with_id(mut self, id: String) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Sets [`foundation`](Self::foundation).
+    pub fn with_foundation(mut self, foundation: String) -> Self {
+        self.foundation = foundation;
+        self
+    }
+
+    /// Sets [`priority`](Self::priority).
+    pub fn with_priority(mut self, priority: u32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    /// Sets [`address`](Self::address).
+    pub fn with_address(mut self, address: String) -> Self {
+        self.address = address;
+        self
+    }
+
+    /// Sets [`protocol`](Self::protocol).
+    pub fn with_protocol(mut self, protocol: RTCIceProtocol) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// Sets [`port`](Self::port).
+    pub fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// Sets [`typ`](Self::typ).
+    pub fn with_typ(mut self, typ: RTCIceCandidateType) -> Self {
+        self.typ = typ;
+        self
+    }
+
+    /// Sets [`component`](Self::component).
+    pub fn with_component(mut self, component: u16) -> Self {
+        self.component = component;
+        self
+    }
+
+    /// Sets [`related_address`](Self::related_address).
+    pub fn with_related_address(mut self, related_address: String) -> Self {
+        self.related_address = related_address;
+        self
+    }
+
+    /// Sets [`related_port`](Self::related_port).
+    pub fn with_related_port(mut self, related_port: u16) -> Self {
+        self.related_port = related_port;
+        self
+    }
+
+    /// Sets [`tcp_type`](Self::tcp_type).
+    pub fn with_tcp_type(mut self, tcp_type: RTCIceTcpCandidateType) -> Self {
+        self.tcp_type = tcp_type;
+        self
+    }
+
+    /// Sets [`relay_protocol`](Self::relay_protocol).
+    pub fn with_relay_protocol(mut self, relay_protocol: RTCIceServerTransportProtocol) -> Self {
+        self.relay_protocol = relay_protocol;
+        self
+    }
+
+    /// Sets [`url`](Self::url).
+    pub fn with_url(mut self, url: String) -> Self {
+        self.url = Some(url);
+        self
+    }
 }
 
 /// Local routing keeps each base, but the peer only needs one copy of
@@ -196,48 +277,43 @@ impl From<&Candidate> for RTCIceCandidate {
 impl RTCIceCandidate {
     pub(crate) fn to_ice(&self) -> Result<Candidate> {
         let candidate_id = self.id.clone();
-        let base_config = CandidateConfig {
-            candidate_id,
-            network: self.protocol.to_string(),
-            address: self.address.clone(),
-            port: self.port,
-            component: self.component,
-            foundation: self.foundation.clone(),
-            priority: self.priority,
-        };
+        let base_config = CandidateConfig::default()
+            .with_candidate_id(candidate_id)
+            .with_network(self.protocol.to_string())
+            .with_address(self.address.clone())
+            .with_port(self.port)
+            .with_component(self.component)
+            .with_foundation(self.foundation.clone())
+            .with_priority(self.priority);
 
         let c = match self.typ {
             RTCIceCandidateType::Host => {
-                let config = CandidateHostConfig {
-                    base_config,
-                    tcp_type: self.tcp_type.to_ice(),
-                };
+                let config = CandidateHostConfig::default()
+                    .with_base_config(base_config)
+                    .with_tcp_type(self.tcp_type.to_ice());
                 config.new_candidate_host()?
             }
             RTCIceCandidateType::Srflx => {
-                let config = CandidateServerReflexiveConfig {
-                    base_config,
-                    rel_addr: self.related_address.clone(),
-                    rel_port: self.related_port,
-                    url: self.url.clone(),
-                };
+                let mut config = CandidateServerReflexiveConfig::default()
+                    .with_base_config(base_config)
+                    .with_rel_addr(self.related_address.clone())
+                    .with_rel_port(self.related_port);
+                config.url = self.url.clone();
                 config.new_candidate_server_reflexive()?
             }
             RTCIceCandidateType::Prflx => {
-                let config = CandidatePeerReflexiveConfig {
-                    base_config,
-                    rel_addr: self.related_address.clone(),
-                    rel_port: self.related_port,
-                };
+                let config = CandidatePeerReflexiveConfig::default()
+                    .with_base_config(base_config)
+                    .with_rel_addr(self.related_address.clone())
+                    .with_rel_port(self.related_port);
                 config.new_candidate_peer_reflexive()?
             }
             RTCIceCandidateType::Relay => {
-                let config = CandidateRelayConfig {
-                    base_config,
-                    rel_addr: self.related_address.clone(),
-                    rel_port: self.related_port,
-                    url: self.url.clone(),
-                };
+                let mut config = CandidateRelayConfig::default()
+                    .with_base_config(base_config)
+                    .with_rel_addr(self.related_address.clone())
+                    .with_rel_port(self.related_port);
+                config.url = self.url.clone();
                 config.new_candidate_relay()?
             }
             _ => return Err(Error::ErrICECandidateTypeUnknown),
@@ -282,6 +358,7 @@ impl fmt::Display for RTCIceCandidate {
 /// ICECandidateInit is used to serialize ice candidates
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct RTCIceCandidateInit {
     /// The candidate-attribute string as defined in RFC 8839 §5.1.
     pub candidate: String,
@@ -303,6 +380,38 @@ pub struct RTCIceCandidateInit {
     /// local candidates that were gathered from STUN/TURN servers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+}
+
+impl RTCIceCandidateInit {
+    /// Sets [`candidate`](Self::candidate).
+    pub fn with_candidate(mut self, candidate: String) -> Self {
+        self.candidate = candidate;
+        self
+    }
+
+    /// Sets [`sdp_mid`](Self::sdp_mid).
+    pub fn with_sdp_mid(mut self, sdp_mid: String) -> Self {
+        self.sdp_mid = Some(sdp_mid);
+        self
+    }
+
+    /// Sets [`sdp_mline_index`](Self::sdp_mline_index).
+    pub fn with_sdp_mline_index(mut self, sdp_mline_index: u16) -> Self {
+        self.sdp_mline_index = Some(sdp_mline_index);
+        self
+    }
+
+    /// Sets [`username_fragment`](Self::username_fragment).
+    pub fn with_username_fragment(mut self, username_fragment: String) -> Self {
+        self.username_fragment = Some(username_fragment);
+        self
+    }
+
+    /// Sets [`url`](Self::url).
+    pub fn with_url(mut self, url: String) -> Self {
+        self.url = Some(url);
+        self
+    }
 }
 
 #[cfg(test)]
@@ -398,24 +507,21 @@ mod test {
     #[test]
     fn a_local_candidate_carries_the_relay_protocol_of_its_server_url() {
         fn base_config(candidate_id: &str) -> CandidateConfig {
-            CandidateConfig {
-                candidate_id: candidate_id.to_owned(),
-                network: "udp".to_owned(),
-                address: "203.0.113.5".to_owned(),
-                port: 50000,
-                component: 1,
-                ..Default::default()
-            }
+            CandidateConfig::default()
+                .with_candidate_id(candidate_id.to_owned())
+                .with_network("udp".to_owned())
+                .with_address("203.0.113.5".to_owned())
+                .with_port(50000)
+                .with_component(1)
         }
         fn relay(url: &str) -> RTCIceServerTransportProtocol {
-            let candidate = CandidateRelayConfig {
-                base_config: base_config("relay"),
-                rel_addr: "192.0.2.1".to_owned(),
-                rel_port: 5000,
-                url: Some(url.to_owned()),
-            }
-            .new_candidate_relay()
-            .unwrap();
+            let candidate = CandidateRelayConfig::default()
+                .with_base_config(base_config("relay"))
+                .with_rel_addr("192.0.2.1".to_owned())
+                .with_rel_port(5000)
+                .with_url(url.to_owned())
+                .new_candidate_relay()
+                .unwrap();
             RTCIceCandidate::from(&candidate).relay_protocol
         }
         use RTCIceServerTransportProtocol::*;
@@ -424,22 +530,19 @@ mod test {
         assert_eq!(relay("turn:h:3478?transport=tcp"), Tcp);
         assert_eq!(relay("turns:h:5349?transport=udp"), Unspecified);
 
-        let srflx = CandidateServerReflexiveConfig {
-            base_config: base_config("srflx"),
-            rel_addr: "192.0.2.1".to_owned(),
-            rel_port: 5000,
-            url: Some("turns:h:443?transport=tcp".to_owned()),
-        }
-        .new_candidate_server_reflexive()
-        .unwrap();
+        let srflx = CandidateServerReflexiveConfig::default()
+            .with_base_config(base_config("srflx"))
+            .with_rel_addr("192.0.2.1".to_owned())
+            .with_rel_port(5000)
+            .with_url("turns:h:443?transport=tcp".to_owned())
+            .new_candidate_server_reflexive()
+            .unwrap();
         assert_eq!(RTCIceCandidate::from(&srflx).relay_protocol, Unspecified);
 
-        let mut host = CandidateHostConfig {
-            base_config: base_config("host"),
-            ..Default::default()
-        }
-        .new_candidate_host()
-        .unwrap();
+        let mut host = CandidateHostConfig::default()
+            .with_base_config(base_config("host"))
+            .new_candidate_host()
+            .unwrap();
         host.set_url(Some("turns:h:443?transport=tcp".to_owned()));
         assert_eq!(RTCIceCandidate::from(&host).relay_protocol, Unspecified);
     }

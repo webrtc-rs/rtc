@@ -11,6 +11,7 @@ use std::time::Duration;
 /// Corresponds to the `RTCRtpContributingSource` dictionary in the
 /// [WebRTC specification](https://www.w3.org/TR/webrtc/#dom-rtcrtpcontributingsource).
 #[derive(Default, Debug, Clone)]
+#[non_exhaustive]
 pub struct RTCRtpContributingSource {
     /// The timestamp indicating the most recent time a frame originating from this source
     /// was delivered to the receiver. The timestamp is relative to the system clock.

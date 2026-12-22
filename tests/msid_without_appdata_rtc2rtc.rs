@@ -39,7 +39,7 @@ impl Side {
         for kind in [RtpCodecKind::Audio, RtpCodecKind::Video] {
             let uri = MID_URI.to_owned();
             media_engine.register_header_extension(
-                RTCRtpHeaderExtensionCapability { uri },
+                RTCRtpHeaderExtensionCapability::default().with_uri(uri),
                 kind,
                 None,
             )?;
@@ -49,17 +49,15 @@ impl Side {
             .build(Instant::now())?;
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
         let addr = socket.local_addr()?;
-        let candidate = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: addr.ip().to_string(),
-                port: addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let candidate = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(addr.ip().to_string())
+                    .with_port(addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
         pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
         Ok(Self { pc, socket })
     }
@@ -73,16 +71,11 @@ impl Side {
         }
         let mut buf = [0u8; 2048];
         while let Ok((n, peer_addr)) = self.socket.try_recv_from(&mut buf) {
-            self.pc.handle_read(TaggedBytesMut {
-                now: Instant::now(),
-                transport: TransportContext {
-                    local_addr: self.socket.local_addr()?,
-                    peer_addr,
-                    ecn: None,
-                    transport_protocol: TransportProtocol::UDP,
-                },
-                message: BytesMut::from(&buf[..n]),
-            })?;
+            self.pc.handle_read(TaggedBytesMut::new(
+                Instant::now(),
+                TransportContext::new(self.socket.local_addr()?, peer_addr, TransportProtocol::UDP),
+                BytesMut::from(&buf[..n]),
+            ))?;
         }
         Ok(())
     }
@@ -115,13 +108,10 @@ fn track(kind: RtpCodecKind, ssrc: u32) -> MediaStreamTrack {
         format!("{kind}-track"),
         kind.to_string(),
         kind,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(ssrc),
-                ..Default::default()
-            },
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc)),
+        ],
     )
 }
 
@@ -198,14 +188,12 @@ impl Pair {
         let mut sender = pc.rtp_sender(stream.sender).context("sender")?;
         let parameters = sender.get_parameters().rtp_parameters.clone();
         self.sequence = self.sequence.wrapping_add(1);
-        let mut header = rtp::header::Header {
-            version: 2,
-            payload_type: parameters.codecs[0].payload_type,
-            sequence_number: self.sequence,
-            timestamp: u32::from(self.sequence) * 960,
-            ssrc: stream.ssrc,
-            ..Default::default()
-        };
+        let mut header = rtp::header::Header::default()
+            .with_version(2)
+            .with_payload_type(parameters.codecs[0].payload_type)
+            .with_sequence_number(self.sequence)
+            .with_timestamp(u32::from(self.sequence) * 960)
+            .with_ssrc(stream.ssrc);
         if let Some(mid) = mid {
             let extension = parameters
                 .header_extensions
@@ -215,7 +203,7 @@ impl Pair {
             header.set_extension(extension.id as u8, Bytes::from(mid))?;
         }
         let payload = Bytes::from_static(&[0; 32]);
-        sender.write_rtp(Instant::now(), rtp::packet::Packet { header, payload })?;
+        sender.write_rtp(Instant::now(), rtp::packet::Packet::new(header, payload))?;
         Ok(())
     }
 

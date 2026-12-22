@@ -30,20 +30,18 @@ fn create_rtp_packet(ssrc: u32, seq: u16, timestamp: u32, payload_len: usize) ->
         *byte = (i % 256) as u8;
     }
 
-    TaggedPacket {
-        now: Instant::now(),
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-            header: rtp::header::Header {
-                ssrc,
-                sequence_number: seq,
-                timestamp,
-                payload_type: 96,
-                ..Default::default()
-            },
-            payload: payload.into(),
-        })),
-    }
+    TaggedPacket::new(
+        Instant::now(),
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+            rtp::header::Header::default()
+                .with_ssrc(ssrc)
+                .with_sequence_number(seq)
+                .with_timestamp(timestamp)
+                .with_payload_type(96),
+            payload.into(),
+        ))),
+    )
 }
 
 /// Helper to create a tagged RTP packet with TWCC extension.
@@ -54,29 +52,26 @@ fn create_rtp_packet_with_twcc(
     twcc_seq: u16,
     hdr_ext_id: u8,
 ) -> TaggedPacket {
-    let mut pkt = rtp::Packet {
-        header: rtp::header::Header {
-            ssrc,
-            sequence_number: seq,
-            payload_type: 96,
-            ..Default::default()
-        },
-        payload: vec![0u8; 100].into(),
-    };
+    let mut pkt = rtp::Packet::new(
+        rtp::header::Header::default()
+            .with_ssrc(ssrc)
+            .with_sequence_number(seq)
+            .with_payload_type(96),
+        vec![0u8; 100].into(),
+    );
 
     // Add TWCC extension
-    let tcc_ext = rtp::extension::transport_cc_extension::TransportCcExtension {
-        transport_sequence: twcc_seq,
-    };
+    let tcc_ext = rtp::extension::transport_cc_extension::TransportCcExtension::default()
+        .with_transport_sequence(twcc_seq);
     if let Ok(ext_data) = tcc_ext.marshal() {
         let _ = pkt.header.set_extension(hdr_ext_id, ext_data.freeze());
     }
 
-    TaggedPacket {
+    TaggedPacket::new(
         now,
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtp(pkt)),
-    }
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtp(pkt)),
+    )
 }
 
 /// Helper to create a tagged RTP packet with custom timestamp.
@@ -94,29 +89,25 @@ fn create_rtp_packet_with_time(
 
 /// Stream info with TWCC support.
 fn twcc_stream_info(ssrc: u32, ext_id: u16) -> StreamInfo {
-    StreamInfo {
-        ssrc,
-        clock_rate: 90000,
-        mime_type: "video/VP8".to_string(),
-        payload_type: 96,
-        rtp_header_extensions: vec![RTPHeaderExtension {
-            uri: TRANSPORT_CC_URI.to_string(),
-            id: ext_id,
-        }],
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(ssrc)
+        .with_clock_rate(90000)
+        .with_mime_type("video/VP8".to_string())
+        .with_payload_type(96)
+        .with_rtp_header_extensions(vec![
+            RTPHeaderExtension::default()
+                .with_uri(TRANSPORT_CC_URI.to_string())
+                .with_id(ext_id),
+        ])
 }
 
 /// Stream info without TWCC support.
 fn no_twcc_stream_info(ssrc: u32) -> StreamInfo {
-    StreamInfo {
-        ssrc,
-        clock_rate: 90000,
-        mime_type: "video/VP8".to_string(),
-        payload_type: 96,
-        rtp_header_extensions: vec![],
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(ssrc)
+        .with_clock_rate(90000)
+        .with_mime_type("video/VP8".to_string())
+        .with_payload_type(96)
 }
 
 /// Extract TWCC sequence number from an RTP packet.
@@ -894,6 +885,7 @@ fn test_twcc_receiver_records_unbound_ssrcs() {
                                     .filter(|s| **s != SymbolTypeTcc::PacketNotReceived)
                                     .count();
                             }
+                            other => panic!("unexpected chunk {other:?}"),
                         }
                     }
                 }

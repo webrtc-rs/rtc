@@ -19,6 +19,7 @@ use std::fmt;
 ///
 /// [draft-alvestrand-rmcat-remb-03]: https://tools.ietf.org/html/draft-alvestrand-rmcat-remb-03
 #[derive(Debug, PartialEq, Default, Clone)]
+#[non_exhaustive]
 pub struct ReceiverEstimatedMaximumBitrate {
     /// SSRC of sender
     pub sender_ssrc: u32,

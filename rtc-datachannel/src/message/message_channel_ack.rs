@@ -12,7 +12,8 @@ use shared::error::Result;
 ///|  Message Type |
 ///+-+-+-+-+-+-+-+-+
 /// ```
-#[derive(Eq, PartialEq, Clone, Debug)]
+#[derive(Default, Eq, PartialEq, Clone, Debug)]
+#[non_exhaustive]
 pub struct DataChannelAck;
 
 impl MarshalSize for DataChannelAck {

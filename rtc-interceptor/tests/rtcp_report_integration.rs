@@ -22,20 +22,17 @@ fn create_rtp_packet(ssrc: u32, seq: u16, timestamp: u32, payload_len: usize) ->
         *byte = (i % 256) as u8;
     }
 
-    TaggedPacket {
-        now: Instant::now(),
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-            header: rtp::header::Header {
-                ssrc,
-                sequence_number: seq,
-                timestamp,
-                ..Default::default()
-            },
-            payload: payload.into(),
-            ..Default::default()
-        })),
-    }
+    TaggedPacket::new(
+        Instant::now(),
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+            rtp::header::Header::default()
+                .with_ssrc(ssrc)
+                .with_sequence_number(seq)
+                .with_timestamp(timestamp),
+            payload.into(),
+        ))),
+    )
 }
 
 /// Helper to create a tagged RTP packet with custom timestamp.
@@ -53,23 +50,19 @@ fn create_rtp_packet_with_time(
 
 /// Stream info helper for video stream.
 fn video_stream_info(ssrc: u32) -> StreamInfo {
-    StreamInfo {
-        ssrc,
-        clock_rate: 90000, // typical video clock rate
-        mime_type: "video/VP8".to_string(),
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(ssrc)
+        .with_clock_rate(90000) // typical video clock rate
+        .with_mime_type("video/VP8".to_string())
 }
 
 /// Stream info helper for audio stream.
 fn audio_stream_info(ssrc: u32) -> StreamInfo {
-    StreamInfo {
-        ssrc,
-        clock_rate: 48000, // typical opus clock rate
-        mime_type: "audio/opus".to_string(),
-        channels: 2,
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(ssrc)
+        .with_clock_rate(48000) // typical opus clock rate
+        .with_mime_type("audio/opus".to_string())
+        .with_channels(2)
 }
 
 // =============================================================================
@@ -629,20 +622,18 @@ fn test_receiver_processes_sender_report() {
     }
 
     // Now receive a Sender Report from the remote (simulating the other peer's SR)
-    let sr = rtcp::sender_report::SenderReport {
-        ssrc: remote_ssrc,
-        ntp_time: 0x0001000200030004u64, // some NTP time
-        rtp_time: 12000,
-        packet_count: 100,
-        octet_count: 50000,
-        ..Default::default()
-    };
+    let sr = rtcp::sender_report::SenderReport::default()
+        .with_ssrc(remote_ssrc)
+        .with_ntp_time(0x0001000200030004u64) // some NTP time
+        .with_rtp_time(12000)
+        .with_packet_count(100)
+        .with_octet_count(50000);
 
-    let sr_packet = TaggedPacket {
-        now: base_time,
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(sr)])),
-    };
+    let sr_packet = TaggedPacket::new(
+        base_time,
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtcp(vec![Box::new(sr)])),
+    );
 
     // Process the incoming SR
     chain.handle_read(sr_packet).unwrap();

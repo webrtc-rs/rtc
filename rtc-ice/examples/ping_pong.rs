@@ -166,11 +166,11 @@ async fn main() -> Result<(), Error> {
     let udp_socket = UdpSocket::bind(("0.0.0.0", port)).await?;
     let mut ice_agent = Agent::new(
         Instant::now(),
-        Arc::new(AgentConfig {
-            disconnected_timeout: Some(Duration::from_secs(5)),
-            failed_timeout: Some(Duration::from_secs(5)),
-            ..Default::default()
-        }),
+        Arc::new(
+            AgentConfig::default()
+                .with_disconnected_timeout(Duration::from_secs(5))
+                .with_failed_timeout(Duration::from_secs(5)),
+        ),
         crypto::default_provider().map_err(|e| Error::Other(e.to_string()))?,
     )?;
 
@@ -211,6 +211,7 @@ async fn main() -> Result<(), Error> {
     let Credentials {
         ufrag: local_ufrag,
         pwd: local_pwd,
+        ..
     } = ice_agent.get_local_credentials();
 
     println!("posting remoteAuth with {local_ufrag}:{local_pwd}");
@@ -242,17 +243,15 @@ async fn main() -> Result<(), Error> {
 
     // gather_candidates
     println!("gathering candidates...");
-    let local_candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: udp_socket.local_addr()?.ip().to_string(),
-            port: udp_socket.local_addr()?.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let local_candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(udp_socket.local_addr()?.ip().to_string())
+                .with_port(udp_socket.local_addr()?.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     on_candidate(local_candidate.clone()).await;
     ice_agent.add_local_candidate(local_candidate)?;
 
@@ -347,16 +346,7 @@ async fn main() -> Result<(), Error> {
                     }
 
                     if stun::message::is_stun_message(&buf[0..n]) {
-                        ice_agent.handle_read(TransportMessage::<BytesMut>{
-                            now: Instant::now(),
-                            transport: TransportContext{
-                                local_addr: udp_socket.local_addr()?,
-                                peer_addr: remote_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message:BytesMut::from(&buf[0..n]),
-                        })?;
+                        ice_agent.handle_read(TransportMessage::<BytesMut>::new(Instant::now(), TransportContext::new(udp_socket.local_addr()?, remote_addr, TransportProtocol::UDP), BytesMut::from(&buf[0..n])))?;
                     } else {
                         println!("{}", String::from_utf8((&buf[0..n]).to_vec())?);
                     }

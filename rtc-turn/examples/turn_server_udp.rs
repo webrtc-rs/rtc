@@ -245,12 +245,8 @@ fn poll_sockets(
     for _ in 0..64 {
         match received_datagram(receive(listener, buffer)) {
             Ok(Some((length, peer_addr))) => {
-                let transport = TransportContext {
-                    local_addr: listener_address,
-                    peer_addr,
-                    transport_protocol: TransportProtocol::UDP,
-                    ecn: None,
-                };
+                let transport =
+                    TransportContext::new(listener_address, peer_addr, TransportProtocol::UDP);
                 if let Err(error) = server.handle_datagram(now, transport, &buffer[..length]) {
                     eprintln!("Control datagram discarded: {error}");
                 }
@@ -296,10 +292,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     listener.set_nonblocking(true)?;
     let listener_address = listener.local_addr()?;
     let mut server = Server::new(
-        ServerConfig {
-            realm: options.realm.clone(),
-            ..Default::default()
-        },
+        ServerConfig::default().with_realm(options.realm.clone()),
         Arc::new(users),
         provider,
         Instant::now(),
@@ -531,9 +524,9 @@ mod server_tests {
             let allocate = authenticated(
                 METHOD_ALLOCATE,
                 &nonce,
-                &[Box::new(RequestedTransport {
-                    protocol: PROTO_UDP,
-                })],
+                &[Box::new(
+                    RequestedTransport::default().with_protocol(PROTO_UDP),
+                )],
                 &self.key,
             );
             client.send_to(&allocate.raw, self.options.listen).unwrap();
@@ -548,10 +541,9 @@ mod server_tests {
             let permission = authenticated(
                 METHOD_CREATE_PERMISSION,
                 &nonce,
-                &[Box::new(PeerAddress {
-                    ip: peer.ip(),
-                    port: 0,
-                })],
+                &[Box::new(
+                    PeerAddress::default().with_ip(peer.ip()).with_port(0),
+                )],
                 &self.key,
             );
             client
@@ -729,11 +721,11 @@ mod server_tests {
         let now = Instant::now();
         let mut server =
             Server::new(ServerConfig::default(), Arc::new(users), provider, now).unwrap();
-        let transport = TransportContext {
-            local_addr: options.listen,
-            peer_addr: client.local_addr().unwrap(),
-            ..Default::default()
-        };
+        let transport = TransportContext::new(
+            options.listen,
+            client.local_addr().unwrap(),
+            Default::default(),
+        );
         let mut relays = HashMap::new();
         let mut challenge = Message::new();
         challenge.set_type(MessageType::new(METHOD_ALLOCATE, CLASS_REQUEST));
@@ -746,9 +738,9 @@ mod server_tests {
         let allocate = authenticated(
             METHOD_ALLOCATE,
             &nonce,
-            &[Box::new(RequestedTransport {
-                protocol: PROTO_UDP,
-            })],
+            &[Box::new(
+                RequestedTransport::default().with_protocol(PROTO_UDP),
+            )],
             &key,
         );
         server
@@ -761,10 +753,11 @@ mod server_tests {
         let permission = authenticated(
             METHOD_CREATE_PERMISSION,
             &nonce,
-            &[Box::new(PeerAddress {
-                ip: peer.local_addr().unwrap().ip(),
-                port: 0,
-            })],
+            &[Box::new(
+                PeerAddress::default()
+                    .with_ip(peer.local_addr().unwrap().ip())
+                    .with_port(0),
+            )],
             &key,
         );
         server
@@ -775,13 +768,12 @@ mod server_tests {
         let mut send = Message::new();
         send.set_type(MessageType::new(METHOD_SEND, CLASS_INDICATION));
         send.write_header();
-        PeerAddress {
-            ip: peer.local_addr().unwrap().ip(),
-            port: peer.local_addr().unwrap().port(),
-        }
-        .add_to(&mut send)
-        .unwrap();
-        Data(b"outbound".to_vec()).add_to(&mut send).unwrap();
+        PeerAddress::default()
+            .with_ip(peer.local_addr().unwrap().ip())
+            .with_port(peer.local_addr().unwrap().port())
+            .add_to(&mut send)
+            .unwrap();
+        Data::new(b"outbound".to_vec()).add_to(&mut send).unwrap();
         server.handle_datagram(now, transport, &send.raw).unwrap();
         drain(&mut server, &listener, &mut relays, &options, now).unwrap();
         let mut payload = [0; 32];
@@ -796,7 +788,7 @@ mod server_tests {
         let delete = authenticated(
             METHOD_REFRESH,
             &nonce,
-            &[Box::new(Lifetime(Duration::ZERO))],
+            &[Box::new(Lifetime::new(Duration::ZERO))],
             &key,
         );
         server.handle_datagram(now, transport, &delete.raw).unwrap();

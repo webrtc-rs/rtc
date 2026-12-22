@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 /// See [RTCVideoSourceStats](https://www.w3.org/TR/webrtc-stats/#videosourcestats-dict*)
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct RTCVideoSourceStats {
     /// Base media source statistics.
     #[serde(flatten)]

@@ -47,10 +47,7 @@ fn unordered_can_still_be_requested() -> Result<()> {
 
     let dc = pc.create_data_channel(
         "unordered",
-        Some(RTCDataChannelInit {
-            ordered: false,
-            ..Default::default()
-        }),
+        Some(RTCDataChannelInit::default().with_ordered(false)),
     )?;
 
     assert!(

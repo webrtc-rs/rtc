@@ -180,16 +180,11 @@ impl Transaction {
             self.transaction_id, self.peer_addr, self.n_rtx
         );
 
-        self.transmits.push_back(TransportMessage {
+        self.transmits.push_back(TransportMessage::new(
             now,
-            transport: TransportContext {
-                local_addr: self.local_addr,
-                peer_addr: self.peer_addr,
-                transport_protocol: self.transport_protocol,
-                ecn: None,
-            },
-            message: self.raw.clone(),
-        });
+            TransportContext::new(self.local_addr, self.peer_addr, self.transport_protocol),
+            self.raw.clone(),
+        ));
     }
 
     // retries returns the number of retransmission it has made

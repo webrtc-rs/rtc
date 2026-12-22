@@ -60,6 +60,7 @@ pub struct OggReader<R: Read> {
 /// in the file (ID and Comment)
 /// <https://tools.ietf.org/html/rfc7845.html#section-3>
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct OggHeader {
     /// The channel mapping family, which says how channels map to speakers.
     pub channel_map: u8,
@@ -84,6 +85,7 @@ pub struct OggHeader {
 /// OpusTags contains Vorbis comment metadata from an OpusTags page
 /// <https://www.xiph.org/vorbis/doc/v-comment.html>
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct OpusTags {
     /// The encoder that produced the file.
     pub vendor: String,
@@ -93,6 +95,7 @@ pub struct OpusTags {
 
 /// A key-value pair from Vorbis comments
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct UserComment {
     /// The tag name, such as `TITLE` or `ARTIST`.
     pub comment: String,

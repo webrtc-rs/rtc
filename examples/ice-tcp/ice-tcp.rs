@@ -331,16 +331,7 @@ async fn run_main_loop(
                                         .and_then(|s| s.peer_addr().ok())
                                         .unwrap_or_else(|| SocketAddr::from_str("0.0.0.0:0").unwrap());
 
-                                    pc.handle_read(TaggedBytesMut {
-                                        now: Instant::now(),
-                                        transport: TransportContext {
-                                            local_addr: local,
-                                            peer_addr,
-                                            ecn: None,
-                                            transport_protocol: TransportProtocol::TCP,
-                                        },
-                                        message: BytesMut::from(&packet[..]),
-                                    }).ok();
+                                    pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local, peer_addr, TransportProtocol::TCP), BytesMut::from(&packet[..]))).ok();
                                 }
                             }
                         }
@@ -382,81 +373,78 @@ async fn run_main_loop(
         } else {
             // No peer connection yet, wait for offer
             tokio::select! {
-                Some(msg) = signaling_rx.recv() => {
-                    match msg {
-                        SignalingMessage::Offer(offer, response_tx) => {
-                            println!("Received offer, creating peer connection with TCP candidates");
+                            Some(msg) = signaling_rx.recv() => {
+                                match msg {
+                                    SignalingMessage::Offer(offer, response_tx) => {
+                                        println!("Received offer, creating peer connection with TCP candidates");
 
-                            // Get local address for TCP candidate
-                            let tcp_local = tcp_listener.local_addr()?;
-                            println!("TCP listener address: {}", tcp_local);
+                                        // Get local address for TCP candidate
+                                        let tcp_local = tcp_listener.local_addr()?;
+                                        println!("TCP listener address: {}", tcp_local);
 
-                            // Use 127.0.0.1 for local testing if bound to 0.0.0.0
-                            let candidate_ip: std::net::IpAddr = if tcp_local.ip().is_unspecified() {
-                                "127.0.0.1".parse().unwrap()
-                            } else {
-                                tcp_local.ip()
-                            };
-                            // Set local_addr to match the candidate IP
-                            local_addr = Some(SocketAddr::new(candidate_ip, tcp_local.port()));
+                                        // Use 127.0.0.1 for local testing if bound to 0.0.0.0
+                                        let candidate_ip: std::net::IpAddr = if tcp_local.ip().is_unspecified() {
+                                            "127.0.0.1".parse().unwrap()
+                                        } else {
+                                            tcp_local.ip()
+                                        };
+                                        // Set local_addr to match the candidate IP
+                                        local_addr = Some(SocketAddr::new(candidate_ip, tcp_local.port()));
 
-                            let setting_engine = SettingEngineBuilder::new()
-                                .with_answering_dtls_role(RTCDtlsRole::Client)
-                                .build();
+                                        let setting_engine = SettingEngineBuilder::new()
+                                            .with_answering_dtls_role(RTCDtlsRole::Client)
+                                            .build();
 
-                            let config = RTCConfigurationBuilder::new()
+                                        let config = RTCConfigurationBuilder::new()
 
-                                .build();
+                                            .build();
 
-                            let mut pc = RTCPeerConnectionBuilder::new().with_configuration(config)  .with_setting_engine(setting_engine).build(Instant::now())?;
-                            println!("Created peer connection");
+                                        let mut pc = RTCPeerConnectionBuilder::new().with_configuration(config)  .with_setting_engine(setting_engine).build(Instant::now())?;
+                                        println!("Created peer connection");
 
-                            // Set remote description
-                            println!("Setting remote description {}", offer);
-                            pc.set_remote_description(Instant::now(), offer)?;
+                                        // Set remote description
+                                        println!("Setting remote description {}", offer);
+                                        pc.set_remote_description(Instant::now(), offer)?;
 
-                            // Create TCP passive candidate using the same IP
-                            let candidate = CandidateHostConfig {
-                                base_config: CandidateConfig {
-                                    network: "tcp".to_owned(),
-                                    address: candidate_ip.to_string(),
-                                    port: tcp_local.port(),
-                                    component: 1,
-                                    ..Default::default()
-                                },
-                                tcp_type: ice::tcp_type::TcpType::Passive,
+                                        // Create TCP passive candidate using the same IP
+                                        let candidate = CandidateHostConfig::default()
+            .with_base_config(CandidateConfig::default()
+            .with_network("tcp".to_owned())
+            .with_address(candidate_ip.to_string())
+            .with_port(tcp_local.port())
+            .with_component(1))
+            .with_tcp_type(ice::tcp_type::TcpType::Passive)
+                                        .new_candidate_host()?;
+                                        let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
+                                        println!("TCP passive candidate: {}", local_candidate_init.candidate);
+
+                                        // Add local candidate BEFORE create_answer (sansio RTC pattern)
+                                        pc.add_local_candidate(local_candidate_init)?;
+
+                                        // Create and set answer - includes the TCP candidate in SDP
+                                        let answer = pc.create_answer(None)?;
+                                        println!("Answer with TCP candidate: {}", answer);
+                                        pc.set_local_description(Instant::now(), answer.clone())?;
+
+                                        // Send answer back via HTTP
+                                        let _ = response_tx.send(answer);
+
+                                        peer_connection = Some(pc);
+                                    }
+                                }
                             }
-                            .new_candidate_host()?;
-                            let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
-                            println!("TCP passive candidate: {}", local_candidate_init.candidate);
-
-                            // Add local candidate BEFORE create_answer (sansio RTC pattern)
-                            pc.add_local_candidate(local_candidate_init)?;
-
-                            // Create and set answer - includes the TCP candidate in SDP
-                            let answer = pc.create_answer(None)?;
-                            println!("Answer with TCP candidate: {}", answer);
-                            pc.set_local_description(Instant::now(), answer.clone())?;
-
-                            // Send answer back via HTTP
-                            let _ = response_tx.send(answer);
-
-                            peer_connection = Some(pc);
+                            // Accept TCP connections even before peer connection exists
+                            Ok((stream, addr)) = tcp_listener.accept() => {
+                                println!("New TCP connection from {} (before peer connection)", addr);
+                                if tcp_stream.is_none() {
+                                    tcp_stream = Some(stream);
+                                }
+                            }
+                            _ = &mut ctrl_c => {
+                                println!();
+                                break;
+                            }
                         }
-                    }
-                }
-                // Accept TCP connections even before peer connection exists
-                Ok((stream, addr)) = tcp_listener.accept() => {
-                    println!("New TCP connection from {} (before peer connection)", addr);
-                    if tcp_stream.is_none() {
-                        tcp_stream = Some(stream);
-                    }
-                }
-                _ = &mut ctrl_c => {
-                    println!();
-                    break;
-                }
-            }
         }
     }
 

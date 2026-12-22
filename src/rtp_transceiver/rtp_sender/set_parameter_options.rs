@@ -6,4 +6,5 @@
 ///
 /// * [W3C](https://www.w3.org/TR/webrtc/#rtcsetparameteroptions-dictionary)
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RTCSetParameterOptions {}

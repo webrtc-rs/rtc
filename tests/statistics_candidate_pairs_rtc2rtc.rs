@@ -87,16 +87,15 @@ impl Peer {
             if !self.addrs.contains(&datagram.transport.peer_addr) {
                 continue;
             }
-            self.inbox.push(TaggedBytesMut {
+            self.inbox.push(TaggedBytesMut::new(
                 now,
-                transport: TransportContext {
-                    local_addr: datagram.transport.peer_addr,
-                    peer_addr: datagram.transport.local_addr,
-                    ecn: None,
-                    transport_protocol: TransportProtocol::UDP,
-                },
-                message: datagram.message,
-            });
+                TransportContext::new(
+                    datagram.transport.peer_addr,
+                    datagram.transport.local_addr,
+                    TransportProtocol::UDP,
+                ),
+                datagram.message,
+            ));
         }
     }
 
@@ -109,17 +108,15 @@ impl Peer {
 
 fn host_candidate(addr: &str) -> Result<RTCIceCandidateInit> {
     let addr: SocketAddr = addr.parse()?;
-    let host = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: addr.ip().to_string(),
-            port: addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let host = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(addr.ip().to_string())
+                .with_port(addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     Ok(RTCIceCandidate::from(&host).to_json()?)
 }
 

@@ -533,11 +533,19 @@ pub enum RTCEvent {}
 ///
 /// [`RTCEvent`] is currently uninhabited, so no value of this type can be constructed yet; it
 /// exists so the signature is already right when the first event variant is added.
+#[non_exhaustive]
 pub struct TaggedRTCEvent {
     /// When the condition this event reports was observed.
     pub now: Instant,
     /// The event itself.
     pub event: RTCEvent,
+}
+
+impl TaggedRTCEvent {
+    /// Creates one from its parts.
+    pub fn new(now: Instant, event: RTCEvent) -> Self {
+        Self { now, event }
+    }
 }
 
 /// Internal event types for WebRTC implementation.

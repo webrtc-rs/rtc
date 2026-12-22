@@ -101,23 +101,23 @@ impl Harness {
     }
 
     fn bind_protected(&mut self) {
-        self.chain.bind_remote_stream(&StreamInfo {
-            ssrc: MEDIA_SSRC,
-            ssrc_fec: Some(REPAIR_SSRC),
-            payload_type: 96,
-            payload_type_fec: Some(REPAIR_PT),
-            clock_rate: 90_000,
-            ..Default::default()
-        });
+        self.chain.bind_remote_stream(
+            &StreamInfo::default()
+                .with_ssrc(MEDIA_SSRC)
+                .with_ssrc_fec(REPAIR_SSRC)
+                .with_payload_type(96)
+                .with_payload_type_fec(REPAIR_PT)
+                .with_clock_rate(90_000),
+        );
     }
 
     fn receive(&mut self, packet: &rtp::Packet) {
         self.chain
-            .handle_read(TaggedPacket {
-                now: self.epoch,
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtp(packet.clone())),
-            })
+            .handle_read(TaggedPacket::new(
+                self.epoch,
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtp(packet.clone())),
+            ))
             .expect("handle_read");
     }
 
@@ -134,18 +134,16 @@ impl Harness {
 }
 
 fn media_packet(sequence_number: u16) -> rtp::Packet {
-    rtp::Packet {
-        header: rtp::header::Header {
-            version: 2,
-            marker: true,
-            payload_type: 96,
-            sequence_number,
-            timestamp: 3_653_407_706u32.wrapping_add(u32::from(sequence_number) * 3000),
-            ssrc: MEDIA_SSRC,
-            ..Default::default()
-        },
-        payload: vec![1, 2, 3, 4, 5, sequence_number as u8].into(),
-    }
+    rtp::Packet::new(
+        rtp::header::Header::default()
+            .with_version(2)
+            .with_marker(true)
+            .with_payload_type(96)
+            .with_sequence_number(sequence_number)
+            .with_timestamp(3_653_407_706u32.wrapping_add(u32::from(sequence_number) * 3000))
+            .with_ssrc(MEDIA_SSRC),
+        vec![1, 2, 3, 4, 5, sequence_number as u8].into(),
+    )
 }
 
 fn block(first: u16, count: u16) -> Vec<rtp::Packet> {
@@ -305,10 +303,9 @@ fn an_unprotected_stream_passes_through_untouched() {
 
     let mut harness = Harness::new();
     // Bound without a repair association.
-    harness.chain.bind_remote_stream(&StreamInfo {
-        ssrc: MEDIA_SSRC,
-        ..Default::default()
-    });
+    harness
+        .chain
+        .bind_remote_stream(&StreamInfo::default().with_ssrc(MEDIA_SSRC));
 
     for packet in &media {
         harness.receive(packet);
@@ -327,17 +324,13 @@ fn a_stream_with_only_half_a_repair_association_is_not_protected() {
 
     for info in [
         // The repair SSRC, but no payload type to recognise it by.
-        StreamInfo {
-            ssrc: MEDIA_SSRC,
-            ssrc_fec: Some(REPAIR_SSRC),
-            ..Default::default()
-        },
+        StreamInfo::default()
+            .with_ssrc(MEDIA_SSRC)
+            .with_ssrc_fec(REPAIR_SSRC),
         // A payload type, but no SSRC to route.
-        StreamInfo {
-            ssrc: MEDIA_SSRC,
-            payload_type_fec: Some(REPAIR_PT),
-            ..Default::default()
-        },
+        StreamInfo::default()
+            .with_ssrc(MEDIA_SSRC)
+            .with_payload_type_fec(REPAIR_PT),
     ] {
         let mut harness = Harness::new();
         harness.chain.bind_remote_stream(&info);
@@ -385,10 +378,9 @@ fn unbinding_stops_recovery_and_stops_swallowing_repair_packets() {
 
     let mut harness = Harness::new();
     harness.bind_protected();
-    harness.chain.unbind_remote_stream(&StreamInfo {
-        ssrc: MEDIA_SSRC,
-        ..Default::default()
-    });
+    harness
+        .chain
+        .unbind_remote_stream(&StreamInfo::default().with_ssrc(MEDIA_SSRC));
 
     for packet in media.iter().filter(|p| p.header.sequence_number != 101) {
         harness.receive(packet);
@@ -414,11 +406,11 @@ fn rtcp_passes_through() {
 
     harness
         .chain
-        .handle_read(TaggedPacket {
-            now: harness.epoch,
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtcp(vec![])),
-        })
+        .handle_read(TaggedPacket::new(
+            harness.epoch,
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtcp(vec![])),
+        ))
         .expect("handle_read");
 
     assert!(harness.seen().is_empty(), "the marker only records RTP");
@@ -490,28 +482,23 @@ fn a_recovered_packet_stops_the_nack_generator_asking_for_it() {
         )
         .build();
 
-    let stream = StreamInfo {
-        ssrc: MEDIA_SSRC,
-        ssrc_fec: Some(REPAIR_SSRC),
-        payload_type: 96,
-        payload_type_fec: Some(REPAIR_PT),
-        clock_rate: 90_000,
-        rtcp_feedback: vec![RTCPFeedback {
-            typ: "nack".to_owned(),
-            parameter: String::new(),
-        }],
-        ..Default::default()
-    };
+    let stream = StreamInfo::default()
+        .with_ssrc(MEDIA_SSRC)
+        .with_ssrc_fec(REPAIR_SSRC)
+        .with_payload_type(96)
+        .with_payload_type_fec(REPAIR_PT)
+        .with_clock_rate(90_000)
+        .with_rtcp_feedback(vec![RTCPFeedback::default().with_typ("nack".to_owned())]);
     chain.bind_remote_stream(&stream);
 
     let epoch = Instant::now();
     let receive = |chain: &mut dyn Interceptor, packet: &rtp::Packet| {
         chain
-            .handle_read(TaggedPacket {
-                now: epoch,
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtp(packet.clone())),
-            })
+            .handle_read(TaggedPacket::new(
+                epoch,
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtp(packet.clone())),
+            ))
             .expect("handle_read");
         while chain.poll_read().is_some() {}
     };

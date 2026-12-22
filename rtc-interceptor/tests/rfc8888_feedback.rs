@@ -42,29 +42,27 @@ impl Harness {
     }
 
     fn bind(&mut self, ssrc: u32) {
-        self.chain.bind_remote_stream(&StreamInfo {
-            ssrc,
-            clock_rate: 90_000,
-            ..Default::default()
-        });
+        self.chain.bind_remote_stream(
+            &StreamInfo::default()
+                .with_ssrc(ssrc)
+                .with_clock_rate(90_000),
+        );
     }
 
     fn arrive(&mut self, at: Duration, ssrc: u32, sequence_number: u16) {
         self.chain
-            .handle_read(TaggedPacket {
-                now: self.epoch + at,
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-                    header: rtp::header::Header {
-                        version: 2,
-                        payload_type: 96,
-                        sequence_number,
-                        ssrc,
-                        ..Default::default()
-                    },
-                    payload: vec![1, 2, 3].into(),
-                })),
-            })
+            .handle_read(TaggedPacket::new(
+                self.epoch + at,
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+                    rtp::header::Header::default()
+                        .with_version(2)
+                        .with_payload_type(96)
+                        .with_sequence_number(sequence_number)
+                        .with_ssrc(ssrc),
+                    vec![1, 2, 3].into(),
+                ))),
+            ))
             .expect("handle_read");
     }
 
@@ -258,10 +256,9 @@ fn unbinding_stops_the_reports() {
     harness.bind(SSRC);
     harness.arrive(ms(0), SSRC, 100);
 
-    harness.chain.unbind_remote_stream(&StreamInfo {
-        ssrc: SSRC,
-        ..Default::default()
-    });
+    harness
+        .chain
+        .unbind_remote_stream(&StreamInfo::default().with_ssrc(SSRC));
 
     harness.tick(ms(100));
     assert!(harness.drain_reports().is_empty());

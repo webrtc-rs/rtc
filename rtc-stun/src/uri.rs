@@ -15,6 +15,7 @@ pub const SCHEME_SECURE: &str = "stuns";
 // URI as defined in RFC 7064.
 #[derive(PartialEq, Eq, Debug)]
 /// A parsed `stun:` or `stuns:` URI.
+#[non_exhaustive]
 pub struct Uri {
     /// The scheme, `stun` or `stuns`.
     pub scheme: String,

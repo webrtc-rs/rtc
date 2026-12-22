@@ -17,16 +17,14 @@ use std::time::Instant;
 fn make_media_engine() -> MediaEngine {
     let mut me = MediaEngine::default();
     me.register_codec(
-        RTCRtpCodecParameters {
-            rtp_codec: RTCRtpCodec {
-                mime_type: MIME_TYPE_OPUS.to_owned(),
-                clock_rate: 48000,
-                channels: 2,
-                sdp_fmtp_line: "".to_owned(),
-                rtcp_feedback: vec![],
-            },
-            payload_type: 111,
-        },
+        RTCRtpCodecParameters::default()
+            .with_rtp_codec(
+                RTCRtpCodec::default()
+                    .with_mime_type(MIME_TYPE_OPUS.to_owned())
+                    .with_clock_rate(48000)
+                    .with_channels(2),
+            )
+            .with_payload_type(111),
         RtpCodecKind::Audio,
     )
     .unwrap();
@@ -43,18 +41,16 @@ fn build_pc(dtls_role: RTCDtlsRole) -> rtc::peer_connection::RTCPeerConnection {
         .with_setting_engine(se)
         .build(Instant::now())
         .unwrap();
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: "127.0.0.1".to_owned(),
-            port: 9,
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()
-    .unwrap();
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address("127.0.0.1".to_owned())
+                .with_port(9)
+                .with_component(1),
+        )
+        .new_candidate_host()
+        .unwrap();
     pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json().unwrap())
         .unwrap();
     pc
@@ -157,20 +153,22 @@ fn test_mids_that_are_used_are_skipped() {
 fn test_trickled_candidate_component_out_of_range_is_rejected() {
     let mut pc = negotiated_with_remote_mid("0");
     for component in ["300", "257", "65535", "0"] {
-        let result = pc.add_remote_candidate(RTCIceCandidateInit {
-            candidate: format!("candidate:1 {component} udp 0 127.0.0.1 9 typ host"),
-            sdp_mid: Some("0".to_owned()),
-            sdp_mline_index: Some(0),
-            ..Default::default()
-        });
+        let result = pc.add_remote_candidate(
+            RTCIceCandidateInit::default()
+                .with_candidate(format!(
+                    "candidate:1 {component} udp 0 127.0.0.1 9 typ host"
+                ))
+                .with_sdp_mid("0".to_owned())
+                .with_sdp_mline_index(0),
+        );
         assert!(result.is_err(), "component {component} was accepted");
     }
     // An in-range component is still accepted.
-    pc.add_remote_candidate(RTCIceCandidateInit {
-        candidate: "candidate:1 1 udp 0 127.0.0.1 9 typ host".to_owned(),
-        sdp_mid: Some("0".to_owned()),
-        sdp_mline_index: Some(0),
-        ..Default::default()
-    })
+    pc.add_remote_candidate(
+        RTCIceCandidateInit::default()
+            .with_candidate("candidate:1 1 udp 0 127.0.0.1 9 typ host".to_owned())
+            .with_sdp_mid("0".to_owned())
+            .with_sdp_mline_index(0),
+    )
     .unwrap();
 }

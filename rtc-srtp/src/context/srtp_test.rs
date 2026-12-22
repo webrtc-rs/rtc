@@ -104,14 +104,12 @@ fn test_rtp_invalid_auth() -> Result<()> {
     )?;
 
     for test_case in &*RTP_TEST_CASES {
-        let pkt = rtp::Packet {
-            header: rtp::Header {
-                version: 2,
-                sequence_number: test_case.sequence_number,
-                ..Default::default()
-            },
-            payload: RTP_TEST_CASE_DECRYPTED.clone(),
-        };
+        let pkt = rtp::Packet::new(
+            rtp::Header::default()
+                .with_version(2)
+                .with_sequence_number(test_case.sequence_number),
+            RTP_TEST_CASE_DECRYPTED.clone(),
+        );
 
         let pkt_raw = pkt.marshal()?;
         let out = encrypt_context.encrypt_rtp(&pkt_raw)?;
@@ -134,25 +132,19 @@ fn test_rtp_lifecyle() -> Result<()> {
     let auth_tag_len = ProtectionProfile::Aes128CmHmacSha1_80.rtp_auth_tag_len();
 
     for test_case in RTP_TEST_CASES.iter() {
-        let decrypted_pkt = rtp::Packet {
-            header: rtp::Header {
-                sequence_number: test_case.sequence_number,
-                ..Default::default()
-            },
-            payload: RTP_TEST_CASE_DECRYPTED.clone(),
-        };
+        let decrypted_pkt = rtp::Packet::new(
+            rtp::Header::default().with_sequence_number(test_case.sequence_number),
+            RTP_TEST_CASE_DECRYPTED.clone(),
+        );
 
         // The test vectors were made with version 0 headers, which are not accepted when parsing.
         let header = &decrypted_pkt.header;
         let decrypted_raw = decrypted_pkt.marshal()?;
 
-        let encrypted_pkt = rtp::Packet {
-            header: rtp::Header {
-                sequence_number: test_case.sequence_number,
-                ..Default::default()
-            },
-            payload: test_case.encrypted.clone(),
-        };
+        let encrypted_pkt = rtp::Packet::new(
+            rtp::Header::default().with_sequence_number(test_case.sequence_number),
+            test_case.encrypted.clone(),
+        );
 
         let encrypted_raw = encrypted_pkt.marshal()?;
         let actual_encrypted = encrypt_context.encrypt_rtp_with_header(&decrypted_raw, header)?;
@@ -267,15 +259,13 @@ fn test_rtp_extension_past_its_block_is_an_error() -> Result<()> {
 #[test]
 fn test_forged_rtp_is_rejected_without_a_trace() -> Result<()> {
     let packet = |ssrc, sequence_number| {
-        rtp::Packet {
-            header: rtp::Header {
-                version: 2,
-                ssrc,
-                sequence_number,
-                ..Default::default()
-            },
-            payload: Bytes::from_static(&[0; 40]),
-        }
+        rtp::Packet::new(
+            rtp::Header::default()
+                .with_version(2)
+                .with_ssrc(ssrc)
+                .with_sequence_number(sequence_number),
+            Bytes::from_static(&[0; 40]),
+        )
         .marshal()
     };
     for profile in ALL_PROFILES {
@@ -340,14 +330,12 @@ fn encrypt_and_decrypt_rtp_in_place_matches_allocating() -> Result<()> {
         plaintext.extend_from_slice(&RTP_TEST_CASE_DECRYPTED);
         plaintext.extend_from_slice(&[0x10; 190]); // a realistic 190-byte payload
 
-        let header = rtp::header::Header {
-            sequence_number: 5000,
-            timestamp: 5000u32,
-            ssrc: 0x1122_3344,
-            payload_type: 96,
-            marker: true,
-            ..Default::default()
-        };
+        let header = rtp::header::Header::default()
+            .with_sequence_number(5000)
+            .with_timestamp(5000u32)
+            .with_ssrc(0x1122_3344)
+            .with_payload_type(96)
+            .with_marker(true);
 
         // The allocating reference result.
         let reference = ctx.encrypt_rtp_with_header(&plaintext, &header)?;
@@ -431,17 +419,15 @@ fn aead_round_trip_keeps_the_rtp_version_with_an_empty_extension() -> Result<()>
     for i in 0..1200 {
         pld.extend_from_slice(&[i as u8]);
     }
-    let pkt = rtp::packet::Packet {
-        header: rtp::header::Header {
-            version: 2,
-            sequence_number: 1,
-            timestamp: 1u32,
-            ssrc: 0xcafebabe,
-            extension_profile: 48862,
-            ..Default::default()
-        },
-        payload: pld.clone().freeze(),
-    };
+    let pkt = rtp::packet::Packet::new(
+        rtp::header::Header::default()
+            .with_version(2)
+            .with_sequence_number(1)
+            .with_timestamp(1u32)
+            .with_ssrc(0xcafebabe)
+            .with_extension_profile(48862),
+        pld.clone().freeze(),
+    );
     let raw = pkt.marshal().unwrap();
     let protected = encrypt_ctx.encrypt_rtp(&raw).unwrap();
     assert_eq!(
@@ -481,14 +467,12 @@ fn in_place_rtp_decrypt_rejects_replays() -> Result<()> {
         let mut receiver = context(true)?;
 
         for (sequence_number, with_header) in [(7u16, true), (8u16, false)] {
-            let header = rtp::header::Header {
-                version: 2,
-                sequence_number,
-                timestamp: 1,
-                ssrc: 0x0102_0304,
-                payload_type: 96,
-                ..Default::default()
-            };
+            let header = rtp::header::Header::default()
+                .with_version(2)
+                .with_sequence_number(sequence_number)
+                .with_timestamp(1)
+                .with_ssrc(0x0102_0304)
+                .with_payload_type(96);
             let mut packet = BytesMut::new();
             packet.extend_from_slice(&header.marshal()?);
             packet.extend_from_slice(&[0xab; 64]);

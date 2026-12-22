@@ -253,16 +253,15 @@ impl Feedback {
             self.chunks.push(self.last_chunk.encode());
         }
 
-        TransportLayerCc {
-            sender_ssrc: self.sender_ssrc,
-            media_ssrc: self.media_ssrc,
-            base_sequence_number: self.base_sequence_number,
-            packet_status_count: self.sequence_number_count,
-            reference_time: self.ref_timestamp_64ms as u32,
-            fb_pkt_count: self.fb_pkt_cnt,
-            packet_chunks: self.chunks,
-            recv_deltas: self.deltas,
-        }
+        TransportLayerCc::default()
+            .with_sender_ssrc(self.sender_ssrc)
+            .with_media_ssrc(self.media_ssrc)
+            .with_base_sequence_number(self.base_sequence_number)
+            .with_packet_status_count(self.sequence_number_count)
+            .with_reference_time(self.ref_timestamp_64ms as u32)
+            .with_fb_pkt_count(self.fb_pkt_cnt)
+            .with_packet_chunks(self.chunks)
+            .with_recv_deltas(self.deltas)
     }
 
     fn add_received(&mut self, sequence_number: u16, timestamp_us: i64) -> bool {
@@ -301,10 +300,11 @@ impl Feedback {
             self.chunks.push(self.last_chunk.encode());
         }
         self.last_chunk.add(recv_delta);
-        self.deltas.push(RecvDelta {
-            type_tcc_packet: recv_delta,
-            delta: delta_us_rounded,
-        });
+        self.deltas.push(
+            RecvDelta::default()
+                .with_type_tcc_packet(recv_delta)
+                .with_delta(delta_us_rounded),
+        );
         self.last_timestamp_us += delta_us_rounded;
         self.sequence_number_count += 1;
         self.next_sequence_number = self.next_sequence_number.wrapping_add(1);
@@ -359,31 +359,34 @@ impl Chunk {
 
     fn encode(&mut self) -> PacketStatusChunk {
         if !self.has_different_types {
-            let chunk = PacketStatusChunk::RunLengthChunk(RunLengthChunk {
-                type_tcc: StatusChunkTypeTcc::RunLengthChunk,
-                packet_status_symbol: self.deltas[0],
-                run_length: self.deltas.len() as u16,
-            });
+            let chunk = PacketStatusChunk::RunLengthChunk(
+                RunLengthChunk::default()
+                    .with_type_tcc(StatusChunkTypeTcc::RunLengthChunk)
+                    .with_packet_status_symbol(self.deltas[0])
+                    .with_run_length(self.deltas.len() as u16),
+            );
             self.reset();
             return chunk;
         }
 
         if self.deltas.len() == MAX_ONE_BIT_CAP {
-            let chunk = PacketStatusChunk::StatusVectorChunk(StatusVectorChunk {
-                type_tcc: StatusChunkTypeTcc::StatusVectorChunk,
-                symbol_size: SymbolSizeTypeTcc::OneBit,
-                symbol_list: self.deltas.clone(),
-            });
+            let chunk = PacketStatusChunk::StatusVectorChunk(
+                StatusVectorChunk::default()
+                    .with_type_tcc(StatusChunkTypeTcc::StatusVectorChunk)
+                    .with_symbol_size(SymbolSizeTypeTcc::OneBit)
+                    .with_symbol_list(self.deltas.clone()),
+            );
             self.reset();
             return chunk;
         }
 
         let min_cap = MAX_TWO_BIT_CAP.min(self.deltas.len());
-        let chunk = PacketStatusChunk::StatusVectorChunk(StatusVectorChunk {
-            type_tcc: StatusChunkTypeTcc::StatusVectorChunk,
-            symbol_size: SymbolSizeTypeTcc::TwoBit,
-            symbol_list: self.deltas[..min_cap].to_vec(),
-        });
+        let chunk = PacketStatusChunk::StatusVectorChunk(
+            StatusVectorChunk::default()
+                .with_type_tcc(StatusChunkTypeTcc::StatusVectorChunk)
+                .with_symbol_size(SymbolSizeTypeTcc::TwoBit)
+                .with_symbol_list(self.deltas[..min_cap].to_vec()),
+        );
         self.deltas = self.deltas[min_cap..].to_vec();
         self.has_different_types = false;
         self.has_large_delta = false;

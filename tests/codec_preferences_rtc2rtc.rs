@@ -26,20 +26,17 @@ use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 
 fn codec(mime_type: &str, payload_type: u8, fmtp: &str, fb: &[&str]) -> RTCRtpCodecParameters {
-    let feedback = |typ: &&str| RTCPFeedback {
-        typ: (*typ).to_owned(),
-        parameter: String::new(),
-    };
-    RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: mime_type.to_owned(),
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: fmtp.to_owned(),
-            rtcp_feedback: fb.iter().map(feedback).collect(),
-        },
-        payload_type,
-    }
+    let feedback = |typ: &&str| RTCPFeedback::default().with_typ((*typ).to_owned());
+    RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(mime_type.to_owned())
+                .with_clock_rate(90000)
+                .with_channels(0)
+                .with_sdp_fmtp_line(fmtp.to_owned())
+                .with_rtcp_feedback(fb.iter().map(feedback).collect()),
+        )
+        .with_payload_type(payload_type)
 }
 
 /// H.264 of a level and its RTX, as payload types 102 and 103.
@@ -93,17 +90,15 @@ impl Side {
             .build(Instant::now())?;
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
         let addr = socket.local_addr()?;
-        let candidate = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: addr.ip().to_string(),
-                port: addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let candidate = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(addr.ip().to_string())
+                    .with_port(addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
         pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
         let mut senders = vec![];
         for ssrc in [first_ssrc, first_ssrc + 1] {
@@ -112,14 +107,13 @@ impl Side {
                 format!("track-{ssrc}"),
                 String::new(),
                 RtpCodecKind::Video,
-                vec![RTCRtpEncodingParameters {
-                    rtp_coding_parameters: RTCRtpCodingParameters {
-                        ssrc: Some(ssrc),
-                        ..Default::default()
-                    },
-                    codec: h264("1f")[0].rtp_codec.clone(),
-                    ..Default::default()
-                }],
+                vec![
+                    RTCRtpEncodingParameters::default()
+                        .with_rtp_coding_parameters(
+                            RTCRtpCodingParameters::default().with_ssrc(ssrc),
+                        )
+                        .with_codec(h264("1f")[0].rtp_codec.clone()),
+                ],
             );
             let transceiver = pc.add_transceiver_from_track(track, None)?;
             let transceiver = pc.rtp_transceiver(transceiver).context("transceiver")?;
@@ -144,16 +138,14 @@ impl Side {
         for (id, ssrc) in &self.senders {
             let mut sender = self.pc.rtp_sender(*id).context("sender")?;
             let payload_type = sender.get_parameters().rtp_parameters.codecs[0].payload_type;
-            let header = rtp::header::Header {
-                version: 2,
-                payload_type,
-                sequence_number: self.sequence,
-                timestamp: u32::from(self.sequence) * 3000,
-                ssrc: *ssrc,
-                ..Default::default()
-            };
+            let header = rtp::header::Header::default()
+                .with_version(2)
+                .with_payload_type(payload_type)
+                .with_sequence_number(self.sequence)
+                .with_timestamp(u32::from(self.sequence) * 3000)
+                .with_ssrc(*ssrc);
             let payload = Bytes::from_static(&[0; 32]);
-            sender.write_rtp(Instant::now(), rtp::packet::Packet { header, payload })?;
+            sender.write_rtp(Instant::now(), rtp::packet::Packet::new(header, payload))?;
         }
         Ok(())
     }
@@ -178,16 +170,11 @@ impl Side {
         }
         let mut buf = [0u8; 2048];
         while let Ok((n, peer_addr)) = self.socket.try_recv_from(&mut buf) {
-            self.pc.handle_read(TaggedBytesMut {
-                now: Instant::now(),
-                transport: TransportContext {
-                    local_addr: self.socket.local_addr()?,
-                    peer_addr,
-                    ecn: None,
-                    transport_protocol: TransportProtocol::UDP,
-                },
-                message: BytesMut::from(&buf[..n]),
-            })?;
+            self.pc.handle_read(TaggedBytesMut::new(
+                Instant::now(),
+                TransportContext::new(self.socket.local_addr()?, peer_addr, TransportProtocol::UDP),
+                BytesMut::from(&buf[..n]),
+            ))?;
         }
         while self.pc.poll_event().is_some() {}
         while let Some(msg) = self.pc.poll_read() {

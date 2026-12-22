@@ -55,11 +55,11 @@ fn split_transmit(transmit: TransportMessage<Payload>) -> Vec<TransportMessage<P
     let mut transmits = Vec::new();
     if let Payload::RawEncode(contents) = transmit.message {
         for content in contents {
-            transmits.push(TransportMessage {
-                now: transmit.now,
-                transport: transmit.transport,
-                message: Payload::RawEncode(vec![content]),
-            });
+            transmits.push(TransportMessage::new(
+                transmit.now,
+                transmit.transport,
+                Payload::RawEncode(vec![content]),
+            ));
         }
     }
 
@@ -2764,16 +2764,11 @@ fn test_assoc_abort() -> Result<()> {
             .create_packet(vec![Box::new(abort)])
             .marshal()?;
 
-        TransportMessage {
-            now: pair.time,
-            transport: TransportContext {
-                local_addr: pair.client.addr,
-                peer_addr: pair.server.addr,
-                ecn: None,
-                transport_protocol: Default::default(),
-            },
-            message: Payload::RawEncode(vec![packet]),
-        }
+        TransportMessage::new(
+            pair.time,
+            TransportContext::new(pair.client.addr, pair.server.addr, Default::default()),
+            Payload::RawEncode(vec![packet]),
+        )
     };
 
     // Both associations are established
@@ -2817,16 +2812,11 @@ fn client_chunks_transmit(
         .create_packet(chunks)
         .marshal()?;
 
-    Ok(TransportMessage {
-        now: pair.time,
-        transport: TransportContext {
-            local_addr: pair.client.addr,
-            peer_addr: pair.server.addr,
-            ecn: None,
-            transport_protocol: Default::default(),
-        },
-        message: Payload::RawEncode(vec![packet]),
-    })
+    Ok(TransportMessage::new(
+        pair.time,
+        TransportContext::new(pair.client.addr, pair.server.addr, Default::default()),
+        Payload::RawEncode(vec![packet]),
+    ))
 }
 
 /// An ERROR chunk with the error causes a peer commonly reports, including one this
@@ -3135,16 +3125,11 @@ fn test_association_handle_packet_before_init() -> Result<()> {
 
         let packet = packet.marshal()?;
         a.handle_event(AssociationEvent(AssociationEventInner::Datagram(
-            TransportMessage {
-                now: Instant::now(),
-                transport: TransportContext {
-                    local_addr: local,
-                    peer_addr: remote,
-                    ecn: None,
-                    transport_protocol: Default::default(),
-                },
-                message: Payload::RawEncode(vec![packet]),
-            },
+            TransportMessage::new(
+                Instant::now(),
+                TransportContext::new(local, remote, Default::default()),
+                Payload::RawEncode(vec![packet]),
+            ),
         )));
 
         a.close(AssociationError::LocallyClosed)?;

@@ -15,6 +15,7 @@ use bytes::Bytes;
 
 /// Smpte336mPayloader payloads SMPTE ST 336 (KLV) metadata units
 #[derive(Default, Debug, Copy, Clone)]
+#[non_exhaustive]
 pub struct Smpte336mPayloader;
 
 impl Payloader for Smpte336mPayloader {
@@ -43,6 +44,7 @@ impl Payloader for Smpte336mPayloader {
 
 /// Smpte336mDepacketizer depacketizes SMPTE ST 336 (KLV) metadata units
 #[derive(Default, Debug, Copy, Clone)]
+#[non_exhaustive]
 pub struct Smpte336mDepacketizer;
 
 impl Depacketizer for Smpte336mDepacketizer {

@@ -505,16 +505,15 @@ impl Mdns {
         };
 
         log::trace!("Queuing mDNS query for {name}");
-        self.write_outs.push_back(TransportMessage {
+        self.write_outs.push_back(TransportMessage::new(
             now,
-            transport: TransportContext {
-                local_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), MDNS_PORT),
-                peer_addr: MDNS_DEST_ADDR,
-                transport_protocol: TransportProtocol::UDP,
-                ecn: None,
-            },
-            message: BytesMut::from(&raw_query[..]),
-        });
+            TransportContext::new(
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), MDNS_PORT),
+                MDNS_DEST_ADDR,
+                TransportProtocol::UDP,
+            ),
+            BytesMut::from(&raw_query[..]),
+        ));
     }
 
     fn send_answer(&mut self, local_ip: IpAddr, name: &str, now: Instant) {
@@ -565,16 +564,15 @@ impl Mdns {
         };
 
         log::trace!("mDNS Queuing answer for {name} -> {local_ip}");
-        self.write_outs.push_back(TransportMessage {
+        self.write_outs.push_back(TransportMessage::new(
             now,
-            transport: TransportContext {
-                local_addr: SocketAddr::new(local_ip, MDNS_PORT),
-                peer_addr: MDNS_DEST_ADDR,
-                transport_protocol: TransportProtocol::UDP,
-                ecn: None,
-            },
-            message: BytesMut::from(&raw_answer[..]),
-        });
+            TransportContext::new(
+                SocketAddr::new(local_ip, MDNS_PORT),
+                MDNS_DEST_ADDR,
+                TransportProtocol::UDP,
+            ),
+            BytesMut::from(&raw_answer[..]),
+        ));
     }
 
     fn process_message(&mut self, msg: &TaggedBytesMut) {
@@ -746,16 +744,15 @@ impl sansio::Protocol<TaggedBytesMut, (), ()> for Mdns {
     /// use std::time::Instant;
     ///
     /// // When a packet arrives from the network:
-    /// let msg = TaggedBytesMut {
-    ///     now: Instant::now(),
-    ///     transport: TransportContext {
-    ///         local_addr: "0.0.0.0:5353".parse().unwrap(),
-    ///         peer_addr: src_addr,
-    ///         transport_protocol: TransportProtocol::UDP,
-    ///         ecn: None,
-    ///     },
-    ///     message: BytesMut::from(&packet_data[..]),
-    /// };
+    /// let msg = TaggedBytesMut::new(
+    ///     Instant::now(),
+    ///     TransportContext::new(
+    ///         "0.0.0.0:5353".parse().unwrap(),
+    ///         src_addr,
+    ///         TransportProtocol::UDP,
+    ///     ),
+    ///     BytesMut::from(&packet_data[..]),
+    /// );
     /// mdns.handle_read(msg)?;
     ///
     /// // Check for events

@@ -92,6 +92,7 @@ pub(crate) const RESPONSE_TTL: u32 = 120;
 ///     );
 /// ```
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct MdnsConfig {
     /// How often to retry unanswered queries.
     ///

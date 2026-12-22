@@ -40,17 +40,14 @@ fn build_video_only_peer(role: RTCDtlsRole) -> Result<rtc::peer_connection::RTCP
 
     let mut media_engine = MediaEngine::default();
     media_engine.register_codec(
-        RTCRtpCodecParameters {
-            rtp_codec: RTCRtpCodec {
-                mime_type: MIME_TYPE_VP8.to_owned(),
-                clock_rate: 90000,
-                channels: 0,
-                sdp_fmtp_line: String::new(),
-                rtcp_feedback: vec![],
-            },
-            payload_type: 96,
-            ..Default::default()
-        },
+        RTCRtpCodecParameters::default()
+            .with_rtp_codec(
+                RTCRtpCodec::default()
+                    .with_mime_type(MIME_TYPE_VP8.to_owned())
+                    .with_clock_rate(90000)
+                    .with_channels(0),
+            )
+            .with_payload_type(96),
         RtpCodecKind::Video,
     )?;
 
@@ -74,17 +71,15 @@ async fn test_media_only_negotiation_does_not_start_sctp() -> Result<()> {
     let answerer_local_addr = answerer_socket.local_addr()?;
     let mut answerer_pc = build_video_only_peer(RTCDtlsRole::Client)?;
 
-    let answerer_candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: answerer_local_addr.ip().to_string(),
-            port: answerer_local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let answerer_candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(answerer_local_addr.ip().to_string())
+                .with_port(answerer_local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     answerer_pc.add_local_candidate(RTCIceCandidate::from(&answerer_candidate).to_json()?)?;
 
     let offerer_socket = UdpSocket::bind("127.0.0.1:0").await?;
@@ -97,34 +92,28 @@ async fn test_media_only_negotiation_does_not_start_sctp() -> Result<()> {
         "video-track".to_owned(),
         "video-track".to_owned(),
         RtpCodecKind::Video,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(ssrc),
-                ..Default::default()
-            },
-            codec: RTCRtpCodec {
-                mime_type: MIME_TYPE_VP8.to_owned(),
-                clock_rate: 90000,
-                channels: 0,
-                sdp_fmtp_line: String::new(),
-                rtcp_feedback: vec![],
-            },
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc))
+                .with_codec(
+                    RTCRtpCodec::default()
+                        .with_mime_type(MIME_TYPE_VP8.to_owned())
+                        .with_clock_rate(90000)
+                        .with_channels(0),
+                ),
+        ],
     );
     let sender_id = offerer_pc.add_track(video_track)?;
 
-    let offerer_candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: offerer_local_addr.ip().to_string(),
-            port: offerer_local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let offerer_candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(offerer_local_addr.ip().to_string())
+                .with_port(offerer_local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     offerer_pc.add_local_candidate(RTCIceCandidate::from(&offerer_candidate).to_json()?)?;
 
     let offer = offerer_pc.create_offer(None)?;
@@ -259,17 +248,15 @@ async fn test_media_only_negotiation_does_not_start_sctp() -> Result<()> {
                 .unwrap_or(96);
             rtp_sender.write_rtp(
                 Instant::now(),
-                rtp::packet::Packet {
-                    header: rtp::header::Header {
-                        version: 2,
-                        payload_type,
-                        sequence_number: rtp_packets_sent,
-                        timestamp: rtp_packets_sent as u32 * 3000,
-                        ssrc,
-                        ..Default::default()
-                    },
-                    payload: bytes::Bytes::from(dummy_frame.clone()),
-                },
+                rtp::packet::Packet::new(
+                    rtp::header::Header::default()
+                        .with_version(2)
+                        .with_payload_type(payload_type)
+                        .with_sequence_number(rtp_packets_sent)
+                        .with_timestamp(rtp_packets_sent as u32 * 3000)
+                        .with_ssrc(ssrc),
+                    bytes::Bytes::from(dummy_frame.clone()),
+                ),
             )?;
         }
 
@@ -304,29 +291,11 @@ async fn test_media_only_negotiation_does_not_start_sctp() -> Result<()> {
             }
             res = offerer_socket.recv_from(&mut offerer_buf) => {
                 let (n, peer_addr) = res?;
-                offerer_pc.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr: offerer_local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&offerer_buf[..n]),
-                })?;
+                offerer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(offerer_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&offerer_buf[..n])))?;
             }
             res = answerer_socket.recv_from(&mut answerer_buf) => {
                 let (n, peer_addr) = res?;
-                answerer_pc.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr: answerer_local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&answerer_buf[..n]),
-                })?;
+                answerer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(answerer_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&answerer_buf[..n])))?;
             }
         }
     }

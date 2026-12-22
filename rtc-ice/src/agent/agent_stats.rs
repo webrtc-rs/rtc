@@ -5,6 +5,7 @@ use crate::candidate::{CandidateType, candidate_pair::CandidatePairState};
 use crate::network_type::NetworkType;
 
 /// Contains ICE candidate pair statistics.
+#[non_exhaustive]
 pub struct CandidatePairStats {
     /// The timestamp associated with this struct.
     /// When this snapshot was taken.
@@ -154,6 +155,7 @@ impl CandidatePairStats {
 
 /// Contains ICE candidate statistics related to the `ICETransport` objects.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CandidateStats {
     /// The timestamp associated with this struct.
     pub timestamp: Instant,

@@ -48,6 +48,7 @@ use crate::rtp_transceiver::{RTCRtpReceiverId, RtpStreamId};
 /// ```
 #[allow(clippy::enum_variant_names)]
 #[derive(Default, Debug, Clone)]
+#[non_exhaustive]
 pub struct RTCTrackEventInit {
     /// ID of the RTP receiver handling this track.
     ///

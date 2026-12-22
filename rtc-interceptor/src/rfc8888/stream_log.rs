@@ -84,11 +84,9 @@ impl StreamLog {
         max_blocks: usize,
     ) -> CcFeedbackReportBlock {
         if self.log.is_empty() {
-            return CcFeedbackReportBlock {
-                media_ssrc: self.ssrc,
-                begin_sequence: self.next_to_report as u16,
-                metric_blocks: Vec::new(),
-            };
+            return CcFeedbackReportBlock::default()
+                .with_media_ssrc(self.ssrc)
+                .with_begin_sequence(self.next_to_report as u16);
         }
 
         // A report block cannot describe more packets than this, so the oldest end of the window
@@ -102,11 +100,9 @@ impl StreamLog {
             self.next_to_report = new_next;
         }
         if count == 0 {
-            return CcFeedbackReportBlock {
-                media_ssrc: self.ssrc,
-                begin_sequence: self.next_to_report as u16,
-                metric_blocks: Vec::new(),
-            };
+            return CcFeedbackReportBlock::default()
+                .with_media_ssrc(self.ssrc)
+                .with_begin_sequence(self.next_to_report as u16);
         }
 
         let begin = self.next_to_report;
@@ -123,11 +119,10 @@ impl StreamLog {
         for extended in begin..=self.highest_received {
             let report = self.log.get(&extended).copied();
             metric_blocks.push(match report {
-                Some(report) => CcFeedbackMetricBlock {
-                    received: true,
-                    ecn: report.ecn,
-                    arrival_time_offset: arrival_time_offset(reference, report.arrival),
-                },
+                Some(report) => CcFeedbackMetricBlock::default()
+                    .with_received(true)
+                    .with_ecn(report.ecn)
+                    .with_arrival_time_offset(arrival_time_offset(reference, report.arrival)),
                 None => CcFeedbackMetricBlock::default(),
             });
 
@@ -137,11 +132,10 @@ impl StreamLog {
             }
         }
 
-        CcFeedbackReportBlock {
-            media_ssrc: self.ssrc,
-            begin_sequence: begin as u16,
-            metric_blocks,
-        }
+        CcFeedbackReportBlock::default()
+            .with_media_ssrc(self.ssrc)
+            .with_begin_sequence(begin as u16)
+            .with_metric_blocks(metric_blocks)
     }
 
     /// Whether anything is waiting to be reported.

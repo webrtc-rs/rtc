@@ -38,10 +38,7 @@ impl crypto::SigningKey for MockSigner {
     }
 
     fn public_key(&self) -> crypto::PublicKey<'_> {
-        crypto::PublicKey {
-            encoding: crypto::PublicKeyEncoding::SubjectPublicKeyInfoDer,
-            bytes: &[],
-        }
+        crypto::PublicKey::new(crypto::PublicKeyEncoding::SubjectPublicKeyInfoDer, &[])
     }
 
     fn sign(

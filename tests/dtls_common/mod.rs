@@ -98,30 +98,12 @@ pub trait TestPeer {
                 }
                 Ok((n, peer_addr)) = self.socket().recv_from(&mut offer_buf) => {
                     let local_addr = self.local_addr();
-                    self.pc().handle_read(TaggedBytesMut {
-                        now: Instant::now(),
-                        transport: TransportContext {
-                            local_addr,
-                            peer_addr,
-                            ecn: None,
-                            transport_protocol: TransportProtocol::UDP,
-                        },
-                        message: BytesMut::from(&offer_buf[..n]),
-                    }).ok();
+                    self.pc().handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&offer_buf[..n]))).ok();
                 }
 
                 Ok((n, peer_addr)) = answer.socket().recv_from(&mut answer_buf) => {
                     let local_addr = answer.local_addr();
-                    answer.pc().handle_read(TaggedBytesMut {
-                        now: Instant::now(),
-                        transport: TransportContext {
-                            local_addr,
-                            peer_addr,
-                            ecn: None,
-                            transport_protocol: TransportProtocol::UDP,
-                        },
-                        message: BytesMut::from(&answer_buf[..n]),
-                    }).ok();
+                    answer.pc().handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&answer_buf[..n]))).ok();
                 }
             }
         }

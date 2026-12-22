@@ -123,11 +123,11 @@ impl TwccReceiverInterceptor {
 
         let packets = recorder.build_feedback_packet();
         for pkt in packets {
-            self.write_queue.push_back(TaggedPacket {
+            self.write_queue.push_back(TaggedPacket::new(
                 now,
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtcp(vec![pkt])),
-            });
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtcp(vec![pkt])),
+            ));
         }
     }
 }

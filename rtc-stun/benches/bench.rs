@@ -35,10 +35,9 @@ fn bench_provider() -> std::sync::Arc<dyn crypto::RTCCryptoProvider> {
 fn benchmark_addr(c: &mut Criterion) {
     let mut m = Message::new();
 
-    let ma_addr = MappedAddress {
-        ip: "122.12.34.5".parse().unwrap(),
-        port: 5412,
-    };
+    let ma_addr = MappedAddress::default()
+        .with_ip("122.12.34.5".parse().unwrap())
+        .with_port(5412);
     c.bench_function("BenchmarkMappedAddress_AddTo", |b| {
         b.iter(|| {
             ma_addr.add_to(&mut m).unwrap();
@@ -46,10 +45,9 @@ fn benchmark_addr(c: &mut Criterion) {
         })
     });
 
-    let as_addr = AlternateServer {
-        ip: "122.12.34.5".parse().unwrap(),
-        port: 5412,
-    };
+    let as_addr = AlternateServer::default()
+        .with_ip("122.12.34.5".parse().unwrap())
+        .with_port(5412);
     c.bench_function("BenchmarkAlternateServer_AddTo", |b| {
         b.iter(|| {
             as_addr.add_to(&mut m).unwrap();
@@ -133,10 +131,9 @@ fn benchmark_error_code(c: &mut Criterion) {
 
     {
         let mut m = Message::new();
-        let a = ErrorCodeAttribute {
-            code: ErrorCode(404),
-            reason: b"not found!".to_vec(),
-        };
+        let a = ErrorCodeAttribute::default()
+            .with_code(ErrorCode::new(404))
+            .with_reason(b"not found!".to_vec());
         c.bench_function("BenchmarkErrorCodeAttribute_AddTo", |b| {
             b.iter(|| {
                 let _ = a.add_to(&mut m);
@@ -147,10 +144,9 @@ fn benchmark_error_code(c: &mut Criterion) {
 
     {
         let mut m = Message::new();
-        let mut a = ErrorCodeAttribute {
-            code: ErrorCode(404),
-            reason: b"not found!".to_vec(),
-        };
+        let mut a = ErrorCodeAttribute::default()
+            .with_code(ErrorCode::new(404))
+            .with_reason(b"not found!".to_vec());
         let _ = a.add_to(&mut m);
         c.bench_function("BenchmarkErrorCodeAttribute_GetFrom", |b| {
             b.iter(|| {
@@ -164,10 +160,9 @@ fn benchmark_fingerprint(c: &mut Criterion) {
     {
         let mut m = Message::new();
         let s = Software::new(ATTR_SOFTWARE, "software".to_owned());
-        let addr = XorMappedAddress {
-            ip: Ipv4Addr::new(213, 1, 223, 5).into(),
-            port: 0,
-        };
+        let addr = XorMappedAddress::default()
+            .with_ip(Ipv4Addr::new(213, 1, 223, 5).into())
+            .with_port(0);
         let _ = addr.add_to(&mut m);
         let _ = s.add_to(&mut m);
         c.bench_function("BenchmarkFingerprint_AddTo", |b| {
@@ -184,10 +179,9 @@ fn benchmark_fingerprint(c: &mut Criterion) {
     {
         let mut m = Message::new();
         let s = Software::new(ATTR_SOFTWARE, "software".to_owned());
-        let addr = XorMappedAddress {
-            ip: Ipv4Addr::new(213, 1, 223, 5).into(),
-            port: 0,
-        };
+        let addr = XorMappedAddress::default()
+            .with_ip(Ipv4Addr::new(213, 1, 223, 5).into())
+            .with_port(0);
         let _ = addr.add_to(&mut m);
         let _ = s.add_to(&mut m);
         m.write_header();
@@ -284,10 +278,9 @@ fn benchmark_message(c: &mut Criterion) {
             b.iter(|| {
                 m.add(ATTR_ERROR_CODE, &[0xff, 0x11, 0x12, 0x34]);
                 m.transaction_id = TransactionId::new();
-                m.typ = MessageType {
-                    method: METHOD_BINDING,
-                    class: CLASS_REQUEST,
-                };
+                m.typ = MessageType::default()
+                    .with_method(METHOD_BINDING)
+                    .with_class(CLASS_REQUEST);
                 m.write_header();
                 m.reset();
             })
@@ -295,10 +288,9 @@ fn benchmark_message(c: &mut Criterion) {
     }
 
     {
-        let m = MessageType {
-            method: METHOD_BINDING,
-            class: CLASS_REQUEST,
-        };
+        let m = MessageType::default()
+            .with_method(METHOD_BINDING)
+            .with_class(CLASS_REQUEST);
         c.bench_function("BenchmarkMessageType_Value", |b| {
             b.iter(|| {
                 let _ = m.value();
@@ -307,16 +299,15 @@ fn benchmark_message(c: &mut Criterion) {
     }
 
     {
-        let typ = MessageType {
-            method: METHOD_BINDING,
-            class: CLASS_REQUEST,
-        };
-        let mut m = Message {
-            typ,
-            length: 0,
-            transaction_id: TransactionId([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
-            ..Default::default()
-        };
+        let typ = MessageType::default()
+            .with_method(METHOD_BINDING)
+            .with_class(CLASS_REQUEST);
+        let mut m = Message::default()
+            .with_typ(typ)
+            .with_length(0)
+            .with_transaction_id(TransactionId::from_bytes([
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+            ]));
         m.write_header();
         let mut buf = vec![];
         c.bench_function("BenchmarkMessage_WriteTo", |b| {
@@ -331,16 +322,15 @@ fn benchmark_message(c: &mut Criterion) {
     }
 
     {
-        let typ = MessageType {
-            method: METHOD_BINDING,
-            class: CLASS_REQUEST,
-        };
-        let mut m = Message {
-            typ,
-            length: 0,
-            transaction_id: TransactionId([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
-            ..Default::default()
-        };
+        let typ = MessageType::default()
+            .with_method(METHOD_BINDING)
+            .with_class(CLASS_REQUEST);
+        let mut m = Message::default()
+            .with_typ(typ)
+            .with_length(0)
+            .with_transaction_id(TransactionId::from_bytes([
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+            ]));
         m.write_header();
         let mut mrec = Message::new();
         c.bench_function("BenchmarkMessage_ReadFrom", |b| {
@@ -353,16 +343,15 @@ fn benchmark_message(c: &mut Criterion) {
     }
 
     {
-        let typ = MessageType {
-            method: METHOD_BINDING,
-            class: CLASS_REQUEST,
-        };
-        let mut m = Message {
-            typ,
-            length: 0,
-            transaction_id: TransactionId([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
-            ..Default::default()
-        };
+        let typ = MessageType::default()
+            .with_method(METHOD_BINDING)
+            .with_class(CLASS_REQUEST);
+        let mut m = Message::default()
+            .with_typ(typ)
+            .with_length(0)
+            .with_transaction_id(TransactionId::from_bytes([
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+            ]));
         m.write_header();
         let mut mrec = Message::new();
         c.bench_function("BenchmarkMessage_ReadBytes", |b| {
@@ -374,15 +363,12 @@ fn benchmark_message(c: &mut Criterion) {
     }
 
     {
-        let typ = MessageType {
-            method: METHOD_BINDING,
-            class: CLASS_REQUEST,
-        };
-        let mut m = Message {
-            typ,
-            transaction_id: TransactionId::new(),
-            ..Default::default()
-        };
+        let typ = MessageType::default()
+            .with_method(METHOD_BINDING)
+            .with_class(CLASS_REQUEST);
+        let mut m = Message::default()
+            .with_typ(typ)
+            .with_transaction_id(TransactionId::new());
         let software = Software::new(ATTR_SOFTWARE, "cydev/stun test".to_owned());
         software.add_to(&mut m).unwrap();
         m.write_header();
@@ -406,10 +392,7 @@ fn benchmark_message(c: &mut Criterion) {
     {
         let mut m = Message::new();
         let s = Software::new(ATTR_SOFTWARE, "software".to_owned());
-        let addr = XorMappedAddress {
-            ip: Ipv4Addr::new(213, 1, 223, 5).into(),
-            ..Default::default()
-        };
+        let addr = XorMappedAddress::default().with_ip(Ipv4Addr::new(213, 1, 223, 5).into());
         c.bench_function("BenchmarkMessageFull", |b| {
             b.iter(|| {
                 addr.add_to(&mut m).unwrap();
@@ -426,10 +409,7 @@ fn benchmark_message(c: &mut Criterion) {
     {
         let mut m = Message::new();
         let s = Software::new(ATTR_SOFTWARE, "software".to_owned());
-        let addr = XorMappedAddress {
-            ip: Ipv4Addr::new(213, 1, 223, 5).into(),
-            ..Default::default()
-        };
+        let addr = XorMappedAddress::default().with_ip(Ipv4Addr::new(213, 1, 223, 5).into());
         c.bench_function("BenchmarkMessageFullHardcore", |b| {
             b.iter(|| {
                 addr.add_to(&mut m).unwrap();
@@ -441,16 +421,13 @@ fn benchmark_message(c: &mut Criterion) {
     }
 
     {
-        let typ = MessageType {
-            method: METHOD_BINDING,
-            class: CLASS_REQUEST,
-        };
-        let mut m = Message {
-            typ,
-            transaction_id: TransactionId::new(),
-            raw: vec![0u8; 128],
-            ..Default::default()
-        };
+        let typ = MessageType::default()
+            .with_method(METHOD_BINDING)
+            .with_class(CLASS_REQUEST);
+        let mut m = Message::default()
+            .with_typ(typ)
+            .with_transaction_id(TransactionId::new())
+            .with_raw(vec![0u8; 128]);
         c.bench_function("BenchmarkMessage_WriteHeader", |b| {
             b.iter(|| {
                 m.write_header();
@@ -462,7 +439,9 @@ fn benchmark_message(c: &mut Criterion) {
         let mut m = Message::new();
         m.build(&[
             Box::new(BINDING_REQUEST),
-            Box::new(TransactionId([1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2])),
+            Box::new(TransactionId::from_bytes([
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2,
+            ])),
             Box::new(Software::new(ATTR_SOFTWARE, "webrtc-rs/stun".to_owned())),
             Box::new(
                 MessageIntegrity::new_long_term_integrity_with_provider(
@@ -489,7 +468,9 @@ fn benchmark_message(c: &mut Criterion) {
         let mut m = Message::new();
         m.build(&[
             Box::new(BINDING_REQUEST),
-            Box::new(TransactionId([1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2])),
+            Box::new(TransactionId::from_bytes([
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2,
+            ])),
             Box::new(FINGERPRINT),
         ])
         .unwrap();
@@ -503,15 +484,12 @@ fn benchmark_message(c: &mut Criterion) {
     }
 
     {
-        let typ = MessageType {
-            method: METHOD_BINDING,
-            class: CLASS_REQUEST,
-        };
-        let mut m = Message {
-            typ,
-            transaction_id: TransactionId::new(),
-            ..Default::default()
-        };
+        let typ = MessageType::default()
+            .with_method(METHOD_BINDING)
+            .with_class(CLASS_REQUEST);
+        let mut m = Message::default()
+            .with_typ(typ)
+            .with_transaction_id(TransactionId::new());
         m.add(ATTR_ERROR_CODE, &[0xff, 0xfe, 0xfa]);
         m.write_header();
         let mut mdecoded = Message::new();
@@ -586,7 +564,7 @@ fn benchmark_text_attributes(c: &mut Criterion) {
 
 fn benchmark_unknown_attributes(c: &mut Criterion) {
     let mut m = Message::new();
-    let a = UnknownAttributes(vec![
+    let a = UnknownAttributes::new(vec![
         ATTR_DONT_FRAGMENT,
         ATTR_CHANNEL_NUMBER,
         ATTR_REALM,
@@ -604,7 +582,7 @@ fn benchmark_unknown_attributes(c: &mut Criterion) {
 
     {
         a.add_to(&mut m).unwrap();
-        let mut attrs = UnknownAttributes(Vec::with_capacity(10));
+        let mut attrs = UnknownAttributes::new(Vec::with_capacity(10));
         c.bench_function("BenchmarkUnknownAttributes/GetFrom", |b| {
             b.iter(|| {
                 attrs.get_from(&m).unwrap();
@@ -634,7 +612,7 @@ fn benchmark_xoraddr(c: &mut Criterion) {
         let ip = "192.168.1.32".parse().unwrap();
         c.bench_function("BenchmarkXORMappedAddress_AddTo", |b| {
             b.iter(|| {
-                let addr = XorMappedAddress { ip, port: 3654 };
+                let addr = XorMappedAddress::default().with_ip(ip).with_port(3654);
                 addr.add_to(&mut m).unwrap();
                 m.reset();
             })

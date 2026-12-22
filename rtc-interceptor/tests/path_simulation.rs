@@ -49,40 +49,35 @@ impl BandwidthEstimator for Recorder {
 }
 
 fn stream() -> StreamInfo {
-    StreamInfo {
-        ssrc: SSRC,
-        clock_rate: 90_000,
-        mime_type: "video/VP8".to_owned(),
-        payload_type: 96,
-        rtcp_feedback: vec![RTCPFeedback {
-            typ: "transport-cc".to_owned(),
-            parameter: String::new(),
-        }],
-        rtp_header_extensions: vec![RTPHeaderExtension {
-            uri: TRANSPORT_CC_URI.to_owned(),
-            id: 5,
-        }],
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(SSRC)
+        .with_clock_rate(90_000)
+        .with_mime_type("video/VP8".to_owned())
+        .with_payload_type(96)
+        .with_rtcp_feedback(vec![
+            RTCPFeedback::default().with_typ("transport-cc".to_owned()),
+        ])
+        .with_rtp_header_extensions(vec![
+            RTPHeaderExtension::default()
+                .with_uri(TRANSPORT_CC_URI.to_owned())
+                .with_id(5),
+        ])
 }
 
 fn rtp(now: Instant, sequence_number: u16) -> TaggedPacket {
-    TaggedPacket {
+    TaggedPacket::new(
         now,
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-            header: rtp::header::Header {
-                version: 2,
-                payload_type: 96,
-                sequence_number,
-                timestamp: u32::from(sequence_number) * 3_000,
-                ssrc: SSRC,
-                ..Default::default()
-            },
-            payload: vec![0xC0; PAYLOAD_BYTES].into(),
-            ..Default::default()
-        })),
-    }
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+            rtp::header::Header::default()
+                .with_version(2)
+                .with_payload_type(96)
+                .with_sequence_number(sequence_number)
+                .with_timestamp(u32::from(sequence_number) * 3_000)
+                .with_ssrc(SSRC),
+            vec![0xC0; PAYLOAD_BYTES].into(),
+        ))),
+    )
 }
 
 /// The transport-wide sequence number the TWCC sender wrote into a released packet.
@@ -404,19 +399,17 @@ fn the_delay_trend_separates_a_steady_path_from_a_queueing_one() {
         for arrival in path.take_arrivals() {
             let Some(at) = arrival.at else { continue };
             let index = usize::from(arrival.twcc_sequence_number);
-            slope.accumulate(&PacketReport {
-                ssrc: SSRC,
-                id: index as u64,
-                rtp_sequence_number: arrival.twcc_sequence_number,
-                is_twcc: true,
-                twcc_sequence_number: arrival.twcc_sequence_number,
-                size: (PACKET_BITS / 8.0) as usize,
-                arrived: true,
-                departure: offered[index],
-                // The far end's clock: an offset from the run's start.
-                arrival: Some(at.duration_since(epoch)),
-                ecn: rtcp::transport_feedbacks::cc_feedback_report::Ecn::default(),
-            });
+            slope.accumulate(
+                &PacketReport::new(index as u64, offered[index])
+                    .with_ssrc(SSRC)
+                    .with_rtp_sequence_number(arrival.twcc_sequence_number)
+                    .with_is_twcc(true)
+                    .with_twcc_sequence_number(arrival.twcc_sequence_number)
+                    .with_size((PACKET_BITS / 8.0) as usize)
+                    .with_arrived(true)
+                    // The far end's clock: an offset from the run's start.
+                    .with_arrival(at.duration_since(epoch)),
+            );
         }
         slope.flush();
         slope.estimate_ms()
@@ -465,18 +458,14 @@ fn usage_over(profile: PathProfile) -> Vec<rtc_interceptor::Usage> {
     for arrival in path.take_arrivals() {
         let Some(at) = arrival.at else { continue };
         let index = usize::from(arrival.twcc_sequence_number);
-        let report = PacketReport {
-            ssrc: SSRC,
-            id: index as u64,
-            rtp_sequence_number: arrival.twcc_sequence_number,
-            is_twcc: true,
-            twcc_sequence_number: arrival.twcc_sequence_number,
-            size: (PACKET_BITS / 8.0) as usize,
-            arrived: true,
-            departure: offered[index],
-            arrival: Some(at.duration_since(epoch)),
-            ecn: rtcp::transport_feedbacks::cc_feedback_report::Ecn::default(),
-        };
+        let report = PacketReport::new(index as u64, offered[index])
+            .with_ssrc(SSRC)
+            .with_rtp_sequence_number(arrival.twcc_sequence_number)
+            .with_is_twcc(true)
+            .with_twcc_sequence_number(arrival.twcc_sequence_number)
+            .with_size((PACKET_BITS / 8.0) as usize)
+            .with_arrived(true)
+            .with_arrival(at.duration_since(epoch));
         if let Some(trend) = slope.accumulate(&report) {
             usages.push(detector.update(trend.at, trend.estimate_ms));
         }
@@ -541,18 +530,15 @@ fn gcc_trajectory(
                 .into_iter()
                 .map(|arrival| {
                     let index = usize::from(arrival.twcc_sequence_number);
-                    PacketReport {
-                        ssrc: SSRC,
-                        id: index as u64,
-                        rtp_sequence_number: arrival.twcc_sequence_number,
-                        is_twcc: true,
-                        twcc_sequence_number: arrival.twcc_sequence_number,
-                        size: (PACKET_BITS / 8.0) as usize,
-                        arrived: arrival.at.is_some(),
-                        departure: offered[index],
-                        arrival: arrival.at.map(|at| at.duration_since(epoch)),
-                        ecn: rtcp::transport_feedbacks::cc_feedback_report::Ecn::default(),
-                    }
+                    let mut report = PacketReport::new(index as u64, offered[index])
+                        .with_ssrc(SSRC)
+                        .with_rtp_sequence_number(arrival.twcc_sequence_number)
+                        .with_is_twcc(true)
+                        .with_twcc_sequence_number(arrival.twcc_sequence_number)
+                        .with_size((PACKET_BITS / 8.0) as usize)
+                        .with_arrived(arrival.at.is_some());
+                    report.arrival = arrival.at.map(|at| at.duration_since(epoch));
+                    report
                 })
                 .collect();
             if !reports.is_empty() {

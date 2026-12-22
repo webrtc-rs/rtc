@@ -10,25 +10,22 @@ fn test_ivf_writer_add_packet_and_close() -> Result<()> {
         0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x98, 0x36, 0xbe, 0x89, 0x9e,
     ]);
 
-    let mut valid_packet = rtp::Packet {
-        header: rtp::Header {
-            marker: true,
-            extension: true,
-            extension_profile: 1,
-            version: 2,
+    let mut valid_packet = rtp::Packet::new(
+        rtp::Header::default()
+            .with_marker(true)
+            .with_extension(true)
+            .with_extension_profile(1)
+            .with_version(2)
             //payloadOffset:    20,
-            payload_type: 96,
-            sequence_number: 27023,
-            timestamp: 3653407706,
-            ssrc: 476325762,
-            csrc: vec![],
-            padding: false,
-            padding_size: 0,
-            extensions: vec![],
-            extensions_padding: 0,
-        },
-        payload: raw_valid_pkt.slice(20..),
-    };
+            .with_payload_type(96)
+            .with_sequence_number(27023)
+            .with_timestamp(3653407706)
+            .with_ssrc(476325762)
+            .with_padding(false)
+            .with_padding_size(0)
+            .with_extensions_padding(0),
+        raw_valid_pkt.slice(20..),
+    );
     valid_packet
         .header
         .set_extension(0, Bytes::from_static(&[0xFF, 0xFF, 0xFF, 0xFF]))?;
@@ -39,25 +36,22 @@ fn test_ivf_writer_add_packet_and_close() -> Result<()> {
         0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x88, 0x36, 0xbe, 0x89, 0x9e,
     ]);
 
-    let mut mid_part_packet = rtp::Packet {
-        header: rtp::Header {
-            marker: true,
-            extension: true,
-            extension_profile: 1,
-            version: 2,
+    let mut mid_part_packet = rtp::Packet::new(
+        rtp::Header::default()
+            .with_marker(true)
+            .with_extension(true)
+            .with_extension_profile(1)
+            .with_version(2)
             //PayloadOffset:    20,
-            payload_type: 96,
-            sequence_number: 27023,
-            timestamp: 3653407706,
-            ssrc: 476325762,
-            csrc: vec![],
-            padding: !raw_mid_part_pkt.len().is_multiple_of(4),
-            padding_size: 0,
-            extensions: vec![],
-            extensions_padding: 0,
-        },
-        payload: raw_mid_part_pkt.slice(20..),
-    };
+            .with_payload_type(96)
+            .with_sequence_number(27023)
+            .with_timestamp(3653407706)
+            .with_ssrc(476325762)
+            .with_padding(!raw_mid_part_pkt.len().is_multiple_of(4))
+            .with_padding_size(0)
+            .with_extensions_padding(0),
+        raw_mid_part_pkt.slice(20..),
+    );
     mid_part_packet
         .header
         .set_extension(0, Bytes::from_static(&[0xFF, 0xFF, 0xFF, 0xFF]))?;
@@ -68,25 +62,22 @@ fn test_ivf_writer_add_packet_and_close() -> Result<()> {
         0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x98, 0x36, 0xbe, 0x88, 0x9e,
     ]);
 
-    let mut keyframe_packet = rtp::Packet {
-        header: rtp::Header {
-            marker: true,
-            extension: true,
-            extension_profile: 1,
-            version: 2,
+    let mut keyframe_packet = rtp::Packet::new(
+        rtp::Header::default()
+            .with_marker(true)
+            .with_extension(true)
+            .with_extension_profile(1)
+            .with_version(2)
             //PayloadOffset:    20,
-            payload_type: 96,
-            sequence_number: 27023,
-            timestamp: 3653407706,
-            ssrc: 476325762,
-            csrc: vec![],
-            padding: !raw_keyframe_pkt.len().is_multiple_of(4),
-            padding_size: 0,
-            extensions: vec![],
-            extensions_padding: 0,
-        },
-        payload: raw_keyframe_pkt.slice(20..),
-    };
+            .with_payload_type(96)
+            .with_sequence_number(27023)
+            .with_timestamp(3653407706)
+            .with_ssrc(476325762)
+            .with_padding(!raw_keyframe_pkt.len().is_multiple_of(4))
+            .with_padding_size(0)
+            .with_extensions_padding(0),
+        raw_keyframe_pkt.slice(20..),
+    );
     keyframe_packet
         .header
         .set_extension(0, Bytes::from_static(&[0xFF, 0xFF, 0xFF, 0xFF]))?;
@@ -191,12 +182,11 @@ fn test_ivf_writer_add_packet_and_close() -> Result<()> {
 /// A frame that never ends is given up on, and recording resumes with the next key frame.
 #[test]
 fn test_ivf_writer_frame_is_bounded() -> Result<()> {
-    let packet = |header: &[u8], len: usize, marker| rtp::Packet {
-        header: rtp::Header {
-            marker,
-            ..Default::default()
-        },
-        payload: [header, &vec![0; len]].concat().into(),
+    let packet = |header: &[u8], len: usize, marker| {
+        rtp::Packet::new(
+            rtp::Header::default().with_marker(marker),
+            [header, &vec![0; len]].concat().into(),
+        )
     };
     const LEN: usize = 60_000;
     // The headers of the first packet of a key frame, one that continues a frame, and the first of

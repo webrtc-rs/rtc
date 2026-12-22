@@ -55,10 +55,9 @@ impl PeerRunner {
             .build();
 
         let offer_config = RTCConfigurationBuilder::new()
-            .with_ice_servers(vec![RTCIceServer {
-                urls: vec!["stun:stun.l.google.com:19302".to_owned()],
-                ..Default::default()
-            }])
+            .with_ice_servers(vec![
+                RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_owned()]),
+            ])
             .build();
 
         let mut offer_pc = RTCPeerConnectionBuilder::new()
@@ -66,17 +65,15 @@ impl PeerRunner {
             .with_setting_engine(offer_setting_engine)
             .build(Instant::now())?;
 
-        let offer_candidate = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: offer_local_addr.ip().to_string(),
-                port: offer_local_addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let offer_candidate = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(offer_local_addr.ip().to_string())
+                    .with_port(offer_local_addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
         offer_pc.add_local_candidate(RTCIceCandidate::from(&offer_candidate).to_json()?)?;
 
         // Create answer peer
@@ -88,10 +85,9 @@ impl PeerRunner {
             .build();
 
         let answer_config = RTCConfigurationBuilder::new()
-            .with_ice_servers(vec![RTCIceServer {
-                urls: vec!["stun:stun.l.google.com:19302".to_owned()],
-                ..Default::default()
-            }])
+            .with_ice_servers(vec![
+                RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_owned()]),
+            ])
             .build();
 
         let mut answer_pc = RTCPeerConnectionBuilder::new()
@@ -99,17 +95,15 @@ impl PeerRunner {
             .with_setting_engine(answer_setting_engine)
             .build(Instant::now())?;
 
-        let answer_candidate = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: answer_local_addr.ip().to_string(),
-                port: answer_local_addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let answer_candidate = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(answer_local_addr.ip().to_string())
+                    .with_port(answer_local_addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
         answer_pc.add_local_candidate(RTCIceCandidate::from(&answer_candidate).to_json()?)?;
 
         Ok(Self {
@@ -137,11 +131,9 @@ async fn test_negotiated_data_channel_bidirectional_messaging() -> Result<()> {
     let mut runner = PeerRunner::new().await?;
 
     // Both sides create the SAME out-of-band negotiated channel.
-    let init = RTCDataChannelInit {
-        ordered: true,
-        negotiated: Some(NEGOTIATED_ID),
-        ..Default::default()
-    };
+    let init = RTCDataChannelInit::default()
+        .with_ordered(true)
+        .with_negotiated(NEGOTIATED_ID);
     // `NEGOTIATED_ID` is the SCTP stream id both sides agreed on out-of-band. The handles
     // below are separate, connection-local identifiers: they are what `data_channel()` takes
     // and what events carry, and the two peers' handles need not match each other.
@@ -306,28 +298,10 @@ async fn test_negotiated_data_channel_bidirectional_messaging() -> Result<()> {
                 runner.answer_pc.handle_timeout(Instant::now()).ok();
             }
             Ok((n, peer_addr)) = runner.offer_socket.recv_from(&mut offer_buf) => {
-                runner.offer_pc.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr: runner.offer_local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&offer_buf[..n]),
-                }).ok();
+                runner.offer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(runner.offer_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&offer_buf[..n]))).ok();
             }
             Ok((n, peer_addr)) = runner.answer_socket.recv_from(&mut answer_buf) => {
-                runner.answer_pc.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr: runner.answer_local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&answer_buf[..n]),
-                }).ok();
+                runner.answer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(runner.answer_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&answer_buf[..n]))).ok();
             }
         }
     }
@@ -377,11 +351,9 @@ async fn test_data_channel_outstanding_bytes_tracks_send_and_drains() -> Result<
 
     let mut runner = PeerRunner::new().await?;
 
-    let init = RTCDataChannelInit {
-        ordered: true,
-        negotiated: Some(NEGOTIATED_ID),
-        ..Default::default()
-    };
+    let init = RTCDataChannelInit::default()
+        .with_ordered(true)
+        .with_negotiated(NEGOTIATED_ID);
     // `NEGOTIATED_ID` is the SCTP stream id both sides agreed on out-of-band. The handles
     // below are separate, connection-local identifiers: they are what `data_channel()` takes
     // and what events carry, and the two peers' handles need not match each other.
@@ -537,28 +509,10 @@ async fn test_data_channel_outstanding_bytes_tracks_send_and_drains() -> Result<
                 runner.answer_pc.handle_timeout(Instant::now()).ok();
             }
             Ok((n, peer_addr)) = runner.offer_socket.recv_from(&mut offer_buf) => {
-                runner.offer_pc.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr: runner.offer_local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&offer_buf[..n]),
-                }).ok();
+                runner.offer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(runner.offer_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&offer_buf[..n]))).ok();
             }
             Ok((n, peer_addr)) = runner.answer_socket.recv_from(&mut answer_buf) => {
-                runner.answer_pc.handle_read(TaggedBytesMut {
-                    now: Instant::now(),
-                    transport: TransportContext {
-                        local_addr: runner.answer_local_addr,
-                        peer_addr,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: BytesMut::from(&answer_buf[..n]),
-                }).ok();
+                runner.answer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(runner.answer_local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&answer_buf[..n]))).ok();
             }
         }
     }

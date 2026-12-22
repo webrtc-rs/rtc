@@ -18,14 +18,12 @@ fn metadata(vp8: &Vp8Packet, packet: &Packet) -> HeadMetadata {
 }
 
 fn packet(sequence: u16, timestamp: u32, picture: u8, start: bool, marker: bool) -> Packet {
-    Packet {
-        header: Header {
-            sequence_number: sequence,
-            timestamp,
-            marker,
-            ..Default::default()
-        },
-        payload: Bytes::from(vec![
+    Packet::new(
+        Header::default()
+            .with_sequence_number(sequence)
+            .with_timestamp(timestamp)
+            .with_marker(marker),
+        Bytes::from(vec![
             0x80 | if start { 0x10 } else { 0 },
             0x80,
             picture,
@@ -33,7 +31,7 @@ fn packet(sequence: u16, timestamp: u32, picture: u8, start: bool, marker: bool)
             2,
             3,
         ]),
-    }
+    )
 }
 
 #[test]

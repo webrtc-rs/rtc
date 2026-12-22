@@ -656,16 +656,11 @@ impl Association {
                 contents.iter().fold(0, |l, c| l + c.len()),
                 contents.len()
             );
-            Some(TransportMessage {
+            Some(TransportMessage::new(
                 now,
-                transport: TransportContext {
-                    local_addr: self.local_addr,
-                    peer_addr: self.remote_addr,
-                    ecn: None,
-                    transport_protocol: Default::default(),
-                },
-                message: Payload::RawEncode(contents),
-            })
+                TransportContext::new(self.local_addr, self.remote_addr, Default::default()),
+                Payload::RawEncode(contents),
+            ))
         }
     }
 

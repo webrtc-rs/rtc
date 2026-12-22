@@ -8,6 +8,7 @@ use bytes::Bytes;
 
 #[derive(Default, Debug, Copy, Clone)]
 /// Packetizes Opus audio: one RTP payload per Opus frame, never fragmented.
+#[non_exhaustive]
 pub struct OpusPayloader;
 
 impl Payloader for OpusPayloader {
@@ -26,6 +27,7 @@ impl Payloader for OpusPayloader {
 
 /// OpusPacket represents the Opus header that is stored in the payload of an RTP Packet
 #[derive(PartialEq, Eq, Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct OpusPacket;
 
 impl Depacketizer for OpusPacket {

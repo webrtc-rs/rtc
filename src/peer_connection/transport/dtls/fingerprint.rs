@@ -34,10 +34,9 @@ use shared::error::{Error, Result};
 /// ```
 /// use rtc::peer_connection::transport::RTCDtlsFingerprint;
 ///
-/// let fingerprint = RTCDtlsFingerprint {
-///     algorithm: "sha-256".to_string(),
-///     value: "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89".to_string(),
-/// };
+/// let fingerprint = RTCDtlsFingerprint::default()
+///     .with_algorithm("sha-256".to_string())
+///     .with_value("AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89".to_string());
 ///
 /// println!("Fingerprint: {} {}", fingerprint.algorithm, fingerprint.value);
 /// ```
@@ -48,10 +47,9 @@ use shared::error::{Error, Result};
 /// use rtc::peer_connection::transport::RTCDtlsFingerprint;
 ///
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let fingerprint = RTCDtlsFingerprint {
-///     algorithm: "sha-256".to_string(),
-///     value: "12:34:56:78:90:AB:CD:EF:12:34:56:78:90:AB:CD:EF:12:34:56:78:90:AB:CD:EF:12:34:56:78:90:AB:CD:EF".to_string(),
-/// };
+/// let fingerprint = RTCDtlsFingerprint::default()
+///     .with_algorithm("sha-256".to_string())
+///     .with_value("12:34:56:78:90:AB:CD:EF:12:34:56:78:90:AB:CD:EF:12:34:56:78:90:AB:CD:EF:12:34:56:78:90:AB:CD:EF".to_string());
 ///
 /// // Serialize to JSON for signaling
 /// let json = serde_json::to_string(&fingerprint)?;
@@ -72,10 +70,9 @@ use shared::error::{Error, Result};
 ///     )
 /// }
 ///
-/// let fp = RTCDtlsFingerprint {
-///     algorithm: "sha-256".to_string(),
-///     value: "AB:CD:EF:01:...".to_string(),
-/// };
+/// let fp = RTCDtlsFingerprint::default()
+///     .with_algorithm("sha-256".to_string())
+///     .with_value("AB:CD:EF:01:...".to_string());
 ///
 /// assert!(is_secure_algorithm(&fp));
 /// ```
@@ -90,6 +87,7 @@ use shared::error::{Error, Result};
 /// [RFC 8122]: https://datatracker.ietf.org/doc/html/rfc8122
 /// [W3C RTCDtlsFingerprint]: https://www.w3.org/TR/webrtc/#rtcdtlsfingerprint
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RTCDtlsFingerprint {
     /// Hash function algorithm name.
     ///
@@ -119,6 +117,20 @@ pub struct RTCDtlsFingerprint {
     ///
     /// [RFC 4572 Section 5]: https://datatracker.ietf.org/doc/html/rfc4572#section-5
     pub value: String,
+}
+
+impl RTCDtlsFingerprint {
+    /// Sets [`algorithm`](Self::algorithm).
+    pub fn with_algorithm(mut self, algorithm: String) -> Self {
+        self.algorithm = algorithm;
+        self
+    }
+
+    /// Sets [`value`](Self::value).
+    pub fn with_value(mut self, value: String) -> Self {
+        self.value = value;
+        self
+    }
 }
 
 impl TryFrom<&str> for RTCDtlsFingerprint {

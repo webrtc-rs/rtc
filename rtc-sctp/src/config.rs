@@ -349,6 +349,7 @@ impl ServerConfig {
 ///
 /// Default values should be suitable for most internet applications.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ClientConfig {
     /// Transport configuration to use
     pub transport: Arc<TransportConfig>,

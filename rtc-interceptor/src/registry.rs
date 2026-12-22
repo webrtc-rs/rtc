@@ -479,11 +479,11 @@ mod tests {
     }
 
     fn packet() -> TaggedPacket {
-        TaggedPacket {
-            now: Instant::now(),
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtp(rtp::Packet::default())),
-        }
+        TaggedPacket::new(
+            Instant::now(),
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtp(rtp::Packet::default())),
+        )
     }
 
     fn chain(log: &Log) -> impl Interceptor {
@@ -563,11 +563,11 @@ mod tests {
         let mut chain = Registry::new().build();
 
         chain
-            .handle_read(TaggedPacket {
-                now: Instant::now(),
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtcp(vec![])),
-            })
+            .handle_read(TaggedPacket::new(
+                Instant::now(),
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtcp(vec![])),
+            ))
             .unwrap();
         assert!(
             chain.poll_read().is_none(),
@@ -584,11 +584,11 @@ mod tests {
             .build();
 
         chain
-            .handle_read(TaggedPacket {
-                now: Instant::now(),
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtcp(vec![])),
-            })
+            .handle_read(TaggedPacket::new(
+                Instant::now(),
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtcp(vec![])),
+            ))
             .unwrap();
 
         assert_eq!(

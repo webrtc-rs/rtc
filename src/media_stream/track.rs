@@ -51,14 +51,9 @@ pub type MediaStreamTrackId = String;
 ///     "track-id".to_string(),
 ///     "Microphone".to_string(),
 ///     RtpCodecKind::Audio,
-///     vec![RTCRtpEncodingParameters {
-///         rtp_coding_parameters: RTCRtpCodingParameters {
-///             ssrc: Some(12345),
-///             ..Default::default()
-///         },
-///         codec: RTCRtpCodec::default(),
-///         ..Default::default()
-///     }],
+///     vec![RTCRtpEncodingParameters::default()
+///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
+///         .with_codec(RTCRtpCodec::default())],
 /// );
 ///
 /// assert_eq!(track.kind(), RtpCodecKind::Audio);
@@ -134,27 +129,19 @@ impl MediaStreamTrack {
     /// use rtc::peer_connection::configuration::media_engine::MIME_TYPE_OPUS;
     ///
     /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let codec = RTCRtpCodec {
-    ///     mime_type: MIME_TYPE_OPUS.to_string(),
-    ///     clock_rate: 48000,
-    ///     channels: 2,
-    ///     sdp_fmtp_line: String::new(),
-    ///     rtcp_feedback: vec![],
-    /// };
+    /// let codec = RTCRtpCodec::default()
+    ///     .with_mime_type(MIME_TYPE_OPUS.to_string())
+    ///     .with_clock_rate(48000)
+    ///     .with_channels(2);
     ///
     /// let audio_track = MediaStreamTrack::new(
     ///     "my-stream".to_string(),
     ///     "audio-1".to_string(),
     ///     "Built-in Microphone".to_string(),
     ///     RtpCodecKind::Audio,
-    ///     vec![RTCRtpEncodingParameters {
-    ///         rtp_coding_parameters: RTCRtpCodingParameters {
-    ///             ssrc: Some(123456),
-    ///             ..Default::default()
-    ///         },
-    ///         codec,
-    ///         ..Default::default()
-    ///     }],
+    ///     vec![RTCRtpEncodingParameters::default()
+    ///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(123456))
+    ///         .with_codec(codec)],
     /// );
     ///
     /// assert_eq!(audio_track.track_id(), "audio-1");
@@ -289,15 +276,13 @@ impl MediaStreamTrack {
     ///     "track-id".to_string(),
     ///     "Video Track".to_string(),
     ///     RtpCodecKind::Video,
-    ///     vec![RTCRtpEncodingParameters {
-    ///         rtp_coding_parameters: RTCRtpCodingParameters {
-    ///             rid: "q".to_string(), // quarter resolution
-    ///             ssrc: Some(12345),
-    ///             ..Default::default()
-    ///         },
-    ///         codec: RTCRtpCodec::default(),
-    ///         ..Default::default()
-    ///     }],
+    ///     vec![RTCRtpEncodingParameters::default()
+    ///         .with_rtp_coding_parameters(
+    ///             RTCRtpCodingParameters::default()
+    ///                 .with_rid("q".to_string()) // quarter resolution
+    ///                 .with_ssrc(12345),
+    ///         )
+    ///         .with_codec(RTCRtpCodec::default())],
     /// );
     ///
     /// // Get the rid for a specific SSRC
@@ -344,27 +329,19 @@ impl MediaStreamTrack {
     /// use rtc::peer_connection::configuration::media_engine::MIME_TYPE_VP8;
     ///
     /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let codec = RTCRtpCodec {
-    ///     mime_type: MIME_TYPE_VP8.to_string(),
-    ///     clock_rate: 90000,
-    ///     channels: 0,
-    ///     sdp_fmtp_line: String::new(),
-    ///     rtcp_feedback: vec![],
-    /// };
+    /// let codec = RTCRtpCodec::default()
+    ///     .with_mime_type(MIME_TYPE_VP8.to_string())
+    ///     .with_clock_rate(90000)
+    ///     .with_channels(0);
     ///
     /// let track = MediaStreamTrack::new(
     ///     "stream-id".to_string(),
     ///     "track-id".to_string(),
     ///     "Video Track".to_string(),
     ///     RtpCodecKind::Video,
-    ///     vec![RTCRtpEncodingParameters {
-    ///         rtp_coding_parameters: RTCRtpCodingParameters {
-    ///             ssrc: Some(12345),
-    ///             ..Default::default()
-    ///         },
-    ///         codec,
-    ///         ..Default::default()
-    ///     }],
+    ///     vec![RTCRtpEncodingParameters::default()
+    ///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
+    ///         .with_codec(codec)],
     /// );
     ///
     /// // Get the codec for a specific SSRC
@@ -417,14 +394,9 @@ impl MediaStreamTrack {
     ///     "track-id".to_string(),
     ///     "Video Track".to_string(),
     ///     RtpCodecKind::Video,
-    ///     vec![RTCRtpEncodingParameters {
-    ///         rtp_coding_parameters: RTCRtpCodingParameters {
-    ///             ssrc: Some(12345),
-    ///             ..Default::default()
-    ///         },
-    ///         codec: RTCRtpCodec::default(),
-    ///         ..Default::default()
-    ///     }],
+    ///     vec![RTCRtpEncodingParameters::default()
+    ///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
+    ///         .with_codec(RTCRtpCodec::default())],
     /// );
     ///
     /// // Get all SSRCs

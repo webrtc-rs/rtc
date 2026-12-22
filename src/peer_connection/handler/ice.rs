@@ -181,11 +181,10 @@ impl<'a>
 
     fn handle_read(&mut self, mut msg: TaggedRTCMessageInternal) -> Result<()> {
         if let RTCMessageInternal::Stun(STUNMessage::Raw(message)) = msg.message {
-            self.ctx.ice_transport.agent.handle_read(TransportMessage {
-                now: msg.now,
-                transport: msg.transport,
-                message,
-            })?;
+            self.ctx
+                .ice_transport
+                .agent
+                .handle_read(TransportMessage::new(msg.now, msg.transport, message))?;
             sped::take_agent_events(
                 &mut self.ctx.ice_transport,
                 &mut self.ctx.read_outs,

@@ -182,24 +182,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Ok((len, peer_addr)) => {
                         log::trace!("Received {} bytes from {} to {}", len, peer_addr, multicast_udp_socket.local_addr()?);
                         let now = Instant::now();
-                        let msg = TaggedBytesMut {
-                            now,
-                            transport: TransportContext {
-                                local_addr: multicast_udp_socket.local_addr()?,
-                                peer_addr,
-                                transport_protocol: TransportProtocol::UDP,
-                                ecn: None,
-                            },
-                            message: BytesMut::from(&buf[..len]),
-                        };
+                        let msg = TaggedBytesMut::new(now, TransportContext::new(multicast_udp_socket.local_addr()?, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..len]));
 
                         // Feed packet to both connections
                         // Server A will respond to questions, Server B will receive answers
-                        let msg_clone = TaggedBytesMut {
-                            now,
-                            transport: msg.transport.clone(),
-                            message: msg.message.clone(),
-                        };
+                        let msg_clone = TaggedBytesMut::new(now, msg.transport.clone(), msg.message.clone());
 
                         if let Err(e) = mdns_server.handle_read(msg) {
                             log::trace!("server_a handle_read: {}", e);

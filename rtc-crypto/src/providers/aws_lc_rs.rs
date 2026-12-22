@@ -47,10 +47,12 @@ impl RTCCryptoProvider for AwsLcRsProvider {
 /// AWS-LC-RS-backed operations, with RustCrypto fallbacks for primitives that are not exposed by
 /// its stable high-level API: MD5, AES block/CTR/CBC, and AES-CCM.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct AwsLcRsCrypto;
 
 /// AWS-LC-RS's operating-system-backed secure random source.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct AwsLcRsRandom;
 
 impl RTCRandom for AwsLcRsRandom {

@@ -81,40 +81,35 @@ fn chain(estimator: Recorder) -> impl Interceptor {
 }
 
 fn stream() -> StreamInfo {
-    StreamInfo {
-        ssrc: SSRC,
-        clock_rate: 90_000,
-        mime_type: "video/VP8".to_owned(),
-        payload_type: 96,
-        rtcp_feedback: vec![RTCPFeedback {
-            typ: "transport-cc".to_owned(),
-            parameter: String::new(),
-        }],
-        rtp_header_extensions: vec![RTPHeaderExtension {
-            uri: TRANSPORT_CC_URI.to_owned(),
-            id: 5,
-        }],
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(SSRC)
+        .with_clock_rate(90_000)
+        .with_mime_type("video/VP8".to_owned())
+        .with_payload_type(96)
+        .with_rtcp_feedback(vec![
+            RTCPFeedback::default().with_typ("transport-cc".to_owned()),
+        ])
+        .with_rtp_header_extensions(vec![
+            RTPHeaderExtension::default()
+                .with_uri(TRANSPORT_CC_URI.to_owned())
+                .with_id(5),
+        ])
 }
 
 fn rtp(now: Instant, sequence_number: u16) -> TaggedPacket {
-    TaggedPacket {
+    TaggedPacket::new(
         now,
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-            header: rtp::header::Header {
-                version: 2,
-                payload_type: 96,
-                sequence_number,
-                timestamp: u32::from(sequence_number) * 3_000,
-                ssrc: SSRC,
-                ..Default::default()
-            },
-            payload: vec![0xAB; PAYLOAD_BYTES].into(),
-            ..Default::default()
-        })),
-    }
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+            rtp::header::Header::default()
+                .with_version(2)
+                .with_payload_type(96)
+                .with_sequence_number(sequence_number)
+                .with_timestamp(u32::from(sequence_number) * 3_000)
+                .with_ssrc(SSRC),
+            vec![0xAB; PAYLOAD_BYTES].into(),
+        ))),
+    )
 }
 
 /// TWCC feedback saying every packet from `base` arrived, one 64 ms reference tick apart.
@@ -124,31 +119,34 @@ fn twcc_feedback(now: Instant, base: u16, count: u16) -> TaggedPacket {
         TransportLayerCc,
     };
 
-    let feedback = TransportLayerCc {
-        sender_ssrc: 0,
-        media_ssrc: SSRC,
-        base_sequence_number: base,
-        packet_status_count: count,
-        reference_time: 1,
-        fb_pkt_count: 0,
-        packet_chunks: vec![PacketStatusChunk::RunLengthChunk(RunLengthChunk {
-            type_tcc: StatusChunkTypeTcc::RunLengthChunk,
-            packet_status_symbol: SymbolTypeTcc::PacketReceivedSmallDelta,
-            run_length: count,
-        })],
-        recv_deltas: (0..count)
-            .map(|_| RecvDelta {
-                type_tcc_packet: SymbolTypeTcc::PacketReceivedSmallDelta,
-                delta: 250,
-            })
-            .collect(),
-    };
+    let feedback = TransportLayerCc::default()
+        .with_sender_ssrc(0)
+        .with_media_ssrc(SSRC)
+        .with_base_sequence_number(base)
+        .with_packet_status_count(count)
+        .with_reference_time(1)
+        .with_fb_pkt_count(0)
+        .with_packet_chunks(vec![PacketStatusChunk::RunLengthChunk(
+            RunLengthChunk::default()
+                .with_type_tcc(StatusChunkTypeTcc::RunLengthChunk)
+                .with_packet_status_symbol(SymbolTypeTcc::PacketReceivedSmallDelta)
+                .with_run_length(count),
+        )])
+        .with_recv_deltas(
+            (0..count)
+                .map(|_| {
+                    RecvDelta::default()
+                        .with_type_tcc_packet(SymbolTypeTcc::PacketReceivedSmallDelta)
+                        .with_delta(250)
+                })
+                .collect(),
+        );
 
-    TaggedPacket {
+    TaggedPacket::new(
         now,
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(feedback)])),
-    }
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtcp(vec![Box::new(feedback)])),
+    )
 }
 
 /// Send `count` packets and drive the pacer until everything has been released.
@@ -375,10 +373,8 @@ fn a_retransmission_is_recorded_as_a_separate_departure() {
         .build();
 
     let mut info = stream();
-    info.rtcp_feedback.push(RTCPFeedback {
-        typ: "nack".to_owned(),
-        parameter: String::new(),
-    });
+    info.rtcp_feedback
+        .push(RTCPFeedback::default().with_typ("nack".to_owned()));
     chain.bind_local_stream(&info);
 
     // One packet out.
@@ -386,20 +382,20 @@ fn a_retransmission_is_recorded_as_a_separate_departure() {
     while chain.poll_write().is_some() {}
 
     // The remote asks for it back.
-    let nack = rtcp::transport_feedbacks::transport_layer_nack::TransportLayerNack {
-        sender_ssrc: 0,
-        media_ssrc: SSRC,
-        nacks: vec![rtcp::transport_feedbacks::transport_layer_nack::NackPair {
-            packet_id: 0,
-            lost_packets: 0,
-        }],
-    };
+    let nack = rtcp::transport_feedbacks::transport_layer_nack::TransportLayerNack::default()
+        .with_sender_ssrc(0)
+        .with_media_ssrc(SSRC)
+        .with_nacks(vec![
+            rtcp::transport_feedbacks::transport_layer_nack::NackPair::default()
+                .with_packet_id(0)
+                .with_lost_packets(0),
+        ]);
     chain
-        .handle_read(TaggedPacket {
-            now: epoch + Duration::from_millis(50),
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(nack)])),
-        })
+        .handle_read(TaggedPacket::new(
+            epoch + Duration::from_millis(50),
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtcp(vec![Box::new(nack)])),
+        ))
         .expect("read");
     while chain.poll_read().is_some() {}
 
@@ -484,31 +480,27 @@ const AUDIO_SSRC: u32 = 0x1A1B_1C1D;
 /// An Opus stream that did not negotiate transport-cc, as a peer answering it only on video
 /// leaves it.
 fn audio_stream() -> StreamInfo {
-    StreamInfo {
-        ssrc: AUDIO_SSRC,
-        clock_rate: 48_000,
-        mime_type: "audio/opus".to_owned(),
-        payload_type: 111,
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(AUDIO_SSRC)
+        .with_clock_rate(48_000)
+        .with_mime_type("audio/opus".to_owned())
+        .with_payload_type(111)
 }
 
 fn audio_rtp(now: Instant, sequence_number: u16) -> TaggedPacket {
-    TaggedPacket {
+    TaggedPacket::new(
         now,
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-            header: rtp::header::Header {
-                version: 2,
-                payload_type: 111,
-                sequence_number,
-                timestamp: u32::from(sequence_number) * 960,
-                ssrc: AUDIO_SSRC,
-                ..Default::default()
-            },
-            payload: vec![0xCD; 160].into(),
-        })),
-    }
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+            rtp::header::Header::default()
+                .with_version(2)
+                .with_payload_type(111)
+                .with_sequence_number(sequence_number)
+                .with_timestamp(u32::from(sequence_number) * 960)
+                .with_ssrc(AUDIO_SSRC),
+            vec![0xCD; 160].into(),
+        ))),
+    )
 }
 
 /// Audio without the transport-wide sequence number, sent between video packets that have one,

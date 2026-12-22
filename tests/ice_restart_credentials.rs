@@ -40,7 +40,9 @@ fn negotiate(
     ice_restart: bool,
 ) -> Result<[[String; 2]; 2]> {
     let now = Instant::now();
-    let offer = offerer.create_offer(Some(RTCOfferOptions { ice_restart }))?;
+    let offer = offerer.create_offer(Some(
+        RTCOfferOptions::default().with_ice_restart(ice_restart),
+    ))?;
     offerer.set_local_description(now, offer.clone())?;
     answerer.set_remote_description(now, offer.clone())?;
     let answer = answerer.create_answer(None)?;
@@ -166,7 +168,7 @@ fn unusable_credentials_are_refused() -> Result<()> {
                 *next.lock().unwrap() = good;
                 round(&mut pc, &mut other, true, false)?
             } else {
-                let options = RTCOfferOptions { ice_restart: true };
+                let options = RTCOfferOptions::default().with_ice_restart(true);
                 let offer = other.create_offer(Some(options))?;
                 other.set_local_description(now, offer.clone())?;
                 let descriptions = |pc: &RTCPeerConnection| {
@@ -214,7 +216,7 @@ fn credentials_of_any_allowed_length_are_used() -> Result<()> {
 fn an_initial_offer_does_not_restart() -> Result<()> {
     let settings = pinned(UFRAG, PWD).with_ice_restart_credentials(|| panic!("nothing to restart"));
     let mut pc = peer(settings)?;
-    let offer = pc.create_offer(Some(RTCOfferOptions { ice_restart: true }))?;
+    let offer = pc.create_offer(Some(RTCOfferOptions::default().with_ice_restart(true)))?;
     assert_eq!(credentials(&offer), [UFRAG, PWD]);
     Ok(())
 }

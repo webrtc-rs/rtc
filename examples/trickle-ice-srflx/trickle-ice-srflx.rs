@@ -291,16 +291,7 @@ async fn run_main_loop(ws_addr: SocketAddr, stun_server: String) -> Result<()> {
                 res = udp_socket.recv_from(&mut buf) => {
                     if let Ok((n, peer_addr)) = res {
                         trace!("udp_socket read {} bytes from {} to {}", n, peer_addr, udp_socket.local_addr()?);
-                        pc.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&buf[..n]),
-                        })?;
+                        pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
                     }
                 }
                 // Handle WebSocket messages
@@ -369,119 +360,113 @@ async fn run_main_loop(ws_addr: SocketAddr, stun_server: String) -> Result<()> {
         } else {
             // No peer connection yet, wait for offer
             tokio::select! {
-                // Handle WebSocket messages (waiting for offer)
-                msg = async {
-                    if let Some(text) = pending_offer.take() {
-                        return Some(Ok(Message::Text(text.into())));
-                    }
-                    if let Some(ref mut ws) = ws_stream {
-                        ws.next().await
-                    } else {
-                        std::future::pending().await
-                    }
-                } => {
-                    match msg {
-                        Some(Ok(Message::Text(text))) => {
-                            if let Some(ws_msg) = parse_ws_message(&text) {
-                                match ws_msg {
-                                    WsMessage::Offer(offer) => {
-                                        println!("Received offer, creating peer connection");
+                            // Handle WebSocket messages (waiting for offer)
+                            msg = async {
+                                if let Some(text) = pending_offer.take() {
+                                    return Some(Ok(Message::Text(text.into())));
+                                }
+                                if let Some(ref mut ws) = ws_stream {
+                                    ws.next().await
+                                } else {
+                                    std::future::pending().await
+                                }
+                            } => {
+                                match msg {
+                                    Some(Ok(Message::Text(text))) => {
+                                        if let Some(ws_msg) = parse_ws_message(&text) {
+                                            match ws_msg {
+                                                WsMessage::Offer(offer) => {
+                                                    println!("Received offer, creating peer connection");
 
-                                        let setting_engine = SettingEngineBuilder::new()
-                                            .with_answering_dtls_role(RTCDtlsRole::Server)
-                                            .build();
+                                                    let setting_engine = SettingEngineBuilder::new()
+                                                        .with_answering_dtls_role(RTCDtlsRole::Server)
+                                                        .build();
 
-                                        let config = RTCConfigurationBuilder::new()
-                                            .with_ice_servers(vec![RTCIceServer {
-                                                urls: vec![format!("stun:{}", stun_server)],
-                                                ..Default::default()
-                                            }])
+                                                    let config = RTCConfigurationBuilder::new()
+                                                        .with_ice_servers(vec![RTCIceServer::default()
+            .with_urls(vec![format!("stun:{}", stun_server)])])
 
-                                            .build();
+                                                        .build();
 
-                                        let mut pc = RTCPeerConnectionBuilder::new().with_configuration(config)
-                                          .with_setting_engine(setting_engine).build(Instant::now())?;
-                                        println!("Created peer connection");
+                                                    let mut pc = RTCPeerConnectionBuilder::new().with_configuration(config)
+                                                      .with_setting_engine(setting_engine).build(Instant::now())?;
+                                                    println!("Created peer connection");
 
-                                        // Set remote description
-                                        println!("Setting remote description {}", offer);
-                                        pc.set_remote_description(Instant::now(), offer)?;
+                                                    // Set remote description
+                                                    println!("Setting remote description {}", offer);
+                                                    pc.set_remote_description(Instant::now(), offer)?;
 
-                                        // Create answer
-                                        let answer = pc.create_answer(None)?;
-                                        pc.set_local_description(Instant::now(), answer.clone())?;
-                                        println!("Created and set answer {}", answer);
+                                                    // Create answer
+                                                    let answer = pc.create_answer(None)?;
+                                                    pc.set_local_description(Instant::now(), answer.clone())?;
+                                                    println!("Created and set answer {}", answer);
 
-                                        // Now that both local and remote descriptions are set,
-                                        // gather and add local host candidate (simulates trickle ICE gathering)
-                                        let candidate = CandidateServerReflexiveConfig{
-                                            base_config: CandidateConfig {
-                                                network: "udp".to_owned(),
-                                                address: srflx.ip.to_string(),
-                                                port: srflx.port,
-                                                component: 1,
-                                                ..Default::default()
-                                            },
-                                            rel_addr: local_addr.ip().to_string(),
-                                            rel_port: local_addr.port(),
-                                            ..Default::default()
+                                                    // Now that both local and remote descriptions are set,
+                                                    // gather and add local host candidate (simulates trickle ICE gathering)
+                                                    let candidate = CandidateServerReflexiveConfig::default()
+            .with_base_config(CandidateConfig::default()
+            .with_network("udp".to_owned())
+            .with_address(srflx.ip.to_string())
+            .with_port(srflx.port)
+            .with_component(1))
+            .with_rel_addr(local_addr.ip().to_string())
+            .with_rel_port(local_addr.port())
+                                                    .new_candidate_server_reflexive()?;
+                                                    let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
+
+                                                    // Add to peer connection after SDP exchange
+                                                    pc.add_local_candidate(local_candidate_init.clone())?;
+                                                    println!("Added local ServerReflexive ICE candidate: {}", local_candidate_init.candidate);
+
+                                                    // Send answer to browser
+                                                    if let Some(ref mut ws) = ws_stream {
+                                                        let json = serde_json::to_string(&answer)?;
+                                                        info!("Sending SDP answer");
+                                                        ws.send(Message::Text(json.into())).await?;
+
+                                                        // Send our local ICE candidate to browser (trickle ICE)
+                                                        let json = serde_json::to_string(&local_candidate_init)?;
+                                                        info!("Sending local ICE candidate: {}", local_candidate_init.candidate);
+                                                        ws.send(Message::Text(json.into())).await?;
+                                                    }
+
+                                                    peer_connection = Some(pc);
+                                                }
+                                                WsMessage::IceCandidate(candidate) => {
+                                                    info!("Received ICE candidate before offer, ignoring: {}", candidate.candidate);
+                                                }
+                                            }
                                         }
-                                        .new_candidate_server_reflexive()?;
-                                        let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
-
-                                        // Add to peer connection after SDP exchange
-                                        pc.add_local_candidate(local_candidate_init.clone())?;
-                                        println!("Added local ServerReflexive ICE candidate: {}", local_candidate_init.candidate);
-
-                                        // Send answer to browser
-                                        if let Some(ref mut ws) = ws_stream {
-                                            let json = serde_json::to_string(&answer)?;
-                                            info!("Sending SDP answer");
-                                            ws.send(Message::Text(json.into())).await?;
-
-                                            // Send our local ICE candidate to browser (trickle ICE)
-                                            let json = serde_json::to_string(&local_candidate_init)?;
-                                            info!("Sending local ICE candidate: {}", local_candidate_init.candidate);
-                                            ws.send(Message::Text(json.into())).await?;
-                                        }
-
-                                        peer_connection = Some(pc);
                                     }
-                                    WsMessage::IceCandidate(candidate) => {
-                                        info!("Received ICE candidate before offer, ignoring: {}", candidate.candidate);
+                                    Some(Ok(Message::Close(_))) | None => {
+                                        info!("WebSocket closed");
+                                        ws_stream = None;
+                                    }
+                                    Some(Err(e)) => {
+                                        error!("WebSocket error: {}", e);
+                                        ws_stream = None;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            // Accept new WebSocket connections
+                            Ok((stream, addr)) = ws_listener.accept() => {
+                                info!("New WebSocket connection from {}", addr);
+                                if ws_stream.is_none() {
+                                    match tokio_tungstenite::accept_async(stream).await {
+                                        Ok(ws) => {
+                                            ws_stream = Some(ws);
+                                            info!("WebSocket handshake completed");
+                                        }
+                                        Err(e) => error!("WebSocket handshake failed: {}", e),
                                     }
                                 }
                             }
-                        }
-                        Some(Ok(Message::Close(_))) | None => {
-                            info!("WebSocket closed");
-                            ws_stream = None;
-                        }
-                        Some(Err(e)) => {
-                            error!("WebSocket error: {}", e);
-                            ws_stream = None;
-                        }
-                        _ => {}
-                    }
-                }
-                // Accept new WebSocket connections
-                Ok((stream, addr)) = ws_listener.accept() => {
-                    info!("New WebSocket connection from {}", addr);
-                    if ws_stream.is_none() {
-                        match tokio_tungstenite::accept_async(stream).await {
-                            Ok(ws) => {
-                                ws_stream = Some(ws);
-                                info!("WebSocket handshake completed");
+                            _ = &mut ctrl_c => {
+                                println!();
+                                break;
                             }
-                            Err(e) => error!("WebSocket handshake failed: {}", e),
                         }
-                    }
-                }
-                _ = &mut ctrl_c => {
-                    println!();
-                    break;
-                }
-            }
         }
     }
 
@@ -506,10 +491,7 @@ async fn gather_srflx_candidate(
     )?;
     let mut msg = rtc::stun::message::Message::new();
     msg.build(&[Box::<TransactionId>::default(), Box::new(BINDING_REQUEST)])?;
-    client.handle_write(TaggedMessage {
-        now: Instant::now(),
-        message: msg,
-    })?;
+    client.handle_write(TaggedMessage::new(Instant::now(), msg))?;
     while let Some(transmit) = client.poll_write() {
         stun_udp_socket
             .send_to(&transmit.message, stun_server)
@@ -518,16 +500,11 @@ async fn gather_srflx_candidate(
 
     let mut buf = vec![0u8; 1500];
     let (n, peer_addr) = stun_udp_socket.recv_from(&mut buf).await?;
-    client.handle_read(TaggedBytesMut {
-        now: Instant::now(),
-        transport: TransportContext {
-            local_addr,
-            peer_addr,
-            transport_protocol: TransportProtocol::UDP,
-            ecn: None,
-        },
-        message: BytesMut::from(&buf[..n]),
-    })?;
+    client.handle_read(TaggedBytesMut::new(
+        Instant::now(),
+        TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP),
+        BytesMut::from(&buf[..n]),
+    ))?;
 
     let xor_addr = if let Some(event) = client.poll_event() {
         if let StunEvent::Message(msg) = event {

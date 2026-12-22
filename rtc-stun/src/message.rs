@@ -40,7 +40,15 @@ pub const TRANSACTION_ID_SIZE: usize = 12;
 
 #[derive(PartialEq, Eq, Hash, Copy, Clone, Default, Debug)]
 /// A 96-bit transaction id, which pairs a response with its request.
+#[non_exhaustive]
 pub struct TransactionId(pub [u8; TRANSACTION_ID_SIZE]);
+
+impl TransactionId {
+    /// Creates a transaction id from its bytes. See [`new`](Self::new) for a random one.
+    pub const fn from_bytes(bytes: [u8; TRANSACTION_ID_SIZE]) -> Self {
+        Self(bytes)
+    }
+}
 
 impl TransactionId {
     /// Creates a random transaction ID with `rand`'s cryptographically secure thread RNG.
@@ -111,6 +119,7 @@ pub fn is_stun_message(b: &[u8]) -> bool {
 //	are valid only until Message.Raw is not modified.
 #[derive(Default, Debug, Clone)]
 /// A STUN message: type, transaction id, and attributes, plus the encoded bytes.
+#[non_exhaustive]
 pub struct Message {
     /// The message class and method — request, response or indication, and which method.
     pub typ: MessageType,
@@ -122,6 +131,38 @@ pub struct Message {
     pub attributes: Attributes,
     /// The encoded message. Attributes whose value covers the message are computed over this.
     pub raw: Vec<u8>,
+}
+
+impl Message {
+    /// Sets [`typ`](Self::typ).
+    pub fn with_typ(mut self, typ: MessageType) -> Self {
+        self.typ = typ;
+        self
+    }
+
+    /// Sets [`length`](Self::length).
+    pub fn with_length(mut self, length: u32) -> Self {
+        self.length = length;
+        self
+    }
+
+    /// Sets [`transaction_id`](Self::transaction_id).
+    pub fn with_transaction_id(mut self, transaction_id: TransactionId) -> Self {
+        self.transaction_id = transaction_id;
+        self
+    }
+
+    /// Sets [`attributes`](Self::attributes).
+    pub fn with_attributes(mut self, attributes: Attributes) -> Self {
+        self.attributes = attributes;
+        self
+    }
+
+    /// Sets [`raw`](Self::raw).
+    pub fn with_raw(mut self, raw: Vec<u8>) -> Self {
+        self.raw = raw;
+        self
+    }
 }
 
 impl fmt::Display for Message {
@@ -602,11 +643,26 @@ impl fmt::Display for Method {
 // MessageType is STUN Message Type Field.
 #[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
 /// A message's class and method together, as encoded in the first two header bytes.
+#[non_exhaustive]
 pub struct MessageType {
     /// The method, such as Binding or Allocate.
     pub method: Method, // e.g. binding
     /// The class: request, indication, success response, or error response.
     pub class: MessageClass, // e.g. request
+}
+
+impl MessageType {
+    /// Sets [`method`](Self::method).
+    pub fn with_method(mut self, method: Method) -> Self {
+        self.method = method;
+        self
+    }
+
+    /// Sets [`class`](Self::class).
+    pub fn with_class(mut self, class: MessageClass) -> Self {
+        self.class = class;
+        self
+    }
 }
 
 /// Common STUN message types.

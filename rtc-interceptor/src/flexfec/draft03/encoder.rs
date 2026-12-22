@@ -228,21 +228,18 @@ impl FlexFec03Encoder {
         let sequence_number = self.next_sequence_number;
         self.next_sequence_number = self.next_sequence_number.wrapping_add(1);
 
-        Some(rtp::Packet {
-            header: rtp::header::Header {
-                version: 2,
-                payload_type: self.payload_type,
-                sequence_number,
+        Some(rtp::Packet::new(
+            rtp::header::Header::default()
+                .with_version(2)
+                .with_payload_type(self.payload_type)
+                .with_sequence_number(sequence_number)
                 // Upstream hardcodes a constant here. The repair stream is a stream in its own
                 // right, so it carries the media timestamp it was built from — which is at least
                 // monotonic with the media, rather than frozen for the life of the process.
-                timestamp: media_packets[covered[0] as usize].header.timestamp,
-                ssrc: self.ssrc,
-                csrc: Vec::new(),
-                ..Default::default()
-            },
-            payload: payload.into(),
-        })
+                .with_timestamp(media_packets[covered[0] as usize].header.timestamp)
+                .with_ssrc(self.ssrc),
+            payload.into(),
+        ))
     }
 }
 
@@ -302,18 +299,16 @@ mod tests {
     const REPAIR_PT: u8 = 49;
 
     fn media_packet(sequence_number: u16, payload: &[u8]) -> rtp::Packet {
-        rtp::Packet {
-            header: rtp::header::Header {
-                version: 2,
-                marker: true,
-                payload_type: 96,
-                sequence_number,
-                timestamp: 3_653_407_706,
-                ssrc: MEDIA_SSRC,
-                ..Default::default()
-            },
-            payload: payload.to_vec().into(),
-        }
+        rtp::Packet::new(
+            rtp::header::Header::default()
+                .with_version(2)
+                .with_marker(true)
+                .with_payload_type(96)
+                .with_sequence_number(sequence_number)
+                .with_timestamp(3_653_407_706)
+                .with_ssrc(MEDIA_SSRC),
+            payload.to_vec().into(),
+        )
     }
 
     fn run(count: u16) -> Vec<rtp::Packet> {

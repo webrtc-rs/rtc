@@ -10,6 +10,7 @@ const TIMER_COUNT: usize = 8;
 /// Retransmission limits for the association's timers.
 ///
 /// A limit of `usize::MAX` allows unlimited retries.
+#[non_exhaustive]
 pub struct TimerConfig {
     /// How many times INIT may be retransmitted (T1-init) before the association fails.
     pub max_t1_init_retrans: usize,

@@ -170,7 +170,7 @@ impl SctpTransport {
     /// of associations reuses a removed handle for the next one, which may still be coming up.
     pub(crate) fn is_association_connected(&self, handle: usize) -> bool {
         self.sctp_associations
-            .get(&AssociationHandle(handle))
+            .get(&AssociationHandle::new(handle))
             .is_some_and(|association| !association.is_handshaking() && !association.is_closed())
     }
 
@@ -445,7 +445,7 @@ mod tests {
         );
         transport
             .sctp_associations
-            .insert(AssociationHandle(0), Association::default());
+            .insert(AssociationHandle::new(0), Association::default());
         assert_eq!(RTCSctpTransportState::Closed, transport.state());
         assert_eq!(
             None,

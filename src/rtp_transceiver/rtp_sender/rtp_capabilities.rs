@@ -9,6 +9,7 @@ use crate::rtp_transceiver::rtp_sender::rtp_header_extension_capability::RTCRtpH
 ///
 /// * [W3C](https://www.w3.org/TR/webrtc/#rtcrtpcapabilities)
 #[derive(Default, Debug, Clone)]
+#[non_exhaustive]
 pub struct RTCRtpCapabilities {
     /// List of supported codecs
     pub codecs: Vec<RTCRtpCodec>,

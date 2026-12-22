@@ -115,9 +115,8 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for TwccSenderInterceptor {
             let seq = self.next_sequence_number;
             self.next_sequence_number = self.next_sequence_number.wrapping_add(1);
 
-            let tcc_ext = rtp::extension::transport_cc_extension::TransportCcExtension {
-                transport_sequence: seq,
-            };
+            let tcc_ext = rtp::extension::transport_cc_extension::TransportCcExtension::default()
+                .with_transport_sequence(seq);
             if let Ok(ext_data) = tcc_ext.marshal() {
                 let _ = rtp_packet
                     .header
@@ -185,19 +184,17 @@ mod tests {
     }
 
     fn packet(sequence_number: u16, ssrc: u32) -> TaggedPacket {
-        TaggedPacket {
-            now: Instant::now(),
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-                header: rtp::header::Header {
-                    version: 2,
-                    sequence_number,
-                    ssrc,
-                    ..Default::default()
-                },
-                payload: vec![0u8; 4].into(),
-            })),
-        }
+        TaggedPacket::new(
+            Instant::now(),
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+                rtp::header::Header::default()
+                    .with_version(2)
+                    .with_sequence_number(sequence_number)
+                    .with_ssrc(ssrc),
+                vec![0u8; 4].into(),
+            ))),
+        )
     }
 
     fn tag_of(msg: &TaggedPacket, ext_id: u8) -> Option<u16> {

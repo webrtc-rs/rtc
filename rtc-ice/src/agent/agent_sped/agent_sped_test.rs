@@ -68,7 +68,7 @@ fn classify(raw: &[u8]) -> Kind {
     let acks = match EmbeddedAck::from_message(&m) {
         EmbeddedAck::Absent => None,
         EmbeddedAck::List(acks) => Some(acks.iter().collect()),
-        EmbeddedAck::Malformed => panic!("acks the agent wrote are well formed"),
+        _ => panic!("acks the agent wrote are well formed"),
     };
     let data = m.get(ATTR_DTLS_IN_STUN).ok();
     Kind::Stun {
@@ -294,16 +294,15 @@ fn deliver_to(receiver: &mut Peer, now: Instant, out: &TaggedBytesMut) {
         receiver.reply(now);
         return;
     }
-    let _ = receiver.agent.handle_read(TaggedBytesMut {
+    let _ = receiver.agent.handle_read(TaggedBytesMut::new(
         now,
-        transport: TransportContext {
-            local_addr: receiver.addr,
-            peer_addr: out.transport.local_addr,
-            ecn: None,
-            transport_protocol: TransportProtocol::UDP,
-        },
-        message: BytesMut::from(&out.message[..]),
-    });
+        TransportContext::new(
+            receiver.addr,
+            out.transport.local_addr,
+            TransportProtocol::UDP,
+        ),
+        BytesMut::from(&out.message[..]),
+    ));
 }
 
 fn embedded(wire: &Wire) -> Option<&[u8]> {
@@ -526,16 +525,15 @@ fn request_to(agent: &Agent, sped: impl FnOnce(&mut Message) -> Result<()>) -> R
 }
 
 fn inbound(now: Instant, m: &Message) -> TaggedBytesMut {
-    TaggedBytesMut {
+    TaggedBytesMut::new(
         now,
-        transport: TransportContext {
-            local_addr: "10.0.0.1:1000".parse().unwrap(),
-            peer_addr: "10.0.0.2:2000".parse().unwrap(),
-            ecn: None,
-            transport_protocol: TransportProtocol::UDP,
-        },
-        message: BytesMut::from(&m.raw[..]),
-    }
+        TransportContext::new(
+            "10.0.0.1:1000".parse().unwrap(),
+            "10.0.0.2:2000".parse().unwrap(),
+            TransportProtocol::UDP,
+        ),
+        BytesMut::from(&m.raw[..]),
+    )
 }
 
 fn embedded_events(agent: &mut Agent) -> Vec<DtlsPacket> {
@@ -649,10 +647,11 @@ fn test_response_packet_needs_authentication() -> Result<()> {
         m.build(&[
             Box::new(id),
             Box::new(BINDING_SUCCESS),
-            Box::new(XorMappedAddress {
-                ip: "10.0.0.1".parse().unwrap(),
-                port: 1000,
-            }),
+            Box::new(
+                XorMappedAddress::default()
+                    .with_ip("10.0.0.1".parse().unwrap())
+                    .with_port(1000),
+            ),
             Box::new(AckList::default()),
             Box::new(server.clone()),
             Box::new(MessageIntegrity::new_short_term_integrity_with_provider(

@@ -19,11 +19,26 @@ pub(crate) const IPV6LEN: usize = 16;
 /// compatibility with RFC 3489 clients.
 ///
 /// RFC 5389 Section 15.1
+#[non_exhaustive]
 pub struct MappedAddress {
     /// The IP address.
     pub ip: IpAddr,
     /// The port.
     pub port: u16,
+}
+
+impl MappedAddress {
+    /// Sets [`ip`](Self::ip).
+    pub fn with_ip(mut self, ip: IpAddr) -> Self {
+        self.ip = ip;
+        self
+    }
+
+    /// Sets [`port`](Self::port).
+    pub fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
 }
 
 impl fmt::Display for MappedAddress {

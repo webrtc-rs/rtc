@@ -83,6 +83,7 @@ pub type Version = isize;
 /// Origin defines the structure for the "o=" field which provides the
 /// originator of the session plus a session identifier and version number.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct Origin {
     /// The originator's user name, or `-` when withheld.
     pub username: String,
@@ -144,6 +145,7 @@ pub type PhoneNumber = String;
 /// TimeZone defines the structured object for "z=" line which describes
 /// repeated sessions scheduling.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct TimeZone {
     /// The time at which the offset takes effect.
     pub adjustment_time: u64,
@@ -161,6 +163,7 @@ impl fmt::Display for TimeZone {
 /// which are used to specify the start and stop times for a session as well as
 /// repeat intervals and durations for the scheduled session.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct TimeDescription {
     /// `t=<start-time> <stop-time>`
     ///
@@ -176,6 +179,7 @@ pub struct TimeDescription {
 /// Timing defines the "t=" field's structured representation for the start and
 /// stop times.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct Timing {
     /// Session start time in NTP seconds; `0` means unbounded.
     pub start_time: u64,
@@ -192,6 +196,7 @@ impl fmt::Display for Timing {
 /// RepeatTime describes the "r=" fields of the session description which
 /// represents the intervals and durations for repeated scheduled sessions.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct RepeatTime {
     /// How often the session repeats, in seconds.
     pub interval: i64,
@@ -215,6 +220,7 @@ impl fmt::Display for RepeatTime {
 /// SessionDescription is a a well-defined format for conveying sufficient
 /// information to discover and participate in a multimedia session.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct SessionDescription {
     /// `v=0`
     ///
@@ -286,6 +292,95 @@ pub struct SessionDescription {
 
     /// <https://tools.ietf.org/html/rfc4566#section-5.14>
     pub media_descriptions: Vec<MediaDescription>,
+}
+
+impl SessionDescription {
+    /// Sets [`version`](Self::version).
+    pub fn with_version(mut self, version: Version) -> Self {
+        self.version = version;
+        self
+    }
+
+    /// Sets [`origin`](Self::origin).
+    pub fn with_origin(mut self, origin: Origin) -> Self {
+        self.origin = origin;
+        self
+    }
+
+    /// Sets [`session_name`](Self::session_name).
+    pub fn with_session_name(mut self, session_name: SessionName) -> Self {
+        self.session_name = session_name;
+        self
+    }
+
+    /// Sets [`session_information`](Self::session_information).
+    pub fn with_session_information(mut self, session_information: Information) -> Self {
+        self.session_information = Some(session_information);
+        self
+    }
+
+    /// Sets [`uri`](Self::uri).
+    pub fn with_uri(mut self, uri: Url) -> Self {
+        self.uri = Some(uri);
+        self
+    }
+
+    /// Sets [`email_address`](Self::email_address).
+    pub fn with_email_address(mut self, email_address: EmailAddress) -> Self {
+        self.email_address = Some(email_address);
+        self
+    }
+
+    /// Sets [`phone_number`](Self::phone_number).
+    pub fn with_phone_number(mut self, phone_number: PhoneNumber) -> Self {
+        self.phone_number = Some(phone_number);
+        self
+    }
+
+    /// Sets [`connection_information`](Self::connection_information).
+    pub fn with_connection_information(
+        mut self,
+        connection_information: ConnectionInformation,
+    ) -> Self {
+        self.connection_information = Some(connection_information);
+        self
+    }
+
+    /// Sets [`bandwidth`](Self::bandwidth).
+    pub fn with_bandwidth(mut self, bandwidth: Vec<Bandwidth>) -> Self {
+        self.bandwidth = bandwidth;
+        self
+    }
+
+    /// Sets [`time_descriptions`](Self::time_descriptions).
+    pub fn with_time_descriptions(mut self, time_descriptions: Vec<TimeDescription>) -> Self {
+        self.time_descriptions = time_descriptions;
+        self
+    }
+
+    /// Sets [`time_zones`](Self::time_zones).
+    pub fn with_time_zones(mut self, time_zones: Vec<TimeZone>) -> Self {
+        self.time_zones = time_zones;
+        self
+    }
+
+    /// Sets [`encryption_key`](Self::encryption_key).
+    pub fn with_encryption_key(mut self, encryption_key: EncryptionKey) -> Self {
+        self.encryption_key = Some(encryption_key);
+        self
+    }
+
+    /// Sets [`attributes`](Self::attributes).
+    pub fn with_attributes(mut self, attributes: Vec<Attribute>) -> Self {
+        self.attributes = attributes;
+        self
+    }
+
+    /// Sets [`media_descriptions`](Self::media_descriptions).
+    pub fn with_media_descriptions(mut self, media_descriptions: Vec<MediaDescription>) -> Self {
+        self.media_descriptions = media_descriptions;
+        self
+    }
 }
 
 impl fmt::Display for SessionDescription {

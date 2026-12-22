@@ -78,10 +78,9 @@ async fn remote_handler(
                 };
 
             let _ = cmd_tx
-                .send(Command::AddIceCandidate(RTCIceCandidateInit {
-                    candidate,
-                    ..Default::default()
-                }))
+                .send(Command::AddIceCandidate(
+                    RTCIceCandidateInit::default().with_candidate(candidate),
+                ))
                 .await;
 
             let mut response = Response::new(Body::empty());
@@ -151,10 +150,9 @@ async fn main() -> Result<()> {
 
     // Prepare the configuration
     let config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_owned()],
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![
+            RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_owned()]),
+        ])
         .build();
 
     // Create a new RTCPeerConnection
@@ -167,17 +165,15 @@ async fn main() -> Result<()> {
     let local_addr = socket.local_addr()?;
 
     use rtc::peer_connection::transport::{CandidateConfig, CandidateHostConfig, RTCIceCandidate};
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: local_addr.ip().to_string(),
-            port: local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(local_addr.ip().to_string())
+                .with_port(local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
 
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
 
@@ -365,16 +361,7 @@ async fn main() -> Result<()> {
             }
             res = socket.recv_from(&mut buf) => {
                 if let Ok((n, peer_addr)) = res {
-                    peer_connection.handle_read(TaggedBytesMut {
-                        now: Instant::now(),
-                        transport: TransportContext {
-                            local_addr,
-                            peer_addr,
-                            ecn: None,
-                            transport_protocol: TransportProtocol::UDP,
-                        },
-                        message: BytesMut::from(&buf[..n]),
-                    }).ok();
+                    peer_connection.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n]))).ok();
                 }
             }
             _ = stop_rx.recv() => {

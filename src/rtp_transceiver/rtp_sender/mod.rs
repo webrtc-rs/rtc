@@ -44,13 +44,13 @@
 //! if let Some(mut sender) = peer_connection.rtp_sender(sender_id) {
 //!     // Get current parameters
 //!     let mut params = sender.get_parameters().clone();
-//!     
+//!
 //!     // Modify encoding parameters
 //!     for encoding in &mut params.encodings {
 //!         encoding.max_bitrate = 1_000_000; // 1 Mbps
 //!         encoding.max_framerate = Some(30.0);
 //!     }
-//!     
+//!
 //!     // Apply the changes
 //!     sender.set_parameters(params, None)?;
 //! }
@@ -121,43 +121,31 @@
 //! let mut peer_connection = RTCPeerConnectionBuilder::new().build(Instant::now())?;
 //!
 //! // Configure simulcast with three layers
-//! let mut init = RTCRtpTransceiverInit {
-//!     direction: RTCRtpTransceiverDirection::Sendrecv,
-//!     ..Default::default()
-//! };
+//! let mut init = RTCRtpTransceiverInit::default().with_direction(RTCRtpTransceiverDirection::Sendrecv);
 //!
 //! // High quality layer
-//! init.send_encodings.push(RTCRtpEncodingParameters {
-//!     rtp_coding_parameters: RTCRtpCodingParameters {
-//!         rid: "h".to_string(),
-//!         ..Default::default()
-//!     },
-//!     max_bitrate: 2_000_000, // 2 Mbps
-//!     scale_resolution_down_by: Some(1.0),
-//!     ..Default::default()
-//! });
+//! init.send_encodings.push(RTCRtpEncodingParameters::default()
+//!     .with_rtp_coding_parameters(
+//!         RTCRtpCodingParameters::default().with_rid("h".to_string()),
+//!     )
+//!     .with_max_bitrate(2_000_000) // 2 Mbps
+//!     .with_scale_resolution_down_by(1.0));
 //!
 //! // Medium quality layer
-//! init.send_encodings.push(RTCRtpEncodingParameters {
-//!     rtp_coding_parameters: RTCRtpCodingParameters {
-//!         rid: "m".to_string(),
-//!         ..Default::default()
-//!     },
-//!     max_bitrate: 1_000_000, // 1 Mbps
-//!     scale_resolution_down_by: Some(2.0),
-//!     ..Default::default()
-//! });
+//! init.send_encodings.push(RTCRtpEncodingParameters::default()
+//!     .with_rtp_coding_parameters(
+//!         RTCRtpCodingParameters::default().with_rid("m".to_string()),
+//!     )
+//!     .with_max_bitrate(1_000_000) // 1 Mbps
+//!     .with_scale_resolution_down_by(2.0));
 //!
 //! // Low quality layer
-//! init.send_encodings.push(RTCRtpEncodingParameters {
-//!     rtp_coding_parameters: RTCRtpCodingParameters {
-//!         rid: "l".to_string(),
-//!         ..Default::default()
-//!     },
-//!     max_bitrate: 500_000, // 500 kbps
-//!     scale_resolution_down_by: Some(4.0),
-//!     ..Default::default()
-//! });
+//! init.send_encodings.push(RTCRtpEncodingParameters::default()
+//!     .with_rtp_coding_parameters(
+//!         RTCRtpCodingParameters::default().with_rid("l".to_string()),
+//!     )
+//!     .with_max_bitrate(500_000) // 500 kbps
+//!     .with_scale_resolution_down_by(4.0));
 //!
 //! peer_connection.add_transceiver_from_track(video_track, Some(init))?;
 //! # Ok(())
