@@ -219,6 +219,44 @@ fn an_offer_has_the_preferences_as_given() {
 }
 
 #[test]
+fn preferences_do_not_share_a_payload_type() {
+    // VP8 has the payload type H.264 and its RTX are registered with, so those get others.
+    let mut pc = peer();
+    let video = add(&mut pc, RtpCodecKind::Video);
+    let preferences = [vp8(102), rtx(103, 102), h264(0), rtx(0, 102)];
+    prefer(&mut pc, video, &preferences);
+    let sdp = pc.create_offer(None).unwrap().sdp;
+    let lines = section(&sdp, "video");
+    assert_eq!(lines[0], "102 103 98 99");
+    for line in [
+        "rtpmap:102 VP8/90000",
+        "fmtp:103 apt=102",
+        "rtpmap:98 H264/90000",
+        "fmtp:99 apt=98",
+    ] {
+        assert!(lines.iter().any(|l| l == line), "no {line} in {lines:?}");
+    }
+
+    // The other side, which has no preferences and puts RTX last, answers with them.
+    let mut other = other_peer();
+    let [_, answer] = negotiate(&mut pc, &mut other);
+    let lines = section(&answer, "video");
+    assert_eq!(lines[0], "102 98 103 99");
+    assert!(lines.iter().any(|l| l == "rtpmap:98 H264/90000"));
+
+    // Given explicitly, it is an error, which leaves the preferences as they were.
+    let mut pc = peer();
+    let video = add(&mut pc, RtpCodecKind::Video);
+    let mut transceiver = pc.rtp_transceiver(video).unwrap();
+    assert_eq!(
+        transceiver.set_codec_preferences(vec![vp8(102), h264(102)]),
+        Err(Error::InvalidModificationError)
+    );
+    let sdp = pc.create_offer(None).unwrap().sdp;
+    assert_eq!(section(&sdp, "video")[0], "96 97 102 103");
+}
+
+#[test]
 fn preferences_outlive_remote_answers_and_offers() {
     let (mut pc, mut other) = (peer(), other_peer());
     let audio = add(&mut pc, RtpCodecKind::Audio);

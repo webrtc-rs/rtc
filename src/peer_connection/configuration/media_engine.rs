@@ -1079,6 +1079,22 @@ impl MediaEngine {
         }
     }
 
+    /// The payload types of all codecs, registered or negotiated.
+    pub(crate) fn payload_types(&self) -> Vec<PayloadType> {
+        [
+            &self.audio_codecs,
+            &self.video_codecs,
+            &self.application_codecs,
+            &self.negotiated_audio_codecs,
+            &self.negotiated_video_codecs,
+            &self.negotiated_application_codecs,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|codec| codec.payload_type)
+        .collect()
+    }
+
     /// Whether a remote description gave codecs of this kind their payload types.
     pub(crate) fn is_kind_negotiated(&self, kind: RtpCodecKind) -> bool {
         match kind {

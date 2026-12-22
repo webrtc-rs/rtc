@@ -1,7 +1,7 @@
 use crate::media_stream::MediaStreamTrack;
 use crate::peer_connection::configuration::media_engine::{MIME_TYPE_RTX, MediaEngine};
 use crate::peer_connection::sdp::{DescriptionRole, codecs_from_media_description};
-use crate::rtp_transceiver::codec_preferences::{self, PayloadTypes};
+use crate::rtp_transceiver::codec_preferences;
 use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
 use crate::rtp_transceiver::rtp_sender::internal::RTCRtpSenderInternal;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
@@ -279,7 +279,7 @@ impl RTCRtpTransceiverInternal {
     /// # Errors
     ///
     /// Returns an error if any codec in the list is not supported by the media engine, or if the
-    /// list has only repair codecs.
+    /// list has only repair codecs or different codecs with the same payload type.
     ///
     /// # Specification
     ///
@@ -306,19 +306,21 @@ impl RTCRtpTransceiverInternal {
             return Err(Error::InvalidModificationError);
         }
 
+        self.preferred_codecs = codec_preferences::resolve(
+            &codecs,
+            &media_engine_codecs,
+            &media_engine.payload_types(),
+        )?;
         self.preferred_by_application = !codecs.is_empty();
-        self.preferred_codecs =
-            codec_preferences::apply(&codecs, &media_engine_codecs, PayloadTypes::Preferred);
 
         match &self.remote_codecs {
             None => self.set_current_codecs(self.preferred_codecs.clone()),
             Some(remote_codecs) if answering => {
                 let remote_codecs = remote_codecs.clone();
                 if self.preferred_by_application {
-                    self.set_current_codecs(codec_preferences::apply(
+                    self.set_current_codecs(codec_preferences::answer(
                         &self.preferred_codecs,
                         &remote_codecs,
-                        PayloadTypes::Available,
                     ));
                 } else {
                     self.set_derived_codecs(remote_codecs);
@@ -374,20 +376,14 @@ impl RTCRtpTransceiverInternal {
             );
         }
         match (role, &self.remote_codecs) {
-            (DescriptionRole::Answer, Some(remote_codecs)) => codec_preferences::apply(
-                &self.preferred_codecs,
-                remote_codecs,
-                PayloadTypes::Available,
-            ),
-            _ => codec_preferences::apply(
+            (DescriptionRole::Answer, Some(remote_codecs)) => {
+                codec_preferences::answer(&self.preferred_codecs, remote_codecs)
+            }
+            _ if media_engine.is_kind_negotiated(self.kind()) => codec_preferences::answer(
                 &self.preferred_codecs,
                 &media_engine.get_codecs_by_kind(self.kind()),
-                if media_engine.is_kind_negotiated(self.kind()) {
-                    PayloadTypes::Available
-                } else {
-                    PayloadTypes::Preferred
-                },
             ),
+            _ => self.preferred_codecs.clone(),
         }
     }
 
@@ -582,11 +578,9 @@ impl RTCRtpTransceiverInternal {
         }
         // An answer already is what remains of the preferences that were offered.
         let current = match role {
-            DescriptionRole::Offer => codec_preferences::apply(
-                &self.preferred_codecs,
-                &filtered_codecs,
-                PayloadTypes::Available,
-            ),
+            DescriptionRole::Offer => {
+                codec_preferences::answer(&self.preferred_codecs, &filtered_codecs)
+            }
             DescriptionRole::Answer => filtered_codecs.clone(),
         };
         self.remote_codecs = Some(filtered_codecs);

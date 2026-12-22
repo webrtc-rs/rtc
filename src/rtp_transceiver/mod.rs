@@ -377,11 +377,12 @@ impl RTCRtpTransceiver<'_> {
     /// This overrides the default codec preferences from the media engine. If an empty list is
     /// provided, the transceiver resets to use the default codecs from the media engine.
     ///
-    /// The preferences are used as given: their order, format parameters, payload types (the
-    /// media engine's where 0) and, as far as the media engine supports it, RTCP feedback. A codec
-    /// left out is not offered or accepted, which includes RTX, RED and FEC: list the RTX codec
-    /// too to keep retransmission. An RTX codec without its primary codec is ignored. An answer
-    /// has those of the codecs that were offered, with the offer's payload types.
+    /// The preferences are used as given: their order, format parameters, payload types and, as
+    /// far as the media engine supports it, RTCP feedback. A codec with payload type 0 gets the
+    /// media engine's, or a free one if another preference has that. A codec left out is not
+    /// offered or accepted, which includes RTX, RED and FEC: list the RTX codec too to keep
+    /// retransmission. An RTX codec without its primary codec is ignored. An answer has those of
+    /// the codecs that were offered, with the offer's payload types.
     ///
     /// They stay in effect for every later offer and answer, whatever the remote side describes,
     /// until this method is called again. They do not change what is sent and received until then.
@@ -389,7 +390,7 @@ impl RTCRtpTransceiver<'_> {
     /// # Errors
     ///
     /// Returns an error if any codec in the list is not supported by the media engine, or if the
-    /// list has only RTX, RED and FEC codecs. Once codecs of this kind are negotiated, only the
+    /// list has only RTX, RED and FEC codecs or different codecs with the same payload type. Once codecs of this kind are negotiated, only the
     /// negotiated ones are supported.
     ///
     /// # Specification
