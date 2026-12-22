@@ -596,6 +596,112 @@ async fn only_a_section_with_a_transport_has_candidates() -> Result<()> {
     Ok(())
 }
 
+/// `section` with the transport attributes of another transport.
+fn with_other_transport(section: &str) -> String {
+    let own = [
+        "a=ice-ufrag:",
+        "a=ice-pwd:",
+        "a=candidate:",
+        "a=fingerprint:",
+    ];
+    let fingerprint = ["22"; 32].join(":");
+    format!(
+        "{}a=ice-ufrag:other\r\na=ice-pwd:{}\r\na=fingerprint:sha-256 {fingerprint}\r\n\
+         a=candidate:1 1 udp 2130706431 127.0.0.1 9 typ host\r\n",
+        without(section, &own),
+        "o".repeat(24)
+    )
+}
+
+/// `sdp` with the session-level fingerprint in each section instead.
+fn with_section_fingerprints(sdp: &str) -> (String, Vec<String>) {
+    let fingerprint = line(sdp, "a=fingerprint:");
+    let (session, sections) = split(&without(sdp, &["a=fingerprint:"]));
+    let sections = sections.iter().map(|s| format!("{s}{fingerprint}\r\n"));
+    (session, sections.collect())
+}
+
+/// What an offer without a BUNDLE group has, a transport for each section, of which one is used:
+/// that of the first section that is accepted. The others do not matter, whatever is in them
+/// (RFC 8122 section 5, RFC 8839 section 5.4).
+#[tokio::test]
+async fn sections_with_a_transport_of_their_own_are_rejected() -> Result<()> {
+    type Edit = fn(&str) -> String;
+    let cases: [(&str, Edit, usize); 4] = [
+        ("another transport", |s| s.to_owned(), 0),
+        ("disabled", |s| s.replace("m=audio 9 ", "m=audio 0 "), 1),
+        ("unknown type", |s| s.replace("m=audio ", "m=text "), 1),
+        (
+            "unknown codec",
+            |s| {
+                let s = without(s, &["a=rtpmap:", "a=fmtp:", "a=rtcp-fb:"]);
+                let rest = s.split_once("\r\n").unwrap().1.to_owned();
+                format!("m=audio 9 UDP/TLS/RTP/SAVPF 77\r\n{rest}a=rtpmap:77 none/8000\r\n")
+            },
+            1,
+        ),
+    ];
+    for (what, edit, accepted) in cases {
+        let mut sides = sides().await?;
+        let is_first = accepted == 0;
+        // Audio is the section that is accepted, first or second.
+        let answer = {
+            sides[0].pc.add_transceiver_from_kind(
+                if is_first {
+                    RtpCodecKind::Video
+                } else {
+                    RtpCodecKind::Audio
+                },
+                None,
+            )?;
+            let offer = sides[0].offer()?;
+            let (session, mut sections) = with_section_fingerprints(&offer);
+            sections[1 - accepted] = with_other_transport(&edit(&sections[1 - accepted]));
+            let offer = without(&session, &["a=group:"]) + &sections.concat();
+            sides[1].receive_offer(&offer).context(what)?;
+            sides[1].answer()?
+        };
+        let sections = split(&answer).1;
+        assert_eq!(sections.len(), 2, "{what}: {answer}");
+        for (i, section) in sections.iter().enumerate() {
+            let port = if i == accepted { " 9 " } else { " 0 " };
+            assert!(
+                section.lines().next().unwrap().contains(port),
+                "{what}: {answer}"
+            );
+            let has_transport = !line(section, "a=ice-ufrag:").is_empty();
+            assert_eq!(has_transport, i == accepted, "{what}: {answer}");
+        }
+        assert_eq!(line(&answer, "a=group:"), "", "{what}: {answer}");
+        if is_first {
+            sides[0].receive_answer(&answer)?;
+            media(&mut sides, [true, true]).await.context(what)?;
+        } else {
+            // The media of the first side is in the section that is rejected.
+            sides[0].receive_answer(&answer)?;
+            media(&mut sides, [true, false]).await.context(what)?;
+        }
+    }
+    Ok(())
+}
+
+/// The sections of a group share the DTLS association, so they cannot have different certificates.
+#[tokio::test]
+async fn a_bundle_group_with_two_certificates_is_refused() -> Result<()> {
+    let mut sides = sides().await?;
+    sides[0]
+        .pc
+        .add_transceiver_from_kind(RtpCodecKind::Video, None)?;
+    let (session, mut sections) = with_section_fingerprints(&sides[0].offer()?);
+    sections[1] = with_other_transport(&sections[1]);
+    assert!(
+        sides[1]
+            .receive_offer(&(session + &sections.concat()))
+            .is_err()
+    );
+    Ok(())
+}
+
 /// Ways to spoil a description, each failing another step of applying it.
 fn spoilt(sdp: &str) -> Vec<(&'static str, String)> {
     let ufrag = line(sdp, "a=ice-ufrag:");

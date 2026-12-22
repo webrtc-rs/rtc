@@ -1413,7 +1413,7 @@ impl RTCPeerConnection {
         if remote_description.sdp_type != RTCSdpType::Rollback {
             remote_description.parsed = Some(remote_description.unmarshal()?);
         }
-        self.check_remote_description(&remote_description)?;
+        let checked = self.check_remote_description(&remote_description)?;
         // Read before the description is applied, so a bad `a=sctp-init` rejects it whole;
         // recorded after, so a description refused for another reason leaves no trace.
         let remote_sctp_init = self.sctp_transport().snap.check_remote_sctp_init(
@@ -1431,7 +1431,13 @@ impl RTCPeerConnection {
             .endpoint_handler_context
             .ssrc_owners
             .clear();
+        // By the description as it is: a section that only the answer rejects keeps its transceiver
+        // until then, in case the offer is rolled back.
         self.set_description(now, &remote_description, StateChangeOp::SetRemote)?;
+        remote_description.parsed = checked;
+        if let Some(pending) = &mut self.pending_remote_description {
+            pending.parsed.clone_from(&remote_description.parsed);
+        }
         self.sctp_transport_mut()
             .snap
             .on_remote_description_applied(remote_sctp_init);
@@ -1439,12 +1445,8 @@ impl RTCPeerConnection {
         if let Some(parsed_remote_description) = &remote_description.parsed {
             sped::record_remote_description(self.ice_transport_mut(), parsed_remote_description);
             let we_offer = remote_description.sdp_type == RTCSdpType::Answer;
-            let offered = (!we_offer).then(|| {
-                Self::acceptable_sections(parsed_remote_description, &self.rtp_transceivers)
-            });
-            self.media_engine.update_from_remote_description(
-                offered.as_ref().unwrap_or(parsed_remote_description),
-            )?;
+            self.media_engine
+                .update_from_remote_description(parsed_remote_description)?;
 
             // Detect trickle ICE support from remote SDP (RFC 8838/RFC 9429 section 4.1.17)
             // Check for "trickle" in space-separated "ice-options" attribute values
@@ -1478,10 +1480,10 @@ impl RTCPeerConnection {
                 }
             }
 
-            if let Some(offered) = &offered {
+            if !we_offer {
                 let count = self.rtp_transceivers.len();
                 Self::apply_offered_sections(
-                    offered,
+                    parsed_remote_description,
                     &mut self.media_engine,
                     &mut self.rtp_transceivers,
                 )?;

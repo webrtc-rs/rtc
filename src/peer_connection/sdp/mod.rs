@@ -1027,8 +1027,6 @@ fn bundle_match(bundle: Option<&String>, id: &str) -> bool {
 pub(crate) struct MediaSection {
     /// Preserve the original media type, transport and formats in a rejected slot.
     pub(crate) rejected: Option<MediaName>,
-    /// How the remote offer that is being answered describes the section.
-    pub(crate) offered: Option<MediaName>,
     pub(crate) mid: String,
     pub(crate) transceiver_index: usize,
     pub(crate) data: bool,
@@ -1092,7 +1090,8 @@ impl RTCPeerConnection {
             || transceiver.is_some_and(|t| t.kind() != kind)
     }
 
-    /// `offer` with every section that can only be rejected marked as such.
+    /// `offer` with every section that can only be rejected marked as such. For the transport see
+    /// [`with_one_transport`].
     pub(crate) fn acceptable_sections(
         offer: &SessionDescription,
         local_transceivers: &[RTCRtpTransceiverInternal],
@@ -1100,8 +1099,7 @@ impl RTCPeerConnection {
         let mut offer = offer.clone();
         for media in &mut offer.media_descriptions {
             if Self::is_unacceptable(media, local_transceivers) {
-                media.media_name.port.value = 0;
-                media.attributes.retain(|a| a.key != "bundle-only");
+                reject(media);
             }
         }
         offer
@@ -1228,32 +1226,32 @@ impl RTCPeerConnection {
             vec![]
         };
 
-        let mut bundle_value = "BUNDLE".to_owned();
-        let mut bundle_count = 0;
-        let append_bundle = |mid_value: &str, value: &mut String, count: &mut i32| {
-            *value = value.clone() + " " + mid_value;
-            *count += 1;
-        };
-
         let mut section_codecs =
             RTCPeerConnection::section_codecs(media_engine, transceivers, media_sections, &params);
 
-        // The one transport is for the sections of the BUNDLE group. If the offer has no group, the
-        // first section that is accepted gets it.
-        let mut has_transport = false;
+        // The accepted sections share the one transport. The first of them has the candidates, in
+        // the order of the BUNDLE group that is answered (RFC 9143 section 7.3.1).
+        let mut accepted: Vec<usize> = (0..media_sections.len())
+            .filter(|&i| {
+                let section = &media_sections[i];
+                section.rejected.is_none() && (section.data || !section_codecs[i].is_empty())
+            })
+            .collect();
+        if let Some(group) = &params.match_bundle_group {
+            accepted.sort_by_key(|&i| {
+                group
+                    .split_whitespace()
+                    .position(|mid| mid == media_sections[i].mid)
+            });
+        }
+        let tag = accepted.first().copied();
         let is_bundled = params
             .match_bundle_group
             .as_ref()
-            .is_none_or(|g| !g.is_empty());
+            .is_none_or(|group| !group.is_empty());
 
         for (i, m) in media_sections.iter().enumerate() {
-            let without_transport = if is_bundled {
-                !bundle_match(params.match_bundle_group.as_ref(), &m.mid)
-            } else {
-                has_transport
-            };
-            let offered = m.offered.as_ref().filter(|_| without_transport);
-            if let Some(name) = m.rejected.as_ref().or(offered) {
+            if let Some(name) = &m.rejected {
                 // RFC 9429 §5.2.2 and RFC 9143 §7.5.3. Keep the MID for correlation,
                 // without advertising a track, transport or BUNDLE membership.
                 let mut media =
@@ -1273,9 +1271,9 @@ impl RTCPeerConnection {
                 return Err(Error::ErrSDPMediaSectionTrackInvalid);
             }
 
-            let should_add_candidates = !has_transport;
+            let should_add_candidates = tag == Some(i);
 
-            let should_add_id = if m.data {
+            if m.data {
                 let params = AddDataMediaSectionParams {
                     should_add_candidates,
                     mid_value: m.mid.clone(),
@@ -1286,7 +1284,6 @@ impl RTCPeerConnection {
                     sctp_init: params.sctp_init.clone(),
                 };
                 d = add_data_media_section(d, &media_dtls_fingerprints, candidates, params)?;
-                true
             } else {
                 let params = AddTransceiverSdpParams {
                     should_add_candidates,
@@ -1298,7 +1295,7 @@ impl RTCPeerConnection {
                     role: params.role,
                     codecs: std::mem::take(&mut section_codecs[i]),
                 };
-                let (d1, should_add_id) = RTCPeerConnection::add_transceiver_sdp(
+                (d, _) = RTCPeerConnection::add_transceiver_sdp(
                     d,
                     &media_dtls_fingerprints,
                     media_engine,
@@ -1308,15 +1305,6 @@ impl RTCPeerConnection {
                     m,
                     params,
                 )?;
-                d = d1;
-                should_add_id
-            };
-
-            if should_add_id {
-                has_transport = true;
-                if is_bundled {
-                    append_bundle(&m.mid, &mut bundle_value, &mut bundle_count);
-                }
             }
         }
 
@@ -1339,8 +1327,10 @@ impl RTCPeerConnection {
             d = d.with_property_attribute(ATTR_KEY_EXTMAP_ALLOW_MIXED.to_owned());
         }
 
-        if bundle_count > 0 {
-            d = d.with_value_attribute(ATTR_KEY_GROUP.to_owned(), bundle_value);
+        if is_bundled && !accepted.is_empty() {
+            let mids = accepted.iter().map(|&i| media_sections[i].mid.as_str());
+            let group: Vec<&str> = std::iter::once("BUNDLE").chain(mids).collect();
+            d = d.with_value_attribute(ATTR_KEY_GROUP.to_owned(), group.join(" "));
         }
 
         Ok(d)
@@ -1371,6 +1361,18 @@ pub(crate) fn get_peer_direction(
         .unwrap_or(RTCRtpTransceiverDirection::Sendrecv)
 }
 
+/// The identification tags of the BUNDLE groups of `desc`.
+fn get_bundle_groups(desc: &SessionDescription) -> impl Iterator<Item = Vec<&str>> {
+    desc.attributes
+        .iter()
+        .filter(|a| a.key == ATTR_KEY_GROUP)
+        .filter_map(|a| a.value.as_ref())
+        .filter_map(|group| {
+            let mut group = group.split_whitespace();
+            (group.next() == Some("BUNDLE")).then(|| group.collect())
+        })
+}
+
 /// The value of the BUNDLE group of `desc`, starting with `BUNDLE`, if it has one.
 pub(crate) fn get_bundle_group(desc: &SessionDescription) -> Option<&String> {
     desc.attributes
@@ -1380,15 +1382,76 @@ pub(crate) fn get_bundle_group(desc: &SessionDescription) -> Option<&String> {
         .find(|group| group.split_whitespace().next() == Some("BUNDLE"))
 }
 
+/// Marks an offered section as one that is rejected.
+fn reject(media: &mut MediaDescription) {
+    media.media_name.port.value = 0;
+    media.attributes.retain(|a| a.key != "bundle-only");
+}
+
+/// `offer` as far as one transport can serve it: the sections of a BUNDLE group, or without one a
+/// single section. The others, each with a transport of its own, are marked as rejected.
+///
+/// The group that is left starts with the section whose transport it is: the first that is going to
+/// be accepted, by `is_usable`, and has a port (RFC 9143 section 7.3.1).
+pub(crate) fn with_one_transport(
+    mut offer: SessionDescription,
+    is_usable: impl Fn(&MediaDescription) -> bool,
+) -> SessionDescription {
+    fn mid_of(media: &MediaDescription) -> Option<&str> {
+        get_mid_value(media).map(String::as_str)
+    }
+    let with_port: Vec<&MediaDescription> = offer
+        .media_descriptions
+        .iter()
+        .filter(|m| m.media_name.port.value != 0)
+        .collect();
+    let choose = |sections: &[&MediaDescription]| -> Option<String> {
+        let usable = sections.iter().find(|m| is_usable(m));
+        usable
+            .or(sections.first())
+            .and_then(|m| mid_of(m))
+            .map(str::to_owned)
+    };
+    let group = get_bundle_groups(&offer).find_map(|mids| {
+        let members: Vec<_> = mids
+            .iter()
+            .filter_map(|mid| with_port.iter().find(|m| mid_of(m) == Some(mid)).copied())
+            .collect();
+        let tag = choose(&members)?;
+        let others = mids.iter().filter(|mid| **mid != tag);
+        let others: Vec<String> = others.map(|mid| (*mid).to_owned()).collect();
+        Some([vec![tag], others].concat())
+    });
+    let is_group = group.is_some();
+    let served = group.unwrap_or_else(|| choose(&with_port).into_iter().collect());
+
+    for media in &mut offer.media_descriptions {
+        if !get_mid_value(media).is_some_and(|mid| served.contains(mid)) {
+            reject(media);
+        }
+    }
+    offer.attributes.retain(|a| a.key != ATTR_KEY_GROUP);
+    if is_group {
+        let group = format!("BUNDLE {}", served.join(" "));
+        offer = offer.with_value_attribute(ATTR_KEY_GROUP.to_owned(), group);
+    }
+    offer
+}
+
 /// The section whose transport attributes are those of the one transport there is: the tagged
-/// section of the BUNDLE group (RFC 9143 section 7.1.3), or else the first that is not rejected.
+/// section of the BUNDLE group (RFC 9143 section 7.1.3), or else the first that is not rejected, if
+/// possible one with media.
 fn get_transport_section(desc: &SessionDescription) -> Option<&MediaDescription> {
-    let mut sections = desc.media_descriptions.iter().filter(|m| !m.is_rejected());
-    let tag = get_bundle_group(desc).and_then(|group| group.split_whitespace().nth(1));
-    sections
-        .clone()
-        .find(|m| tag.is_some() && get_mid_value(m).map(String::as_str) == tag)
-        .or_else(|| sections.next())
+    let sections = || desc.media_descriptions.iter().filter(|m| !m.is_rejected());
+    get_bundle_groups(desc)
+        .flatten()
+        .find_map(|tag| sections().find(|m| get_mid_value(m).is_some_and(|mid| mid == tag)))
+        .or_else(|| sections().find(|m| !is_inactive(desc, m)))
+        .or_else(|| sections().next())
+}
+
+fn is_inactive(desc: &SessionDescription, media: &MediaDescription) -> bool {
+    get_peer_direction(desc, media) == RTCRtpTransceiverDirection::Inactive
 }
 
 /// The value of `a=setup` for the transport: that of its section, or else that of the session, or

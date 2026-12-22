@@ -11,6 +11,7 @@ use crate::peer_connection::sdp::{
     DescriptionRole, MediaSection, PopulateSdpParams, add_candidates_to_media_descriptions,
     get_bundle_group, get_by_mid, get_peer_direction, get_rids, have_data_channel,
     is_ext_map_allow_mixed_set, rtp_extensions_from_media_description, track_details_from_sdp,
+    with_one_transport,
 };
 use crate::peer_connection::state::signaling_state::check_next_signaling_state;
 use crate::peer_connection::transport::dtls::client_start::DtlsClientStart;
@@ -368,7 +369,6 @@ impl RTCPeerConnection {
                     {
                         media_sections.push(MediaSection {
                             mid: mid_value.to_owned(),
-                            offered: Some(media.media_name.clone()),
                             transceiver_index: usize::MAX,
                             data: true,
                             ..Default::default()
@@ -408,7 +408,6 @@ impl RTCPeerConnection {
                         let extensions = rtp_extensions_from_media_description(media)?;
                         media_sections.push(MediaSection {
                             mid: mid_value.to_owned(),
-                            offered: Some(media.media_name.clone()),
                             transceiver_index: i,
                             offered_direction: get_peer_direction(&remote, media),
                             match_extensions: extensions,
@@ -1008,7 +1007,13 @@ impl RTCPeerConnection {
     /// Runs every step of applying a remote description that the description can make fail, without
     /// changing anything. A description that is refused has to leave the session as it was
     /// (RFC 9429 section 5.10), and most of the steps cannot be undone.
-    pub(super) fn check_remote_description(&self, remote: &RTCSessionDescription) -> Result<()> {
+    ///
+    /// Returns what the description comes to: that of an offer with the sections marked as rejected
+    /// that are going to be. All the rest goes by it, so that everything has the same transport.
+    pub(super) fn check_remote_description(
+        &self,
+        remote: &RTCSessionDescription,
+    ) -> Result<Option<SessionDescription>> {
         let next_state = match remote.sdp_type {
             RTCSdpType::Offer => RTCSignalingState::HaveRemoteOffer,
             RTCSdpType::Pranswer => RTCSignalingState::HaveRemotePranswer,
@@ -1022,18 +1027,34 @@ impl RTCPeerConnection {
             remote.sdp_type,
         )?;
         let Some(parsed) = &remote.parsed else {
-            return Ok(());
+            return Ok(None);
         };
 
         let mut media_engine = self.media_engine.clone();
         let mut transceivers = self.rtp_transceivers.clone();
+        let mut parsed = parsed.clone();
         if remote.sdp_type == RTCSdpType::Answer {
-            media_engine.update_from_remote_description(parsed)?;
-            Self::apply_answered_sections(parsed, &mut media_engine, &mut transceivers)?;
+            media_engine.update_from_remote_description(&parsed)?;
+            Self::apply_answered_sections(&parsed, &mut media_engine, &mut transceivers)?;
         } else {
-            let offered = Self::acceptable_sections(parsed, &transceivers);
-            media_engine.update_from_remote_description(&offered)?;
-            Self::apply_offered_sections(&offered, &mut media_engine, &mut transceivers)?;
+            parsed = Self::acceptable_sections(&parsed, &transceivers);
+            media_engine.update_from_remote_description(&parsed)?;
+            Self::apply_offered_sections(&parsed, &mut media_engine, &mut transceivers)?;
+        }
+        if remote.sdp_type == RTCSdpType::Offer {
+            // As the answer is going to accept them, see `generate_matched_sdp`.
+            parsed = with_one_transport(parsed, |media| {
+                media.is_webrtc_datachannel()
+                    || get_mid_value(media)
+                        .and_then(|mid| Self::find_by_mid(mid, &transceivers))
+                        .map(|i| &transceivers[i])
+                        .is_some_and(|t| {
+                            !t.stopped()
+                                && !t
+                                    .get_codecs(&media_engine, DescriptionRole::Answer, &[], &[])
+                                    .is_empty()
+                        })
+            });
         }
 
         if parsed
@@ -1041,9 +1062,9 @@ impl RTCPeerConnection {
             .iter()
             .all(MediaDescriptionExt::is_rejected)
         {
-            return Ok(());
+            return Ok(Some(parsed));
         }
-        let (ufrag, pwd, _) = extract_ice_details(parsed)?;
+        let (ufrag, pwd, _) = extract_ice_details(&parsed)?;
         if ufrag.is_empty() {
             return Err(Error::ErrRemoteUfragEmpty);
         }
@@ -1051,9 +1072,9 @@ impl RTCPeerConnection {
             return Err(Error::ErrRemotePwdEmpty);
         }
         if self.ice_transport().state() == transport::RTCIceTransportState::New {
-            extract_fingerprints(parsed)?;
+            extract_fingerprints(&parsed)?;
         }
-        Ok(())
+        Ok(Some(parsed))
     }
 
     /// Associates each section of a remote offer with a transceiver, creating those that are

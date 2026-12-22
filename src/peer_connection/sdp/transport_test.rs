@@ -144,3 +144,76 @@ fn a_section_without_a_direction_has_that_of_the_session() {
         );
     }
 }
+
+/// Which sections of an offer the one transport is for, and whose it is.
+#[test]
+fn an_offer_is_reduced_to_one_transport() {
+    // A section is not usable if it has an `a=unusable` line. Expected is the group, or the section
+    // that is left without one.
+    for (session, sections, expected) in [
+        (&[][..], &[&["mid:a"][..], &["mid:b"]][..], "a"),
+        (&[], &[&["mid:a", "unusable"], &["mid:b"]], "b"),
+        (&[], &[&["rejected", "mid:a"], &["mid:b"]], "b"),
+        (&[], &[&["mid:a", "unusable"]], "a"),
+        (&[], &[&["rejected", "mid:a"]], ""),
+        // Only for a group.
+        (
+            &[],
+            &[&["rejected", "mid:a", "bundle-only"], &["mid:b"]],
+            "b",
+        ),
+        (
+            &["group:BUNDLE b a"],
+            &[&["mid:a"], &["mid:b"], &["mid:c"]],
+            "BUNDLE b a",
+        ),
+        (
+            &["group:BUNDLE a b"],
+            &[&["mid:a", "unusable"], &["mid:b"]],
+            "BUNDLE b a",
+        ),
+        (
+            &["group:BUNDLE a b"],
+            &[&["rejected", "mid:a", "bundle-only"], &["mid:b"]],
+            "BUNDLE b a",
+        ),
+        // A group without a section that can be tagged is none.
+        (
+            &["group:BUNDLE a", "group:BUNDLE b"],
+            &[&["rejected", "mid:a"], &["mid:b"]],
+            "BUNDLE b",
+        ),
+        (
+            &["group:BUNDLE a"],
+            &[&["rejected", "mid:a"], &["mid:b"]],
+            "b",
+        ),
+    ] {
+        let reduced = with_one_transport(description_with(session, sections), |media| {
+            media.attribute("unusable").is_none()
+        });
+        let context = format!("{session:?} {sections:?}");
+        let expected_mids: Vec<&str> = expected
+            .split_whitespace()
+            .filter(|word| *word != "BUNDLE")
+            .collect();
+        for (media, lines) in reduced.media_descriptions.iter().zip(sections) {
+            let mid = get_mid_value(media).unwrap().as_str();
+            let was_rejected = lines[0] == "rejected" && !lines.contains(&"bundle-only");
+            assert_eq!(
+                !media.is_rejected(),
+                expected_mids.contains(&mid) && !was_rejected,
+                "{mid}: {context}"
+            );
+        }
+        let group = get_bundle_group(&reduced).map(String::as_str);
+        let expected_group = expected.starts_with("BUNDLE").then_some(expected);
+        assert_eq!(group, expected_group, "{context}");
+        let transport = get_transport_section(&reduced).and_then(get_mid_value);
+        assert_eq!(
+            transport.map(String::as_str),
+            expected_mids.first().copied(),
+            "{context}"
+        );
+    }
+}
