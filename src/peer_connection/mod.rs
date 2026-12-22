@@ -1436,8 +1436,12 @@ impl RTCPeerConnection {
         if let Some(parsed_remote_description) = &remote_description.parsed {
             sped::record_remote_description(self.ice_transport_mut(), parsed_remote_description);
             let we_offer = remote_description.sdp_type == RTCSdpType::Answer;
-            self.media_engine
-                .update_from_remote_description(parsed_remote_description)?;
+            let offered = (!we_offer).then(|| {
+                Self::acceptable_sections(parsed_remote_description, &self.rtp_transceivers)
+            });
+            self.media_engine.update_from_remote_description(
+                offered.as_ref().unwrap_or(parsed_remote_description),
+            )?;
 
             // Detect trickle ICE support from remote SDP (RFC 8838/RFC 9429 section 4.1.17)
             // Check for "trickle" in space-separated "ice-options" attribute values
@@ -1471,10 +1475,10 @@ impl RTCPeerConnection {
                 }
             }
 
-            if !we_offer {
+            if let Some(offered) = &offered {
                 let count = self.rtp_transceivers.len();
                 Self::apply_offered_sections(
-                    parsed_remote_description,
+                    offered,
                     &mut self.media_engine,
                     &mut self.rtp_transceivers,
                 )?;

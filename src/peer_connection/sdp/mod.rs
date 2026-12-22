@@ -1079,6 +1079,40 @@ impl RTCPeerConnection {
             .map(|(i, _v)| i)
     }
 
+    /// Whether an offered section can only be rejected: it is disabled, its media type is not
+    /// known, or it is not the one its transceiver has. A transceiver keeps its kind, so it cannot
+    /// follow a section that changes its type (RFC 3264 section 8.3.3).
+    pub(crate) fn is_unacceptable(
+        media: &MediaDescription,
+        local_transceivers: &[RTCRtpTransceiverInternal],
+    ) -> bool {
+        let transceiver = get_mid_value(media)
+            .and_then(|mid| Self::find_by_mid(mid, local_transceivers))
+            .map(|i| &local_transceivers[i]);
+        if media.is_webrtc_datachannel() {
+            return media.is_rejected() || transceiver.is_some_and(|t| !t.stopped());
+        }
+        let kind = RtpCodecKind::from(media.media_name.media.as_str());
+        media.is_rejected()
+            || kind == RtpCodecKind::Unspecified
+            || transceiver.is_some_and(|t| t.kind() != kind)
+    }
+
+    /// `offer` with every section that can only be rejected marked as such.
+    pub(crate) fn acceptable_sections(
+        offer: &SessionDescription,
+        local_transceivers: &[RTCRtpTransceiverInternal],
+    ) -> SessionDescription {
+        let mut offer = offer.clone();
+        for media in &mut offer.media_descriptions {
+            if Self::is_unacceptable(media, local_transceivers) {
+                media.media_name.port.value = 0;
+                media.attributes.retain(|a| a.key != "bundle-only");
+            }
+        }
+        offer
+    }
+
     /// Given a direction+type pluck a transceiver from the passed list
     /// if no entry satisfies the requested type+direction return a inactive Transceiver
     pub(crate) fn satisfy_type_and_direction(

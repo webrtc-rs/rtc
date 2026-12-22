@@ -348,7 +348,23 @@ impl RTCPeerConnection {
                         return Err(Error::ErrPeerConnRemoteDescriptionWithoutMidValue);
                     }
 
-                    if media.is_webrtc_datachannel() {
+                    // Whether the section was rejected before this offer.
+                    let is_rejected_slot = role == DescriptionRole::Offer
+                        && (media.is_rejected()
+                            || self
+                                .current_local_description
+                                .as_ref()
+                                .and_then(|d| get_by_mid(mid_value, d))
+                                .is_some_and(MediaDescriptionExt::is_rejected));
+                    let unacceptable = Self::is_unacceptable(media, &self.rtp_transceivers);
+
+                    let is_data = media.is_webrtc_datachannel();
+                    if is_data
+                        && match role {
+                            DescriptionRole::Answer => !unacceptable,
+                            DescriptionRole::Offer => !is_rejected_slot || has_data_channels,
+                        }
+                    {
                         media_sections.push(MediaSection {
                             mid: mid_value.to_owned(),
                             transceiver_index: usize::MAX,
@@ -360,9 +376,10 @@ impl RTCPeerConnection {
                     }
 
                     let index = RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers);
-                    // RFC 3264 §6 requires a corresponding answer section even if the
-                    // rejected offer has neither a direction nor a local transceiver.
-                    if media.is_rejected()
+                    // RFC 3264 §6 requires a corresponding answer section even if there is no
+                    // local transceiver for the offered one.
+                    if is_data
+                        || unacceptable
                         || index.is_some_and(|i| {
                             let t = &self.rtp_transceivers[i];
                             t.stopped() && (role == DescriptionRole::Offer || !t.stopping())
@@ -370,14 +387,7 @@ impl RTCPeerConnection {
                     {
                         // Only a previously rejected slot can be recycled. A new
                         // local stop must be signaled to the peer first (RFC 9429 §5.2.2).
-                        if role == DescriptionRole::Offer
-                            && (media.is_rejected()
-                                || self
-                                    .current_local_description
-                                    .as_ref()
-                                    .and_then(|d| get_by_mid(mid_value, d))
-                                    .is_some_and(MediaDescriptionExt::is_rejected))
-                        {
+                        if is_rejected_slot {
                             reusable.push_back(media_sections.len());
                         }
                         media_sections.push(MediaSection {
@@ -385,12 +395,6 @@ impl RTCPeerConnection {
                             rejected: Some(media.media_name.clone()),
                             ..Default::default()
                         });
-                        continue;
-                    }
-
-                    if RtpCodecKind::from(media.media_name.media.as_str())
-                        == RtpCodecKind::Unspecified
-                    {
                         continue;
                     }
 
@@ -739,7 +743,6 @@ impl RTCPeerConnection {
                 {
                     for media in &parsed.media_descriptions {
                         if media.is_rejected()
-                            && !media.is_webrtc_datachannel()
                             && let Some(mid) = get_mid_value(media)
                             && let Some(index) = Self::find_by_mid(mid, &self.rtp_transceivers)
                         {
@@ -966,7 +969,8 @@ impl RTCPeerConnection {
                 continue;
             };
             let t = &mut self.rtp_transceivers[index];
-            if t.stopped() {
+            // An offered section of another type is going to be rejected.
+            if t.stopped() || t.kind() != RtpCodecKind::from(media.media_name.media.as_str()) {
                 continue;
             }
             let direction = match get_peer_direction(parsed, media) {
@@ -1020,11 +1024,13 @@ impl RTCPeerConnection {
 
         let mut media_engine = self.media_engine.clone();
         let mut transceivers = self.rtp_transceivers.clone();
-        media_engine.update_from_remote_description(parsed)?;
         if remote.sdp_type == RTCSdpType::Answer {
+            media_engine.update_from_remote_description(parsed)?;
             Self::apply_answered_sections(parsed, &mut media_engine, &mut transceivers)?;
         } else {
-            Self::apply_offered_sections(parsed, &mut media_engine, &mut transceivers)?;
+            let offered = Self::acceptable_sections(parsed, &transceivers);
+            media_engine.update_from_remote_description(&offered)?;
+            Self::apply_offered_sections(&offered, &mut media_engine, &mut transceivers)?;
         }
 
         if parsed
@@ -1064,9 +1070,6 @@ impl RTCPeerConnection {
             }
 
             let kind = RtpCodecKind::from(media.media_name.media.as_str());
-            if kind == RtpCodecKind::Unspecified {
-                continue;
-            }
             let direction = get_peer_direction(offer, media);
             let transceiver = match Self::find_by_mid(mid, transceivers) {
                 Some(i) => Some(&mut transceivers[i]),
