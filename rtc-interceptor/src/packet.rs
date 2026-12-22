@@ -122,6 +122,7 @@ impl std::fmt::Debug for Attribute {
 
 /// A packet together with what the interceptors have learned about it.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct AttributedPacket {
     /// What the interceptors have attached on the way, in the order they attached it.
     pub attributes: Vec<Attribute>,

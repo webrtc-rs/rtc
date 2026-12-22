@@ -22,7 +22,7 @@ impl Received {
                 acks: AckList::default(),
                 data,
             },
-            (EmbeddedAck::Malformed, data) => {
+            (_, data) => {
                 log::debug!("reading a malformed DTLS-in-STUN acknowledgement as an empty one");
                 Self::Sped {
                     acks: AckList::default(),

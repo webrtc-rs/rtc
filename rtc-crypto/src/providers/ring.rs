@@ -51,10 +51,12 @@ impl RTCCryptoProvider for RingProvider {
 /// Ring-backed cryptographic operations, with documented RustCrypto fallbacks for primitives Ring
 /// does not expose (MD5, AES block/CTR/CBC, and AES-CCM).
 #[derive(Default)]
+#[non_exhaustive]
 pub struct RingCrypto;
 
 /// Ring's operating-system-backed secure random source.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct RingRandom;
 
 impl RTCRandom for RingRandom {

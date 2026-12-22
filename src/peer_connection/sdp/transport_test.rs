@@ -18,36 +18,33 @@ fn description_with(session: &[&str], sections: &[&[&str]]) -> SessionDescriptio
             .filter(|line| **line != "rejected")
             .map(|line| {
                 let (key, value) = line.split_once(':').unwrap_or((line, ""));
-                Attribute {
-                    key: key.to_owned(),
-                    value: (!value.is_empty()).then(|| value.to_owned()),
-                }
+                let value = (!value.is_empty()).then(|| value.to_owned());
+                Attribute::new(key.to_owned(), value)
             })
             .collect()
     };
-    SessionDescription {
-        attributes: attributes(session),
-        media_descriptions: sections
-            .iter()
-            .map(|lines| MediaDescription {
-                media_name: MediaName {
-                    media: "audio".to_owned(),
-                    port: RangedPort {
-                        value: if lines.first() == Some(&"rejected") {
-                            0
-                        } else {
-                            9
-                        },
-                        range: None,
-                    },
-                    ..Default::default()
-                },
-                attributes: attributes(lines),
-                ..Default::default()
-            })
-            .collect(),
-        ..Default::default()
-    }
+    SessionDescription::default()
+        .with_attributes(attributes(session))
+        .with_media_descriptions(
+            sections
+                .iter()
+                .map(|lines| {
+                    MediaDescription::default()
+                        .with_media_name(
+                            MediaName::default()
+                                .with_media("audio".to_owned())
+                                .with_port(RangedPort::default().with_value(
+                                    if lines.first() == Some(&"rejected") {
+                                        0
+                                    } else {
+                                        9
+                                    },
+                                )),
+                        )
+                        .with_attributes(attributes(lines))
+                })
+                .collect(),
+        )
 }
 
 /// RFC 8122 section 5: a session-level fingerprint is for the sections without their own.

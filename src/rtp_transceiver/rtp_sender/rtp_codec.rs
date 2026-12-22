@@ -69,6 +69,7 @@ impl fmt::Display for RtpCodecKind {
 ///
 /// * [W3C](https://www.w3.org/TR/webrtc/#dictionary-rtcrtpcodec-members)
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RTCRtpCodec {
     /// MIME type of the codec (e.g., "video/VP8", "audio/opus")
     pub mime_type: String,
@@ -80,6 +81,38 @@ pub struct RTCRtpCodec {
     pub sdp_fmtp_line: String,
     /// RTCP feedback mechanisms supported by this codec (deprecated, will be removed)
     pub rtcp_feedback: Vec<RTCPFeedback>, //TODO: to be removed
+}
+
+impl RTCRtpCodec {
+    /// Sets [`mime_type`](Self::mime_type).
+    pub fn with_mime_type(mut self, mime_type: String) -> Self {
+        self.mime_type = mime_type;
+        self
+    }
+
+    /// Sets [`clock_rate`](Self::clock_rate).
+    pub fn with_clock_rate(mut self, clock_rate: u32) -> Self {
+        self.clock_rate = clock_rate;
+        self
+    }
+
+    /// Sets [`channels`](Self::channels).
+    pub fn with_channels(mut self, channels: u16) -> Self {
+        self.channels = channels;
+        self
+    }
+
+    /// Sets [`sdp_fmtp_line`](Self::sdp_fmtp_line).
+    pub fn with_sdp_fmtp_line(mut self, sdp_fmtp_line: String) -> Self {
+        self.sdp_fmtp_line = sdp_fmtp_line;
+        self
+    }
+
+    /// Sets [`rtcp_feedback`](Self::rtcp_feedback).
+    pub fn with_rtcp_feedback(mut self, rtcp_feedback: Vec<RTCPFeedback>) -> Self {
+        self.rtcp_feedback = rtcp_feedback;
+        self
+    }
 }
 
 impl RTCRtpCodec {

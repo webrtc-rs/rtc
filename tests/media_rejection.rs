@@ -20,16 +20,14 @@ fn create_rtc_peer_config_video_only() -> Result<RTCPeerConnection> {
 
     // Only register video codec - no audio!
     let mut media_engine = MediaEngine::default();
-    let video_codec = RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: MIME_TYPE_VP8.to_owned(),
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: "".to_owned(),
-            rtcp_feedback: vec![],
-        },
-        payload_type: 96,
-    };
+    let video_codec = RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(MIME_TYPE_VP8.to_owned())
+                .with_clock_rate(90000)
+                .with_channels(0),
+        )
+        .with_payload_type(96);
     media_engine.register_codec(video_codec, RtpCodecKind::Video)?;
     // Note: Audio codec is NOT registered, so audio will be rejected
 
@@ -93,17 +91,15 @@ a=ssrc:22222 cname:test
     // Add a dummy local candidate
     let socket = UdpSocket::bind("127.0.0.1:0").await?;
     let local_addr = socket.local_addr()?;
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: local_addr.ip().to_string(),
-            port: local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(local_addr.ip().to_string())
+                .with_port(local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     rtc_pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
 
     let answer = rtc_pc.create_answer(None)?;

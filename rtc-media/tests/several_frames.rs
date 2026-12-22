@@ -345,7 +345,7 @@ fn dropped_packets_count_once() -> Result<()> {
 fn other_codecs_get_a_packet_per_frame() -> Result<()> {
     let now = Instant::now();
     let frames = [frame(1, 30, 960), frame(2, 40, 480), frame(3, 20, 960)];
-    let mut one_by_one = packetizer(OpusPayloader);
+    let mut one_by_one = packetizer(OpusPayloader::default());
     let mut together = one_by_one.clone_to();
     let mut single = vec![];
     for frame in &frames {
@@ -361,7 +361,7 @@ fn other_codecs_get_a_packet_per_frame() -> Result<()> {
     }
     assert!(together.packetize_frames(now, &[])?.is_empty());
 
-    let frames = OpusPacket.depacketize_frames(&packets[0].payload)?;
+    let frames = OpusPacket::default().depacketize_frames(&packets[0].payload)?;
     let rows: Vec<(Bytes, u32)> = frames.into_iter().map(|f| (f.data, f.samples)).collect();
     assert_eq!(rows, [(Bytes::from(vec![1; 30]), 0)]);
     Ok(())

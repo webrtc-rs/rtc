@@ -175,10 +175,9 @@ To send RTCP packets (e.g., PLI for keyframe requests):
 ```rust
 use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
 
-if let Some( mut receiver) = peer_connection.rtp_receiver(receiver_id) {
-receiver.write_rtcp(vec ! [Box::new(PictureLossIndication {
-sender_ssrc: 0,
-media_ssrc: track_ssrc,
-})]) ?;
+if let Some(mut receiver) = peer_connection.rtp_receiver(receiver_id) {
+    receiver.write_rtcp(vec![Box::new(
+        PictureLossIndication::default().with_media_ssrc(track_ssrc),
+    )])?;
 }
 ```

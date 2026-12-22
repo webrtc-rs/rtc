@@ -107,6 +107,7 @@ impl Setter for AckList {
 ///
 /// Exhaustive: the attribute is absent, unreadable, or a list, by construction.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EmbeddedAck {
     /// The message has no `DTLS-IN-STUN-ACK` attribute.
     Absent,
@@ -149,6 +150,7 @@ impl EmbeddedAck {
 ///
 /// Exhaustive: the attribute is absent, empty, not a packet, or a packet, by construction.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EmbeddedDtls {
     /// The message has no `DTLS-IN-STUN` attribute.
     Absent,

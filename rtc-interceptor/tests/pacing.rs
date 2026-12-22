@@ -134,20 +134,18 @@ impl Harness {
 
     fn send_sized(&mut self, at: Duration, sequence_number: u16, payload_bytes: usize) {
         self.chain
-            .handle_write(TaggedPacket {
-                now: self.epoch + at,
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-                    header: rtp::header::Header {
-                        version: 2,
-                        payload_type: 96,
-                        sequence_number,
-                        ssrc: 1,
-                        ..Default::default()
-                    },
-                    payload: vec![0u8; payload_bytes].into(),
-                })),
-            })
+            .handle_write(TaggedPacket::new(
+                self.epoch + at,
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+                    rtp::header::Header::default()
+                        .with_version(2)
+                        .with_payload_type(96)
+                        .with_sequence_number(sequence_number)
+                        .with_ssrc(1),
+                    vec![0u8; payload_bytes].into(),
+                ))),
+            ))
             .expect("handle_write");
     }
 
@@ -168,11 +166,11 @@ impl Harness {
     /// pacer does. It attaches the attribute to the inbound feedback packet that produced the
     /// estimate, and the pacer reads it on the way past.
     fn retarget(&mut self, bits_per_second: f64) {
-        let mut msg = TaggedPacket {
-            now: self.epoch,
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtcp(vec![])),
-        };
+        let mut msg = TaggedPacket::new(
+            self.epoch,
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtcp(vec![])),
+        );
         msg.message
             .add(Attribute::TargetBitrateChanged { bits_per_second });
         self.chain.handle_read(msg).expect("handle_read");
@@ -449,11 +447,11 @@ fn rtcp_is_not_paced() {
 
     harness
         .chain
-        .handle_write(TaggedPacket {
-            now: harness.epoch,
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtcp(vec![])),
-        })
+        .handle_write(TaggedPacket::new(
+            harness.epoch,
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtcp(vec![])),
+        ))
         .expect("handle_write");
 
     assert!(
@@ -553,20 +551,18 @@ fn a_packet_larger_than_the_burst_is_still_released() {
 
     harness
         .chain
-        .handle_write(TaggedPacket {
-            now: harness.epoch,
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-                header: rtp::header::Header {
-                    version: 2,
-                    sequence_number: 99,
-                    ssrc: 1,
-                    ..Default::default()
-                },
+        .handle_write(TaggedPacket::new(
+            harness.epoch,
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+                rtp::header::Header::default()
+                    .with_version(2)
+                    .with_sequence_number(99)
+                    .with_ssrc(1),
                 // Far bigger than the one-packet burst.
-                payload: vec![0u8; 4000].into(),
-            })),
-        })
+                vec![0u8; 4000].into(),
+            ))),
+        ))
         .expect("handle_write");
     harness.send(ms(0), 100);
 
@@ -604,19 +600,17 @@ fn the_queue_is_bounded_and_refuses_new_arrivals_when_full() {
 
     for sequence_number in 0..10u16 {
         chain
-            .handle_write(TaggedPacket {
-                now: epoch,
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-                    header: rtp::header::Header {
-                        version: 2,
-                        sequence_number,
-                        ssrc: 1,
-                        ..Default::default()
-                    },
-                    payload: vec![0u8; PAYLOAD_BYTES].into(),
-                })),
-            })
+            .handle_write(TaggedPacket::new(
+                epoch,
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+                    rtp::header::Header::default()
+                        .with_version(2)
+                        .with_sequence_number(sequence_number)
+                        .with_ssrc(1),
+                    vec![0u8; PAYLOAD_BYTES].into(),
+                ))),
+            ))
             .expect("handle_write");
     }
 
@@ -640,16 +634,14 @@ fn the_queue_is_bounded_and_refuses_new_arrivals_when_full() {
 /// A packet's size is its size on the wire, since that is what occupies the path.
 #[test]
 fn pacing_meters_the_wire_size() {
-    let packet = rtp::Packet {
-        header: rtp::header::Header {
-            version: 2,
-            payload_type: 96,
-            sequence_number: 0,
-            ssrc: 1,
-            ..Default::default()
-        },
-        payload: vec![0u8; PAYLOAD_BYTES].into(),
-    };
+    let packet = rtp::Packet::new(
+        rtp::header::Header::default()
+            .with_version(2)
+            .with_payload_type(96)
+            .with_sequence_number(0)
+            .with_ssrc(1),
+        vec![0u8; PAYLOAD_BYTES].into(),
+    );
     assert_eq!(
         PACKET_BITS as usize,
         packet.marshal_size() * 8,

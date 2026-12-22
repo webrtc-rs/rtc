@@ -129,11 +129,11 @@ mod tests {
     use std::time::Instant;
 
     fn packet(message: Packet) -> TaggedPacket {
-        TaggedPacket {
-            now: Instant::now(),
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(message),
-        }
+        TaggedPacket::new(
+            Instant::now(),
+            TransportContext::default(),
+            AttributedPacket::new(message),
+        )
     }
 
     #[test]
@@ -241,11 +241,7 @@ mod carrier_tests {
         if let Some(attribute) = attribute {
             message.add(attribute);
         }
-        TaggedPacket {
-            now: Instant::now(),
-            transport: TransportContext::default(),
-            message,
-        }
+        TaggedPacket::new(Instant::now(), TransportContext::default(), message)
     }
 
     /// An annotated report is stripped, not dropped: the payload stops here — the application did

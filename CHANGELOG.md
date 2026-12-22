@@ -129,6 +129,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Every public struct and enum is `#[non_exhaustive]`**, in `rtc` and in all its subcrates
+  ([#448](https://github.com/webrtc-rs/rtc/issues/448)), so that a field or variant can be added
+  without a breaking release. Code outside these crates changes as follows:
+  - A struct is no longer built with a literal, not even with `..Default::default()`. Start from
+    `default()`, or from `new(..)` where the type has no default, and call the `with_` methods or
+    set the public fields: `RTCIceServer::default().with_urls(urls)`,
+    `TaggedRTCMessage::new(now, message)`. A `with_` method takes the inner value of an `Option`.
+  - A wrapper is built with `new`, such as `AssociationHandle::new(0)`, except
+    `TransactionId::from_bytes`; a unit struct with `default()`.
+  - A pattern that names a struct's fields ends in `..`.
+  - A `match` on any public enum needs a `_` arm. This now includes the enums that were left
+    exhaustive on purpose, such as `EcnCodepoint`, `Role`, `Side` and `SymbolTypeTcc`.
+
+  Clippy's `exhaustive_structs` and `exhaustive_enums` lints reject a new public type without the
+  attribute.
 - **`sansio` 2.0: `Protocol::close` takes the time**
   ([#341](https://github.com/webrtc-rs/rtc/issues/341)). `RTCPeerConnection`, `Interceptor` and the
   ICE, STUN, TURN and mDNS types are closed with `close(now)`, and an implementation of

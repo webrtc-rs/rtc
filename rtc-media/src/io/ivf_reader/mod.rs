@@ -24,6 +24,7 @@ pub const IVF_FRAME_HEADER_SIZE: usize = 12;
 /// IVFFileHeader 32-byte header for IVF files
 /// <https://wiki.multimedia.cx/index.php/IVF>
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IVFFileHeader {
     /// Bytes 0–3: always `DKIF`.
     pub signature: [u8; 4], // 0-3
@@ -47,9 +48,72 @@ pub struct IVFFileHeader {
     pub unused: u32, // 28-31
 }
 
+impl IVFFileHeader {
+    /// Sets [`signature`](Self::signature).
+    pub fn with_signature(mut self, signature: [u8; 4]) -> Self {
+        self.signature = signature;
+        self
+    }
+
+    /// Sets [`version`](Self::version).
+    pub fn with_version(mut self, version: u16) -> Self {
+        self.version = version;
+        self
+    }
+
+    /// Sets [`header_size`](Self::header_size).
+    pub fn with_header_size(mut self, header_size: u16) -> Self {
+        self.header_size = header_size;
+        self
+    }
+
+    /// Sets [`four_cc`](Self::four_cc).
+    pub fn with_four_cc(mut self, four_cc: [u8; 4]) -> Self {
+        self.four_cc = four_cc;
+        self
+    }
+
+    /// Sets [`width`](Self::width).
+    pub fn with_width(mut self, width: u16) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Sets [`height`](Self::height).
+    pub fn with_height(mut self, height: u16) -> Self {
+        self.height = height;
+        self
+    }
+
+    /// Sets [`timebase_denominator`](Self::timebase_denominator).
+    pub fn with_timebase_denominator(mut self, timebase_denominator: u32) -> Self {
+        self.timebase_denominator = timebase_denominator;
+        self
+    }
+
+    /// Sets [`timebase_numerator`](Self::timebase_numerator).
+    pub fn with_timebase_numerator(mut self, timebase_numerator: u32) -> Self {
+        self.timebase_numerator = timebase_numerator;
+        self
+    }
+
+    /// Sets [`num_frames`](Self::num_frames).
+    pub fn with_num_frames(mut self, num_frames: u32) -> Self {
+        self.num_frames = num_frames;
+        self
+    }
+
+    /// Sets [`unused`](Self::unused).
+    pub fn with_unused(mut self, unused: u32) -> Self {
+        self.unused = unused;
+        self
+    }
+}
+
 /// IVFFrameHeader 12-byte header for IVF frames
 /// <https://wiki.multimedia.cx/index.php/IVF>
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IVFFrameHeader {
     /// Bytes 0–3: the frame's payload length in bytes.
     pub frame_size: u32, // 0-3

@@ -25,6 +25,7 @@ pub struct TurnTlsStream {
 
 /// What a handshake became after processing bytes from the server.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum HandshakeProgress {
     /// The handshake needs more bytes from the server.
     Pending(TurnTlsHandshake),

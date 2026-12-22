@@ -199,18 +199,15 @@ fn run(
                     } else {
                         lost += 1;
                     }
-                    PacketReport {
-                        ssrc: SSRC,
-                        id: index as u64,
-                        rtp_sequence_number: arrival.twcc_sequence_number,
-                        is_twcc: true,
-                        twcc_sequence_number: arrival.twcc_sequence_number,
-                        size: (PACKET_BITS / 8.0) as usize,
-                        arrived: arrival.at.is_some(),
-                        departure: departures[index],
-                        arrival: arrival.at.map(|at| at.duration_since(epoch)),
-                        ecn: rtcp::transport_feedbacks::cc_feedback_report::Ecn::default(),
-                    }
+                    let mut report = PacketReport::new(index as u64, departures[index])
+                        .with_ssrc(SSRC)
+                        .with_rtp_sequence_number(arrival.twcc_sequence_number)
+                        .with_is_twcc(true)
+                        .with_twcc_sequence_number(arrival.twcc_sequence_number)
+                        .with_size((PACKET_BITS / 8.0) as usize)
+                        .with_arrived(arrival.at.is_some());
+                    report.arrival = arrival.at.map(|at| at.duration_since(epoch));
+                    report
                 })
                 .collect();
 

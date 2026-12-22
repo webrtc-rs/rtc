@@ -11,6 +11,9 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 shared = { workspace = true, default-features = false, features = ["ifaces"] }
 sansio.workspace = true

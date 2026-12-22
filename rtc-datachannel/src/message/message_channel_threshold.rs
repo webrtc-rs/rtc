@@ -17,6 +17,7 @@ use shared::error::Result;
 /// `OnBufferedAmountLow`/`OnBufferedAmountHigh`.
 ///
 /// Not a DCEP message — it never appears on the wire.
+#[non_exhaustive]
 pub enum DataChannelThreshold {
     /// The buffered amount fell to or below the low threshold, carrying its value.
     Low(u32),

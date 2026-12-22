@@ -38,6 +38,7 @@ pub const VIDEO_ORIENTATION_EXTENSION_SIZE: usize = 1;
 ///   |  ID   | len=0 |0 0 0 0 C F R R|
 ///   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 #[derive(PartialEq, Eq, Debug, Default, Copy, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VideoOrientationExtension {
     /// Which camera produced the frame.
     pub direction: CameraDirection,
@@ -49,6 +50,7 @@ pub struct VideoOrientationExtension {
 
 #[derive(Default, PartialEq, Eq, Debug, Copy, Clone, Serialize, Deserialize)]
 /// Which camera a frame came from.
+#[non_exhaustive]
 pub enum CameraDirection {
     #[default]
     /// The front-facing (user-facing) camera.
@@ -59,6 +61,7 @@ pub enum CameraDirection {
 
 #[derive(Default, PartialEq, Eq, Debug, Copy, Clone, Serialize, Deserialize)]
 /// Clockwise rotation to apply when displaying the frame.
+#[non_exhaustive]
 pub enum VideoRotation {
     #[default]
     /// No rotation.

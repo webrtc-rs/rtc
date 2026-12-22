@@ -7,6 +7,7 @@
 ///
 /// * [W3C](https://www.w3.org/TR/webrtc/#dictionary-rtcrtpheaderextensionparameters-members)
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RTCRtpHeaderExtensionParameters {
     /// URI identifying the header extension
     pub uri: String,

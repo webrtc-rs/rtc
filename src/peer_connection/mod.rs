@@ -179,11 +179,7 @@
 //! let mut pc = RTCPeerConnectionBuilder::new().build(Instant::now())?;
 //!
 //! // Create a reliable, ordered data channel
-//! let init = RTCDataChannelInit {
-//!     ordered: true,
-//!     max_retransmits: None,
-//!     ..Default::default()
-//! };
+//! let init = RTCDataChannelInit::default().with_ordered(true);
 //!
 //! let channel_id = pc.create_data_channel("my-channel", Some(init))?;
 //! # Ok(())
@@ -201,10 +197,9 @@
 //! // (In sans-I/O, you'd poll for events to get candidates)
 //!
 //! // When receiving remote candidate from signaling channel
-//! let remote_candidate = RTCIceCandidateInit {
-//!     candidate: "candidate:1 1 UDP 2130706431 192.168.1.100 54321 typ host".to_string(),
-//!     ..Default::default()
-//! };
+//! let remote_candidate = RTCIceCandidateInit::default().with_candidate(
+//!     "candidate:1 1 UDP 2130706431 192.168.1.100 54321 typ host".to_string(),
+//! );
 //!
 //! pc.add_remote_candidate(remote_candidate)?;
 //! # Ok(())
@@ -353,10 +348,8 @@ use std::time::Instant;
 /// let pc = RTCPeerConnectionBuilder::new()
 ///     .with_configuration(
 ///         RTCConfigurationBuilder::new()
-///             .with_ice_servers(vec![RTCIceServer {
-///                 urls: vec!["stun:stun.l.google.com:19302".to_string()],
-///                 ..Default::default()
-///             }])
+///             .with_ice_servers(vec![RTCIceServer::default()
+///                 .with_urls(vec!["stun:stun.l.google.com:19302".to_string()])])
 ///             .build()
 ///     )
 ///     .build(Instant::now())?;
@@ -454,10 +447,7 @@ impl RTCPeerConnectionBuilder {
     ///
     /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let config = RTCConfigurationBuilder::new()
-    ///     .with_ice_servers(vec![RTCIceServer {
-    ///         urls: vec!["stun:stun.l.google.com:19302".to_string()],
-    ///         ..Default::default()
-    ///     }])
+    ///     .with_ice_servers(vec![RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_string()])])
     ///     .build();
     ///
     /// let pc = RTCPeerConnectionBuilder::new()
@@ -3133,7 +3123,7 @@ mod tests {
         pc.dtls_transport_mut().dtls_role = RTCDtlsRole::Client;
         pc.sctp_transport_mut()
             .sctp_associations
-            .insert(AssociationHandle(0), sctp::Association::default());
+            .insert(AssociationHandle::new(0), sctp::Association::default());
 
         let dc = pc.create_data_channel("test", None).unwrap();
         let id = dc.id();
@@ -3159,7 +3149,7 @@ mod tests {
             if reused_by_one_coming_up {
                 pc.sctp_transport_mut()
                     .sctp_associations
-                    .insert(AssociationHandle(0), sctp::Association::default());
+                    .insert(AssociationHandle::new(0), sctp::Association::default());
             }
             pc.pipeline_context
                 .datachannel_handler_context
@@ -3311,11 +3301,11 @@ mod tests {
             a.pipeline_context.dtls_handler_context.peer_closed = Some(now);
             let mut hello = vec![22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 1];
             hello.resize(25, 0);
-            a.resume_bundle_transport(&shared::TaggedBytesMut {
+            a.resume_bundle_transport(&shared::TaggedBytesMut::new(
                 now,
-                transport: Default::default(),
-                message: hello.as_slice().into(),
-            })?;
+                Default::default(),
+                hello.as_slice().into(),
+            ))?;
             assert_eq!(a.dtls_transport().state, RTCDtlsTransportState::Closed);
         }
         Ok(())

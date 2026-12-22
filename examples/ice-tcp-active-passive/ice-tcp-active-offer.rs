@@ -110,10 +110,9 @@ async fn remote_handler(
                 };
 
             let _ = cmd_tx
-                .send(Command::AddIceCandidate(RTCIceCandidateInit {
-                    candidate,
-                    ..Default::default()
-                }))
+                .send(Command::AddIceCandidate(
+                    RTCIceCandidateInit::default().with_candidate(candidate),
+                ))
                 .await;
 
             let mut response = Response::new(Body::empty());
@@ -202,17 +201,16 @@ async fn main() -> Result<()> {
     // Active candidates use port 9 (discard) as a placeholder - they don't listen
     // The actual connection is initiated by the application when a remote passive candidate is received
     let local_ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "tcp".to_owned(),
-            address: local_ip.to_string(),
-            port: 9, // Port 9 is the "discard" port, used as placeholder for active candidates
-            component: 1,
-            ..Default::default()
-        },
-        tcp_type: ice::tcp_type::TcpType::Active,
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("tcp".to_owned())
+                .with_address(local_ip.to_string())
+                .with_port(9) // Port 9 is the "discard" port, used as placeholder for active candidates
+                .with_component(1),
+        )
+        .with_tcp_type(ice::tcp_type::TcpType::Active)
+        .new_candidate_host()?;
 
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     println!(
@@ -422,16 +420,7 @@ async fn main() -> Result<()> {
                                     .and_then(|s| s.peer_addr().ok())
                                     .unwrap_or_else(|| SocketAddr::from_str("0.0.0.0:0").unwrap());
 
-                                peer_connection.handle_read(TaggedBytesMut {
-                                    now: Instant::now(),
-                                    transport: TransportContext {
-                                        local_addr: local,
-                                        peer_addr,
-                                        ecn: None,
-                                        transport_protocol: TransportProtocol::TCP,
-                                    },
-                                    message: BytesMut::from(&packet[..]),
-                                }).ok();
+                                peer_connection.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local, peer_addr, TransportProtocol::TCP), BytesMut::from(&packet[..]))).ok();
                             }
                         }
                     }

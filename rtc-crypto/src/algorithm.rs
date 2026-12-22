@@ -125,11 +125,19 @@ pub enum PublicKeyEncoding {
 
 /// Borrowed public-key bytes with an explicit encoding.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct PublicKey<'a> {
     /// Encoding of `bytes`.
     pub encoding: PublicKeyEncoding,
     /// Encoded public key.
     pub bytes: &'a [u8],
+}
+
+impl<'a> PublicKey<'a> {
+    /// Creates one from its parts.
+    pub fn new(encoding: PublicKeyEncoding, bytes: &'a [u8]) -> Self {
+        Self { encoding, bytes }
+    }
 }
 
 /// A provider capability identifier.

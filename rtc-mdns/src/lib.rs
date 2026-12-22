@@ -119,16 +119,11 @@
 //!         // Wait for packets or timeout
 //!         tokio::select! {
 //!             Ok((len, src)) = socket.recv_from(&mut buf) => {
-//!                 let msg = TaggedBytesMut {
-//!                     now: Instant::now(),
-//!                     transport: TransportContext {
-//!                         local_addr: bind_addr,
-//!                         peer_addr: src,
-//!                         transport_protocol: TransportProtocol::UDP,
-//!                         ecn: None,
-//!                     },
-//!                     message: BytesMut::from(&buf[..len]),
-//!                 };
+//!                 let msg = TaggedBytesMut::new(
+//!                     Instant::now(),
+//!                     TransportContext::new(bind_addr, src, TransportProtocol::UDP),
+//!                     BytesMut::from(&buf[..len]),
+//!                 );
 //!                 conn.handle_read(msg).ok();
 //!             }
 //!             _ = tokio::time::sleep(Duration::from_millis(100)) => {

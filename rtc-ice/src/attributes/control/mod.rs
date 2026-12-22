@@ -10,7 +10,15 @@ use stun::message::*;
 
 /// Common helper for ICE-{CONTROLLED,CONTROLLING} and represents the so-called Tiebreaker number.
 #[derive(Default, PartialEq, Eq, Debug, Copy, Clone)]
+#[non_exhaustive]
 pub struct TieBreaker(pub u64);
+
+impl TieBreaker {
+    /// Wraps the value.
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+}
 
 pub(crate) const TIE_BREAKER_SIZE: usize = 8; // 64 bit
 
@@ -33,7 +41,15 @@ impl TieBreaker {
 }
 /// Represents ICE-CONTROLLED attribute.
 #[derive(Default, PartialEq, Eq, Debug, Copy, Clone)]
+#[non_exhaustive]
 pub struct AttrControlled(pub u64);
+
+impl AttrControlled {
+    /// Wraps the value.
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+}
 
 impl Setter for AttrControlled {
     /// Adds ICE-CONTROLLED to message.
@@ -54,7 +70,15 @@ impl Getter for AttrControlled {
 
 /// Represents ICE-CONTROLLING attribute.
 #[derive(Default, PartialEq, Eq, Debug, Copy, Clone)]
+#[non_exhaustive]
 pub struct AttrControlling(pub u64);
+
+impl AttrControlling {
+    /// Wraps the value.
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+}
 
 impl Setter for AttrControlling {
     // add_to adds ICE-CONTROLLING to message.
@@ -110,6 +134,7 @@ impl Getter for AttrControl {
 /// Represents ICE agent role, which can be controlling or controlled.
 /// Possible ICE agent roles.
 #[derive(Default, PartialEq, Eq, Copy, Clone, Debug)]
+#[non_exhaustive]
 pub enum Role {
     #[default]
     /// This agent is controlling.

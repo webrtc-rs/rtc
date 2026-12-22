@@ -389,19 +389,17 @@ mod tests {
     const CLOCK_RATE: u32 = 90_000;
 
     fn packet(now: Instant, sequence_number: u16, timestamp: u32) -> TaggedPacket {
-        TaggedPacket {
+        TaggedPacket::new(
             now,
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtp(rtp::packet::Packet {
-                header: rtp::header::Header {
-                    ssrc: 1,
-                    sequence_number,
-                    timestamp,
-                    ..Default::default()
-                },
-                ..Default::default()
-            })),
-        }
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtp(rtp::packet::Packet::new(
+                rtp::header::Header::default()
+                    .with_ssrc(1)
+                    .with_sequence_number(sequence_number)
+                    .with_timestamp(timestamp),
+                Default::default(),
+            ))),
+        )
     }
 
     fn receiver() -> JitterBufferInterceptor {

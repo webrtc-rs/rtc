@@ -113,7 +113,7 @@ instant plus `Duration` gives fully deterministic time:
 let base = Instant::now();
 let t = |secs| base + Duration::from_secs(secs);
 
-let mut agent = Agent::new(AgentConfig { now: t(0), ..config })?;
+let mut agent = Agent::new(t(0), Arc::new(config), crypto_provider)?;
 agent.handle_timeout(t(0))?;
 agent.handle_timeout(t(30))?;      // 30 seconds later, instantly
 

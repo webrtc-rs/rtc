@@ -13,6 +13,7 @@ use std::fmt;
 
 /// A FIREntry is a (ssrc, seqno) pair, as carried by FullIntraRequest.
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
+#[non_exhaustive]
 pub struct FirEntry {
     /// The SSRC being asked for an intra frame.
     pub ssrc: u32,
@@ -20,10 +21,25 @@ pub struct FirEntry {
     pub sequence_number: u8,
 }
 
+impl FirEntry {
+    /// Sets [`ssrc`](Self::ssrc).
+    pub fn with_ssrc(mut self, ssrc: u32) -> Self {
+        self.ssrc = ssrc;
+        self
+    }
+
+    /// Sets [`sequence_number`](Self::sequence_number).
+    pub fn with_sequence_number(mut self, sequence_number: u8) -> Self {
+        self.sequence_number = sequence_number;
+        self
+    }
+}
+
 /// The FullIntraRequest packet is used to reliably request an Intra frame
 /// in a video stream.  See RFC 5104 Section 3.5.1.  This is not for loss
 /// recovery, which should use PictureLossIndication (PLI) instead.
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
+#[non_exhaustive]
 pub struct FullIntraRequest {
     /// The SSRC of the requesting receiver.
     pub sender_ssrc: u32,
@@ -31,6 +47,26 @@ pub struct FullIntraRequest {
     pub media_ssrc: u32,
     /// One entry per SSRC an intra frame is requested from.
     pub fir: Vec<FirEntry>,
+}
+
+impl FullIntraRequest {
+    /// Sets [`sender_ssrc`](Self::sender_ssrc).
+    pub fn with_sender_ssrc(mut self, sender_ssrc: u32) -> Self {
+        self.sender_ssrc = sender_ssrc;
+        self
+    }
+
+    /// Sets [`media_ssrc`](Self::media_ssrc).
+    pub fn with_media_ssrc(mut self, media_ssrc: u32) -> Self {
+        self.media_ssrc = media_ssrc;
+        self
+    }
+
+    /// Sets [`fir`](Self::fir).
+    pub fn with_fir(mut self, fir: Vec<FirEntry>) -> Self {
+        self.fir = fir;
+        self
+    }
 }
 
 const FIR_OFFSET: usize = 8;

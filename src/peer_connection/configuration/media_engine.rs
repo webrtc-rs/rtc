@@ -38,17 +38,15 @@
 //! let mut media_engine = MediaEngine::default();
 //!
 //! // Register Opus with custom parameters
-//! let opus_codec = RTCRtpCodecParameters {
-//!     rtp_codec: RTCRtpCodec {
-//!         mime_type: MIME_TYPE_OPUS.to_owned(),
-//!         clock_rate: 48000,
-//!         channels: 2,
-//!         sdp_fmtp_line: "minptime=10;useinbandfec=1;stereo=1".to_owned(),
-//!         rtcp_feedback: vec![],
-//!     },
-//!     payload_type: 111,
-//!     ..Default::default()
-//! };
+//! let opus_codec = RTCRtpCodecParameters::default()
+//!     .with_rtp_codec(
+//!         RTCRtpCodec::default()
+//!             .with_mime_type(MIME_TYPE_OPUS.to_owned())
+//!             .with_clock_rate(48000)
+//!             .with_channels(2)
+//!             .with_sdp_fmtp_line("minptime=10;useinbandfec=1;stereo=1".to_owned()),
+//!     )
+//!     .with_payload_type(111);
 //!
 //! media_engine.register_codec(opus_codec, RtpCodecKind::Audio)?;
 //! # Ok(())
@@ -67,9 +65,8 @@
 //!
 //! // Register audio level extension
 //! media_engine.register_header_extension(
-//!     RTCRtpHeaderExtensionCapability {
-//!         uri: "urn:ietf:params:rtp-hdrext:ssrc-audio-level".to_string(),
-//!     },
+//!     RTCRtpHeaderExtensionCapability::default()
+//!         .with_uri("urn:ietf:params:rtp-hdrext:ssrc-audio-level".to_string()),
 //!     RtpCodecKind::Audio,
 //!     Some(RTCRtpTransceiverDirection::Sendrecv),
 //! )?;
@@ -259,32 +256,27 @@ impl MediaEngineHeaderExtension {
 ///
 /// // Register only specific codecs for minimal overhead
 /// media_engine.register_codec(
-///     RTCRtpCodecParameters {
-///         rtp_codec: RTCRtpCodec {
-///             mime_type: MIME_TYPE_OPUS.to_owned(),
-///             clock_rate: 48000,
-///             channels: 2,
-///             sdp_fmtp_line: "minptime=10;useinbandfec=1".to_owned(),
-///             rtcp_feedback: vec![],
-///         },
-///         payload_type: 111,
-///         ..Default::default()
-///     },
+///     RTCRtpCodecParameters::default()
+///         .with_rtp_codec(
+///             RTCRtpCodec::default()
+///                 .with_mime_type(MIME_TYPE_OPUS.to_owned())
+///                 .with_clock_rate(48000)
+///                 .with_channels(2)
+///                 .with_sdp_fmtp_line("minptime=10;useinbandfec=1".to_owned()),
+///         )
+///         .with_payload_type(111),
 ///     RtpCodecKind::Audio,
 /// )?;
 ///
 /// media_engine.register_codec(
-///     RTCRtpCodecParameters {
-///         rtp_codec: RTCRtpCodec {
-///             mime_type: MIME_TYPE_VP8.to_owned(),
-///             clock_rate: 90000,
-///             channels: 0,
-///             sdp_fmtp_line: "".to_owned(),
-///             rtcp_feedback: vec![],
-///         },
-///         payload_type: 96,
-///         ..Default::default()
-///     },
+///     RTCRtpCodecParameters::default()
+///         .with_rtp_codec(
+///             RTCRtpCodec::default()
+///                 .with_mime_type(MIME_TYPE_VP8.to_owned())
+///                 .with_clock_rate(90000)
+///                 .with_channels(0),
+///         )
+///         .with_payload_type(96),
 ///     RtpCodecKind::Video,
 /// )?;
 /// # Ok(())
@@ -608,17 +600,15 @@ impl MediaEngine {
     ///
     /// // Register Opus with custom fmtp parameters
     /// media_engine.register_codec(
-    ///     RTCRtpCodecParameters {
-    ///         rtp_codec: RTCRtpCodec {
-    ///             mime_type: MIME_TYPE_OPUS.to_owned(),
-    ///             clock_rate: 48000,
-    ///             channels: 2,
-    ///             sdp_fmtp_line: "minptime=10;useinbandfec=1;stereo=1".to_owned(),
-    ///             rtcp_feedback: vec![],
-    ///         },
-    ///         payload_type: 111,
-    ///         ..Default::default()
-    ///     },
+    ///     RTCRtpCodecParameters::default()
+    ///         .with_rtp_codec(
+    ///             RTCRtpCodec::default()
+    ///                 .with_mime_type(MIME_TYPE_OPUS.to_owned())
+    ///                 .with_clock_rate(48000)
+    ///                 .with_channels(2)
+    ///                 .with_sdp_fmtp_line("minptime=10;useinbandfec=1;stereo=1".to_owned()),
+    ///         )
+    ///         .with_payload_type(111),
     ///     RtpCodecKind::Audio,
     /// )?;
     /// # Ok(())

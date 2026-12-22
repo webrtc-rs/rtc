@@ -29,10 +29,8 @@
 //!     .with_configuration(
 //!         RTCConfigurationBuilder::new()
 //!             .with_ice_servers(vec![
-//!                 RTCIceServer {
-//!                     urls: vec!["stun:stun.l.google.com:19302".to_string()],
-//!                     ..Default::default()
-//!                 }
+//!                 RTCIceServer::default()
+//!                     .with_urls(vec!["stun:stun.l.google.com:19302".to_string()])
 //!             ])
 //!             .build()
 //!     )
@@ -53,17 +51,13 @@
 //! let config = RTCConfigurationBuilder::new()
 //!     .with_ice_servers(vec![
 //!         // Public STUN server
-//!         RTCIceServer {
-//!             urls: vec!["stun:stun.l.google.com:19302".to_string()],
-//!             ..Default::default()
-//!         },
+//!         RTCIceServer::default()
+//!             .with_urls(vec!["stun:stun.l.google.com:19302".to_string()]),
 //!         // TURN server with authentication
-//!         RTCIceServer {
-//!             urls: vec!["turn:turn.example.com:3478".to_string()],
-//!             username: "user".to_string(),
-//!             credential: "password".to_string(),
-//!             ..Default::default()
-//!         },
+//!         RTCIceServer::default()
+//!             .with_urls(vec!["turn:turn.example.com:3478".to_string()])
+//!             .with_username("user".to_string())
+//!             .with_credential("password".to_string()),
 //!     ])
 //!     .build();
 //! # Ok(())
@@ -80,12 +74,10 @@
 //! // Only use TURN relays, hide local IP addresses
 //! let config = RTCConfigurationBuilder::new()
 //!     .with_ice_servers(vec![
-//!         RTCIceServer {
-//!             urls: vec!["turn:turn.example.com:3478".to_string()],
-//!             username: "user".to_string(),
-//!             credential: "password".to_string(),
-//!             ..Default::default()
-//!         },
+//!         RTCIceServer::default()
+//!             .with_urls(vec!["turn:turn.example.com:3478".to_string()])
+//!             .with_username("user".to_string())
+//!             .with_credential("password".to_string()),
 //!     ])
 //!     .with_ice_transport_policy(RTCIceTransportPolicy::Relay)
 //!     .build();
@@ -169,10 +161,8 @@
 //!
 //! let config = RTCConfigurationBuilder::new()
 //!     .with_ice_servers(vec![
-//!         RTCIceServer {
-//!             urls: vec!["stun:stun.l.google.com:19302".to_string()],
-//!             ..Default::default()
-//!         },
+//!         RTCIceServer::default()
+//!             .with_urls(vec!["stun:stun.l.google.com:19302".to_string()]),
 //!     ])
 //!     .with_ice_transport_policy(RTCIceTransportPolicy::All)
 //!     .with_bundle_policy(RTCBundlePolicy::MaxBundle)
@@ -424,10 +414,8 @@ impl RTCConfiguration {
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let config = RTCConfigurationBuilder::new()
 ///     .with_ice_servers(vec![
-///         RTCIceServer {
-///             urls: vec!["stun:stun.l.google.com:19302".to_string()],
-///             ..Default::default()
-///         }
+///         RTCIceServer::default()
+///             .with_urls(vec!["stun:stun.l.google.com:19302".to_string()])
 ///     ])
 ///     .build();
 /// # Ok(())
@@ -442,12 +430,10 @@ impl RTCConfiguration {
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let config = RTCConfigurationBuilder::new()
 ///     .with_ice_servers(vec![
-///         RTCIceServer {
-///             urls: vec!["turn:turn.example.com:3478".to_string()],
-///             username: "user".to_string(),
-///             credential: "password".to_string(),
-///             ..Default::default()
-///         }
+///         RTCIceServer::default()
+///             .with_urls(vec!["turn:turn.example.com:3478".to_string()])
+///             .with_username("user".to_string())
+///             .with_credential("password".to_string())
 ///     ])
 ///     .build();
 /// # Ok(())
@@ -466,12 +452,10 @@ impl RTCConfiguration {
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let config = RTCConfigurationBuilder::new()
 ///     .with_ice_servers(vec![
-///         RTCIceServer {
-///             urls: vec!["turn:turn.example.com:3478".to_string()],
-///             username: "user".to_string(),
-///             credential: "password".to_string(),
-///             ..Default::default()
-///         }
+///         RTCIceServer::default()
+///             .with_urls(vec!["turn:turn.example.com:3478".to_string()])
+///             .with_username("user".to_string())
+///             .with_credential("password".to_string())
 ///     ])
 ///     .with_ice_transport_policy(RTCIceTransportPolicy::Relay)
 ///     .build();
@@ -539,16 +523,12 @@ impl RTCConfigurationBuilder {
     ///
     /// let config = RTCConfigurationBuilder::new()
     ///     .with_ice_servers(vec![
-    ///         RTCIceServer {
-    ///             urls: vec!["stun:stun.l.google.com:19302".to_string()],
-    ///             ..Default::default()
-    ///         },
-    ///         RTCIceServer {
-    ///             urls: vec!["turn:turn.example.com:3478".to_string()],
-    ///             username: "user".to_string(),
-    ///             credential: "pass".to_string(),
-    ///             ..Default::default()
-    ///         }
+    ///         RTCIceServer::default()
+    ///             .with_urls(vec!["stun:stun.l.google.com:19302".to_string()]),
+    ///         RTCIceServer::default()
+    ///             .with_urls(vec!["turn:turn.example.com:3478".to_string()])
+    ///             .with_username("user".to_string())
+    ///             .with_credential("pass".to_string())
     ///     ])
     ///     .build();
     /// ```

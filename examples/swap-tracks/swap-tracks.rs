@@ -135,17 +135,14 @@ async fn run(
     let mut media_engine = MediaEngine::default();
 
     // Enable VP8 codec for video
-    let video_codec = RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: MIME_TYPE_VP8.to_owned(),
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: "".to_owned(),
-            rtcp_feedback: vec![],
-        },
-        payload_type: 96,
-        ..Default::default()
-    };
+    let video_codec = RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(MIME_TYPE_VP8.to_owned())
+                .with_clock_rate(90000)
+                .with_channels(0),
+        )
+        .with_payload_type(96);
 
     media_engine.register_codec(video_codec.clone(), RtpCodecKind::Video)?;
 
@@ -156,10 +153,9 @@ async fn run(
 
     // Create RTC peer connection configuration
     let config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_string()],
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![
+            RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_string()]),
+        ])
         .build();
 
     // Create a new RTCPeerConnection
@@ -176,14 +172,13 @@ async fn run(
         "video".to_string(),
         "video".to_string(),
         RtpCodecKind::Video,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(rand::random::<u32>()),
-                ..Default::default()
-            },
-            codec: video_codec.rtp_codec.clone(),
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(
+                    RTCRtpCodingParameters::default().with_ssrc(rand::random::<u32>()),
+                )
+                .with_codec(video_codec.rtp_codec.clone()),
+        ],
     );
 
     // Add this newly created track to the PeerConnection
@@ -204,17 +199,15 @@ async fn run(
     peer_connection.set_remote_description(Instant::now(), offer)?;
 
     // Add local candidate
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: local_addr.ip().to_string(),
-            port: local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(local_addr.ip().to_string())
+                .with_port(local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     peer_connection.add_local_candidate(local_candidate_init)?;
 
@@ -474,91 +467,80 @@ async fn run(
 
         // Event loop with tokio::select!
         tokio::select! {
-            biased;
+                    biased;
 
-            _ = stop_rx.recv() => {
-                trace!("received stop signal, exiting event loop");
-                break 'EventLoop;
-            }
-
-            _ = timer.as_mut() => {
-                let now = Instant::now();
-                peer_connection.handle_timeout(now)?;
-
-                // Send PLI periodically for the forwarded stream. Not for the others: Chrome
-                // ignores a PLI right after another, which could be the one at the next switch.
-                if now > pli_last_sent + Duration::from_secs(3) {
-                    if let Some(&receiver_id) = receiver_ids_in_order.get(curr_track_index)
-                        && let Some(&media_ssrc) = receiver_id2ssrcs.get(&receiver_id)
-                    {
-                        let mut rtp_receiver = peer_connection
-                            .rtp_receiver(receiver_id)
-                            .ok_or(Error::ErrRTPReceiverNotExisted)?;
-
-                        debug!("sending PLI rtcp packet with media_ssrc={}", media_ssrc);
-                        rtp_receiver.write_rtcp(Instant::now(), vec![Box::new(PictureLossIndication{
-                            sender_ssrc: 0,
-                            media_ssrc,
-                        })])?;
-                    }
-                    pli_last_sent = now;
-                }
-
-                // Swap tracks periodically if connected
-                if connected && now > last_track_swap + TRACK_SWAP_INTERVAL {
-                    // The next track that is still sending, if any.
-                    let count = receiver_ids_in_order.len();
-                    let current_idx = curr_track_index;
-                    let next = (1..=count)
-                        .map(|step| (current_idx + step) % count)
-                        .find(|&idx| {
-                            receiver_last_packet
-                                .get(&receiver_ids_in_order[idx])
-                                .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(1))
-                        });
-                    if let Some(next_idx) = next.filter(|&idx| idx != current_idx) {
-                        curr_track_index = next_idx;
-
-                        let next_receiver_id = receiver_ids_in_order[next_idx];
-                        last_switched_receiver = Some(next_receiver_id);
-                        println!("Switched from track {} to track {} (receiver_id: {:?})",
-                                 current_idx, next_idx, next_receiver_id);
-
-                        // Send PLI for the new track
-                        if let (Some(&media_ssrc), Some(mut rtp_receiver)) =
-                            (receiver_id2ssrcs.get(&next_receiver_id), peer_connection.rtp_receiver(next_receiver_id)) {
-                            let _ = rtp_receiver.write_rtcp(Instant::now(), vec![Box::new(PictureLossIndication{
-                                sender_ssrc: 0,
-                                media_ssrc,
-                            })]);
-                        }
-                    }
-                    last_track_swap = now;
-                }
-            }
-
-            res = socket.recv_from(&mut buf) => {
-                match res {
-                    Ok((n, peer_addr)) => {
-                        trace!("socket read {} bytes", n);
-                        peer_connection.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&buf[..n]),
-                        })?;
-                    }
-                    Err(err) => {
-                        eprintln!("socket read error {}", err);
+                    _ = stop_rx.recv() => {
+                        trace!("received stop signal, exiting event loop");
                         break 'EventLoop;
                     }
+
+                    _ = timer.as_mut() => {
+                        let now = Instant::now();
+                        peer_connection.handle_timeout(now)?;
+
+                        // Send PLI periodically for the forwarded stream. Not for the others: Chrome
+                        // ignores a PLI right after another, which could be the one at the next switch.
+                        if now > pli_last_sent + Duration::from_secs(3) {
+                            if let Some(&receiver_id) = receiver_ids_in_order.get(curr_track_index)
+                                && let Some(&media_ssrc) = receiver_id2ssrcs.get(&receiver_id)
+                            {
+                                let mut rtp_receiver = peer_connection
+                                    .rtp_receiver(receiver_id)
+                                    .ok_or(Error::ErrRTPReceiverNotExisted)?;
+
+                                debug!("sending PLI rtcp packet with media_ssrc={}", media_ssrc);
+                                rtp_receiver.write_rtcp(Instant::now(), vec![Box::new(PictureLossIndication::default()
+        .with_sender_ssrc(0)
+        .with_media_ssrc(media_ssrc))])?;
+                            }
+                            pli_last_sent = now;
+                        }
+
+                        // Swap tracks periodically if connected
+                        if connected && now > last_track_swap + TRACK_SWAP_INTERVAL {
+                            // The next track that is still sending, if any.
+                            let count = receiver_ids_in_order.len();
+                            let current_idx = curr_track_index;
+                            let next = (1..=count)
+                                .map(|step| (current_idx + step) % count)
+                                .find(|&idx| {
+                                    receiver_last_packet
+                                        .get(&receiver_ids_in_order[idx])
+                                        .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(1))
+                                });
+                            if let Some(next_idx) = next.filter(|&idx| idx != current_idx) {
+                                curr_track_index = next_idx;
+
+                                let next_receiver_id = receiver_ids_in_order[next_idx];
+                                last_switched_receiver = Some(next_receiver_id);
+                                println!("Switched from track {} to track {} (receiver_id: {:?})",
+                                         current_idx, next_idx, next_receiver_id);
+
+                                // Send PLI for the new track
+                                if let (Some(&media_ssrc), Some(mut rtp_receiver)) =
+                                    (receiver_id2ssrcs.get(&next_receiver_id), peer_connection.rtp_receiver(next_receiver_id)) {
+                                    let _ = rtp_receiver.write_rtcp(Instant::now(), vec![Box::new(PictureLossIndication::default()
+        .with_sender_ssrc(0)
+        .with_media_ssrc(media_ssrc))]);
+                                }
+                            }
+                            last_track_swap = now;
+                        }
+                    }
+
+                    res = socket.recv_from(&mut buf) => {
+                        match res {
+                            Ok((n, peer_addr)) => {
+                                trace!("socket read {} bytes", n);
+                                peer_connection.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
+                            }
+                            Err(err) => {
+                                eprintln!("socket read error {}", err);
+                                break 'EventLoop;
+                            }
+                        }
+                    }
                 }
-            }
-        }
     }
 
     peer_connection.close(Instant::now())?;

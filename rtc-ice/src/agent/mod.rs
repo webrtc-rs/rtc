@@ -66,6 +66,7 @@ pub(crate) struct BindingRequest {
 
 #[derive(Default, Clone)]
 /// The ICE credentials for one side of a session, exchanged in SDP.
+#[non_exhaustive]
 pub struct Credentials {
     /// The username fragment, echoed in every STUN check so a receiver can demultiplex.
     pub ufrag: String,
@@ -159,11 +160,19 @@ pub enum Event {
 /// instant in the payload means the consumer is *told* when the condition happened rather than
 /// having to retain an instant of its own and guess — the same channel `TaggedBytesMut` already
 /// provides on the read path.
+#[non_exhaustive]
 pub struct TaggedEvent {
     /// When the condition this event reports was observed.
     pub now: Instant,
     /// The event itself.
     pub event: Event,
+}
+
+impl TaggedEvent {
+    /// Creates one from its parts.
+    pub fn new(now: Instant, event: Event) -> Self {
+        Self { now, event }
+    }
 }
 
 /// Only Binding traffic is authenticated with ICE generation credentials.
@@ -1399,7 +1408,7 @@ impl Agent {
             let result = out.build(&[
                 Box::new(m.clone()),
                 Box::new(BINDING_SUCCESS),
-                Box::new(XorMappedAddress { ip, port }),
+                Box::new(XorMappedAddress::default().with_ip(ip).with_port(port)),
                 Box::new(
                     self.sped
                         .next_attributes(now, &self.pending_binding_requests),
@@ -1869,16 +1878,11 @@ impl Agent {
 
         self.write_outs.push_back(QueuedWrite {
             kind,
-            datagram: TaggedBytesMut {
+            datagram: TaggedBytesMut::new(
                 now,
-                transport: TransportContext {
-                    local_addr,
-                    peer_addr,
-                    ecn: None,
-                    transport_protocol,
-                },
-                message: BytesMut::from(datagram),
-            },
+                TransportContext::new(local_addr, peer_addr, transport_protocol),
+                BytesMut::from(datagram),
+            ),
         });
 
         self.local_candidates[local_index].seen(now, true);
@@ -1890,10 +1894,7 @@ impl Agent {
         msg: TaggedBytesMut,
     ) -> Result<()> {
         if is_stun_message(&msg.message) {
-            let mut m = Message {
-                raw: msg.message.to_vec(),
-                ..Message::default()
-            };
+            let mut m = Message::default().with_raw(msg.message.to_vec());
 
             if let Err(err) = m.decode() {
                 warn!(

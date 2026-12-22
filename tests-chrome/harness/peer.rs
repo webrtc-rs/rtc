@@ -60,19 +60,16 @@ fn track(stream: &str, id: &str, video: bool, ssrc: u32) -> MediaStreamTrack {
         id.into(),
         id.into(),
         kind,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(ssrc),
-                ..Default::default()
-            },
-            codec: RTCRtpCodec {
-                mime_type: mime.into(),
-                clock_rate,
-                channels,
-                ..Default::default()
-            },
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc))
+                .with_codec(
+                    RTCRtpCodec::default()
+                        .with_mime_type(mime.into())
+                        .with_clock_rate(clock_rate)
+                        .with_channels(channels),
+                ),
+        ],
     )
 }
 
@@ -85,10 +82,7 @@ fn set_preferences(pc: &mut RTCPeerConnection, case: &str) -> Result<()> {
         "prefs_bundle" => (120, 120),
         _ => (111, 96),
     };
-    let feedback = RTCPFeedback {
-        typ: "transport-cc".into(),
-        parameter: String::new(),
-    };
+    let feedback = RTCPFeedback::default().with_typ("transport-cc".into());
     let codecs = [
         (
             "audio/opus",
@@ -103,16 +97,18 @@ fn set_preferences(pc: &mut RTCPeerConnection, case: &str) -> Result<()> {
     for (id, (mime_type, clock_rate, channels, fmtp, payload_type)) in ids.into_iter().zip(codecs) {
         pc.rtp_transceiver(id)
             .context("no transceiver")?
-            .set_codec_preferences(vec![RTCRtpCodecParameters {
-                rtp_codec: RTCRtpCodec {
-                    mime_type: mime_type.into(),
-                    clock_rate,
-                    channels,
-                    sdp_fmtp_line: fmtp.into(),
-                    rtcp_feedback: vec![feedback.clone()],
-                },
-                payload_type,
-            }])?;
+            .set_codec_preferences(vec![
+                RTCRtpCodecParameters::default()
+                    .with_rtp_codec(
+                        RTCRtpCodec::default()
+                            .with_mime_type(mime_type.into())
+                            .with_clock_rate(clock_rate)
+                            .with_channels(channels)
+                            .with_sdp_fmtp_line(fmtp.into())
+                            .with_rtcp_feedback(vec![feedback.clone()]),
+                    )
+                    .with_payload_type(payload_type),
+            ])?;
     }
     Ok(())
 }
@@ -129,22 +125,22 @@ fn set_feedback_preferences(
         .context("no transceiver")?;
     pc.rtp_transceiver(id)
         .context("no transceiver")?
-        .set_codec_preferences(vec![RTCRtpCodecParameters {
-            rtp_codec: RTCRtpCodec {
-                mime_type: "video/VP8".into(),
-                clock_rate: 90000,
-                channels: 0,
-                sdp_fmtp_line: String::new(),
-                rtcp_feedback: feedback
-                    .iter()
-                    .map(|typ| RTCPFeedback {
-                        typ: (*typ).into(),
-                        parameter: String::new(),
-                    })
-                    .collect(),
-            },
-            payload_type: 96,
-        }])?;
+        .set_codec_preferences(vec![
+            RTCRtpCodecParameters::default()
+                .with_rtp_codec(
+                    RTCRtpCodec::default()
+                        .with_mime_type("video/VP8".into())
+                        .with_clock_rate(90000)
+                        .with_channels(0)
+                        .with_rtcp_feedback(
+                            feedback
+                                .iter()
+                                .map(|typ| RTCPFeedback::default().with_typ((*typ).into()))
+                                .collect(),
+                        ),
+                )
+                .with_payload_type(96),
+        ])?;
     Ok(())
 }
 
@@ -158,15 +154,16 @@ fn set_format_preferences(pc: &mut RTCPeerConnection) -> Result<()> {
         ("video/H264", h264, 0),
         ("video/rtx", "apt=102", 0),
     ];
-    let codecs = codecs.map(|(mime_type, fmtp, payload_type)| RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: mime_type.into(),
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: fmtp.into(),
-            rtcp_feedback: vec![],
-        },
-        payload_type,
+    let codecs = codecs.map(|(mime_type, fmtp, payload_type)| {
+        RTCRtpCodecParameters::default()
+            .with_rtp_codec(
+                RTCRtpCodec::default()
+                    .with_mime_type(mime_type.into())
+                    .with_clock_rate(90000)
+                    .with_channels(0)
+                    .with_sdp_fmtp_line(fmtp.into()),
+            )
+            .with_payload_type(payload_type)
     });
     let id = pc.get_transceivers().next().context("no transceiver")?;
     pc.rtp_transceiver(id)
@@ -222,14 +219,13 @@ impl Peer {
         let mut me = MediaEngine::default();
         if matches!(case, "video_only" | "reject_audio") {
             me.register_codec(
-                RTCRtpCodecParameters {
-                    rtp_codec: RTCRtpCodec {
-                        mime_type: "video/VP8".into(),
-                        clock_rate: 90000,
-                        ..Default::default()
-                    },
-                    payload_type: 96,
-                },
+                RTCRtpCodecParameters::default()
+                    .with_rtp_codec(
+                        RTCRtpCodec::default()
+                            .with_mime_type("video/VP8".into())
+                            .with_clock_rate(90000),
+                    )
+                    .with_payload_type(96),
                 RtpCodecKind::Video,
             )?;
         } else {
@@ -238,9 +234,8 @@ impl Peer {
         if case.ends_with("layers") || case == "three_tracks" || case.starts_with("msid_") {
             for ext in ["mid", "rtp-stream-id", "repaired-rtp-stream-id"] {
                 me.register_header_extension(
-                    RTCRtpHeaderExtensionCapability {
-                        uri: format!("urn:ietf:params:rtp-hdrext:sdes:{ext}"),
-                    },
+                    RTCRtpHeaderExtensionCapability::default()
+                        .with_uri(format!("urn:ietf:params:rtp-hdrext:sdes:{ext}")),
                     RtpCodecKind::Video,
                     None,
                 )?;
@@ -295,17 +290,15 @@ impl Peer {
             .with_interceptor_registry(registry)
             .with_setting_engine(settings.build())
             .build(Instant::now())?;
-        let cand = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".into(),
-                address: addr.ip().to_string(),
-                port: addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let cand = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".into())
+                    .with_address(addr.ip().to_string())
+                    .with_port(addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
         pc.add_local_candidate(RTCIceCandidate::from(&cand).to_json()?)?;
         let mut video = 0;
         match case {
@@ -346,29 +339,25 @@ impl Peer {
             "rtcp_rtc" => {
                 pc.add_transceiver_from_kind(
                     RtpCodecKind::Video,
-                    Some(RTCRtpTransceiverInit {
-                        direction: Dir::Recvonly,
-                        streams: vec![],
-                        send_encodings: vec![],
-                    }),
+                    Some(RTCRtpTransceiverInit::default().with_direction(Dir::Recvonly)),
                 )?;
             }
             "send_layers" => {
                 let encodings = ["low", "mid", "high"]
                     .into_iter()
                     .enumerate()
-                    .map(|(i, rid)| RTCRtpEncodingParameters {
-                        rtp_coding_parameters: RTCRtpCodingParameters {
-                            rid: rid.into(),
-                            ssrc: Some(2001 + i as u32),
-                            ..Default::default()
-                        },
-                        codec: RTCRtpCodec {
-                            mime_type: "video/VP8".into(),
-                            clock_rate: 90000,
-                            ..Default::default()
-                        },
-                        ..Default::default()
+                    .map(|(i, rid)| {
+                        RTCRtpEncodingParameters::default()
+                            .with_rtp_coding_parameters(
+                                RTCRtpCodingParameters::default()
+                                    .with_rid(rid.into())
+                                    .with_ssrc(2001 + i as u32),
+                            )
+                            .with_codec(
+                                RTCRtpCodec::default()
+                                    .with_mime_type("video/VP8".into())
+                                    .with_clock_rate(90000),
+                            )
                     })
                     .collect();
                 pc.add_track(MediaStreamTrack::new(
@@ -481,10 +470,7 @@ impl Peer {
                             .with_local_ip(self.socket.local_addr()?.ip()),
                     ));
                 }
-                pc.add_remote_candidate(RTCIceCandidateInit {
-                    candidate: arg,
-                    ..Default::default()
-                })?;
+                pc.add_remote_candidate(RTCIceCandidateInit::default().with_candidate(arg))?;
             }
             Command::End => pc.add_remote_candidate(RTCIceCandidateInit::default())?,
             Command::Send | Command::Close => {
@@ -792,16 +778,11 @@ impl Peer {
     pub fn receive(&mut self, data: &[u8], peer_addr: std::net::SocketAddr) -> Result<()> {
         use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
         ensure!(peer_addr.ip().is_loopback());
-        self.pc.handle_read(TaggedBytesMut {
-            now: Instant::now(),
-            transport: TransportContext {
-                local_addr: self.socket.local_addr()?,
-                peer_addr,
-                ecn: None,
-                transport_protocol: TransportProtocol::UDP,
-            },
-            message: data.into(),
-        })?;
+        self.pc.handle_read(TaggedBytesMut::new(
+            Instant::now(),
+            TransportContext::new(self.socket.local_addr()?, peer_addr, TransportProtocol::UDP),
+            data.into(),
+        ))?;
         Ok(())
     }
 }

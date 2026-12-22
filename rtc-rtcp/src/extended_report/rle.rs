@@ -11,6 +11,7 @@ const RLE_REPORT_BLOCK_MIN_LENGTH: u16 = 8;
 
 /// ChunkType enumerates the three kinds of chunks described in RFC 3611 section 4.1.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ChunkType {
     /// A run-length chunk: a bit value repeated a stated number of times.
     RunLength = 0,
@@ -47,7 +48,15 @@ pub enum ChunkType {
 ///  |0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0|
 ///  +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
+#[non_exhaustive]
 pub struct Chunk(pub u16);
+
+impl Chunk {
+    /// Wraps the value.
+    pub const fn new(value: u16) -> Self {
+        Self(value)
+    }
+}
 
 impl fmt::Display for Chunk {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -113,6 +122,7 @@ impl Chunk {
 /// |          chunk n-1            |             chunk n           |
 /// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
+#[non_exhaustive]
 pub struct RLEReportBlock {
     //not included in marshal/unmarshal
     /// `true` for a Loss RLE block, `false` for a Duplicate RLE block.

@@ -135,6 +135,7 @@ pub(crate) fn contains_candidate_type(
 
 /// Convey transport addresses related to the candidate, useful for diagnostics and other purposes.
 #[derive(PartialEq, Eq, Debug, Clone)]
+#[non_exhaustive]
 pub struct CandidateRelatedAddress {
     /// The address of the related candidate — the base this one was derived from.
     /// The candidate's address.
@@ -153,6 +154,7 @@ impl fmt::Display for CandidateRelatedAddress {
 
 #[derive(Default)]
 /// The fields common to every candidate type, used when constructing one.
+#[non_exhaustive]
 pub struct CandidateConfig {
     /// A unique identifier for this candidate; generated when left empty.
     pub candidate_id: String,
@@ -170,6 +172,50 @@ pub struct CandidateConfig {
     ///
     /// Pairs with the same foundation are checked together, so redundant checks are avoided.
     pub foundation: String,
+}
+
+impl CandidateConfig {
+    /// Sets [`candidate_id`](Self::candidate_id).
+    pub fn with_candidate_id(mut self, candidate_id: String) -> Self {
+        self.candidate_id = candidate_id;
+        self
+    }
+
+    /// Sets [`network`](Self::network).
+    pub fn with_network(mut self, network: String) -> Self {
+        self.network = network;
+        self
+    }
+
+    /// Sets [`address`](Self::address).
+    pub fn with_address(mut self, address: String) -> Self {
+        self.address = address;
+        self
+    }
+
+    /// Sets [`port`](Self::port).
+    pub fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// Sets [`component`](Self::component).
+    pub fn with_component(mut self, component: u16) -> Self {
+        self.component = component;
+        self
+    }
+
+    /// Sets [`priority`](Self::priority).
+    pub fn with_priority(mut self, priority: u32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    /// Sets [`foundation`](Self::foundation).
+    pub fn with_foundation(mut self, foundation: String) -> Self {
+        self.foundation = foundation;
+        self
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -32,9 +32,7 @@ fn build_answerer() -> Result<rtc::peer_connection::RTCPeerConnection> {
         "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id",
     ] {
         media_engine.register_header_extension(
-            RTCRtpHeaderExtensionCapability {
-                uri: uri.to_owned(),
-            },
+            RTCRtpHeaderExtensionCapability::default().with_uri(uri.to_owned()),
             RtpCodecKind::Video,
             None,
         )?;

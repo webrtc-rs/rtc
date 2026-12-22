@@ -6,6 +6,7 @@ pub const LABEL_EXTRACTOR_DTLS_SRTP: &str = "EXTRACTOR-dtls_srtp";
 
 /// SessionKeys bundles the keys required to setup an SRTP session
 #[derive(Default, Debug, Clone)]
+#[non_exhaustive]
 pub struct SessionKeys {
     /// The master key used to protect outbound packets.
     pub local_master_key: Vec<u8>,
@@ -22,6 +23,7 @@ pub struct SessionKeys {
 /// can directly pass the keys themselves.
 /// After a Config is passed to a session it must not be modified.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct Config {
     /// The master keys and salts for both directions.
     pub keys: SessionKeys,
@@ -39,6 +41,44 @@ pub struct Config {
     pub local_rtcp_options: Option<ContextOption>,
     /// Replay-protection options for the inbound RTCP context. Enabled by default.
     pub remote_rtcp_options: Option<ContextOption>,
+}
+
+impl Config {
+    /// Sets [`keys`](Self::keys).
+    pub fn with_keys(mut self, keys: SessionKeys) -> Self {
+        self.keys = keys;
+        self
+    }
+
+    /// Sets [`profile`](Self::profile).
+    pub fn with_profile(mut self, profile: ProtectionProfile) -> Self {
+        self.profile = profile;
+        self
+    }
+
+    /// Sets [`local_rtp_options`](Self::local_rtp_options).
+    pub fn with_local_rtp_options(mut self, local_rtp_options: ContextOption) -> Self {
+        self.local_rtp_options = Some(local_rtp_options);
+        self
+    }
+
+    /// Sets [`remote_rtp_options`](Self::remote_rtp_options).
+    pub fn with_remote_rtp_options(mut self, remote_rtp_options: ContextOption) -> Self {
+        self.remote_rtp_options = Some(remote_rtp_options);
+        self
+    }
+
+    /// Sets [`local_rtcp_options`](Self::local_rtcp_options).
+    pub fn with_local_rtcp_options(mut self, local_rtcp_options: ContextOption) -> Self {
+        self.local_rtcp_options = Some(local_rtcp_options);
+        self
+    }
+
+    /// Sets [`remote_rtcp_options`](Self::remote_rtcp_options).
+    pub fn with_remote_rtcp_options(mut self, remote_rtcp_options: ContextOption) -> Self {
+        self.remote_rtcp_options = Some(remote_rtcp_options);
+        self
+    }
 }
 
 impl Config {

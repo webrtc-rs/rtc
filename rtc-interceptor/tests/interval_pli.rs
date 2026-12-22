@@ -22,26 +22,20 @@ fn chain() -> Box<dyn Interceptor> {
 
 /// A stream that negotiated `nack pli`.
 fn pli_stream(ssrc: u32) -> StreamInfo {
-    StreamInfo {
-        ssrc,
-        rtcp_feedback: vec![RTCPFeedback {
-            typ: "nack".to_owned(),
-            parameter: "pli".to_owned(),
-        }],
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(ssrc)
+        .with_rtcp_feedback(vec![
+            RTCPFeedback::default()
+                .with_typ("nack".to_owned())
+                .with_parameter("pli".to_owned()),
+        ])
 }
 
 /// A stream with plain `nack` — retransmission but not PLI.
 fn nack_only_stream(ssrc: u32) -> StreamInfo {
-    StreamInfo {
-        ssrc,
-        rtcp_feedback: vec![RTCPFeedback {
-            typ: "nack".to_owned(),
-            parameter: String::new(),
-        }],
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(ssrc)
+        .with_rtcp_feedback(vec![RTCPFeedback::default().with_typ("nack".to_owned())])
 }
 
 /// Every media SSRC a PLI was requested for, draining the write side.
@@ -96,10 +90,7 @@ fn only_streams_that_negotiated_pli_are_asked() {
 
     chain.bind_remote_stream(&pli_stream(1));
     chain.bind_remote_stream(&nack_only_stream(2));
-    chain.bind_remote_stream(&StreamInfo {
-        ssrc: 3,
-        ..Default::default()
-    });
+    chain.bind_remote_stream(&StreamInfo::default().with_ssrc(3));
 
     chain.handle_timeout(epoch).expect("handle_timeout");
     assert_eq!(

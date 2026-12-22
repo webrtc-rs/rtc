@@ -198,11 +198,11 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Rfc8888Interceptor {
                     self.max_report_size,
                 );
                 if !report.report_blocks.is_empty() {
-                    self.write_queue.push_back(TaggedPacket {
+                    self.write_queue.push_back(TaggedPacket::new(
                         now,
-                        transport: TransportContext::default(),
-                        message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(report)])),
-                    });
+                        TransportContext::default(),
+                        AttributedPacket::new(Packet::Rtcp(vec![Box::new(report)])),
+                    ));
                 }
             }
         }

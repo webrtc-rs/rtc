@@ -65,15 +65,13 @@
 //!
 //! # fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! // Example candidate from ICE gathering
-//! let candidate = RTCIceCandidate {
-//!     address: "192.168.1.100".to_string(),
-//!     port: 54321,
-//!     protocol: RTCIceProtocol::from("udp"),
-//!     typ: RTCIceCandidateType::Host,
-//!     component: 1,
-//!     priority: 2130706431,
-//!     ..Default::default()
-//! };
+//! let candidate = RTCIceCandidate::default()
+//!     .with_address("192.168.1.100".to_string())
+//!     .with_port(54321)
+//!     .with_protocol(RTCIceProtocol::from("udp"))
+//!     .with_typ(RTCIceCandidateType::Host)
+//!     .with_component(1)
+//!     .with_priority(2130706431);
 //!
 //! println!("Candidate type: {}", candidate.typ);
 //! println!("Address: {}:{}", candidate.address, candidate.port);

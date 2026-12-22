@@ -23,6 +23,7 @@ const PRT_REPORT_BLOCK_MIN_LENGTH: u16 = 8;
 /// |       Receipt time of packet (end_seq - 1) mod 65536          |
 /// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
+#[non_exhaustive]
 pub struct PacketReceiptTimesReportBlock {
     //not included in marshal/unmarshal
     /// The block's `T` field, which scales the receipt-time values.

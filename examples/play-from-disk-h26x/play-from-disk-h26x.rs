@@ -186,37 +186,33 @@ async fn run(
     // Create a MediaEngine object to configure the supported codec
     let mut media_engine = MediaEngine::default();
 
-    let audio_codec = RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: MIME_TYPE_OPUS.to_owned(),
-            clock_rate: 48000,
-            channels: 2,
-            sdp_fmtp_line: "".to_owned(),
-            rtcp_feedback: vec![],
-        },
-        payload_type: 120,
-        ..Default::default()
-    };
+    let audio_codec = RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(MIME_TYPE_OPUS.to_owned())
+                .with_clock_rate(48000)
+                .with_channels(2),
+        )
+        .with_payload_type(120);
 
-    let video_codec = RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: if is_hevc {
-                MIME_TYPE_HEVC.to_owned()
-            } else {
-                MIME_TYPE_H264.to_owned()
-            },
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: if is_hevc {
-                "".to_owned()
-            } else {
-                "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f".to_owned()
-            },
-            rtcp_feedback: vec![],
-        },
-        payload_type: if is_hevc { 98 } else { 102 },
-        ..Default::default()
-    };
+    let video_codec = RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(if is_hevc {
+                    MIME_TYPE_HEVC.to_owned()
+                } else {
+                    MIME_TYPE_H264.to_owned()
+                })
+                .with_clock_rate(90000)
+                .with_channels(0)
+                .with_sdp_fmtp_line(if is_hevc {
+                    "".to_owned()
+                } else {
+                    "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+                        .to_owned()
+                }),
+        )
+        .with_payload_type(if is_hevc { 98 } else { 102 });
 
     // Setup the codecs you want to use.
     if audio_file.is_some() {
@@ -235,10 +231,9 @@ async fn run(
 
     // Create RTC peer connection configuration
     let config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_string()],
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![
+            RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_string()]),
+        ])
         .build();
 
     // Create a new RTCPeerConnection
@@ -263,14 +258,11 @@ async fn run(
             format!("webrtc-rs-track-id-{}", kind),
             format!("webrtc-rs-track-label-{}", kind),
             kind,
-            vec![RTCRtpEncodingParameters {
-                rtp_coding_parameters: RTCRtpCodingParameters {
-                    ssrc: Some(*ssrc),
-                    ..Default::default()
-                },
-                codec: codec.rtp_codec.clone(),
-                ..Default::default()
-            }],
+            vec![
+                RTCRtpEncodingParameters::default()
+                    .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(*ssrc))
+                    .with_codec(codec.rtp_codec.clone()),
+            ],
         );
 
         // Add this newly created track to the PeerConnection
@@ -294,17 +286,15 @@ async fn run(
     peer_connection.set_remote_description(Instant::now(), offer)?;
 
     // Add local candidate
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: local_addr.ip().to_string(),
-            port: local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(local_addr.ip().to_string())
+                .with_port(local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     peer_connection.add_local_candidate(local_candidate_init)?;
 
@@ -496,7 +486,7 @@ async fn run(
             res = event_rx.recv() => {
                 match res {
                     Some(event) => {
-                        peer_connection.handle_event(TaggedRTCEvent { now: Instant::now(), event: event })?;
+                        peer_connection.handle_event(TaggedRTCEvent::new(Instant::now(), event))?;
                     }
                     None => {
                         eprintln!("event_rx.recv() is closed");
@@ -511,16 +501,7 @@ async fn run(
                 match res {
                     Ok((n, peer_addr)) => {
                         trace!("socket read {} bytes", n);
-                        peer_connection.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&buf[..n]),
-                        })?;
+                        peer_connection.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
                     }
                     Err(err) => {
                         eprintln!("socket read error {}", err);

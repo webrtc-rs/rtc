@@ -747,35 +747,37 @@ pub(crate) fn create_stream_info(
 ) -> interceptor::StreamInfo {
     let rtp_header_extensions: Vec<interceptor::RTPHeaderExtension> = header_extensions
         .iter()
-        .map(|h| interceptor::RTPHeaderExtension {
-            id: h.id,
-            uri: h.uri.clone(),
+        .map(|h| {
+            interceptor::RTPHeaderExtension::default()
+                .with_id(h.id)
+                .with_uri(h.uri.clone())
         })
         .collect();
 
     let feedbacks: Vec<_> = codec
         .rtcp_feedback
         .iter()
-        .map(|f| interceptor::RTCPFeedback {
-            typ: f.typ.clone(),
-            parameter: f.parameter.clone(),
+        .map(|f| {
+            interceptor::RTCPFeedback::default()
+                .with_typ(f.typ.clone())
+                .with_parameter(f.parameter.clone())
         })
         .collect();
 
-    interceptor::StreamInfo {
-        ssrc,
-        ssrc_rtx,
-        ssrc_fec,
-        payload_type,
-        payload_type_rtx,
-        payload_type_fec,
-        rtp_header_extensions,
-        mime_type: codec.mime_type.clone(),
-        clock_rate: codec.clock_rate,
-        channels: codec.channels,
-        sdp_fmtp_line: codec.sdp_fmtp_line.clone(),
-        rtcp_feedback: feedbacks,
-    }
+    let mut stream_info = interceptor::StreamInfo::default()
+        .with_ssrc(ssrc)
+        .with_payload_type(payload_type)
+        .with_rtp_header_extensions(rtp_header_extensions)
+        .with_mime_type(codec.mime_type.clone())
+        .with_clock_rate(codec.clock_rate)
+        .with_channels(codec.channels)
+        .with_sdp_fmtp_line(codec.sdp_fmtp_line.clone())
+        .with_rtcp_feedback(feedbacks);
+    stream_info.ssrc_rtx = ssrc_rtx;
+    stream_info.ssrc_fec = ssrc_fec;
+    stream_info.payload_type_rtx = payload_type_rtx;
+    stream_info.payload_type_fec = payload_type_fec;
+    stream_info
 }
 
 #[cfg(test)]

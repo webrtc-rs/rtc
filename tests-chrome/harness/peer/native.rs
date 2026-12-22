@@ -78,18 +78,16 @@ async fn sender_feedback_filter() -> Result<()> {
             rx.write_rtcp(
                 Instant::now(),
                 vec![
-                    Box::new(ReceiverReport {
-                        ssrc: 1234,
-                        reports: vec![ReceptionReport {
-                            ssrc: 1001,
-                            ..Default::default()
-                        }],
-                        ..Default::default()
-                    }),
-                    Box::new(PictureLossIndication {
-                        sender_ssrc: 1234,
-                        media_ssrc: 1001,
-                    }),
+                    Box::new(
+                        ReceiverReport::default()
+                            .with_ssrc(1234)
+                            .with_reports(vec![ReceptionReport::default().with_ssrc(1001)]),
+                    ),
+                    Box::new(
+                        PictureLossIndication::default()
+                            .with_sender_ssrc(1234)
+                            .with_media_ssrc(1001),
+                    ),
                 ],
             )?;
             while a.rtcp < expected {

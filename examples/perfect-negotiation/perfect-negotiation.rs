@@ -252,17 +252,15 @@ impl PerfectNegotiationHandler {
             local_addr.to_string()
         };
 
-        let candidate = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: "127.0.0.1".to_string(), // Always use 127.0.0.1 for localhost
-                port: local_addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let candidate = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address("127.0.0.1".to_string()) // Always use 127.0.0.1 for localhost
+                    .with_port(local_addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
 
         let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
         self.pc.add_local_candidate(local_candidate_init)?;
@@ -729,16 +727,7 @@ async fn run_peer(
                     _peer_addr = Some(src_addr);
 
                     let pc = negotiation.peer_connection();
-                    pc.handle_read(TaggedBytesMut {
-                        now: Instant::now(),
-                        transport: TransportContext {
-                            local_addr,
-                            peer_addr: src_addr,
-                            ecn: None,
-                            transport_protocol: TransportProtocol::UDP,
-                        },
-                        message: BytesMut::from(&buf[..n]),
-                    })?;
+                    pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, src_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
 
                     last_timeout = Instant::now();
                 }

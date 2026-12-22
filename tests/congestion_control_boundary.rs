@@ -31,14 +31,14 @@ fn chain_with_congestion_control() -> impl Interceptor {
 }
 
 fn annotated_report(attribute: Attribute) -> TaggedPacket {
-    TaggedPacket {
-        now: Instant::now(),
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(
+    TaggedPacket::new(
+        Instant::now(),
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtcp(vec![Box::new(
             rtcp::receiver_report::ReceiverReport::default(),
         )]))
         .with(attribute),
-    }
+    )
 }
 
 /// An estimate attached to inbound feedback survives the terminus
@@ -83,13 +83,13 @@ fn an_unannotated_report_still_stops_at_the_terminus() {
     let mut chain = chain_with_congestion_control();
 
     chain
-        .handle_read(TaggedPacket {
-            now: Instant::now(),
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(
+        .handle_read(TaggedPacket::new(
+            Instant::now(),
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtcp(vec![Box::new(
                 rtcp::receiver_report::ReceiverReport::default(),
             )])),
-        })
+        ))
         .expect("read");
 
     assert!(

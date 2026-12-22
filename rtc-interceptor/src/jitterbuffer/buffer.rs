@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 /// a callback, and these are diagnostics rather than control signals, so they are plain counters
 /// on the buffer instead.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct JitterBufferStats {
     /// Packets that arrived after a higher sequence number had already been seen.
     pub out_of_order: u64,
@@ -36,6 +37,7 @@ pub struct JitterBufferStats {
 /// time-based (a depth in milliseconds). So the buffer owns the state and the playout policy above
 /// it decides when to call [`JitterBuffer::begin_emitting`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum State {
     /// Filling; playout has not started, so nothing is handed out yet.
     #[default]
@@ -46,6 +48,7 @@ pub enum State {
 
 /// Why a packet was not stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Rejected {
     /// The same sequence number is already buffered.
     Duplicate,
@@ -347,19 +350,17 @@ mod tests {
     use std::time::Instant;
 
     fn packet(ssrc: u32, sequence_number: u16, timestamp: u32) -> TaggedPacket {
-        TaggedPacket {
-            now: Instant::now(),
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-                header: rtp::header::Header {
-                    ssrc,
-                    sequence_number,
-                    timestamp,
-                    ..Default::default()
-                },
-                ..Default::default()
-            })),
-        }
+        TaggedPacket::new(
+            Instant::now(),
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+                rtp::header::Header::default()
+                    .with_ssrc(ssrc)
+                    .with_sequence_number(sequence_number)
+                    .with_timestamp(timestamp),
+                Default::default(),
+            ))),
+        )
     }
 
     fn sequence_of(packet: &TaggedPacket) -> u16 {
@@ -477,11 +478,11 @@ mod tests {
     #[test]
     fn rtcp_is_not_stored() {
         let mut buffer = JitterBuffer::new(64);
-        let rtcp = TaggedPacket {
-            now: Instant::now(),
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtcp(vec![])),
-        };
+        let rtcp = TaggedPacket::new(
+            Instant::now(),
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtcp(vec![])),
+        );
         assert_eq!(Err(Rejected::ForeignSsrc), buffer.push(rtcp));
         assert!(buffer.is_empty());
     }

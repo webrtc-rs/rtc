@@ -65,6 +65,7 @@ impl From<CandidatePairState> for RTCStatsIceCandidatePairState {
 /// See [RTCIceCandidatePairStats](https://www.w3.org/TR/webrtc-stats/#candidatepair-dict*)
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct RTCIceCandidatePairStats {
     /// Base statistics fields (timestamp, type, id).
     #[serde(flatten)]

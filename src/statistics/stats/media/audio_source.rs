@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 /// See [RTCAudioSourceStats](https://www.w3.org/TR/webrtc-stats/#audiosourcestats-dict*)
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct RTCAudioSourceStats {
     /// Base media source statistics.
     #[serde(flatten)]

@@ -5,6 +5,7 @@ use shared::error::*;
 
 /// The config required to create a new `CandidatePeerReflexive`.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct CandidatePeerReflexiveConfig {
     /// The fields shared by every candidate type.
     pub base_config: CandidateConfig,
@@ -13,6 +14,26 @@ pub struct CandidatePeerReflexiveConfig {
     pub rel_addr: String,
     /// The base port, reported as `rport`.
     pub rel_port: u16,
+}
+
+impl CandidatePeerReflexiveConfig {
+    /// Sets [`base_config`](Self::base_config).
+    pub fn with_base_config(mut self, base_config: CandidateConfig) -> Self {
+        self.base_config = base_config;
+        self
+    }
+
+    /// Sets [`rel_addr`](Self::rel_addr).
+    pub fn with_rel_addr(mut self, rel_addr: String) -> Self {
+        self.rel_addr = rel_addr;
+        self
+    }
+
+    /// Sets [`rel_port`](Self::rel_port).
+    pub fn with_rel_port(mut self, rel_port: u16) -> Self {
+        self.rel_port = rel_port;
+        self
+    }
 }
 
 impl CandidatePeerReflexiveConfig {

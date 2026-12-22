@@ -13,11 +13,26 @@ use std::fmt;
 
 /// The Goodbye packet indicates that one or more sources are no longer active.
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
+#[non_exhaustive]
 pub struct Goodbye {
     /// The SSRC/CSRC identifiers that are no longer active
     pub sources: Vec<u32>,
     /// Optional text indicating the reason for leaving, e.g., "camera malfunction" or "RTP loop detected"
     pub reason: Bytes,
+}
+
+impl Goodbye {
+    /// Sets [`sources`](Self::sources).
+    pub fn with_sources(mut self, sources: Vec<u32>) -> Self {
+        self.sources = sources;
+        self
+    }
+
+    /// Sets [`reason`](Self::reason).
+    pub fn with_reason(mut self, reason: Bytes) -> Self {
+        self.reason = reason;
+        self
+    }
 }
 
 impl fmt::Display for Goodbye {

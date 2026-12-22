@@ -12,6 +12,7 @@ use std::time::Instant;
 ///
 /// Exhaustive: the owner is DTLS itself or something outside it, a binary choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HandshakeRetransmission {
     /// The DTLS retransmission timer (RFC 6347 §4.2.4), as without a carrier.
     Timer,
@@ -94,20 +95,16 @@ impl Retransmission {
                             // Alerts and application records do not supersede a
                             // pending flight. Keep them on the normal transmit path.
                             let len = record(&data).map_or(data.len(), |(_, len)| len);
-                            transmits.push_back(TransportMessage {
+                            transmits.push_back(TransportMessage::new(
                                 now,
                                 transport,
-                                message: data.split_to(len),
-                            });
+                                data.split_to(len),
+                            ));
                         }
                     }
                 }
                 if !flight.is_empty() {
-                    flights.push_back(TransportMessage {
-                        now,
-                        transport,
-                        message: flight,
-                    });
+                    flights.push_back(TransportMessage::new(now, transport, flight));
                 }
             }
         }
@@ -139,9 +136,9 @@ pub(crate) fn route_to(
     transport: TransportContext,
     datagrams: Vec<BytesMut>,
 ) {
-    transmits.extend(datagrams.into_iter().map(|message| TransportMessage {
-        now,
-        transport,
-        message,
-    }));
+    transmits.extend(
+        datagrams
+            .into_iter()
+            .map(|message| TransportMessage::new(now, transport, message)),
+    );
 }

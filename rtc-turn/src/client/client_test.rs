@@ -94,16 +94,11 @@ fn test_client_with_stun_send_binding_request() -> Result<()> {
 
     let mut buffer = vec![0u8; 2048];
     let (n, peer_addr) = conn.recv_from(&mut buffer)?;
-    client.handle_read(TransportMessage {
-        now: Instant::now(),
-        transport: TransportContext {
-            local_addr,
-            peer_addr,
-            transport_protocol: TransportProtocol::UDP,
-            ecn: None,
-        },
-        message: BytesMut::from(&buffer[..n]),
-    })?;
+    client.handle_read(TransportMessage::new(
+        Instant::now(),
+        TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP),
+        BytesMut::from(&buffer[..n]),
+    ))?;
 
     if let Some(event) = client.poll_event() {
         match event {
@@ -140,16 +135,11 @@ fn test_client_with_stun_send_binding_request_to_parallel() -> Result<()> {
     let mut buffer = vec![0u8; 2048];
     for _ in 0..2 {
         let (n, peer_addr) = conn.recv_from(&mut buffer)?;
-        client.handle_read(TransportMessage {
-            now: Instant::now(),
-            transport: TransportContext {
-                local_addr,
-                peer_addr,
-                transport_protocol: TransportProtocol::UDP,
-                ecn: None,
-            },
-            message: BytesMut::from(&buffer[..n]),
-        })?;
+        client.handle_read(TransportMessage::new(
+            Instant::now(),
+            TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP),
+            BytesMut::from(&buffer[..n]),
+        ))?;
     }
 
     let mut tids = HashSet::new();
@@ -918,10 +908,11 @@ fn test_an_error_reply_without_a_nonce_is_reported_under_the_id_allocate_returne
         let mut attributes: Vec<Box<dyn Setter>> = vec![
             Box::new(sent.transaction_id),
             Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_ERROR_RESPONSE)),
-            Box::new(ErrorCodeAttribute {
-                code,
-                reason: b"no".to_vec(),
-            }),
+            Box::new(
+                ErrorCodeAttribute::default()
+                    .with_code(code)
+                    .with_reason(b"no".to_vec()),
+            ),
         ];
         if let Some(nonce) = nonce {
             attributes.push(Box::new(nonce));
@@ -930,16 +921,11 @@ fn test_an_error_reply_without_a_nonce_is_reported_under_the_id_allocate_returne
         let mut reply = Message::new();
         reply.build(&attributes)?;
 
-        client.handle_read(TransportMessage {
-            now: start,
-            transport: TransportContext {
-                local_addr,
-                peer_addr: server_addr,
-                transport_protocol: TransportProtocol::UDP,
-                ecn: None,
-            },
-            message: BytesMut::from(&reply.raw[..]),
-        })?;
+        client.handle_read(TransportMessage::new(
+            start,
+            TransportContext::new(local_addr, server_addr, TransportProtocol::UDP),
+            BytesMut::from(&reply.raw[..]),
+        ))?;
 
         let mut error = None;
         while let Some(event) = client.poll_event() {
@@ -1038,10 +1024,11 @@ fn answer(
         Box::new(MessageType::new(request.typ.method, class)),
     ];
     if let Some((code, nonce)) = error {
-        setters.push(Box::new(ErrorCodeAttribute {
-            code,
-            reason: b"Stale Nonce".to_vec(),
-        }));
+        setters.push(Box::new(
+            ErrorCodeAttribute::default()
+                .with_code(code)
+                .with_reason(b"Stale Nonce".to_vec()),
+        ));
         setters.push(Box::new(Nonce::new(ATTR_NONCE, nonce.to_owned())));
     }
     setters.append(&mut attributes);
@@ -1052,16 +1039,15 @@ fn answer(
         .add_to(&mut reply)?;
     FINGERPRINT.add_to(&mut reply)?;
 
-    client.handle_read(TransportMessage {
+    client.handle_read(TransportMessage::new(
         now,
-        transport: TransportContext {
-            local_addr: STALE_NONCE_LOCAL.parse().unwrap(),
-            peer_addr: STALE_NONCE_SERVER.parse().unwrap(),
-            transport_protocol: TransportProtocol::UDP,
-            ecn: None,
-        },
-        message: BytesMut::from(&reply.raw[..]),
-    })
+        TransportContext::new(
+            STALE_NONCE_LOCAL.parse().unwrap(),
+            STALE_NONCE_SERVER.parse().unwrap(),
+            TransportProtocol::UDP,
+        ),
+        BytesMut::from(&reply.raw[..]),
+    ))
 }
 
 /// A Refresh rejected with 438 goes out again at once with the new nonce. Waiting for the next
@@ -1701,15 +1687,12 @@ fn test_the_authenticated_retry_carries_a_fresh_id_and_reports_under_the_one_all
             },
             test_crypto_provider(),
         )?;
-        let from_server = |message: &Message| TransportMessage {
-            now: start,
-            transport: TransportContext {
-                local_addr,
-                peer_addr: server_addr,
-                transport_protocol: TransportProtocol::UDP,
-                ecn: None,
-            },
-            message: BytesMut::from(&message.raw[..]),
+        let from_server = |message: &Message| {
+            TransportMessage::new(
+                start,
+                TransportContext::new(local_addr, server_addr, TransportProtocol::UDP),
+                BytesMut::from(&message.raw[..]),
+            )
         };
         let decode = |transmit: TransportMessage<BytesMut>| -> Result<Message> {
             let mut sent = Message::new();
@@ -1730,10 +1713,11 @@ fn test_the_authenticated_retry_carries_a_fresh_id_and_reports_under_the_one_all
         challenge.build(&[
             Box::new(anonymous.transaction_id),
             Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_ERROR_RESPONSE)),
-            Box::new(ErrorCodeAttribute {
-                code: CODE_UNAUTHORIZED,
-                reason: b"Unauthorized".to_vec(),
-            }),
+            Box::new(
+                ErrorCodeAttribute::default()
+                    .with_code(CODE_UNAUTHORIZED)
+                    .with_reason(b"Unauthorized".to_vec()),
+            ),
             Box::new(Nonce::new(ATTR_NONCE, "nonce".to_owned())),
             Box::new(Realm::new(ATTR_REALM, "realm".to_owned())),
             Box::new(FINGERPRINT),
@@ -1790,10 +1774,11 @@ fn test_the_authenticated_retry_carries_a_fresh_id_and_reports_under_the_one_all
                 refusal.build(&[
                     Box::new(retry.transaction_id),
                     Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_ERROR_RESPONSE)),
-                    Box::new(ErrorCodeAttribute {
-                        code: CODE_FORBIDDEN,
-                        reason: b"Forbidden".to_vec(),
-                    }),
+                    Box::new(
+                        ErrorCodeAttribute::default()
+                            .with_code(CODE_FORBIDDEN)
+                            .with_reason(b"Forbidden".to_vec()),
+                    ),
                     Box::new(FINGERPRINT),
                 ])?;
                 client.handle_read(from_server(&refusal))?;
@@ -1842,15 +1827,12 @@ fn a_rejected_allocate_reports_its_stun_error_code() -> Result<()> {
         },
         test_crypto_provider(),
     )?;
-    let from_server = |message: &Message| TransportMessage {
-        now: start,
-        transport: TransportContext {
-            local_addr,
-            peer_addr: server_addr,
-            transport_protocol: TransportProtocol::UDP,
-            ecn: None,
-        },
-        message: BytesMut::from(&message.raw[..]),
+    let from_server = |message: &Message| {
+        TransportMessage::new(
+            start,
+            TransportContext::new(local_addr, server_addr, TransportProtocol::UDP),
+            BytesMut::from(&message.raw[..]),
+        )
     };
     let decode = |transmit: TransportMessage<BytesMut>| -> Result<Message> {
         let mut sent = Message::new();
@@ -1869,10 +1851,11 @@ fn a_rejected_allocate_reports_its_stun_error_code() -> Result<()> {
     challenge.build(&[
         Box::new(anonymous.transaction_id),
         Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_ERROR_RESPONSE)),
-        Box::new(ErrorCodeAttribute {
-            code: CODE_UNAUTHORIZED,
-            reason: b"Unauthorized".to_vec(),
-        }),
+        Box::new(
+            ErrorCodeAttribute::default()
+                .with_code(CODE_UNAUTHORIZED)
+                .with_reason(b"Unauthorized".to_vec()),
+        ),
         Box::new(Nonce::new(ATTR_NONCE, "nonce".to_owned())),
         Box::new(Realm::new(ATTR_REALM, "realm".to_owned())),
         Box::new(FINGERPRINT),
@@ -1888,10 +1871,11 @@ fn a_rejected_allocate_reports_its_stun_error_code() -> Result<()> {
     refusal.build(&[
         Box::new(retry.transaction_id),
         Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_ERROR_RESPONSE)),
-        Box::new(ErrorCodeAttribute {
-            code: CODE_ALLOC_QUOTA_REACHED,
-            reason: b"Allocation Quota Reached".to_vec(),
-        }),
+        Box::new(
+            ErrorCodeAttribute::default()
+                .with_code(CODE_ALLOC_QUOTA_REACHED)
+                .with_reason(b"Allocation Quota Reached".to_vec()),
+        ),
         Box::new(FINGERPRINT),
     ])?;
     client.handle_read(from_server(&refusal))?;
@@ -1937,22 +1921,18 @@ fn a_rejected_anonymous_allocate_reports_its_stun_error_code() -> Result<()> {
     refusal.build(&[
         Box::new(anonymous.transaction_id),
         Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_ERROR_RESPONSE)),
-        Box::new(ErrorCodeAttribute {
-            code: CODE_FORBIDDEN,
-            reason: b"Forbidden".to_vec(),
-        }),
+        Box::new(
+            ErrorCodeAttribute::default()
+                .with_code(CODE_FORBIDDEN)
+                .with_reason(b"Forbidden".to_vec()),
+        ),
         Box::new(FINGERPRINT),
     ])?;
-    client.handle_read(TransportMessage {
-        now: start,
-        transport: TransportContext {
-            local_addr,
-            peer_addr: server_addr,
-            transport_protocol: TransportProtocol::UDP,
-            ecn: None,
-        },
-        message: BytesMut::from(&refusal.raw[..]),
-    })?;
+    client.handle_read(TransportMessage::new(
+        start,
+        TransportContext::new(local_addr, server_addr, TransportProtocol::UDP),
+        BytesMut::from(&refusal.raw[..]),
+    ))?;
 
     match client.poll_event() {
         Some(Event::AllocateError(id, Error::ErrTurnAllocateRejected { code, reason })) => {
@@ -2001,16 +1981,11 @@ fn an_allocate_error_outside_the_stun_range_is_not_a_typed_rejection() -> Result
         ])?;
         refusal.add(ATTR_ERROR_CODE, &[0, 0, class, number, b'x']);
         FINGERPRINT.add_to(&mut refusal)?;
-        client.handle_read(TransportMessage {
-            now: start,
-            transport: TransportContext {
-                local_addr,
-                peer_addr: server_addr,
-                transport_protocol: TransportProtocol::UDP,
-                ecn: None,
-            },
-            message: BytesMut::from(&refusal.raw[..]),
-        })?;
+        client.handle_read(TransportMessage::new(
+            start,
+            TransportContext::new(local_addr, server_addr, TransportProtocol::UDP),
+            BytesMut::from(&refusal.raw[..]),
+        ))?;
 
         match client.poll_event() {
             Some(Event::AllocateError(_, err)) => assert!(
@@ -2092,10 +2067,7 @@ impl TestClient {
         challenge.build(&[
             Box::new(request.transaction_id),
             Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_ERROR_RESPONSE)),
-            Box::new(ErrorCodeAttribute {
-                code: stun::error_code::CODE_UNAUTHORIZED,
-                reason: vec![],
-            }),
+            Box::new(ErrorCodeAttribute::default().with_code(stun::error_code::CODE_UNAUTHORIZED)),
             Box::new(Nonce::new(ATTR_NONCE, "nonce".to_owned())),
             Box::new(Realm::new(ATTR_REALM, "realm".to_owned())),
         ])?;
@@ -2115,16 +2087,11 @@ impl TestClient {
     }
 
     fn receive(&mut self, from: &str, data: &[u8]) -> Result<()> {
-        self.client.handle_read(TransportMessage {
-            now: self.now,
-            transport: TransportContext {
-                local_addr: self.client.local_addr,
-                peer_addr: addr(from),
-                transport_protocol: TransportProtocol::UDP,
-                ecn: None,
-            },
-            message: BytesMut::from(data),
-        })
+        self.client.handle_read(TransportMessage::new(
+            self.now,
+            TransportContext::new(self.client.local_addr, addr(from), TransportProtocol::UDP),
+            BytesMut::from(data),
+        ))
     }
 
     /// Everything a forged response could have changed.
@@ -2240,10 +2207,11 @@ fn test_forged_success_responses_are_discarded() -> Result<()> {
         altered[MESSAGE_HEADER_SIZE + 5] ^= 1;
         let mut binding = forged(600);
         binding[1] = Box::new(BINDING_SUCCESS);
-        binding.push(Box::new(XorMappedAddress {
-            ip: addr("203.0.113.1:1").ip(),
-            port: 1,
-        }));
+        binding.push(Box::new(
+            XorMappedAddress::default()
+                .with_ip(addr("203.0.113.1:1").ip())
+                .with_port(1),
+        ));
         let mut binding_error = forged(600);
         binding_error[1] = Box::new(MessageType::new(METHOD_BINDING, CLASS_ERROR_RESPONSE));
         for (name, forged) in [
@@ -2296,10 +2264,9 @@ fn test_error_responses_may_be_unsigned() -> Result<()> {
                 &[
                     Box::new(request.transaction_id),
                     Box::new(MessageType::new(request.typ.method, CLASS_ERROR_RESPONSE)),
-                    Box::new(ErrorCodeAttribute {
-                        code: stun::error_code::CODE_FORBIDDEN,
-                        reason: vec![],
-                    }),
+                    Box::new(
+                        ErrorCodeAttribute::default().with_code(stun::error_code::CODE_FORBIDDEN),
+                    ),
                 ],
                 password,
             );
@@ -2472,10 +2439,7 @@ fn test_server_may_answer_from_another_address() -> Result<()> {
         &[
             Box::new(request.transaction_id),
             Box::new(MessageType::new(request.typ.method, CLASS_ERROR_RESPONSE)),
-            Box::new(ErrorCodeAttribute {
-                code: stun::error_code::CODE_STALE_NONCE,
-                reason: vec![],
-            }),
+            Box::new(ErrorCodeAttribute::default().with_code(stun::error_code::CODE_STALE_NONCE)),
         ],
         None,
     );
@@ -2495,10 +2459,11 @@ fn test_unsigned_responses_need_the_transaction() -> Result<()> {
             &[
                 Box::new(tid),
                 Box::new(BINDING_SUCCESS),
-                Box::new(XorMappedAddress {
-                    ip: addr("203.0.113.1:1").ip(),
-                    port: 1,
-                }),
+                Box::new(
+                    XorMappedAddress::default()
+                        .with_ip(addr("203.0.113.1:1").ip())
+                        .with_port(1),
+                ),
             ],
             None,
         )
@@ -2911,23 +2876,23 @@ impl AllocateHarness {
         all.push(Box::new(FINGERPRINT));
         let mut response = Message::new();
         response.build(&all)?;
-        self.client.handle_read(TransportMessage {
-            now: self.start,
-            transport: TransportContext {
-                local_addr: addr(ALLOCATE_LOCAL),
-                peer_addr: addr(ALLOCATE_SERVER),
-                transport_protocol: TransportProtocol::UDP,
-                ecn: None,
-            },
-            message: BytesMut::from(&response.raw[..]),
-        })
+        self.client.handle_read(TransportMessage::new(
+            self.start,
+            TransportContext::new(
+                addr(ALLOCATE_LOCAL),
+                addr(ALLOCATE_SERVER),
+                TransportProtocol::UDP,
+            ),
+            BytesMut::from(&response.raw[..]),
+        ))
     }
 
     fn error(code: ErrorCode, nonce: Option<&str>) -> Vec<Box<dyn Setter>> {
-        let mut setters: Vec<Box<dyn Setter>> = vec![Box::new(ErrorCodeAttribute {
-            code,
-            reason: b"reason".to_vec(),
-        })];
+        let mut setters: Vec<Box<dyn Setter>> = vec![Box::new(
+            ErrorCodeAttribute::default()
+                .with_code(code)
+                .with_reason(b"reason".to_vec()),
+        )];
         if let Some(nonce) = nonce {
             setters.push(Box::new(Nonce::new(ATTR_NONCE, nonce.to_owned())));
             setters.push(Box::new(Realm::new(ATTR_REALM, "realm".to_owned())));

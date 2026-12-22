@@ -67,17 +67,16 @@ impl TcpPeerRunner {
 
         // Create TCP active candidate for offer side
         // Port 9 (discard) is used as placeholder for active candidates
-        let offer_candidate = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "tcp".to_owned(),
-                address: "127.0.0.1".to_string(),
-                port: 9, // Placeholder port for active candidates
-                component: 1,
-                ..Default::default()
-            },
-            tcp_type: ice::tcp_type::TcpType::Active,
-        }
-        .new_candidate_host()?;
+        let offer_candidate = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("tcp".to_owned())
+                    .with_address("127.0.0.1".to_string())
+                    .with_port(9) // Placeholder port for active candidates
+                    .with_component(1),
+            )
+            .with_tcp_type(ice::tcp_type::TcpType::Active)
+            .new_candidate_host()?;
         offer_pc.add_local_candidate(RTCIceCandidate::from(&offer_candidate).to_json()?)?;
 
         // Configure answer peer with TCP passive candidate
@@ -97,17 +96,16 @@ impl TcpPeerRunner {
             .build(Instant::now())?;
 
         // Create TCP passive candidate for answer side
-        let answer_candidate = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "tcp".to_owned(),
-                address: passive_local_addr.ip().to_string(),
-                port: passive_local_addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            tcp_type: ice::tcp_type::TcpType::Passive,
-        }
-        .new_candidate_host()?;
+        let answer_candidate = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("tcp".to_owned())
+                    .with_address(passive_local_addr.ip().to_string())
+                    .with_port(passive_local_addr.port())
+                    .with_component(1),
+            )
+            .with_tcp_type(ice::tcp_type::TcpType::Passive)
+            .new_candidate_host()?;
         answer_pc.add_local_candidate(RTCIceCandidate::from(&answer_candidate).to_json()?)?;
 
         Ok(Self {
@@ -343,16 +341,7 @@ async fn test_ice_tcp_active_passive_connection() -> Result<()> {
                     offer_decoder.extend_from_slice(&offer_buf[..n]);
                     while let Some(packet) = offer_decoder.next_packet() {
                         let peer_addr = runner.passive_local_addr;
-                        runner.offer_pc.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr: offer_local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::TCP,
-                            },
-                            message: BytesMut::from(&packet[..]),
-                        }).ok();
+                        runner.offer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(offer_local_addr, peer_addr, TransportProtocol::TCP), BytesMut::from(&packet[..]))).ok();
                     }
                 }
             }
@@ -372,16 +361,7 @@ async fn test_ice_tcp_active_passive_connection() -> Result<()> {
                         let peer_addr = answer_stream.as_ref()
                             .and_then(|s| s.peer_addr().ok())
                             .unwrap_or_else(|| "127.0.0.1:0".parse().unwrap());
-                        runner.answer_pc.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr: runner.passive_local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::TCP,
-                            },
-                            message: BytesMut::from(&packet[..]),
-                        }).ok();
+                        runner.answer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(runner.passive_local_addr, peer_addr, TransportProtocol::TCP), BytesMut::from(&packet[..]))).ok();
                     }
                 }
             }
@@ -707,16 +687,7 @@ async fn test_ice_tcp_bidirectional_data_channel() -> Result<()> {
                 {
                     offer_decoder.extend_from_slice(&offer_buf[..n]);
                     while let Some(packet) = offer_decoder.next_packet() {
-                        runner.offer_pc.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr: offer_local_addr,
-                                peer_addr: runner.passive_local_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::TCP,
-                            },
-                            message: BytesMut::from(&packet[..]),
-                        }).ok();
+                        runner.offer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(offer_local_addr, runner.passive_local_addr, TransportProtocol::TCP), BytesMut::from(&packet[..]))).ok();
                     }
                 }
             }
@@ -735,16 +706,7 @@ async fn test_ice_tcp_bidirectional_data_channel() -> Result<()> {
                         let peer_addr = answer_stream.as_ref()
                             .and_then(|s| s.peer_addr().ok())
                             .unwrap_or_else(|| "127.0.0.1:0".parse().unwrap());
-                        runner.answer_pc.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr: runner.passive_local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::TCP,
-                            },
-                            message: BytesMut::from(&packet[..]),
-                        }).ok();
+                        runner.answer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(runner.passive_local_addr, peer_addr, TransportProtocol::TCP), BytesMut::from(&packet[..]))).ok();
                     }
                 }
             }

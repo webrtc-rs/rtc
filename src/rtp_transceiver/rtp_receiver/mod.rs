@@ -365,10 +365,9 @@ impl RTCRtpReceiver<'_> {
     /// #     remote_ssrc: u32,
     /// # ) -> Result<(), Box<dyn std::error::Error>> {
     /// if let Some(mut receiver) = peer_connection.rtp_receiver(receiver_id) {
-    ///     let pli = PictureLossIndication {
-    ///         sender_ssrc: 0,
-    ///         media_ssrc: remote_ssrc,
-    ///     };
+    ///     let pli = PictureLossIndication::default()
+    ///         .with_sender_ssrc(0)
+    ///         .with_media_ssrc(remote_ssrc);
     ///     receiver.write_rtcp(Instant::now(), vec![Box::new(pli)])?;
     /// }
     /// # Ok(())

@@ -114,16 +114,14 @@ fn context(
 }
 
 fn rtp_packet(sequence_number: u16) -> Result<Vec<u8>> {
-    Ok(rtp::Packet {
-        header: rtp::Header {
-            version: 2,
-            sequence_number,
-            timestamp: 0x1234_5678,
-            ssrc: 0x1122_3344,
-            ..Default::default()
-        },
-        payload: vec![0x41; 48].into(),
-    }
+    Ok(rtp::Packet::new(
+        rtp::Header::default()
+            .with_version(2)
+            .with_sequence_number(sequence_number)
+            .with_timestamp(0x1234_5678)
+            .with_ssrc(0x1122_3344),
+        vec![0x41; 48].into(),
+    )
     .marshal()?
     .to_vec())
 }
@@ -322,12 +320,12 @@ impl CountingProvider {
     fn new() -> Self {
         Self {
             crypto: CountingCrypto {
-                inner: crypto::providers::RingCrypto,
+                inner: crypto::providers::RingCrypto::default(),
                 stream_constructions: AtomicUsize::new(0),
                 aead_constructions: AtomicUsize::new(0),
                 mac_constructions: AtomicUsize::new(0),
             },
-            random: crypto::providers::RingRandom,
+            random: crypto::providers::RingRandom::default(),
         }
     }
 }

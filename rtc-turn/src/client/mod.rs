@@ -124,6 +124,7 @@ enum AllocateState {
 // -: 63500 ms  failed
 
 /// ClientConfig is a bag of config parameters for Client.
+#[non_exhaustive]
 pub struct ClientConfig {
     /// The STUN server to use for Binding requests, as `host:port`. May be empty.
     pub stun_serv_addr: String, // STUN server address (e.g. "stun.abc.com:3478")
@@ -149,6 +150,71 @@ pub struct ClientConfig {
     /// A shorter cap can also keep the client-to-server NAT mapping active when an allocation
     /// waits without carrying application traffic. Values below one second are rounded up.
     pub allocation_refresh_interval_cap: Option<Duration>,
+}
+
+impl ClientConfig {
+    /// Sets [`stun_serv_addr`](Self::stun_serv_addr).
+    pub fn with_stun_serv_addr(mut self, stun_serv_addr: String) -> Self {
+        self.stun_serv_addr = stun_serv_addr;
+        self
+    }
+
+    /// Sets [`turn_serv_addr`](Self::turn_serv_addr).
+    pub fn with_turn_serv_addr(mut self, turn_serv_addr: String) -> Self {
+        self.turn_serv_addr = turn_serv_addr;
+        self
+    }
+
+    /// Sets [`local_addr`](Self::local_addr).
+    pub fn with_local_addr(mut self, local_addr: SocketAddr) -> Self {
+        self.local_addr = local_addr;
+        self
+    }
+
+    /// Sets [`transport_protocol`](Self::transport_protocol).
+    pub fn with_transport_protocol(mut self, transport_protocol: TransportProtocol) -> Self {
+        self.transport_protocol = transport_protocol;
+        self
+    }
+
+    /// Sets [`username`](Self::username).
+    pub fn with_username(mut self, username: String) -> Self {
+        self.username = username;
+        self
+    }
+
+    /// Sets [`password`](Self::password).
+    pub fn with_password(mut self, password: String) -> Self {
+        self.password = password;
+        self
+    }
+
+    /// Sets [`realm`](Self::realm).
+    pub fn with_realm(mut self, realm: String) -> Self {
+        self.realm = realm;
+        self
+    }
+
+    /// Sets [`software`](Self::software).
+    pub fn with_software(mut self, software: String) -> Self {
+        self.software = software;
+        self
+    }
+
+    /// Sets [`rto_in_ms`](Self::rto_in_ms).
+    pub fn with_rto_in_ms(mut self, rto_in_ms: u64) -> Self {
+        self.rto_in_ms = rto_in_ms;
+        self
+    }
+
+    /// Sets [`allocation_refresh_interval_cap`](Self::allocation_refresh_interval_cap).
+    pub fn with_allocation_refresh_interval_cap(
+        mut self,
+        allocation_refresh_interval_cap: Duration,
+    ) -> Self {
+        self.allocation_refresh_interval_cap = Some(allocation_refresh_interval_cap);
+        self
+    }
 }
 
 impl Default for ClientConfig {
@@ -925,16 +991,11 @@ impl Client {
 
     /// WriteTo sends data to the specified destination using the base socket.
     fn write_to(&mut self, now: Instant, data: &[u8], remote: SocketAddr) {
-        self.transmits.push_back(TransportMessage {
+        self.transmits.push_back(TransportMessage::new(
             now,
-            transport: TransportContext {
-                local_addr: self.local_addr,
-                peer_addr: remote,
-                transport_protocol: self.transport_protocol,
-                ecn: None,
-            },
-            message: BytesMut::from(data),
-        });
+            TransportContext::new(self.local_addr, remote, self.transport_protocol),
+            BytesMut::from(data),
+        ));
     }
 
     /// Undoes the state a request that ran out of retransmissions left waiting on its answer, so

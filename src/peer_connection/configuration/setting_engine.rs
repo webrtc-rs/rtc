@@ -129,6 +129,7 @@ pub(crate) const RECEIVE_MTU: usize = 1460;
 /// and when to send keepalive packets. Adjust these for different network
 /// conditions (mobile, satellite, etc.).
 #[derive(Default, Clone)]
+#[non_exhaustive]
 pub struct Timeout {
     /// Duration without network activity before ICE is considered disconnected.
     /// Default: 5 seconds.
@@ -169,6 +170,7 @@ pub struct Timeout {
 
 /// Data-channel configuration for in-band channels.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct DataChannel {
     /// Maximum time to wait for a peer's `DATA_CHANNEL_ACK` before failing an
     /// in-band data channel. `None` disables the timeout.
@@ -185,6 +187,7 @@ impl Default for DataChannel {
 
 /// MulticastDNS configuration for mDNS.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct MulticastDNS {
     /// Duration without network activity before mDNS query is considered failed.
     /// Default: 10 seconds.
@@ -195,6 +198,32 @@ pub struct MulticastDNS {
     pub local_name: String,
     /// Control mDNS local IP address
     pub local_ip: Option<IpAddr>,
+}
+
+impl MulticastDNS {
+    /// Sets [`timeout`](Self::timeout).
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Sets [`mode`](Self::mode).
+    pub fn with_mode(mut self, mode: MulticastDnsMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Sets [`local_name`](Self::local_name).
+    pub fn with_local_name(mut self, local_name: String) -> Self {
+        self.local_name = local_name;
+        self
+    }
+
+    /// Sets [`local_ip`](Self::local_ip).
+    pub fn with_local_ip(mut self, local_ip: IpAddr) -> Self {
+        self.local_ip = Some(local_ip);
+        self
+    }
 }
 
 impl Default for MulticastDNS {
@@ -255,6 +284,7 @@ impl IceCandidateFilters {
 /// Controls which types of candidates are gathered, NAT mappings,
 /// and custom network filtering.
 #[derive(Default, Clone)]
+#[non_exhaustive]
 pub struct Candidates {
     /// Enable ICE Lite mode (only respond to connectivity checks, don't initiate).
     pub ice_lite: bool,
@@ -286,6 +316,7 @@ pub struct Candidates {
 /// Larger windows provide better protection against packet reordering
 /// but consume more memory. Set to 0 to disable replay protection (not recommended).
 #[derive(Default, Copy, Clone)]
+#[non_exhaustive]
 pub struct ReplayProtection {
     /// DTLS replay protection window size (in packets).
     pub dtls: usize,

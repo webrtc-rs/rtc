@@ -70,50 +70,39 @@ fn generators() -> impl Interceptor {
 
 /// A stream that negotiates everything the generators above key off.
 fn stream() -> StreamInfo {
-    StreamInfo {
-        ssrc: SSRC,
-        clock_rate: 90_000,
-        mime_type: "video/VP8".to_owned(),
-        payload_type: 96,
-        rtcp_feedback: vec![
-            RTCPFeedback {
-                typ: "nack".to_owned(),
-                parameter: String::new(),
-            },
-            RTCPFeedback {
-                typ: "nack".to_owned(),
-                parameter: "pli".to_owned(),
-            },
-            RTCPFeedback {
-                typ: "transport-cc".to_owned(),
-                parameter: String::new(),
-            },
-        ],
-        rtp_header_extensions: vec![RTPHeaderExtension {
-            uri: TRANSPORT_CC_URI.to_owned(),
-            id: 5,
-        }],
-        ..Default::default()
-    }
+    StreamInfo::default()
+        .with_ssrc(SSRC)
+        .with_clock_rate(90_000)
+        .with_mime_type("video/VP8".to_owned())
+        .with_payload_type(96)
+        .with_rtcp_feedback(vec![
+            RTCPFeedback::default().with_typ("nack".to_owned()),
+            RTCPFeedback::default()
+                .with_typ("nack".to_owned())
+                .with_parameter("pli".to_owned()),
+            RTCPFeedback::default().with_typ("transport-cc".to_owned()),
+        ])
+        .with_rtp_header_extensions(vec![
+            RTPHeaderExtension::default()
+                .with_uri(TRANSPORT_CC_URI.to_owned())
+                .with_id(5),
+        ])
 }
 
 fn rtp(now: Instant, sequence_number: u16) -> TaggedPacket {
-    TaggedPacket {
+    TaggedPacket::new(
         now,
-        transport: TransportContext::default(),
-        message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-            header: rtp::header::Header {
-                version: 2,
-                payload_type: 96,
-                sequence_number,
-                timestamp: u32::from(sequence_number) * 3_000,
-                ssrc: SSRC,
-                ..Default::default()
-            },
-            payload: vec![0xAA; 100].into(),
-            ..Default::default()
-        })),
-    }
+        TransportContext::default(),
+        AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+            rtp::header::Header::default()
+                .with_version(2)
+                .with_payload_type(96)
+                .with_sequence_number(sequence_number)
+                .with_timestamp(u32::from(sequence_number) * 3_000)
+                .with_ssrc(SSRC),
+            vec![0xAA; 100].into(),
+        ))),
+    )
 }
 
 /// Drain both ends, panicking on any empty RTCP packet. Returns how many packets were seen.

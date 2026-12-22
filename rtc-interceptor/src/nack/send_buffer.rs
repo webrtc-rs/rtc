@@ -160,13 +160,10 @@ mod tests {
     use super::*;
 
     fn make_packet(seq: u16) -> rtp::Packet {
-        rtp::Packet {
-            header: rtp::header::Header {
-                sequence_number: seq,
-                ..Default::default()
-            },
-            payload: vec![seq as u8].into(),
-        }
+        rtp::Packet::new(
+            rtp::header::Header::default().with_sequence_number(seq),
+            vec![seq as u8].into(),
+        )
     }
 
     #[test]

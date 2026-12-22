@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 /// See [RTCAudioPlayoutStats](https://www.w3.org/TR/webrtc-stats/#playoutstats-dict*)
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct RTCAudioPlayoutStats {
     /// Base statistics fields (timestamp, type, id).
     #[serde(flatten)]

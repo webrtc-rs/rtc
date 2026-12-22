@@ -26,7 +26,15 @@ use std::fmt;
 ///
 /// Other RTCP packet types may follow in any order. Packet types may appear more than once.
 #[derive(Debug, Default, PartialEq, Clone)]
+#[non_exhaustive]
 pub struct CompoundPacket(pub Vec<Box<dyn Packet>>);
+
+impl CompoundPacket {
+    /// Wraps the value.
+    pub const fn new(value: Vec<Box<dyn Packet>>) -> Self {
+        Self(value)
+    }
+}
 
 impl fmt::Display for CompoundPacket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

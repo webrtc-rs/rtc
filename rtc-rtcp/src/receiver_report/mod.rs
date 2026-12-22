@@ -16,6 +16,7 @@ pub(super) const RR_REPORT_OFFSET: usize = RR_SSRC_OFFSET + SSRC_LENGTH;
 
 /// A ReceiverReport (RR) packet provides reception quality feedback for an RTP stream
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
+#[non_exhaustive]
 pub struct ReceiverReport {
     /// The synchronization source identifier for the originator of this RR packet.
     pub ssrc: u32,
@@ -27,6 +28,26 @@ pub struct ReceiverReport {
     /// Extension contains additional, payload-specific information that needs to
     /// be reported regularly about the receiver.
     pub profile_extensions: Bytes,
+}
+
+impl ReceiverReport {
+    /// Sets [`ssrc`](Self::ssrc).
+    pub fn with_ssrc(mut self, ssrc: u32) -> Self {
+        self.ssrc = ssrc;
+        self
+    }
+
+    /// Sets [`reports`](Self::reports).
+    pub fn with_reports(mut self, reports: Vec<ReceptionReport>) -> Self {
+        self.reports = reports;
+        self
+    }
+
+    /// Sets [`profile_extensions`](Self::profile_extensions).
+    pub fn with_profile_extensions(mut self, profile_extensions: Bytes) -> Self {
+        self.profile_extensions = profile_extensions;
+        self
+    }
 }
 
 impl fmt::Display for ReceiverReport {

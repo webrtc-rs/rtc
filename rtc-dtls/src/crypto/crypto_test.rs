@@ -340,10 +340,7 @@ impl SigningKey for MockSigner {
     }
 
     fn public_key(&self) -> PublicKey<'_> {
-        PublicKey {
-            encoding: PublicKeyEncoding::SubjectPublicKeyInfoDer,
-            bytes: &[],
-        }
+        PublicKey::new(PublicKeyEncoding::SubjectPublicKeyInfoDer, &[])
     }
 
     fn sign(

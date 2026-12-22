@@ -70,6 +70,7 @@ const MAX_METRIC_BLOCKS: usize = 16384;
 /// [RFC 3168]: https://www.rfc-editor.org/rfc/rfc3168#section-5
 #[derive(Debug, PartialEq, Eq, Default, Clone, Copy)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum Ecn {
     /// `00` — Not ECN-Capable Transport.
     #[default]
@@ -113,6 +114,7 @@ impl fmt::Display for Ecn {
 /// A metric block has no sequence number of its own — it is positional. The *i*th block in a
 /// report block describes sequence number `begin_sequence + i`.
 #[derive(Debug, PartialEq, Eq, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct CcFeedbackMetricBlock {
     /// Whether the packet arrived. When `false` the remaining fields carry no information and
     /// are decoded as zero, per [RFC 8888] §3.1.
@@ -125,6 +127,26 @@ pub struct CcFeedbackMetricBlock {
     ///
     /// Thirteen bits, so at most 8191 — about 8 s. Meaningful only when `received`.
     pub arrival_time_offset: u16,
+}
+
+impl CcFeedbackMetricBlock {
+    /// Sets [`received`](Self::received).
+    pub fn with_received(mut self, received: bool) -> Self {
+        self.received = received;
+        self
+    }
+
+    /// Sets [`ecn`](Self::ecn).
+    pub fn with_ecn(mut self, ecn: Ecn) -> Self {
+        self.ecn = ecn;
+        self
+    }
+
+    /// Sets [`arrival_time_offset`](Self::arrival_time_offset).
+    pub fn with_arrival_time_offset(mut self, arrival_time_offset: u16) -> Self {
+        self.arrival_time_offset = arrival_time_offset;
+        self
+    }
 }
 
 impl CcFeedbackMetricBlock {
@@ -166,6 +188,7 @@ impl fmt::Display for CcFeedbackMetricBlock {
 
 /// The packets of one media stream that a report describes.
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
+#[non_exhaustive]
 pub struct CcFeedbackReportBlock {
     /// SSRC of the RTP stream this block reports on.
     pub media_ssrc: u32,
@@ -173,6 +196,26 @@ pub struct CcFeedbackReportBlock {
     pub begin_sequence: u16,
     /// One entry per sequence number from `begin_sequence`, in order.
     pub metric_blocks: Vec<CcFeedbackMetricBlock>,
+}
+
+impl CcFeedbackReportBlock {
+    /// Sets [`media_ssrc`](Self::media_ssrc).
+    pub fn with_media_ssrc(mut self, media_ssrc: u32) -> Self {
+        self.media_ssrc = media_ssrc;
+        self
+    }
+
+    /// Sets [`begin_sequence`](Self::begin_sequence).
+    pub fn with_begin_sequence(mut self, begin_sequence: u16) -> Self {
+        self.begin_sequence = begin_sequence;
+        self
+    }
+
+    /// Sets [`metric_blocks`](Self::metric_blocks).
+    pub fn with_metric_blocks(mut self, metric_blocks: Vec<CcFeedbackMetricBlock>) -> Self {
+        self.metric_blocks = metric_blocks;
+        self
+    }
 }
 
 impl CcFeedbackReportBlock {
@@ -278,6 +321,7 @@ impl fmt::Display for CcFeedbackReportBlock {
 ///
 /// [RFC 8888]: https://www.rfc-editor.org/rfc/rfc8888.html
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
+#[non_exhaustive]
 pub struct CcFeedbackReport {
     /// SSRC of the sender of this report.
     pub sender_ssrc: u32,
@@ -286,6 +330,26 @@ pub struct CcFeedbackReport {
     /// The instant every `arrival_time_offset` is measured back from, in NTP-style 1/65536 s
     /// units truncated to 32 bits.
     pub report_timestamp: u32,
+}
+
+impl CcFeedbackReport {
+    /// Sets [`sender_ssrc`](Self::sender_ssrc).
+    pub fn with_sender_ssrc(mut self, sender_ssrc: u32) -> Self {
+        self.sender_ssrc = sender_ssrc;
+        self
+    }
+
+    /// Sets [`report_blocks`](Self::report_blocks).
+    pub fn with_report_blocks(mut self, report_blocks: Vec<CcFeedbackReportBlock>) -> Self {
+        self.report_blocks = report_blocks;
+        self
+    }
+
+    /// Sets [`report_timestamp`](Self::report_timestamp).
+    pub fn with_report_timestamp(mut self, report_timestamp: u32) -> Self {
+        self.report_timestamp = report_timestamp;
+        self
+    }
 }
 
 impl fmt::Display for CcFeedbackReport {

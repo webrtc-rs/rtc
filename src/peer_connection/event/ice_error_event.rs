@@ -133,6 +133,7 @@ impl RTCIceCandidateErrorCause {
 ///
 /// See [RTCPeerConnectionIceErrorEvent](https://www.w3.org/TR/webrtc/#rtcpeerconnectioniceerrorevent)
 #[derive(Default, Clone, Debug)]
+#[non_exhaustive]
 pub struct RTCPeerConnectionIceErrorEvent {
     /// Local IP address used to reach the server.
     ///
@@ -197,7 +198,7 @@ impl RTCPeerConnectionIceErrorEvent {
     pub fn cause(&self) -> Option<RTCIceCandidateErrorCause> {
         if self.error_code != NO_STUN_RESPONSE_ERROR_CODE {
             return (300..=699).contains(&self.error_code).then_some(
-                RTCIceCandidateErrorCause::AllocationRejected(ErrorCode(self.error_code)),
+                RTCIceCandidateErrorCause::AllocationRejected(ErrorCode::new(self.error_code)),
             );
         }
         RTCIceCandidateErrorCause::WITHOUT_STUN_RESPONSE
@@ -213,7 +214,7 @@ mod tests {
 
     #[test]
     fn a_rejected_allocation_reports_the_servers_code() {
-        let cause = RTCIceCandidateErrorCause::AllocationRejected(ErrorCode(486));
+        let cause = RTCIceCandidateErrorCause::AllocationRejected(ErrorCode::new(486));
         let event = RTCPeerConnectionIceErrorEvent::new("turn:h:3478".to_owned(), None, cause);
         assert_eq!(event.error_code, 486);
         assert_eq!(event.cause(), Some(cause));
@@ -232,7 +233,7 @@ mod tests {
         let mut causes = RTCIceCandidateErrorCause::WITHOUT_STUN_RESPONSE.to_vec();
         causes.extend(
             [300, 401, 486, 699]
-                .map(|code| RTCIceCandidateErrorCause::AllocationRejected(ErrorCode(code))),
+                .map(|code| RTCIceCandidateErrorCause::AllocationRejected(ErrorCode::new(code))),
         );
         for cause in causes {
             let event = RTCPeerConnectionIceErrorEvent::new("stun:h".to_owned(), None, cause);
@@ -288,14 +289,14 @@ mod tests {
         let mut event = RTCPeerConnectionIceErrorEvent::new(
             "turn:h:3478".to_owned(),
             None,
-            RTCIceCandidateErrorCause::AllocationRejected(ErrorCode(486)),
+            RTCIceCandidateErrorCause::AllocationRejected(ErrorCode::new(486)),
         );
         event.error_text = "Allocation Quota Reached".to_owned();
         assert_eq!(
             event.cause(),
-            Some(RTCIceCandidateErrorCause::AllocationRejected(ErrorCode(
-                486
-            )))
+            Some(RTCIceCandidateErrorCause::AllocationRejected(
+                ErrorCode::new(486)
+            ))
         );
     }
 

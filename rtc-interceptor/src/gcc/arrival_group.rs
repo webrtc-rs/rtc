@@ -12,6 +12,7 @@ pub const DEFAULT_BURST_INTERVAL: Duration = Duration::from_millis(5);
 
 /// A run of packets that departed together, and when they turned up.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct ArrivalGroup {
     /// When the first packet of the group left.
     pub first_departure: Instant,
@@ -31,6 +32,7 @@ pub struct ArrivalGroup {
 /// spread apart on arrival exactly as much as they were spread apart on departure, and this is
 /// zero. A growing queue makes arrivals spread *more* than departures, and it goes positive.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct InterGroupDelay {
     /// Arrival spread minus departure spread, in milliseconds. Positive means the queue is growing.
     pub delta_ms: f64,

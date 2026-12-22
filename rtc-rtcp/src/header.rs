@@ -128,6 +128,7 @@ pub const FIR_MIN_OCTET_COUNT: usize = 20;
 
 /// A Header is the common header shared by all RTCP packets
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
+#[non_exhaustive]
 pub struct Header {
     /// If the padding bit is set, this individual RTCP packet contains
     /// some additional padding octets at the end which are not part of

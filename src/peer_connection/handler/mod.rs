@@ -276,11 +276,9 @@ impl RTCPeerConnection {
         // Final poll write out to pipeline's write out
         while let Some(msg) = intermediate_wouts.pop_front() {
             if let RTCMessageInternal::Raw(message) = msg.message {
-                self.pipeline_context.write_outs.push_back(TaggedBytesMut {
-                    now: msg.now,
-                    transport: msg.transport,
-                    message,
-                });
+                self.pipeline_context
+                    .write_outs
+                    .push_back(TaggedBytesMut::new(msg.now, msg.transport, message));
             }
         }
     }
@@ -894,12 +892,11 @@ mod handler_test {
             .read_outs
             .push_back(TaggedRTCMessageInternal {
                 now: t(5),
-                transport: TransportContext {
-                    local_addr: (Ipv4Addr::LOCALHOST, 0).into(),
-                    peer_addr: (Ipv4Addr::LOCALHOST, 0).into(),
-                    transport_protocol: TransportProtocol::UDP,
-                    ecn: None,
-                },
+                transport: TransportContext::new(
+                    (Ipv4Addr::LOCALHOST, 0).into(),
+                    (Ipv4Addr::LOCALHOST, 0).into(),
+                    TransportProtocol::UDP,
+                ),
                 message: RTCMessageInternal::Dtls(DTLSMessage::DataChannel(ApplicationMessage {
                     data_channel_id: 42,
                     data_channel_event: DataChannelEvent::Open,

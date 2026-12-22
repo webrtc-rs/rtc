@@ -453,10 +453,7 @@ impl<'a> DtlsHandler<'a> {
             _ => return Err(Error::ErrNoSuchSrtpProfile),
         };
 
-        let mut srtp_config = srtp::config::Config {
-            profile,
-            ..Default::default()
-        };
+        let mut srtp_config = srtp::config::Config::default().with_profile(profile);
         if replay_protection.srtp != 0 {
             srtp_config.remote_rtp_options =
                 Some(srtp::option::srtp_replay_protection(replay_protection.srtp));

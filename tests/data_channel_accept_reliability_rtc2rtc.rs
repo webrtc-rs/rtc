@@ -59,17 +59,15 @@ async fn build_peer(role: RTCDtlsRole) -> Result<(RTCPeerConnection, UdpSocket, 
         .with_setting_engine(setting_engine)
         .build(Instant::now())?;
 
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: addr.ip().to_string(),
-            port: addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(addr.ip().to_string())
+                .with_port(addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
 
     Ok((pc, socket, addr))
@@ -108,16 +106,11 @@ fn read_into(
     peer_addr: SocketAddr,
     buf: &[u8],
 ) {
-    pc.handle_read(TaggedBytesMut {
-        now: Instant::now(),
-        transport: TransportContext {
-            local_addr,
-            peer_addr,
-            ecn: None,
-            transport_protocol: TransportProtocol::UDP,
-        },
-        message: BytesMut::from(buf),
-    })
+    pc.handle_read(TaggedBytesMut::new(
+        Instant::now(),
+        TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP),
+        BytesMut::from(buf),
+    ))
     .ok();
 }
 
@@ -135,11 +128,11 @@ async fn test_accepted_unreliable_channel_is_not_blocked_by_a_lost_message() -> 
     let offer_lossy = offer_pc
         .create_data_channel(
             LOSSY_LABEL,
-            Some(RTCDataChannelInit {
-                ordered: false,
-                max_retransmits: Some(0),
-                ..Default::default()
-            }),
+            Some(
+                RTCDataChannelInit::default()
+                    .with_ordered(false)
+                    .with_max_retransmits(0),
+            ),
         )?
         .id();
     let offer_control = offer_pc.create_data_channel(CONTROL_LABEL, None)?.id();

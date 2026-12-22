@@ -39,12 +39,10 @@ use serde::{Deserialize, Serialize};
 /// // Only use TURN relays to hide IP addresses
 /// let config = RTCConfigurationBuilder::new()
 ///     .with_ice_servers(vec![
-///         RTCIceServer {
-///             urls: vec!["turn:turn.example.com:3478".to_string()],
-///             username: "user".to_string(),
-///             credential: "password".to_string(),
-///             ..Default::default()
-///         },
+///         RTCIceServer::default()
+///             .with_urls(vec!["turn:turn.example.com:3478".to_string()])
+///             .with_username("user".to_string())
+///             .with_credential("password".to_string()),
 ///     ])
 ///     .with_ice_transport_policy(RTCIceTransportPolicy::Relay)
 ///     .build();

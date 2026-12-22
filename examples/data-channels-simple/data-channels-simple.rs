@@ -325,16 +325,7 @@ async fn run_webrtc(
                     Ok((n, peer_addr)) => {
                         trace!("Received {} bytes from {}", n, peer_addr);
                         if let Some(pc) = peer_connection.as_mut() {
-                            if let Err(e) = pc.handle_read(TaggedBytesMut {
-                                now: Instant::now(),
-                                transport: TransportContext {
-                                    local_addr,
-                                    peer_addr,
-                                    ecn: None,
-                                    transport_protocol: TransportProtocol::UDP,
-                                },
-                                message: BytesMut::from(&buf[..n]),
-                            }) {
+                            if let Err(e) = pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n]))) {
                                 error!("Error handling packet: {}", e);
                             }
                         }
@@ -354,10 +345,9 @@ fn create_peer_connection(
     offer: RTCSessionDescription,
 ) -> Result<(RTCPeerConnection, RTCSessionDescription)> {
     let config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_string()],
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![
+            RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_string()]),
+        ])
         .build();
 
     let mut peer_connection = RTCPeerConnectionBuilder::new()
@@ -368,17 +358,15 @@ fn create_peer_connection(
     peer_connection.set_remote_description(Instant::now(), offer)?;
 
     // Add local ICE candidate
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: local_addr.ip().to_string(),
-            port: local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(local_addr.ip().to_string())
+                .with_port(local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     peer_connection.add_local_candidate(local_candidate_init)?;
 

@@ -124,36 +124,32 @@ impl Harness {
     }
 
     fn bind(&mut self, ssrc: u32, clock_rate: u32) {
-        self.chain.bind_remote_stream(&StreamInfo {
-            ssrc,
-            clock_rate,
-            ..Default::default()
-        });
+        self.chain.bind_remote_stream(
+            &StreamInfo::default()
+                .with_ssrc(ssrc)
+                .with_clock_rate(clock_rate),
+        );
     }
 
     fn unbind(&mut self, ssrc: u32) {
-        self.chain.unbind_remote_stream(&StreamInfo {
-            ssrc,
-            ..Default::default()
-        });
+        self.chain
+            .unbind_remote_stream(&StreamInfo::default().with_ssrc(ssrc));
     }
 
     /// Deliver a packet that arrived `at` after the epoch.
     fn arrive(&mut self, at: Duration, ssrc: u32, sequence_number: u16, timestamp: u32) {
         self.chain
-            .handle_read(TaggedPacket {
-                now: self.epoch + at,
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-                    header: rtp::header::Header {
-                        ssrc,
-                        sequence_number,
-                        timestamp,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })),
-            })
+            .handle_read(TaggedPacket::new(
+                self.epoch + at,
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+                    rtp::header::Header::default()
+                        .with_ssrc(ssrc)
+                        .with_sequence_number(sequence_number)
+                        .with_timestamp(timestamp),
+                    Default::default(),
+                ))),
+            ))
             .expect("handle_read");
     }
 
@@ -632,11 +628,11 @@ fn rtcp_is_forwarded_without_being_buffered() {
 
     harness
         .chain
-        .handle_read(TaggedPacket {
-            now: harness.epoch,
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtcp(vec![])),
-        })
+        .handle_read(TaggedPacket::new(
+            harness.epoch,
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtcp(vec![])),
+        ))
         .expect("handle_read");
 
     // The marker only records RTP, so the assertion is that nothing was held back and no panic

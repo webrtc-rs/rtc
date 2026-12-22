@@ -255,14 +255,13 @@ impl Peer {
     ) -> Result<(Self, Option<RTCRtpSenderId>)> {
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
         let local_addr = socket.local_addr()?;
-        let codec = RTCRtpCodecParameters {
-            rtp_codec: RTCRtpCodec {
-                mime_type: MIME_TYPE_VP8.to_owned(),
-                clock_rate: 90_000,
-                ..Default::default()
-            },
-            payload_type: 96,
-        };
+        let codec = RTCRtpCodecParameters::default()
+            .with_rtp_codec(
+                RTCRtpCodec::default()
+                    .with_mime_type(MIME_TYPE_VP8.to_owned())
+                    .with_clock_rate(90_000),
+            )
+            .with_payload_type(96);
         let mut media_engine = MediaEngine::default();
         media_engine.register_codec(codec.clone(), RtpCodecKind::Video)?;
         let setting_engine = SettingEngineBuilder::new()
@@ -279,30 +278,24 @@ impl Peer {
                 "provider-test-video".to_owned(),
                 "provider test video".to_owned(),
                 RtpCodecKind::Video,
-                vec![RTCRtpEncodingParameters {
-                    rtp_coding_parameters: RTCRtpCodingParameters {
-                        ssrc: Some(MEDIA_SSRC),
-                        ..Default::default()
-                    },
-                    codec: codec.rtp_codec,
-                    ..Default::default()
-                }],
+                vec![RTCRtpEncodingParameters::default()
+                    .with_rtp_coding_parameters(RTCRtpCodingParameters::default()
+                        .with_ssrc(MEDIA_SSRC))
+                    .with_codec(codec.rtp_codec)],
             ))?)
         } else {
             None
         };
 
-        let candidate = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: local_addr.ip().to_string(),
-                port: local_addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let candidate = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(local_addr.ip().to_string())
+                    .with_port(local_addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
         pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
         Ok((
             Self {
@@ -324,16 +317,11 @@ impl Peer {
     }
 
     fn receive(&mut self, data: &[u8], peer_addr: SocketAddr) -> Result<()> {
-        Ok(self.pc.handle_read(TaggedBytesMut {
-            now: Instant::now(),
-            transport: TransportContext {
-                local_addr: self.local_addr,
-                peer_addr,
-                ecn: None,
-                transport_protocol: TransportProtocol::UDP,
-            },
-            message: BytesMut::from(data),
-        })?)
+        Ok(self.pc.handle_read(TaggedBytesMut::new(
+            Instant::now(),
+            TransportContext::new(self.local_addr, peer_addr, TransportProtocol::UDP),
+            BytesMut::from(data),
+        ))?)
     }
 }
 
@@ -436,18 +424,16 @@ async fn exercise_pair(
                 .expect("media sender exists")
                 .write_rtp(
                     Instant::now(),
-                    rtp::packet::Packet {
-                        header: rtp::header::Header {
-                            version: 2,
-                            marker: true,
-                            payload_type,
-                            sequence_number,
-                            timestamp: 90_000,
-                            ssrc: MEDIA_SSRC,
-                            ..Default::default()
-                        },
-                        payload: Bytes::from_static(b"provider-isolation"),
-                    },
+                    rtp::packet::Packet::new(
+                        rtp::header::Header::default()
+                            .with_version(2)
+                            .with_marker(true)
+                            .with_payload_type(payload_type)
+                            .with_sequence_number(sequence_number)
+                            .with_timestamp(90_000)
+                            .with_ssrc(MEDIA_SSRC),
+                        Bytes::from_static(b"provider-isolation"),
+                    ),
                 )?;
             sent_rtp += 1;
         }
@@ -462,10 +448,11 @@ async fn exercise_pair(
                 .expect("media receiver exists")
                 .write_rtcp(
                     Instant::now(),
-                    vec![Box::new(PictureLossIndication {
-                        sender_ssrc: 0,
-                        media_ssrc: MEDIA_SSRC,
-                    })],
+                    vec![Box::new(
+                        PictureLossIndication::default()
+                            .with_sender_ssrc(0)
+                            .with_media_ssrc(MEDIA_SSRC),
+                    )],
                 )?;
             sent_rtcp = true;
         }

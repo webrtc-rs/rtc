@@ -174,23 +174,21 @@ impl NackResponderInterceptor {
                 let rtx_seq = stream.rtx_sequence_number;
                 stream.rtx_sequence_number = stream.rtx_sequence_number.wrapping_add(1);
 
-                rtp::Packet {
-                    header: rtp::header::Header {
+                rtp::Packet::new(
+                    rtp::header::Header::default()
                         // Not left to `..Default::default()`: the default
                         // header is version 0, and receivers discard
                         // version != 2 before examining anything else, so a
                         // defaulted RTX packet is dropped on arrival and the
                         // NACKed gap never repairs.
-                        version: 2,
-                        ssrc: ssrc_rtx,
-                        payload_type: pt_rtx,
-                        sequence_number: rtx_seq,
-                        timestamp: original_packet.header.timestamp,
-                        marker: original_packet.header.marker,
-                        ..Default::default()
-                    },
-                    payload: rtx_payload.into(),
-                }
+                        .with_version(2)
+                        .with_ssrc(ssrc_rtx)
+                        .with_payload_type(pt_rtx)
+                        .with_sequence_number(rtx_seq)
+                        .with_timestamp(original_packet.header.timestamp)
+                        .with_marker(original_packet.header.marker),
+                    rtx_payload.into(),
+                )
             } else {
                 // No RTX: retransmit original packet as-is
                 original_packet.clone()
@@ -202,11 +200,11 @@ impl NackResponderInterceptor {
             // than as the original transmission. A bandwidth estimator that cannot tell the two
             // apart under-counts exactly when the path is lossy — it sees fewer bytes than are
             // really being sent, infers headroom, and raises the target during loss.
-            self.write_queue.push_back(TaggedPacket {
+            self.write_queue.push_back(TaggedPacket::new(
                 now,
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtp(packet)).with(Attribute::Retransmission),
-            });
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtp(packet)).with(Attribute::Retransmission),
+            ));
         }
     }
 }

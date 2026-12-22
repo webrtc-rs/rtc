@@ -228,11 +228,11 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for SenderReportInterceptor {
 
             for stream in self.streams.values_mut() {
                 if let Some(rr) = stream.generate_report(now) {
-                    self.write_queue.push_back(TaggedPacket {
+                    self.write_queue.push_back(TaggedPacket::new(
                         now,
-                        transport: TransportContext::default(),
-                        message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(rr)])),
-                    });
+                        TransportContext::default(),
+                        AttributedPacket::new(Packet::Rtcp(vec![Box::new(rr)])),
+                    ));
                 }
             }
         }

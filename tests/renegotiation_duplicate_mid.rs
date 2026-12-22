@@ -23,20 +23,16 @@ fn new_video_track(stream_id: &str, track_id: &str, ssrc: u32) -> MediaStreamTra
         track_id.to_owned(),
         format!("track-{}", track_id),
         RtpCodecKind::Video,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(ssrc),
-                ..Default::default()
-            },
-            codec: RTCRtpCodec {
-                mime_type: MIME_TYPE_VP8.to_owned(),
-                clock_rate: 90000,
-                channels: 0,
-                sdp_fmtp_line: String::new(),
-                rtcp_feedback: vec![],
-            },
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc))
+                .with_codec(
+                    RTCRtpCodec::default()
+                        .with_mime_type(MIME_TYPE_VP8.to_owned())
+                        .with_clock_rate(90000)
+                        .with_channels(0),
+                ),
+        ],
     )
 }
 

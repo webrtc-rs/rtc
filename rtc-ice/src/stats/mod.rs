@@ -5,6 +5,7 @@ use crate::candidate::*;
 
 /// CandidatePairStats contains ICE candidate pair statistics.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CandidatePairStats {
     /// The timestamp associated with this object.
     pub timestamp: Instant,
@@ -127,6 +128,7 @@ pub struct CandidatePairStats {
 
 /// CandidateStats contains ICE candidate statistics related to the ICETransport objects.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CandidateStats {
     /// The timestamp associated with this object.
     pub timestamp: Instant,

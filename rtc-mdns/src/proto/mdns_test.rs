@@ -62,16 +62,15 @@ fn test_multiple_close() {
     assert!(result.is_ok());
 
     // After close, handle_read should return ErrConnectionClosed
-    let msg = TaggedBytesMut {
-        now: now,
-        transport: TransportContext {
-            local_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 5353),
-            peer_addr: MDNS_DEST_ADDR,
-            transport_protocol: TransportProtocol::UDP,
-            ecn: None,
-        },
-        message: BytesMut::new(),
-    };
+    let msg = TaggedBytesMut::new(
+        now,
+        TransportContext::new(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 5353),
+            MDNS_DEST_ADDR,
+            TransportProtocol::UDP,
+        ),
+        BytesMut::new(),
+    );
 
     let result = conn.handle_read(msg);
     assert!(result.is_err());

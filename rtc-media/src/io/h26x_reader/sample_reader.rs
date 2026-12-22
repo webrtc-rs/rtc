@@ -8,6 +8,7 @@ const ANNEXB_START_CODE: [u8; 4] = [0x00, 0x00, 0x00, 0x01];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// One access unit read from an Annex B stream — the NAL units making up a single frame.
+#[non_exhaustive]
 pub struct H26xSample {
     /// The sample's bytes, start codes included.
     pub data: Bytes,

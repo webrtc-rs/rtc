@@ -13,6 +13,7 @@ pub trait BufferLayout: Sized + Sealed {
 /// Channels stored one after another: all of channel 0, then all of channel 1.
 ///
 /// A marker type — it has no values.
+#[non_exhaustive]
 pub enum Deinterleaved {}
 
 impl Sealed for Deinterleaved {}
@@ -28,6 +29,7 @@ impl BufferLayout for Deinterleaved {
 /// Frames stored one after another, each holding one sample per channel.
 ///
 /// The layout most audio APIs use, and a marker type with no values.
+#[non_exhaustive]
 pub enum Interleaved {}
 
 impl Sealed for Interleaved {}

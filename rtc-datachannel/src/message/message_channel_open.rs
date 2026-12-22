@@ -139,6 +139,7 @@ const CHANNEL_OPEN_HEADER_LEN: usize = 11;
 /// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 /// ```
 #[derive(Eq, PartialEq, Clone, Debug)]
+#[non_exhaustive]
 pub struct DataChannelOpen {
     /// The reliability and ordering guarantees requested for the channel.
     pub channel_type: ChannelType,
@@ -151,6 +152,25 @@ pub struct DataChannelOpen {
     pub label: Vec<u8>,
     /// The subprotocol name, as UTF-8 bytes. Empty if none was negotiated.
     pub protocol: Vec<u8>,
+}
+
+impl DataChannelOpen {
+    /// Creates one from its parts.
+    pub fn new(
+        channel_type: ChannelType,
+        priority: u16,
+        reliability_parameter: u32,
+        label: Vec<u8>,
+        protocol: Vec<u8>,
+    ) -> Self {
+        Self {
+            channel_type,
+            priority,
+            reliability_parameter,
+            label,
+            protocol,
+        }
+    }
 }
 
 impl MarshalSize for DataChannelOpen {

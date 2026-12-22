@@ -15,11 +15,26 @@ const PLI_LENGTH: usize = 2;
 
 /// The PictureLossIndication packet informs the encoder about the loss of an undefined amount of coded video data belonging to one or more pictures
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
+#[non_exhaustive]
 pub struct PictureLossIndication {
     /// SSRC of sender
     pub sender_ssrc: u32,
     /// SSRC where the loss was experienced
     pub media_ssrc: u32,
+}
+
+impl PictureLossIndication {
+    /// Sets [`sender_ssrc`](Self::sender_ssrc).
+    pub fn with_sender_ssrc(mut self, sender_ssrc: u32) -> Self {
+        self.sender_ssrc = sender_ssrc;
+        self
+    }
+
+    /// Sets [`media_ssrc`](Self::media_ssrc).
+    pub fn with_media_ssrc(mut self, media_ssrc: u32) -> Self {
+        self.media_ssrc = media_ssrc;
+        self
+    }
 }
 
 impl fmt::Display for PictureLossIndication {

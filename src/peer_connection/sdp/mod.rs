@@ -555,45 +555,35 @@ pub(crate) fn add_data_media_section(
     candidates: &[RTCIceCandidate],
     params: AddDataMediaSectionParams,
 ) -> Result<SessionDescription> {
-    let mut media = MediaDescription {
-        media_name: MediaName {
-            media: MEDIA_SECTION_APPLICATION.to_owned(),
-            port: RangedPort {
-                value: 9,
-                range: None,
-            },
-            protos: vec!["UDP".to_owned(), "DTLS".to_owned(), "SCTP".to_owned()],
-            formats: vec!["webrtc-datachannel".to_owned()],
-        },
-        media_title: None,
-        connection_information: Some(ConnectionInformation {
-            network_type: "IN".to_owned(),
-            address_type: "IP4".to_owned(),
-            address: Some(Address {
-                address: "0.0.0.0".to_owned(),
-                ttl: None,
-                range: None,
-            }),
-        }),
-        bandwidth: vec![],
-        encryption_key: None,
-        attributes: vec![],
-    }
-    .with_value_attribute(
-        ATTR_KEY_CONNECTION_SETUP.to_owned(),
-        params.dtls_role.to_string(),
-    )
-    .with_value_attribute(ATTR_KEY_MID.to_owned(), params.mid_value)
-    .with_property_attribute(RTCRtpTransceiverDirection::Sendrecv.to_string())
-    .with_property_attribute("sctp-port:5000".to_owned())
-    .with_value_attribute(
-        "max-message-size".to_owned(),
-        format!("{}", params.sctp_max_message_size),
-    )
-    .with_ice_credentials(
-        params.ice_params.username_fragment,
-        params.ice_params.password,
-    );
+    let mut media = MediaDescription::default()
+        .with_media_name(
+            MediaName::default()
+                .with_media(MEDIA_SECTION_APPLICATION.to_owned())
+                .with_port(RangedPort::default().with_value(9))
+                .with_protos(vec!["UDP".to_owned(), "DTLS".to_owned(), "SCTP".to_owned()])
+                .with_formats(vec!["webrtc-datachannel".to_owned()]),
+        )
+        .with_connection_information(
+            ConnectionInformation::default()
+                .with_network_type("IN".to_owned())
+                .with_address_type("IP4".to_owned())
+                .with_address(Address::default().with_address("0.0.0.0".to_owned())),
+        )
+        .with_value_attribute(
+            ATTR_KEY_CONNECTION_SETUP.to_owned(),
+            params.dtls_role.to_string(),
+        )
+        .with_value_attribute(ATTR_KEY_MID.to_owned(), params.mid_value)
+        .with_property_attribute(RTCRtpTransceiverDirection::Sendrecv.to_string())
+        .with_property_attribute("sctp-port:5000".to_owned())
+        .with_value_attribute(
+            "max-message-size".to_owned(),
+            format!("{}", params.sctp_max_message_size),
+        )
+        .with_ice_credentials(
+            params.ice_params.username_fragment,
+            params.ice_params.password,
+        );
 
     if let Some(sctp_init) = params.sctp_init {
         media = media.with_value_attribute(ATTR_KEY_SCTP_INIT.to_owned(), sctp_init.into_value());
@@ -704,40 +694,30 @@ impl RTCPeerConnection {
             // RFC 9429 Section 5.3.1: Set port=0 to reject, further processing can be skipped
             // However, mid attribute is still needed for offer/answer correlation with BUNDLE
             d = d.with_media(
-                MediaDescription {
-                    media_name: MediaName {
-                        media: transceiver.kind().to_string(),
-                        port: RangedPort {
-                            value: 0,
-                            range: None,
-                        },
-                        protos: vec![
-                            "UDP".to_owned(),
-                            "TLS".to_owned(),
-                            "RTP".to_owned(),
-                            "SAVPF".to_owned(),
-                        ],
-                        formats: vec!["0".to_owned()],
-                    },
-                    media_title: None,
+                MediaDescription::default()
+                    .with_media_name(
+                        MediaName::default()
+                            .with_media(transceiver.kind().to_string())
+                            .with_port(RangedPort::default().with_value(0))
+                            .with_protos(vec![
+                                "UDP".to_owned(),
+                                "TLS".to_owned(),
+                                "RTP".to_owned(),
+                                "SAVPF".to_owned(),
+                            ])
+                            .with_formats(vec!["0".to_owned()]),
+                    )
                     // We need to include connection information even if we're rejecting a track, otherwise Firefox will fail to
                     // parse the SDP with an error like:
                     // SIPCC Failed to parse SDP: SDP Parse Error on line 50:  c= connection line not specified for every media level, validation failed.
                     // In addition this makes our SDP compliant with RFC 4566 Section 5.7: https://datatracker.ietf.org/doc/html/rfc4566#section-5.7
-                    connection_information: Some(ConnectionInformation {
-                        network_type: "IN".to_owned(),
-                        address_type: "IP4".to_owned(),
-                        address: Some(Address {
-                            address: "0.0.0.0".to_owned(),
-                            ttl: None,
-                            range: None,
-                        }),
-                    }),
-                    bandwidth: vec![],
-                    encryption_key: None,
-                    attributes: vec![],
-                }
-                .with_value_attribute(ATTR_KEY_MID.to_owned(), mid_value),
+                    .with_connection_information(
+                        ConnectionInformation::default()
+                            .with_network_type("IN".to_owned())
+                            .with_address_type("IP4".to_owned())
+                            .with_address(Address::default().with_address("0.0.0.0".to_owned())),
+                    )
+                    .with_value_attribute(ATTR_KEY_MID.to_owned(), mid_value),
             );
             return Ok((d, false));
         }
@@ -757,11 +737,11 @@ impl RTCPeerConnection {
             };
 
             let ext_url = Url::parse(rtp_extension.uri.as_str())?;
-            media = media.with_extmap(sdp::extmap::ExtMap {
-                value: id,
-                uri: Some(ext_url),
-                ..Default::default()
-            });
+            media = media.with_extmap(
+                sdp::extmap::ExtMap::default()
+                    .with_value(id)
+                    .with_uri(ext_url),
+            );
         }
 
         let mut recv_sc_list: Vec<String> = vec![];
@@ -1257,10 +1237,7 @@ impl RTCPeerConnection {
                 let mut media =
                     MediaDescription::new_jsep_media_description(name.media.clone(), vec![]);
                 media.media_name = name.clone();
-                media.media_name.port = RangedPort {
-                    value: 0,
-                    range: None,
-                };
+                media.media_name.port = RangedPort::default().with_value(0);
                 d = d
                     .with_media(media.with_value_attribute(ATTR_KEY_MID.to_owned(), m.mid.clone()));
                 continue;

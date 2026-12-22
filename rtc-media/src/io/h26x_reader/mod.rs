@@ -150,6 +150,7 @@ impl From<u8> for H264NalUnitType {
 }
 
 /// NAL H.264 Network Abstraction Layer
+#[non_exhaustive]
 pub struct H264NAL {
     /// The picture order count parsed from the slice header, which orders frames for display.
     pub picture_order_count: u32,
@@ -315,6 +316,7 @@ impl From<u8> for H265NalUnitType {
 
 /// NAL H.265/HEVC Network Abstraction Layer
 /// H.265 uses a 2-byte NAL unit header
+#[non_exhaustive]
 pub struct H265NAL {
     /// NAL header (2 bytes for H.265)
     pub forbidden_zero_bit: bool,

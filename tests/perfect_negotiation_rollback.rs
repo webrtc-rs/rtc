@@ -46,20 +46,16 @@ fn track(kind: RtpCodecKind, id: &str, ssrc: u32) -> MediaStreamTrack {
         format!("track-{id}"),
         format!("label-{id}"),
         kind,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(ssrc),
-                ..Default::default()
-            },
-            codec: RTCRtpCodec {
-                mime_type,
-                clock_rate,
-                channels,
-                sdp_fmtp_line: String::new(),
-                rtcp_feedback: vec![],
-            },
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc))
+                .with_codec(
+                    RTCRtpCodec::default()
+                        .with_mime_type(mime_type)
+                        .with_clock_rate(clock_rate)
+                        .with_channels(channels),
+                ),
+        ],
     )
 }
 

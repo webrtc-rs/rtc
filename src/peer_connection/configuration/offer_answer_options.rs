@@ -8,11 +8,10 @@
 /// ```
 /// use rtc::peer_connection::configuration::RTCAnswerOptions;
 ///
-/// let options = RTCAnswerOptions {
-///     voice_activity_detection: true,
-/// };
+/// let options = RTCAnswerOptions::default().with_voice_activity_detection(true);
 /// ```
 #[derive(Default, Debug, PartialEq, Eq, Copy, Clone)]
+#[non_exhaustive]
 pub struct RTCAnswerOptions {
     /// Enable voice activity detection (VAD) for audio tracks.
     ///
@@ -22,6 +21,14 @@ pub struct RTCAnswerOptions {
     ///
     /// **Default:** `false`
     pub voice_activity_detection: bool,
+}
+
+impl RTCAnswerOptions {
+    /// Sets [`voice_activity_detection`](Self::voice_activity_detection).
+    pub fn with_voice_activity_detection(mut self, voice_activity_detection: bool) -> Self {
+        self.voice_activity_detection = voice_activity_detection;
+        self
+    }
 }
 
 /// Options for creating SDP offers.
@@ -35,15 +42,14 @@ pub struct RTCAnswerOptions {
 /// use rtc::peer_connection::configuration::RTCOfferOptions;
 ///
 /// // Create offer with ICE restart
-/// let options = RTCOfferOptions {
-///     ice_restart: true,
-/// };
+/// let options = RTCOfferOptions::default().with_ice_restart(true);
 /// ```
 ///
 /// ## Specifications
 ///
 /// * [W3C RTCOfferOptions](https://www.w3.org/TR/webrtc/#dictionary-rtcofferoptions-members)
 #[derive(Default, Debug, PartialEq, Eq, Copy, Clone)]
+#[non_exhaustive]
 pub struct RTCOfferOptions {
     /// Force ICE restart with new credentials.
     ///
@@ -58,4 +64,12 @@ pub struct RTCOfferOptions {
     ///
     /// **Default:** `false`
     pub ice_restart: bool,
+}
+
+impl RTCOfferOptions {
+    /// Sets [`ice_restart`](Self::ice_restart).
+    pub fn with_ice_restart(mut self, ice_restart: bool) -> Self {
+        self.ice_restart = ice_restart;
+        self
+    }
 }

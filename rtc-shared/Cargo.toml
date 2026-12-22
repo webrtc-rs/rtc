@@ -17,6 +17,9 @@ ifaces = []
 marshal = []
 replay = []
 
+[lints]
+workspace = true
+
 [dependencies]
 thiserror.workspace = true
 substring.workspace = true

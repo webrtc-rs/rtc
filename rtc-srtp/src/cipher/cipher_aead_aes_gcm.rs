@@ -291,10 +291,7 @@ mod tests {
         let mut cipher =
             CipherAeadAesGcm::new(profile, &master_key, &master_salt, provider.crypto()).unwrap();
 
-        let header = rtp::Header {
-            ssrc: 0x12345678,
-            ..Default::default()
-        };
+        let header = rtp::Header::default().with_ssrc(0x12345678);
 
         let payload = vec![0u8; 100];
         let encrypted = cipher.encrypt_rtp(&payload, &header, 0).unwrap();
@@ -315,10 +312,7 @@ mod tests {
         let mut cipher =
             CipherAeadAesGcm::new(profile, &master_key, &master_salt, provider.crypto()).unwrap();
 
-        let header = rtp::Header {
-            ssrc: 0x12345678,
-            ..Default::default()
-        };
+        let header = rtp::Header::default().with_ssrc(0x12345678);
 
         // 20 bytes: >= the 16-byte tag, but < 12-byte header + 16-byte tag.
         assert!(cipher.decrypt_rtp(&[0u8; 20], &header, 0).is_err());
@@ -338,10 +332,7 @@ mod tests {
         let mut cipher =
             CipherAeadAesGcm::new(profile, &master_key, &master_salt, provider.crypto()).unwrap();
 
-        let header = rtp::Header {
-            ssrc: 0x12345678,
-            ..Default::default()
-        };
+        let header = rtp::Header::default().with_ssrc(0x12345678);
 
         let payload = vec![0u8; 100];
         let encrypted = cipher.encrypt_rtp(&payload, &header, 0).unwrap();

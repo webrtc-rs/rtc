@@ -4,6 +4,7 @@ use super::stream_supports_pli;
 use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{AttributedPacket, Packet, TaggedPacket};
+use rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
 use sansio::Protocol;
 use shared::TransportContext;
 use shared::error::Error;
@@ -84,19 +85,18 @@ impl IntervalPliInterceptor {
             .iter()
             .map(|&ssrc| {
                 Box::new(
-                    rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication {
-                        sender_ssrc: 0,
-                        media_ssrc: ssrc,
-                    },
+                    PictureLossIndication::default()
+                        .with_sender_ssrc(0)
+                        .with_media_ssrc(ssrc),
                 ) as Box<dyn rtcp::Packet>
             })
             .collect();
 
-        self.write_queue.push_back(TaggedPacket {
+        self.write_queue.push_back(TaggedPacket::new(
             now,
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtcp(plis)),
-        });
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtcp(plis)),
+        ));
     }
 
     /// Arm the interval from the first instant this interceptor is handed, and send the first request

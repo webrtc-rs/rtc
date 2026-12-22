@@ -587,20 +587,18 @@ mod rtx_test {
     // RFC 4588 §4: the RTX payload is [OSN (2 bytes, big-endian)][original payload].
     #[test]
     fn deencapsulates_rtx_packet_into_primary() {
-        let mut packet = rtp::Packet {
-            header: rtp::Header {
-                marker: true,
-                payload_type: 97,    // negotiated RTX payload type
-                sequence_number: 42, // RTX stream sequence number (independent)
-                timestamp: 9000,     // already the original timestamp (RFC 4588 §4)
-                ssrc: 0xDEAD_BEEF,   // RTX SSRC
-                padding: true,
-                padding_size: 4,
-                ..Default::default()
-            },
+        let mut packet = rtp::Packet::new(
+            rtp::Header::default()
+                .with_marker(true)
+                .with_payload_type(97) // negotiated RTX payload type
+                .with_sequence_number(42) // RTX stream sequence number (independent)
+                .with_timestamp(9000) // already the original timestamp (RFC 4588 §4)
+                .with_ssrc(0xDEAD_BEEF) // RTX SSRC
+                .with_padding(true)
+                .with_padding_size(4),
             // OSN = 0x1234, followed by the original media payload.
-            payload: Bytes::from(vec![0x12, 0x34, 0xAA, 0xBB, 0xCC]),
-        };
+            Bytes::from(vec![0x12, 0x34, 0xAA, 0xBB, 0xCC]),
+        );
 
         assert!(deencapsulate_rtx(&mut packet, 0x1111_2222, 96));
 
@@ -622,14 +620,12 @@ mod rtx_test {
     fn padding_only_probe_packet_is_left_unchanged() {
         // A bandwidth-probe RTX packet may carry fewer than 2 payload bytes and
         // therefore has no OSN to recover.
-        let mut packet = rtp::Packet {
-            header: rtp::Header {
-                payload_type: 97,
-                ssrc: 0xDEAD_BEEF,
-                ..Default::default()
-            },
-            payload: Bytes::from(vec![0x00]),
-        };
+        let mut packet = rtp::Packet::new(
+            rtp::Header::default()
+                .with_payload_type(97)
+                .with_ssrc(0xDEAD_BEEF),
+            Bytes::from(vec![0x00]),
+        );
         let before = packet.clone();
 
         assert!(!deencapsulate_rtx(&mut packet, 0x1111_2222, 96));
@@ -638,14 +634,10 @@ mod rtx_test {
 
     #[test]
     fn empty_payload_is_left_unchanged() {
-        let mut packet = rtp::Packet {
-            header: rtp::Header {
-                payload_type: 97,
-                ssrc: 7,
-                ..Default::default()
-            },
-            payload: Bytes::new(),
-        };
+        let mut packet = rtp::Packet::new(
+            rtp::Header::default().with_payload_type(97).with_ssrc(7),
+            Bytes::new(),
+        );
 
         assert!(!deencapsulate_rtx(&mut packet, 1, 96));
     }
@@ -703,12 +695,11 @@ mod rtx_test {
     }
 
     fn test_transport() -> TransportContext {
-        TransportContext {
-            local_addr: "127.0.0.1:5000".parse().unwrap(),
-            peer_addr: "127.0.0.1:5001".parse().unwrap(),
-            transport_protocol: TransportProtocol::UDP,
-            ecn: None,
-        }
+        TransportContext::new(
+            "127.0.0.1:5000".parse().unwrap(),
+            "127.0.0.1:5001".parse().unwrap(),
+            TransportProtocol::UDP,
+        )
     }
 
     #[test]
@@ -724,17 +715,15 @@ mod rtx_test {
         let mut ctx = EndpointHandlerContext::default();
 
         // RTX packet on the RTX SSRC: payload = [OSN=42][media 0xDE 0xAD].
-        let rtx_packet = rtp::Packet {
-            header: rtp::Header {
-                marker: true,
-                payload_type: rtx_pt,
-                sequence_number: 9, // RTX stream sequence number (independent)
-                timestamp: 12_345,
-                ssrc: rtx_ssrc,
-                ..Default::default()
-            },
-            payload: Bytes::from(vec![0x00, 0x2A, 0xDE, 0xAD]),
-        };
+        let rtx_packet = rtp::Packet::new(
+            rtp::Header::default()
+                .with_marker(true)
+                .with_payload_type(rtx_pt)
+                .with_sequence_number(9) // RTX stream sequence number (independent)
+                .with_timestamp(12_345)
+                .with_ssrc(rtx_ssrc),
+            Bytes::from(vec![0x00, 0x2A, 0xDE, 0xAD]),
+        );
 
         {
             let mut handler = EndpointHandler::new(&mut ctx, &mut transceivers, &mut stats);
@@ -772,14 +761,12 @@ mod rtx_test {
         payload: &'static [u8],
     ) -> Option<(String, rtp::Packet)> {
         let mut stats = RTCStatsAccumulator::new();
-        let packet = rtp::Packet {
-            header: rtp::Header {
-                payload_type,
-                ssrc,
-                ..Default::default()
-            },
-            payload: Bytes::from_static(payload),
-        };
+        let packet = rtp::Packet::new(
+            rtp::Header::default()
+                .with_payload_type(payload_type)
+                .with_ssrc(ssrc),
+            Bytes::from_static(payload),
+        );
         EndpointHandler::new(ctx, transceivers, &mut stats)
             .handle_rtp_message(Instant::now(), test_transport(), packet)
             .expect("handle_rtp_message");
@@ -864,14 +851,12 @@ mod rtx_test {
         let mut ctx = EndpointHandlerContext::default();
 
         // A padding-only probe on the RTX SSRC: payload shorter than the OSN.
-        let probe = rtp::Packet {
-            header: rtp::Header {
-                payload_type: rtx_pt,
-                ssrc: rtx_ssrc,
-                ..Default::default()
-            },
-            payload: Bytes::from(vec![0x00]),
-        };
+        let probe = rtp::Packet::new(
+            rtp::Header::default()
+                .with_payload_type(rtx_pt)
+                .with_ssrc(rtx_ssrc),
+            Bytes::from(vec![0x00]),
+        );
 
         {
             let mut handler = EndpointHandler::new(&mut ctx, &mut transceivers, &mut stats);

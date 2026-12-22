@@ -13,11 +13,19 @@ use std::fmt;
 /// Packet represents an RTP Packet
 /// NOTE: Raw is populated by Marshal/Unmarshal and should not be modified
 #[derive(Debug, Eq, PartialEq, Default, Clone)]
+#[non_exhaustive]
 pub struct Packet {
     /// The packet header.
     pub header: Header,
     /// The media payload, in whatever format the payload type implies.
     pub payload: Bytes,
+}
+
+impl Packet {
+    /// Creates a packet from its header and payload.
+    pub fn new(header: Header, payload: Bytes) -> Self {
+        Self { header, payload }
+    }
 }
 
 impl fmt::Display for Packet {

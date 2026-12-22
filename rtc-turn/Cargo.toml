@@ -19,6 +19,9 @@ metrics = []
 tls = ["dep:rustls", "rustls/tls12"]
 tls-test-support = ["tls", "dep:rcgen"]
 
+[lints]
+workspace = true
+
 [dependencies]
 shared = { workspace = true, default-features = false, features = [] }
 stun.workspace = true

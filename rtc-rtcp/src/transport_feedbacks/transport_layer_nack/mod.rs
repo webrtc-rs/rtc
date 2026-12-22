@@ -18,11 +18,26 @@ type PacketBitmap = u16;
 /// NackPair is a wire-representation of a collection of
 /// Lost RTP packets
 #[derive(Debug, PartialEq, Eq, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct NackPair {
     /// ID of lost packets
     pub packet_id: u16,
     /// Bitmask of following lost packets
     pub lost_packets: PacketBitmap,
+}
+
+impl NackPair {
+    /// Sets [`packet_id`](Self::packet_id).
+    pub fn with_packet_id(mut self, packet_id: u16) -> Self {
+        self.packet_id = packet_id;
+        self
+    }
+
+    /// Sets [`lost_packets`](Self::lost_packets).
+    pub fn with_lost_packets(mut self, lost_packets: PacketBitmap) -> Self {
+        self.lost_packets = lost_packets;
+        self
+    }
 }
 
 /// Iterates the individual sequence numbers a [`NackPair`] encodes.
@@ -118,6 +133,7 @@ const NACK_MIN_OCTET_COUNT: usize = 12;
 ///
 /// [RFC 4585 §6.2.1]: https://tools.ietf.org/html/rfc4585#section-6.2.1
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
+#[non_exhaustive]
 pub struct TransportLayerNack {
     /// SSRC of sender
     pub sender_ssrc: u32,
@@ -126,6 +142,26 @@ pub struct TransportLayerNack {
 
     /// The lost-packet ranges being reported.
     pub nacks: Vec<NackPair>,
+}
+
+impl TransportLayerNack {
+    /// Sets [`sender_ssrc`](Self::sender_ssrc).
+    pub fn with_sender_ssrc(mut self, sender_ssrc: u32) -> Self {
+        self.sender_ssrc = sender_ssrc;
+        self
+    }
+
+    /// Sets [`media_ssrc`](Self::media_ssrc).
+    pub fn with_media_ssrc(mut self, media_ssrc: u32) -> Self {
+        self.media_ssrc = media_ssrc;
+        self
+    }
+
+    /// Sets [`nacks`](Self::nacks).
+    pub fn with_nacks(mut self, nacks: Vec<NackPair>) -> Self {
+        self.nacks = nacks;
+        self
+    }
 }
 
 impl fmt::Display for TransportLayerNack {

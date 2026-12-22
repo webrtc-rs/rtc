@@ -94,31 +94,34 @@ impl RTCPeerConnection {
             setting_engine.candidates.ice_network_types.clone()
         };
 
-        let agent_config = AgentConfig {
-            lite: setting_engine.candidates.ice_lite,
-            urls: validated_servers,
-            disconnected_timeout: setting_engine.timeout.ice_disconnected_timeout,
-            failed_timeout: setting_engine.timeout.ice_failed_timeout,
-            keepalive_interval: setting_engine.timeout.ice_keepalive_interval,
-            candidate_types,
-            network_types,
-            check_interval: setting_engine
-                .timeout
-                .ice_check_interval
-                .unwrap_or(std::time::Duration::from_millis(0)),
-            max_binding_requests: setting_engine.timeout.ice_max_binding_requests,
-            host_acceptance_min_wait: setting_engine.timeout.ice_host_acceptance_min_wait,
-            srflx_acceptance_min_wait: setting_engine.timeout.ice_srflx_acceptance_min_wait,
-            prflx_acceptance_min_wait: setting_engine.timeout.ice_prflx_acceptance_min_wait,
-            relay_acceptance_min_wait: setting_engine.timeout.ice_relay_acceptance_min_wait,
-            multicast_dns_mode: setting_engine.multicast_dns.mode,
-            multicast_dns_local_name: setting_engine.multicast_dns.local_name.clone(),
-            multicast_dns_local_ip: setting_engine.multicast_dns.local_ip,
-            multicast_dns_query_timeout: setting_engine.multicast_dns.timeout,
-            local_ufrag: setting_engine.candidates.username_fragment.clone(),
-            local_pwd: setting_engine.candidates.password.clone(),
-            ..Default::default()
-        };
+        let mut agent_config = AgentConfig::default()
+            .with_lite(setting_engine.candidates.ice_lite)
+            .with_urls(validated_servers)
+            .with_candidate_types(candidate_types)
+            .with_network_types(network_types)
+            .with_check_interval(
+                setting_engine
+                    .timeout
+                    .ice_check_interval
+                    .unwrap_or(std::time::Duration::from_millis(0)),
+            )
+            .with_multicast_dns_mode(setting_engine.multicast_dns.mode)
+            .with_multicast_dns_local_name(setting_engine.multicast_dns.local_name.clone())
+            .with_local_ufrag(setting_engine.candidates.username_fragment.clone())
+            .with_local_pwd(setting_engine.candidates.password.clone());
+        agent_config.disconnected_timeout = setting_engine.timeout.ice_disconnected_timeout;
+        agent_config.failed_timeout = setting_engine.timeout.ice_failed_timeout;
+        agent_config.keepalive_interval = setting_engine.timeout.ice_keepalive_interval;
+        agent_config.max_binding_requests = setting_engine.timeout.ice_max_binding_requests;
+        agent_config.host_acceptance_min_wait = setting_engine.timeout.ice_host_acceptance_min_wait;
+        agent_config.srflx_acceptance_min_wait =
+            setting_engine.timeout.ice_srflx_acceptance_min_wait;
+        agent_config.prflx_acceptance_min_wait =
+            setting_engine.timeout.ice_prflx_acceptance_min_wait;
+        agent_config.relay_acceptance_min_wait =
+            setting_engine.timeout.ice_relay_acceptance_min_wait;
+        agent_config.multicast_dns_local_ip = setting_engine.multicast_dns.local_ip;
+        agent_config.multicast_dns_query_timeout = setting_engine.multicast_dns.timeout;
 
         // One random nonce per peer connection, combined with a per-transport discriminator to
         // form the three `RTCTransportId`s. Drawn here rather than from a process-wide counter:

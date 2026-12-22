@@ -32,6 +32,7 @@ pub mod sent;
 /// See [RTCRtpStreamStats](https://www.w3.org/TR/webrtc-stats/#streamstats-dict*)
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct RTCRtpStreamStats {
     /// Base statistics fields (timestamp, type, id).
     #[serde(flatten)]

@@ -185,10 +185,9 @@ async fn run_broadcaster(
     let registry = register_default_interceptors(registry, &mut media_engine)?;
 
     let config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_string()],
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![
+            RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_string()]),
+        ])
         .build();
 
     let mut peer_connection = RTCPeerConnectionBuilder::new()
@@ -203,17 +202,15 @@ async fn run_broadcaster(
 
     peer_connection.set_remote_description(Instant::now(), offer)?;
 
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: local_addr.ip().to_string(),
-            port: local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(local_addr.ip().to_string())
+                .with_port(local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     peer_connection.add_local_candidate(local_candidate_init)?;
 
@@ -347,70 +344,60 @@ async fn run_broadcaster(
         tokio::pin!(timer);
 
         tokio::select! {
-            biased;
+                    biased;
 
-            _ = stop_rx.recv() => {
-                trace!("[Receiver] stop signal received");
-                break 'EventLoop;
-            }
-            res = event_rx.recv() => {
-                match res {
-                    Some(event) => {
-                        peer_connection.handle_event(TaggedRTCEvent { now: Instant::now(), event: event })?;
-                    }
-                    None => {
-                        eprintln!("[Receiver] event_rx closed");
+                    _ = stop_rx.recv() => {
+                        trace!("[Receiver] stop signal received");
                         break 'EventLoop;
                     }
-                }
-            }
-            _ = timer.as_mut() => {
-                let now = Instant::now();
-                peer_connection.handle_timeout(now)?;
-
-                // Send PLI periodically (every 2 seconds) if we have media SSRC
-                if now > pli_last_sent + Duration::from_secs(2) {
-                    // Send a PLI on an interval so that the publisher is pushing a keyframe every rtcpPLIInterval
-                    // This is a temporary fix until we implement incoming RTCP events,
-                    // then we would push a PLI only when a viewer requests it
-                    for (&receiver_id, &media_ssrc) in &rtp_receiver_id2ssrcs {
-
-                        let mut rtp_receiver = peer_connection
-                            .rtp_receiver(receiver_id)
-                            .ok_or(Error::ErrRTPReceiverNotExisted)?;
-
-                        debug!("sending PLI rtcp packet with media_ssrc={}", media_ssrc);
-                        rtp_receiver.write_rtcp(Instant::now(), vec![Box::new(PictureLossIndication{
-                                        sender_ssrc: 0,
-                                        media_ssrc,
-                                })])?;
+                    res = event_rx.recv() => {
+                        match res {
+                            Some(event) => {
+                                peer_connection.handle_event(TaggedRTCEvent::new(Instant::now(), event))?;
+                            }
+                            None => {
+                                eprintln!("[Receiver] event_rx closed");
+                                break 'EventLoop;
+                            }
+                        }
                     }
+                    _ = timer.as_mut() => {
+                        let now = Instant::now();
+                        peer_connection.handle_timeout(now)?;
 
-                    pli_last_sent = now;
-                }
-            }
-            res = socket.recv_from(&mut buf) => {
-                match res {
-                    Ok((n, peer_addr)) => {
-                        trace!("[Receiver] socket read {} bytes", n);
-                        peer_connection.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&buf[..n]),
-                        })?;
+                        // Send PLI periodically (every 2 seconds) if we have media SSRC
+                        if now > pli_last_sent + Duration::from_secs(2) {
+                            // Send a PLI on an interval so that the publisher is pushing a keyframe every rtcpPLIInterval
+                            // This is a temporary fix until we implement incoming RTCP events,
+                            // then we would push a PLI only when a viewer requests it
+                            for (&receiver_id, &media_ssrc) in &rtp_receiver_id2ssrcs {
+
+                                let mut rtp_receiver = peer_connection
+                                    .rtp_receiver(receiver_id)
+                                    .ok_or(Error::ErrRTPReceiverNotExisted)?;
+
+                                debug!("sending PLI rtcp packet with media_ssrc={}", media_ssrc);
+                                rtp_receiver.write_rtcp(Instant::now(), vec![Box::new(PictureLossIndication::default()
+        .with_sender_ssrc(0)
+        .with_media_ssrc(media_ssrc))])?;
+                            }
+
+                            pli_last_sent = now;
+                        }
                     }
-                    Err(err) => {
-                        eprintln!("[Receiver] socket read error {}", err);
-                        break 'EventLoop;
+                    res = socket.recv_from(&mut buf) => {
+                        match res {
+                            Ok((n, peer_addr)) => {
+                                trace!("[Receiver] socket read {} bytes", n);
+                                peer_connection.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
+                            }
+                            Err(err) => {
+                                eprintln!("[Receiver] socket read error {}", err);
+                                break 'EventLoop;
+                            }
+                        }
                     }
                 }
-            }
-        }
     }
 
     peer_connection.close(Instant::now())?;
@@ -528,10 +515,9 @@ async fn run_viewer(
     let registry = register_default_interceptors(registry, &mut media_engine)?;
 
     let config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_string()],
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![
+            RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_string()]),
+        ])
         .build();
 
     let mut peer_connection = RTCPeerConnectionBuilder::new()
@@ -567,11 +553,9 @@ async fn run_viewer(
     );
 
     // Add a video track with the same codec as the incoming stream
-    let _video_codec = RTCRtpCodecParameters {
-        rtp_codec: rtp_codec.clone(),
-        payload_type: 96,
-        ..Default::default()
-    };
+    let _video_codec = RTCRtpCodecParameters::default()
+        .with_rtp_codec(rtp_codec.clone())
+        .with_payload_type(96);
 
     let ssrc = rand::random::<u32>();
     let video_track = MediaStreamTrack::new(
@@ -579,31 +563,26 @@ async fn run_viewer(
         format!("webrtc-rs-track-{}", viewer_id),
         format!("webrtc-rs-video-{}", viewer_id),
         RtpCodecKind::Video,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters {
-                ssrc: Some(ssrc),
-                ..Default::default()
-            },
-            codec: rtp_codec.clone(),
-            ..Default::default()
-        }],
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc))
+                .with_codec(rtp_codec.clone()),
+        ],
     );
 
     let _rtp_sender_id = peer_connection.add_track(video_track)?;
 
     peer_connection.set_remote_description(Instant::now(), offer)?;
 
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: local_addr.ip().to_string(),
-            port: local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(local_addr.ip().to_string())
+                .with_port(local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     peer_connection.add_local_candidate(local_candidate_init)?;
 
@@ -742,7 +721,7 @@ async fn run_viewer(
             res = event_rx.recv() => {
                 match res {
                     Some(event) => {
-                        peer_connection.handle_event(TaggedRTCEvent { now: Instant::now(), event: event })?;
+                        peer_connection.handle_event(TaggedRTCEvent::new(Instant::now(), event))?;
                     }
                     None => break 'EventLoop,
                 }
@@ -754,16 +733,7 @@ async fn run_viewer(
                 match res {
                     Ok((n, peer_addr)) => {
                         trace!("[Viewer {}] socket read {} bytes", viewer_id, n);
-                        peer_connection.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&buf[..n]),
-                        })?;
+                        peer_connection.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
                     }
                     Err(err) => {
                         eprintln!("[Viewer {}] socket read error {}", viewer_id, err);

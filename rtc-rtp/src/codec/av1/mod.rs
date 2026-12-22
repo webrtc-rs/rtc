@@ -19,6 +19,7 @@ pub use depacketizer::Av1Depacketizer;
 
 #[derive(Default, Clone, Debug)]
 /// Packetizes AV1 temporal units into RTP payloads.
+#[non_exhaustive]
 pub struct Av1Payloader {}
 
 impl Payloader for Av1Payloader {

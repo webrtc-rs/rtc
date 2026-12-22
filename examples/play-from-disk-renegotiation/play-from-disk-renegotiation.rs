@@ -430,17 +430,14 @@ async fn run(
     // Create a MediaEngine object to configure the supported codec
     let mut media_engine = MediaEngine::default();
 
-    let video_codec = RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: MIME_TYPE_VP8.to_owned(),
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: "".to_owned(),
-            rtcp_feedback: vec![],
-        },
-        payload_type: 96,
-        ..Default::default()
-    };
+    let video_codec = RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(MIME_TYPE_VP8.to_owned())
+                .with_clock_rate(90000)
+                .with_channels(0),
+        )
+        .with_payload_type(96);
 
     // Setup the video codec
     media_engine.register_codec(video_codec.clone(), RtpCodecKind::Video)?;
@@ -452,10 +449,9 @@ async fn run(
 
     // Create RTC peer connection configuration
     let config = RTCConfigurationBuilder::new()
-        .with_ice_servers(vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_string()],
-            ..Default::default()
-        }])
+        .with_ice_servers(vec![
+            RTCIceServer::default().with_urls(vec!["stun:stun.l.google.com:19302".to_string()]),
+        ])
         .build();
 
     // Create a new RTCPeerConnection
@@ -467,17 +463,15 @@ async fn run(
         .build(Instant::now())?;
 
     // Add local candidate
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: local_addr.ip().to_string(),
-            port: local_addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(local_addr.ip().to_string())
+                .with_port(local_addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
     peer_connection.add_local_candidate(local_candidate_init)?;
 
@@ -580,173 +574,160 @@ async fn run(
         tokio::pin!(timer);
 
         tokio::select! {
-            biased;
+                    biased;
 
-            _ = stop_rx.recv() => {
-                trace!("pipeline socket exit loop");
-                break 'EventLoop;
-            }
-            res = command_rx.recv() => {
-                match res {
-                    Some(PeerConnectionCommand::SetRemoteDescription(offer, response_tx)) => {
-                        // Set the remote SessionDescription
-                        println!("Received Offer={}", offer);
-                        if let Err(err) = peer_connection.set_remote_description(Instant::now(), offer) {
-                            let _ = response_tx.send(Err(err.into()));
-                            continue;
-                        }
-
-                        // Create an answer
-                        let answer = match peer_connection.create_answer(None) {
-                            Ok(answer) => answer,
-                            Err(err) => {
-                                let _ = response_tx.send(Err(err.into()));
-                                continue;
-                            }
-                        };
-
-                        // Sets the LocalDescription
-                        println!("Created Answer={}", answer);
-                        if let Err(err) = peer_connection.set_local_description(Instant::now(), answer.clone()) {
-                            let _ = response_tx.send(Err(err.into()));
-                            continue;
-                        }
-
-                        let _ = response_tx.send(Ok(answer));
+                    _ = stop_rx.recv() => {
+                        trace!("pipeline socket exit loop");
+                        break 'EventLoop;
                     }
-                    Some(PeerConnectionCommand::AddTrack(ssrc, response_tx)) => {
-                        let video_track = MediaStreamTrack::new(
-                            format!("webrtc-rs-stream-id-{}", rand::random::<u32>()),
-                            format!("webrtc-rs-track-id-{}", rand::random::<u32>()),
-                            format!("webrtc-rs-track-label-{}", rand::random::<u32>()),
-                            RtpCodecKind::Video,
-                            vec![RTCRtpEncodingParameters {
-                                rtp_coding_parameters: RTCRtpCodingParameters {
-                                    ssrc: Some(ssrc),
-                                    ..Default::default()
-                                },
-                                codec: app_state.codec.rtp_codec.clone(),
-                                ..Default::default()
-                            }],
-                        );
+                    res = command_rx.recv() => {
+                        match res {
+                            Some(PeerConnectionCommand::SetRemoteDescription(offer, response_tx)) => {
+                                // Set the remote SessionDescription
+                                println!("Received Offer={}", offer);
+                                if let Err(err) = peer_connection.set_remote_description(Instant::now(), offer) {
+                                    let _ = response_tx.send(Err(err.into()));
+                                    continue;
+                                }
 
-                        match peer_connection.add_track(video_track) {
-                            Ok(rtp_sender_id) => {
-                                let _ = response_tx.send(Ok(rtp_sender_id));
-                            }
-                            Err(err) => {
-                                let _ = response_tx.send(Err(err.into()));
-                            }
-                        }
-                    }
-                    Some(PeerConnectionCommand::RemoveTrack(response_tx)) => {
-                        // Get the first sender and remove it
-                        let senders: Vec<RTCRtpSenderId> = peer_connection.get_senders().collect();
-                        if !senders.is_empty() {
-                            let sender_id = senders[0];
-                            println!("Removing sender: {:?}", sender_id);
+                                // Create an answer
+                                let answer = match peer_connection.create_answer(None) {
+                                    Ok(answer) => answer,
+                                    Err(err) => {
+                                        let _ = response_tx.send(Err(err.into()));
+                                        continue;
+                                    }
+                                };
 
-                            // Cancel the streaming task for this sender
-                            if let Some(cancel_tx) = {
-                                let mut tasks = app_state.streaming_tasks.lock().await;
-                                tasks.remove(&sender_id)
-                            } {
-                                let _ = cancel_tx.send(());
-                                println!("Cancelled video streaming task for sender: {:?}", sender_id);
-                            }
+                                // Sets the LocalDescription
+                                println!("Created Answer={}", answer);
+                                if let Err(err) = peer_connection.set_local_description(Instant::now(), answer.clone()) {
+                                    let _ = response_tx.send(Err(err.into()));
+                                    continue;
+                                }
 
-                            match peer_connection.remove_track(sender_id) {
-                                Ok(_) => {
+                                let _ = response_tx.send(Ok(answer));
+                            }
+                            Some(PeerConnectionCommand::AddTrack(ssrc, response_tx)) => {
+                                let video_track = MediaStreamTrack::new(
+                                    format!("webrtc-rs-stream-id-{}", rand::random::<u32>()),
+                                    format!("webrtc-rs-track-id-{}", rand::random::<u32>()),
+                                    format!("webrtc-rs-track-label-{}", rand::random::<u32>()),
+                                    RtpCodecKind::Video,
+                                    vec![RTCRtpEncodingParameters::default()
+        .with_rtp_coding_parameters(RTCRtpCodingParameters::default()
+        .with_ssrc(ssrc))
+        .with_codec(app_state.codec.rtp_codec.clone())],
+                                );
+
+                                match peer_connection.add_track(video_track) {
+                                    Ok(rtp_sender_id) => {
+                                        let _ = response_tx.send(Ok(rtp_sender_id));
+                                    }
+                                    Err(err) => {
+                                        let _ = response_tx.send(Err(err.into()));
+                                    }
+                                }
+                            }
+                            Some(PeerConnectionCommand::RemoveTrack(response_tx)) => {
+                                // Get the first sender and remove it
+                                let senders: Vec<RTCRtpSenderId> = peer_connection.get_senders().collect();
+                                if !senders.is_empty() {
+                                    let sender_id = senders[0];
+                                    println!("Removing sender: {:?}", sender_id);
+
+                                    // Cancel the streaming task for this sender
+                                    if let Some(cancel_tx) = {
+                                        let mut tasks = app_state.streaming_tasks.lock().await;
+                                        tasks.remove(&sender_id)
+                                    } {
+                                        let _ = cancel_tx.send(());
+                                        println!("Cancelled video streaming task for sender: {:?}", sender_id);
+                                    }
+
+                                    match peer_connection.remove_track(sender_id) {
+                                        Ok(_) => {
+                                            let _ = response_tx.send(Ok(()));
+                                        }
+                                        Err(err) => {
+                                            let _ = response_tx.send(Err(err.into()));
+                                        }
+                                    }
+                                } else {
                                     let _ = response_tx.send(Ok(()));
                                 }
-                                Err(err) => {
-                                    let _ = response_tx.send(Err(err.into()));
+                            }
+                            None => {
+                                eprintln!("command_rx.recv() is closed");
+                                break 'EventLoop;
+                            }
+                        }
+                    }
+                    res = message_rx.recv() => {
+                        match res {
+                            Some((rtp_sender_id, mut packet)) => {
+                                // Packets of a sender removed meanwhile may still be queued:
+                                // drop them rather than end the session.
+                                let Some(mut rtp_sender) = peer_connection.rtp_sender(rtp_sender_id)
+                                else {
+                                    continue;
+                                };
+                                let Some(ssrc) = rtp_sender.track().ssrcs().last() else {
+                                    continue;
+                                };
+                                packet.header.ssrc = ssrc;
+                                // The disk file was packetized with a fixed local payload type, but
+                                // as the answerer we inherit the remote offer's payload types, and
+                                // write_rtp now requires the packet's PT to match a negotiated codec.
+                                // Each sender carries a single media codec, so stamp its negotiated PT.
+                                let Some(payload_type) = rtp_sender
+                                    .get_parameters()
+                                    .rtp_parameters
+                                    .codecs
+                                    .first()
+                                    .map(|codec| codec.payload_type)
+                                else {
+                                    continue;
+                                };
+                                packet.header.payload_type = payload_type;
+                                debug!("sending rtp packet with media_ssrc={}", packet.header.ssrc);
+                                if let Err(err) = rtp_sender.write_rtp(Instant::now(), packet) {
+                                    debug!("dropped rtp packet of {rtp_sender_id:?}: {err}");
                                 }
                             }
-                        } else {
-                            let _ = response_tx.send(Ok(()));
+                            None => {
+                                eprintln!("message_rx.recv() is closed");
+                                break 'EventLoop;
+                            }
                         }
                     }
-                    None => {
-                        eprintln!("command_rx.recv() is closed");
-                        break 'EventLoop;
-                    }
-                }
-            }
-            res = message_rx.recv() => {
-                match res {
-                    Some((rtp_sender_id, mut packet)) => {
-                        // Packets of a sender removed meanwhile may still be queued:
-                        // drop them rather than end the session.
-                        let Some(mut rtp_sender) = peer_connection.rtp_sender(rtp_sender_id)
-                        else {
-                            continue;
-                        };
-                        let Some(ssrc) = rtp_sender.track().ssrcs().last() else {
-                            continue;
-                        };
-                        packet.header.ssrc = ssrc;
-                        // The disk file was packetized with a fixed local payload type, but
-                        // as the answerer we inherit the remote offer's payload types, and
-                        // write_rtp now requires the packet's PT to match a negotiated codec.
-                        // Each sender carries a single media codec, so stamp its negotiated PT.
-                        let Some(payload_type) = rtp_sender
-                            .get_parameters()
-                            .rtp_parameters
-                            .codecs
-                            .first()
-                            .map(|codec| codec.payload_type)
-                        else {
-                            continue;
-                        };
-                        packet.header.payload_type = payload_type;
-                        debug!("sending rtp packet with media_ssrc={}", packet.header.ssrc);
-                        if let Err(err) = rtp_sender.write_rtp(Instant::now(), packet) {
-                            debug!("dropped rtp packet of {rtp_sender_id:?}: {err}");
+                    res = event_rx.recv() => {
+                        match res {
+                            Some(event) => {
+                                peer_connection.handle_event(TaggedRTCEvent::new(Instant::now(), event))?;
+                            }
+                            None => {
+                                eprintln!("event_rx.recv() is closed");
+                                break 'EventLoop;
+                            }
                         }
                     }
-                    None => {
-                        eprintln!("message_rx.recv() is closed");
-                        break 'EventLoop;
+                    _ = timer.as_mut() => {
+                        peer_connection.handle_timeout(Instant::now())?;
+                    }
+                    res = socket.recv_from(&mut buf) => {
+                        match res {
+                            Ok((n, peer_addr)) => {
+                                trace!("socket read {} bytes", n);
+                                peer_connection.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local_addr, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n])))?;
+                            }
+                            Err(err) => {
+                                eprintln!("socket read error {}", err);
+                                break 'EventLoop;
+                            }
+                        }
                     }
                 }
-            }
-            res = event_rx.recv() => {
-                match res {
-                    Some(event) => {
-                        peer_connection.handle_event(TaggedRTCEvent { now: Instant::now(), event: event })?;
-                    }
-                    None => {
-                        eprintln!("event_rx.recv() is closed");
-                        break 'EventLoop;
-                    }
-                }
-            }
-            _ = timer.as_mut() => {
-                peer_connection.handle_timeout(Instant::now())?;
-            }
-            res = socket.recv_from(&mut buf) => {
-                match res {
-                    Ok((n, peer_addr)) => {
-                        trace!("socket read {} bytes", n);
-                        peer_connection.handle_read(TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr,
-                                peer_addr,
-                                ecn: None,
-                                transport_protocol: TransportProtocol::UDP,
-                            },
-                            message: BytesMut::from(&buf[..n]),
-                        })?;
-                    }
-                    Err(err) => {
-                        eprintln!("socket read error {}", err);
-                        break 'EventLoop;
-                    }
-                }
-            }
-        }
     }
 
     peer_connection.close(Instant::now())?;

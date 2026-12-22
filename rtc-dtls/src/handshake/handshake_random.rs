@@ -13,6 +13,7 @@ pub const HANDSHAKE_RANDOM_LENGTH: usize = RANDOM_BYTES_LENGTH + 4;
 ///
 /// [RFC 4346 §7.4.1.2]: https://tools.ietf.org/html/rfc4346#section-7.4.1.2
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HandshakeRandom {
     /// The sender's clock at the time the random was generated.
     pub gmt_unix_time: SystemTime,

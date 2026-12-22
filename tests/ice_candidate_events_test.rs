@@ -21,13 +21,11 @@ fn test_host_candidate_event_emission() {
         .expect("Failed to create peer connection");
 
     // Create a host candidate
-    let host_candidate = RTCIceCandidateInit {
-        candidate: "candidate:1 1 udp 2130706431 192.168.1.100 54321 typ host".to_string(),
-        sdp_mid: Some("0".to_string()),
-        sdp_mline_index: Some(0),
-        username_fragment: Some("test".to_string()),
-        url: None,
-    };
+    let host_candidate = RTCIceCandidateInit::default()
+        .with_candidate("candidate:1 1 udp 2130706431 192.168.1.100 54321 typ host".to_string())
+        .with_sdp_mid("0".to_string())
+        .with_sdp_mline_index(0)
+        .with_username_fragment("test".to_string());
 
     println!("🔍 Adding host candidate: {}", host_candidate.candidate);
 
@@ -79,13 +77,12 @@ fn test_srflx_candidate_event_emission() {
         .expect("Failed to create peer connection");
 
     // Create an srflx candidate (server reflexive)
-    let srflx_candidate = RTCIceCandidateInit {
-        candidate: "candidate:2 1 udp 1694498815 203.0.113.1 12345 typ srflx raddr 192.168.1.100 rport 54321".to_string(),
-        sdp_mid: Some("0".to_string()),
-        sdp_mline_index: Some(0),
-        username_fragment: Some("test".to_string()),
-        url: Some("stun:stun.example.com:3478".to_string()),
-    };
+    let srflx_candidate = RTCIceCandidateInit::default()
+        .with_candidate("candidate:2 1 udp 1694498815 203.0.113.1 12345 typ srflx raddr 192.168.1.100 rport 54321".to_string())
+        .with_sdp_mid("0".to_string())
+        .with_sdp_mline_index(0)
+        .with_username_fragment("test".to_string())
+        .with_url("stun:stun.example.com:3478".to_string());
 
     println!("🔍 Adding srflx candidate: {}", srflx_candidate.candidate);
 
@@ -140,20 +137,17 @@ fn test_multiple_candidates_events() {
 
     // Add multiple candidates
     let candidates = vec![
-        RTCIceCandidateInit {
-            candidate: "candidate:1 1 udp 2130706431 192.168.1.100 54321 typ host".to_string(),
-            sdp_mid: Some("0".to_string()),
-            sdp_mline_index: Some(0),
-            username_fragment: Some("test".to_string()),
-            url: None,
-        },
-        RTCIceCandidateInit {
-            candidate: "candidate:2 1 udp 1694498815 203.0.113.1 12345 typ srflx raddr 192.168.1.100 rport 54321".to_string(),
-            sdp_mid: Some("0".to_string()),
-            sdp_mline_index: Some(0),
-            username_fragment: Some("test".to_string()),
-            url: Some("stun:stun.example.com:3478".to_string()),
-        },
+        RTCIceCandidateInit::default()
+            .with_candidate("candidate:1 1 udp 2130706431 192.168.1.100 54321 typ host".to_string())
+            .with_sdp_mid("0".to_string())
+            .with_sdp_mline_index(0)
+            .with_username_fragment("test".to_string()),
+        RTCIceCandidateInit::default()
+            .with_candidate("candidate:2 1 udp 1694498815 203.0.113.1 12345 typ srflx raddr 192.168.1.100 rport 54321".to_string())
+            .with_sdp_mid("0".to_string())
+            .with_sdp_mline_index(0)
+            .with_username_fragment("test".to_string())
+            .with_url("stun:stun.example.com:3478".to_string()),
     ];
 
     println!("🔍 Adding {} candidates", candidates.len());

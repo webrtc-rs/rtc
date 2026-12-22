@@ -7,6 +7,7 @@ use stun::message::*;
 
 /// Represents USE-CANDIDATE attribute.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct UseCandidateAttr;
 
 impl Setter for UseCandidateAttr {

@@ -3,12 +3,27 @@ use crate::rand::generate_cand_id;
 
 /// The config required to create a new `CandidateHost`.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct CandidateHostConfig {
     /// The fields shared by every candidate type.
     pub base_config: CandidateConfig,
 
     /// The TCP role, for ICE-TCP host candidates.
     pub tcp_type: TcpType,
+}
+
+impl CandidateHostConfig {
+    /// Sets [`base_config`](Self::base_config).
+    pub fn with_base_config(mut self, base_config: CandidateConfig) -> Self {
+        self.base_config = base_config;
+        self
+    }
+
+    /// Sets [`tcp_type`](Self::tcp_type).
+    pub fn with_tcp_type(mut self, tcp_type: TcpType) -> Self {
+        self.tcp_type = tcp_type;
+        self
+    }
 }
 
 impl CandidateHostConfig {

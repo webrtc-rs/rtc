@@ -26,11 +26,19 @@ const DEFAULT_MAX_BUFFER_SIZE: usize = 8;
 /// would not, and `handle_write` would have to ask the clock for one. A STUN client's first
 /// action is typically a write before any read, so a retained instant is not an option here —
 /// it would still be the construction seed.
+#[non_exhaustive]
 pub struct TaggedMessage {
     /// When the caller is sending this message.
     pub now: Instant,
     /// The STUN message to send.
     pub message: Message,
+}
+
+impl TaggedMessage {
+    /// Creates one from its parts.
+    pub fn new(now: Instant, message: Message) -> Self {
+        Self { now, message }
+    }
 }
 
 /// ClientTransaction represents transaction in progress.
@@ -231,16 +239,11 @@ impl sansio::Protocol<TaggedBytesMut, TaggedMessage, ()> for Client {
         self.agent
             .handle_event(ClientAgent::Start(m.transaction_id, deadline))?;
 
-        self.transmits.push_back(TransportMessage {
+        self.transmits.push_back(TransportMessage::new(
             now,
-            transport: TransportContext {
-                local_addr: self.local,
-                peer_addr: self.remote,
-                ecn: None,
-                transport_protocol: self.transport_protocol,
-            },
-            message: payload,
-        });
+            TransportContext::new(self.local, self.remote, self.transport_protocol),
+            payload,
+        ));
 
         Ok(())
     }
@@ -292,16 +295,11 @@ impl sansio::Protocol<TaggedBytesMut, TaggedMessage, ()> for Client {
             }
 
             // Writing message to connection again.
-            self.transmits.push_back(TransportMessage {
-                now: self.now,
-                transport: TransportContext {
-                    local_addr: self.local,
-                    peer_addr: self.remote,
-                    ecn: None,
-                    transport_protocol: self.transport_protocol,
-                },
-                message: payload,
-            });
+            self.transmits.push_back(TransportMessage::new(
+                self.now,
+                TransportContext::new(self.local, self.remote, self.transport_protocol),
+                payload,
+            ));
         }
 
         None

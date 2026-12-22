@@ -3645,16 +3645,15 @@ fn request_to(agent: &Agent, pwd: &str, extra: Box<dyn Setter>) -> Result<Messag
 }
 
 fn datagram(now: Instant, local: &str, peer: &str, bytes: &[u8]) -> TaggedBytesMut {
-    TaggedBytesMut {
+    TaggedBytesMut::new(
         now,
-        transport: TransportContext {
-            local_addr: local.parse().unwrap(),
-            peer_addr: peer.parse().unwrap(),
-            ecn: None,
-            transport_protocol: TransportProtocol::UDP,
-        },
-        message: BytesMut::from(bytes),
-    }
+        TransportContext::new(
+            local.parse().unwrap(),
+            peer.parse().unwrap(),
+            TransportProtocol::UDP,
+        ),
+        BytesMut::from(bytes),
+    )
 }
 
 /// A forged request with a winning tiebreaker must not change the role or be answered with a 487:
@@ -4405,32 +4404,26 @@ mod nomination_toward_a_lite_agent {
                     self.controlling_requests
                         .push((m.contains(ATTR_USE_CANDIDATE), selected));
                 }
-                let _ = self.lite.handle_read(TaggedBytesMut {
+                let _ = self.lite.handle_read(TaggedBytesMut::new(
                     now,
-                    transport: TransportContext {
-                        local_addr: LITE.parse()?,
-                        peer_addr: self.mapped,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: out.message,
-                });
+                    TransportContext::new(LITE.parse()?, self.mapped, TransportProtocol::UDP),
+                    out.message,
+                ));
             }
             while let Some(out) = self.lite.poll_write() {
                 // The NAT forwards only to the current mapping.
                 if out.transport.peer_addr != self.mapped {
                     continue;
                 }
-                let _ = self.controlling.handle_read(TaggedBytesMut {
+                let _ = self.controlling.handle_read(TaggedBytesMut::new(
                     now,
-                    transport: TransportContext {
-                        local_addr: CONTROLLING.parse()?,
-                        peer_addr: LITE.parse()?,
-                        ecn: None,
-                        transport_protocol: TransportProtocol::UDP,
-                    },
-                    message: out.message,
-                });
+                    TransportContext::new(
+                        CONTROLLING.parse()?,
+                        LITE.parse()?,
+                        TransportProtocol::UDP,
+                    ),
+                    out.message,
+                ));
             }
 
             let next = [self.controlling.poll_timeout(), self.lite.poll_timeout()]

@@ -34,6 +34,7 @@ pub struct Agent {
 /// Event is passed to Handler describing the transaction event.
 /// Do not reuse outside Handler.
 #[derive(Debug)] //Clone
+#[non_exhaustive]
 pub struct Event {
     /// The transaction this event belongs to.
     pub id: TransactionId,

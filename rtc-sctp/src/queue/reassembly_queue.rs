@@ -22,6 +22,7 @@ pub(crate) fn chunk_charge(c: &ChunkPayloadData) -> usize {
 
 /// A chunk of data from the stream
 #[derive(Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Chunk {
     /// The contents of the chunk
     pub bytes: Bytes,

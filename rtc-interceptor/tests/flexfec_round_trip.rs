@@ -18,18 +18,16 @@ const REPAIR_SSRC: u32 = 867_589_674;
 const REPAIR_PT: u8 = 49;
 
 fn media_packet(sequence_number: u16, payload: &[u8]) -> rtp::Packet {
-    rtp::Packet {
-        header: rtp::header::Header {
-            version: 2,
-            marker: true,
-            payload_type: 96,
-            sequence_number,
-            timestamp: 3_653_407_706u32.wrapping_add(u32::from(sequence_number) * 3000),
-            ssrc: MEDIA_SSRC,
-            ..Default::default()
-        },
-        payload: payload.to_vec().into(),
-    }
+    rtp::Packet::new(
+        rtp::header::Header::default()
+            .with_version(2)
+            .with_marker(true)
+            .with_payload_type(96)
+            .with_sequence_number(sequence_number)
+            .with_timestamp(3_653_407_706u32.wrapping_add(u32::from(sequence_number) * 3000))
+            .with_ssrc(MEDIA_SSRC),
+        payload.to_vec().into(),
+    )
 }
 
 fn block(first: u16, count: u16) -> Vec<rtp::Packet> {

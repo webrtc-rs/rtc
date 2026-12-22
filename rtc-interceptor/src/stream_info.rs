@@ -33,11 +33,26 @@
 /// | `http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time` | Absolute send time |
 /// | `http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01` | TWCC sequence number |
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RTPHeaderExtension {
     /// URI identifying the extension type (e.g., "urn:ietf:params:rtp-hdrext:ssrc-audio-level")
     pub uri: String,
     /// Local identifier (1-14 for one-byte, 1-255 for two-byte) used in RTP packets to reference this extension
     pub id: u16,
+}
+
+impl RTPHeaderExtension {
+    /// Sets [`uri`](Self::uri).
+    pub fn with_uri(mut self, uri: String) -> Self {
+        self.uri = uri;
+        self
+    }
+
+    /// Sets [`id`](Self::id).
+    pub fn with_id(mut self, id: u16) -> Self {
+        self.id = id;
+        self
+    }
 }
 
 /// RTCP feedback mechanism negotiated for the stream.
@@ -58,6 +73,7 @@ pub struct RTPHeaderExtension {
 ///
 /// See: <https://draft.ortc.org/#dom-rtcrtcpfeedback>
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RTCPFeedback {
     /// Type of feedback mechanism.
     ///
@@ -71,6 +87,20 @@ pub struct RTCPFeedback {
     /// For example, `typ="nack"` with `parameter="pli"` enables Picture Loss Indicator packets.
     /// An empty string indicates the base feedback type without additional parameters.
     pub parameter: String,
+}
+
+impl RTCPFeedback {
+    /// Sets [`typ`](Self::typ).
+    pub fn with_typ(mut self, typ: String) -> Self {
+        self.typ = typ;
+        self
+    }
+
+    /// Sets [`parameter`](Self::parameter).
+    pub fn with_parameter(mut self, parameter: String) -> Self {
+        self.parameter = parameter;
+        self
+    }
 }
 
 /// Stream context passed to interceptor bind/unbind callbacks.
@@ -89,20 +119,16 @@ pub struct RTCPFeedback {
 /// ```
 /// use rtc_interceptor::{StreamInfo, RTCPFeedback, RTPHeaderExtension};
 ///
-/// let info = StreamInfo {
-///     ssrc: 0x12345678,
-///     clock_rate: 90000,
-///     mime_type: "video/VP8".to_string(),
-///     payload_type: 96,
+/// let info = StreamInfo::default()
+///     .with_ssrc(0x12345678)
+///     .with_clock_rate(90000)
+///     .with_mime_type("video/VP8".to_string())
+///     .with_payload_type(96)
 ///     // Enable NACK for retransmission
-///     rtcp_feedback: vec![RTCPFeedback {
-///         typ: "nack".to_string(),
-///         parameter: String::new(),
-///     }],
-///     ..Default::default()
-/// };
+///     .with_rtcp_feedback(vec![RTCPFeedback::default().with_typ("nack".to_string())]);
 /// ```
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StreamInfo {
     /// Synchronization Source identifier (SSRC) of the stream.
     ///
@@ -165,4 +191,81 @@ pub struct StreamInfo {
     /// Specifies which RTCP feedback types (NACK, PLI, REMB, etc.) are
     /// supported for this stream.
     pub rtcp_feedback: Vec<RTCPFeedback>,
+}
+
+impl StreamInfo {
+    /// Sets [`ssrc`](Self::ssrc).
+    pub fn with_ssrc(mut self, ssrc: u32) -> Self {
+        self.ssrc = ssrc;
+        self
+    }
+
+    /// Sets [`ssrc_rtx`](Self::ssrc_rtx).
+    pub fn with_ssrc_rtx(mut self, ssrc_rtx: u32) -> Self {
+        self.ssrc_rtx = Some(ssrc_rtx);
+        self
+    }
+
+    /// Sets [`ssrc_fec`](Self::ssrc_fec).
+    pub fn with_ssrc_fec(mut self, ssrc_fec: u32) -> Self {
+        self.ssrc_fec = Some(ssrc_fec);
+        self
+    }
+
+    /// Sets [`payload_type`](Self::payload_type).
+    pub fn with_payload_type(mut self, payload_type: u8) -> Self {
+        self.payload_type = payload_type;
+        self
+    }
+
+    /// Sets [`payload_type_rtx`](Self::payload_type_rtx).
+    pub fn with_payload_type_rtx(mut self, payload_type_rtx: u8) -> Self {
+        self.payload_type_rtx = Some(payload_type_rtx);
+        self
+    }
+
+    /// Sets [`payload_type_fec`](Self::payload_type_fec).
+    pub fn with_payload_type_fec(mut self, payload_type_fec: u8) -> Self {
+        self.payload_type_fec = Some(payload_type_fec);
+        self
+    }
+
+    /// Sets [`rtp_header_extensions`](Self::rtp_header_extensions).
+    pub fn with_rtp_header_extensions(
+        mut self,
+        rtp_header_extensions: Vec<RTPHeaderExtension>,
+    ) -> Self {
+        self.rtp_header_extensions = rtp_header_extensions;
+        self
+    }
+
+    /// Sets [`mime_type`](Self::mime_type).
+    pub fn with_mime_type(mut self, mime_type: String) -> Self {
+        self.mime_type = mime_type;
+        self
+    }
+
+    /// Sets [`clock_rate`](Self::clock_rate).
+    pub fn with_clock_rate(mut self, clock_rate: u32) -> Self {
+        self.clock_rate = clock_rate;
+        self
+    }
+
+    /// Sets [`channels`](Self::channels).
+    pub fn with_channels(mut self, channels: u16) -> Self {
+        self.channels = channels;
+        self
+    }
+
+    /// Sets [`sdp_fmtp_line`](Self::sdp_fmtp_line).
+    pub fn with_sdp_fmtp_line(mut self, sdp_fmtp_line: String) -> Self {
+        self.sdp_fmtp_line = sdp_fmtp_line;
+        self
+    }
+
+    /// Sets [`rtcp_feedback`](Self::rtcp_feedback).
+    pub fn with_rtcp_feedback(mut self, rtcp_feedback: Vec<RTCPFeedback>) -> Self {
+        self.rtcp_feedback = rtcp_feedback;
+        self
+    }
 }

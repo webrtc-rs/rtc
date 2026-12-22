@@ -208,29 +208,25 @@ fn complete_policy_also_applies_to_expiry_before_pop() {
         for n in 0..24 {
             builder.push(
                 now,
-                Packet {
-                    header: Header {
-                        sequence_number: 18793 + n,
-                        timestamp,
-                        ..Default::default()
-                    },
-                    payload: Bytes::from(vec![0x7c, if n == 0 { 0x81 } else { 0x01 }, 0x11]),
-                },
+                Packet::new(
+                    Header::default()
+                        .with_sequence_number(18793 + n)
+                        .with_timestamp(timestamp),
+                    Bytes::from(vec![0x7c, if n == 0 { 0x81 } else { 0x01 }, 0x11]),
+                ),
             );
         }
         assert!(builder.pop(now).is_none());
         for (seq, ticks) in [(18817, 4500), (18818, 90_001)] {
             builder.push(
                 now,
-                Packet {
-                    header: Header {
-                        sequence_number: seq,
-                        timestamp: timestamp + ticks,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: Bytes::from_static(&[0x65, 0x22, 0x33]),
-                },
+                Packet::new(
+                    Header::default()
+                        .with_sequence_number(seq)
+                        .with_timestamp(timestamp + ticks)
+                        .with_marker(true),
+                    Bytes::from_static(&[0x65, 0x22, 0x33]),
+                ),
             );
         }
         let sample = builder
@@ -318,15 +314,12 @@ pub fn test_sample_builder() {
         SampleBuilderTest {
             #[rustfmt::skip]
             message: "Sample builder shouldn't emit anything if only one RTP packet has been pushed".into(),
-            packets: vec![Packet {
-                header: Header {
-                    sequence_number: 5000,
-                    timestamp: 5,
-                    ..Default::default()
-                },
-                payload: bytes!(1),
-                ..Default::default()
-            }],
+            packets: vec![Packet::new(
+                Header::default()
+                    .with_sequence_number(5000)
+                    .with_timestamp(5),
+                bytes!(1),
+            )],
             samples: vec![],
             max_late: 50,
             max_late_timestamp: Duration::from_secs(0),
@@ -335,16 +328,13 @@ pub fn test_sample_builder() {
         SampleBuilderTest {
             #[rustfmt::skip]
             message: "Sample builder shouldn't emit anything if only one RTP packet has been pushed even if the marker bit is set".into(),
-            packets: vec![Packet {
-                header: Header {
-                    sequence_number: 5000,
-                    timestamp: 5,
-                    marker: true,
-                    ..Default::default()
-                },
-                payload: bytes!(1),
-                ..Default::default()
-            }],
+            packets: vec![Packet::new(
+                Header::default()
+                    .with_sequence_number(5000)
+                    .with_timestamp(5)
+                    .with_marker(true),
+                bytes!(1),
+            )],
             samples: vec![],
             max_late: 50,
             max_late_timestamp: Duration::from_secs(0),
@@ -354,36 +344,27 @@ pub fn test_sample_builder() {
             #[rustfmt::skip]
             message: "Sample builder should emit two packets, we had three packets with unique timestamps".into(),
             packets: vec![
-                Packet {
+                Packet::new(
                     // First packet
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 5,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(5),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Second packet
-                    header: Header {
-                        sequence_number: 5001,
-                        timestamp: 6,
-                        ..Default::default()
-                    },
-                    payload: bytes!(2),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5001)
+                        .with_timestamp(6),
+                    bytes!(2),
+                ),
+                Packet::new(
                     // Third packet
-                    header: Header {
-                        sequence_number: 5002,
-                        timestamp: 7,
-                        ..Default::default()
-                    },
-                    payload: bytes!(3),
-                    ..Default::default()
-                },
+                    Header::default()
+                        .with_sequence_number(5002)
+                        .with_timestamp(7),
+                    bytes!(3),
+                ),
             ],
             samples: vec![
                 Sample {
@@ -409,77 +390,56 @@ pub fn test_sample_builder() {
             #[rustfmt::skip]
             message: "Sample builder should emit one packet, we had a packet end of sequence marker and run out of space".into(),
             packets: vec![
-                Packet {
+                Packet::new(
                     // First packet
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 5,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(5)
+                        .with_marker(true),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Second packet
-                    header: Header {
-                        sequence_number: 5002,
-                        timestamp: 7,
-                        ..Default::default()
-                    },
-                    payload: bytes!(2),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5002)
+                        .with_timestamp(7),
+                    bytes!(2),
+                ),
+                Packet::new(
                     // Third packet
-                    header: Header {
-                        sequence_number: 5004,
-                        timestamp: 9,
-                        ..Default::default()
-                    },
-                    payload: bytes!(3),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5004)
+                        .with_timestamp(9),
+                    bytes!(3),
+                ),
+                Packet::new(
                     // Fourth packet
-                    header: Header {
-                        sequence_number: 5006,
-                        timestamp: 11,
-                        ..Default::default()
-                    },
-                    payload: bytes!(4),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5006)
+                        .with_timestamp(11),
+                    bytes!(4),
+                ),
+                Packet::new(
                     // Fifth packet
-                    header: Header {
-                        sequence_number: 5008,
-                        timestamp: 13,
-                        ..Default::default()
-                    },
-                    payload: bytes!(5),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5008)
+                        .with_timestamp(13),
+                    bytes!(5),
+                ),
+                Packet::new(
                     // Sixth packet
-                    header: Header {
-                        sequence_number: 5010,
-                        timestamp: 15,
-                        ..Default::default()
-                    },
-                    payload: bytes!(6),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5010)
+                        .with_timestamp(15),
+                    bytes!(6),
+                ),
+                Packet::new(
                     // Seventh packet
-                    header: Header {
-                        sequence_number: 5012,
-                        timestamp: 17,
-                        ..Default::default()
-                    },
-                    payload: bytes!(7),
-                    ..Default::default()
-                },
+                    Header::default()
+                        .with_sequence_number(5012)
+                        .with_timestamp(17),
+                    bytes!(7),
+                ),
             ],
             samples: vec![Sample {
                 // First sample
@@ -496,76 +456,55 @@ pub fn test_sample_builder() {
             #[rustfmt::skip]
             message: "Sample builder shouldn't emit any packet, we do not have a valid end of sequence and run out of space".into(),
             packets: vec![
-                Packet {
+                Packet::new(
                     // First packet
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 5,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(5),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Second packet
-                    header: Header {
-                        sequence_number: 5002,
-                        timestamp: 7,
-                        ..Default::default()
-                    },
-                    payload: bytes!(2),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5002)
+                        .with_timestamp(7),
+                    bytes!(2),
+                ),
+                Packet::new(
                     // Third packet
-                    header: Header {
-                        sequence_number: 5004,
-                        timestamp: 9,
-                        ..Default::default()
-                    },
-                    payload: bytes!(3),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5004)
+                        .with_timestamp(9),
+                    bytes!(3),
+                ),
+                Packet::new(
                     // Fourth packet
-                    header: Header {
-                        sequence_number: 5006,
-                        timestamp: 11,
-                        ..Default::default()
-                    },
-                    payload: bytes!(4),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5006)
+                        .with_timestamp(11),
+                    bytes!(4),
+                ),
+                Packet::new(
                     // Fifth packet
-                    header: Header {
-                        sequence_number: 5008,
-                        timestamp: 13,
-                        ..Default::default()
-                    },
-                    payload: bytes!(5),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5008)
+                        .with_timestamp(13),
+                    bytes!(5),
+                ),
+                Packet::new(
                     // Sixth packet
-                    header: Header {
-                        sequence_number: 5010,
-                        timestamp: 15,
-                        ..Default::default()
-                    },
-                    payload: bytes!(6),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5010)
+                        .with_timestamp(15),
+                    bytes!(6),
+                ),
+                Packet::new(
                     // Seventh packet
-                    header: Header {
-                        sequence_number: 5012,
-                        timestamp: 17,
-                        ..Default::default()
-                    },
-                    payload: bytes!(7),
-                    ..Default::default()
-                },
+                    Header::default()
+                        .with_sequence_number(5012)
+                        .with_timestamp(17),
+                    bytes!(7),
+                ),
             ],
             samples: vec![],
             max_late: 5,
@@ -576,78 +515,57 @@ pub fn test_sample_builder() {
             #[rustfmt::skip]
             message: "Sample builder should emit one packet, we had a packet end of sequence marker and run out of space".into(),
             packets: vec![
-                Packet {
+                Packet::new(
                     // First packet
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 5,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(5)
+                        .with_marker(true),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Second packet
-                    header: Header {
-                        sequence_number: 5002,
-                        timestamp: 7,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(2),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5002)
+                        .with_timestamp(7)
+                        .with_marker(true),
+                    bytes!(2),
+                ),
+                Packet::new(
                     // Third packet
-                    header: Header {
-                        sequence_number: 5004,
-                        timestamp: 9,
-                        ..Default::default()
-                    },
-                    payload: bytes!(3),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5004)
+                        .with_timestamp(9),
+                    bytes!(3),
+                ),
+                Packet::new(
                     // Fourth packet
-                    header: Header {
-                        sequence_number: 5006,
-                        timestamp: 11,
-                        ..Default::default()
-                    },
-                    payload: bytes!(4),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5006)
+                        .with_timestamp(11),
+                    bytes!(4),
+                ),
+                Packet::new(
                     // Fifth packet
-                    header: Header {
-                        sequence_number: 5008,
-                        timestamp: 13,
-                        ..Default::default()
-                    },
-                    payload: bytes!(5),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5008)
+                        .with_timestamp(13),
+                    bytes!(5),
+                ),
+                Packet::new(
                     // Sixth packet
-                    header: Header {
-                        sequence_number: 5010,
-                        timestamp: 15,
-                        ..Default::default()
-                    },
-                    payload: bytes!(6),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5010)
+                        .with_timestamp(15),
+                    bytes!(6),
+                ),
+                Packet::new(
                     // Seventh packet
-                    header: Header {
-                        sequence_number: 5012,
-                        timestamp: 17,
-                        ..Default::default()
-                    },
-                    payload: bytes!(7),
-                    ..Default::default()
-                },
+                    Header::default()
+                        .with_sequence_number(5012)
+                        .with_timestamp(17),
+                    bytes!(7),
+                ),
             ],
             samples: vec![
                 Sample {
@@ -674,46 +592,34 @@ pub fn test_sample_builder() {
             #[rustfmt::skip]
             message: "Sample builder should emit one packet, we had two packets but with duplicate timestamps".into(),
             packets: vec![
-                Packet {
+                Packet::new(
                     // First packet
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 5,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(5),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Second packet
-                    header: Header {
-                        sequence_number: 5001,
-                        timestamp: 6,
-                        ..Default::default()
-                    },
-                    payload: bytes!(2),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5001)
+                        .with_timestamp(6),
+                    bytes!(2),
+                ),
+                Packet::new(
                     // Third packet
-                    header: Header {
-                        sequence_number: 5002,
-                        timestamp: 6,
-                        ..Default::default()
-                    },
-                    payload: bytes!(3),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5002)
+                        .with_timestamp(6),
+                    bytes!(3),
+                ),
+                Packet::new(
                     // Fourth packet
-                    header: Header {
-                        sequence_number: 5003,
-                        timestamp: 7,
-                        ..Default::default()
-                    },
-                    payload: bytes!(4),
-                    ..Default::default()
-                },
+                    Header::default()
+                        .with_sequence_number(5003)
+                        .with_timestamp(7),
+                    bytes!(4),
+                ),
             ],
             samples: vec![
                 Sample {
@@ -739,38 +645,29 @@ pub fn test_sample_builder() {
             #[rustfmt::skip]
             message: "Sample builder shouldn't emit a packet because we have a gap before a valid one".into(),
             packets: vec![
-                Packet {
+                Packet::new(
                     // First packet
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 5,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(5)
+                        .with_marker(true),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Second packet
-                    header: Header {
-                        sequence_number: 5007,
-                        timestamp: 6,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(2),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5007)
+                        .with_timestamp(6)
+                        .with_marker(true),
+                    bytes!(2),
+                ),
+                Packet::new(
                     // Third packet
-                    header: Header {
-                        sequence_number: 5008,
-                        timestamp: 7,
-                        ..Default::default()
-                    },
-                    payload: bytes!(3),
-                    ..Default::default()
-                },
+                    Header::default()
+                        .with_sequence_number(5008)
+                        .with_timestamp(7),
+                    bytes!(3),
+                ),
             ],
             samples: vec![],
             max_late: 50,
@@ -781,38 +678,29 @@ pub fn test_sample_builder() {
             #[rustfmt::skip]
             message: "Sample builder shouldn't emit a packet after a gap as there are gaps and have not reached maxLate yet".into(),
             packets: vec![
-                Packet {
+                Packet::new(
                     // First packet
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 5,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(5)
+                        .with_marker(true),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Second packet
-                    header: Header {
-                        sequence_number: 5007,
-                        timestamp: 6,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(2),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5007)
+                        .with_timestamp(6)
+                        .with_marker(true),
+                    bytes!(2),
+                ),
+                Packet::new(
                     // Third packet
-                    header: Header {
-                        sequence_number: 5008,
-                        timestamp: 7,
-                        ..Default::default()
-                    },
-                    payload: bytes!(3),
-                    ..Default::default()
-                },
+                    Header::default()
+                        .with_sequence_number(5008)
+                        .with_timestamp(7),
+                    bytes!(3),
+                ),
             ],
             with_head_checker: true,
             head_bytes: vec![bytes!(2)],
@@ -825,38 +713,29 @@ pub fn test_sample_builder() {
             #[rustfmt::skip]
             message: "Sample builder shouldn't emit a packet after a gap if PartitionHeadChecker doesn't assume it head".into(),
             packets: vec![
-                Packet {
+                Packet::new(
                     // First packet
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 5,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(5)
+                        .with_marker(true),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Second packet
-                    header: Header {
-                        sequence_number: 5007,
-                        timestamp: 6,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(2),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5007)
+                        .with_timestamp(6)
+                        .with_marker(true),
+                    bytes!(2),
+                ),
+                Packet::new(
                     // Third packet
-                    header: Header {
-                        sequence_number: 5008,
-                        timestamp: 7,
-                        ..Default::default()
-                    },
-                    payload: bytes!(3),
-                    ..Default::default()
-                },
+                    Header::default()
+                        .with_sequence_number(5008)
+                        .with_timestamp(7),
+                    bytes!(3),
+                ),
             ],
             with_head_checker: true,
             head_bytes: vec![],
@@ -869,66 +748,48 @@ pub fn test_sample_builder() {
             #[rustfmt::skip]
             message: "Sample builder should emit multiple valid packets".into(),
             packets: vec![
-                Packet {
+                Packet::new(
                     // First packet
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 1,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(1),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Second packet
-                    header: Header {
-                        sequence_number: 5001,
-                        timestamp: 2,
-                        ..Default::default()
-                    },
-                    payload: bytes!(2),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5001)
+                        .with_timestamp(2),
+                    bytes!(2),
+                ),
+                Packet::new(
                     // Third packet
-                    header: Header {
-                        sequence_number: 5002,
-                        timestamp: 3,
-                        ..Default::default()
-                    },
-                    payload: bytes!(3),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5002)
+                        .with_timestamp(3),
+                    bytes!(3),
+                ),
+                Packet::new(
                     // Fourth packet
-                    header: Header {
-                        sequence_number: 5003,
-                        timestamp: 4,
-                        ..Default::default()
-                    },
-                    payload: bytes!(4),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5003)
+                        .with_timestamp(4),
+                    bytes!(4),
+                ),
+                Packet::new(
                     // Fifth packet
-                    header: Header {
-                        sequence_number: 5004,
-                        timestamp: 5,
-                        ..Default::default()
-                    },
-                    payload: bytes!(5),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5004)
+                        .with_timestamp(5),
+                    bytes!(5),
+                ),
+                Packet::new(
                     // Sixth packet
-                    header: Header {
-                        sequence_number: 5005,
-                        timestamp: 6,
-                        ..Default::default()
-                    },
-                    payload: bytes!(6),
-                    ..Default::default()
-                },
+                    Header::default()
+                        .with_sequence_number(5005)
+                        .with_timestamp(6),
+                    bytes!(6),
+                ),
             ],
             samples: vec![
                 Sample {
@@ -975,86 +836,62 @@ pub fn test_sample_builder() {
             #[rustfmt::skip]
             message: "Sample builder should skip timestamps too old".into(),
             packets: vec![
-                Packet {
+                Packet::new(
                     // First packet
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 1,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(1),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Second packet
-                    header: Header {
-                        sequence_number: 5001,
-                        timestamp: 2,
-                        ..Default::default()
-                    },
-                    payload: bytes!(2),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5001)
+                        .with_timestamp(2),
+                    bytes!(2),
+                ),
+                Packet::new(
                     // Third packet
-                    header: Header {
-                        sequence_number: 5002,
-                        timestamp: 3,
-                        ..Default::default()
-                    },
-                    payload: bytes!(3),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5002)
+                        .with_timestamp(3),
+                    bytes!(3),
+                ),
+                Packet::new(
                     // Fourth packet
-                    header: Header {
-                        sequence_number: 5013,
-                        timestamp: 4000,
-                        ..Default::default()
-                    },
-                    payload: bytes!(4),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5013)
+                        .with_timestamp(4000),
+                    bytes!(4),
+                ),
+                Packet::new(
                     // Fifth packet
-                    header: Header {
-                        sequence_number: 5014,
-                        timestamp: 4000,
-                        ..Default::default()
-                    },
-                    payload: bytes!(5),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5014)
+                        .with_timestamp(4000),
+                    bytes!(5),
+                ),
+                Packet::new(
                     // Sixth packet
-                    header: Header {
-                        sequence_number: 5015,
-                        timestamp: 4002,
-                        ..Default::default()
-                    },
-                    payload: bytes!(6),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5015)
+                        .with_timestamp(4002),
+                    bytes!(6),
+                ),
+                Packet::new(
                     // Seventh packet
-                    header: Header {
-                        sequence_number: 5016,
-                        timestamp: 7000,
-                        ..Default::default()
-                    },
-                    payload: bytes!(4),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5016)
+                        .with_timestamp(7000),
+                    bytes!(4),
+                ),
+                Packet::new(
                     // Eighth packet
-                    header: Header {
-                        sequence_number: 5017,
-                        timestamp: 7001,
-                        ..Default::default()
-                    },
-                    payload: bytes!(5),
-                    ..Default::default()
-                },
+                    Header::default()
+                        .with_sequence_number(5017)
+                        .with_timestamp(7001),
+                    bytes!(5),
+                ),
             ],
             samples: vec![Sample {
                 // First sample
@@ -1077,88 +914,64 @@ pub fn test_sample_builder() {
             #[rustfmt::skip]
             message: "Sample builder should recognise padding packets".into(),
             packets: vec![
-                Packet {
+                Packet::new(
                     // First packet
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 1,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(1),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Second packet
-                    header: Header {
-                        sequence_number: 5001,
-                        timestamp: 1,
-                        ..Default::default()
-                    },
-                    payload: bytes!(2),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5001)
+                        .with_timestamp(1),
+                    bytes!(2),
+                ),
+                Packet::new(
                     // Third packet
-                    header: Header {
-                        sequence_number: 5002,
-                        timestamp: 1,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(3),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5002)
+                        .with_timestamp(1)
+                        .with_marker(true),
+                    bytes!(3),
+                ),
+                Packet::new(
                     // Padding packet 1
-                    header: Header {
-                        sequence_number: 5003,
-                        timestamp: 1,
-                        ..Default::default()
-                    },
-                    payload: Bytes::from_static(&[]),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5003)
+                        .with_timestamp(1),
+                    Bytes::from_static(&[]),
+                ),
+                Packet::new(
                     // Padding packet 2
-                    header: Header {
-                        sequence_number: 5004,
-                        timestamp: 1,
-                        ..Default::default()
-                    },
-                    payload: Bytes::from_static(&[]),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5004)
+                        .with_timestamp(1),
+                    Bytes::from_static(&[]),
+                ),
+                Packet::new(
                     // Sixth packet
-                    header: Header {
-                        sequence_number: 5005,
-                        timestamp: 2,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5005)
+                        .with_timestamp(2),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Seventh packet
-                    header: Header {
-                        sequence_number: 5006,
-                        timestamp: 2,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(7),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5006)
+                        .with_timestamp(2)
+                        .with_marker(true),
+                    bytes!(7),
+                ),
+                Packet::new(
                     // Seventh packet
-                    header: Header {
-                        sequence_number: 5007,
-                        timestamp: 3,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
+                    Header::default()
+                        .with_sequence_number(5007)
+                        .with_timestamp(3),
+                    bytes!(1),
+                ),
             ],
             samples: vec![
                 Sample {
@@ -1191,88 +1004,64 @@ pub fn test_sample_builder() {
             #[rustfmt::skip]
             message: "Sample builder should recognise padding packets when combined with max_late_timestamp".into(),
             packets: vec![
-                Packet {
+                Packet::new(
                     // First packet
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 1,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(1),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Second packet
-                    header: Header {
-                        sequence_number: 5001,
-                        timestamp: 1,
-                        ..Default::default()
-                    },
-                    payload: bytes!(2),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5001)
+                        .with_timestamp(1),
+                    bytes!(2),
+                ),
+                Packet::new(
                     // Third packet
-                    header: Header {
-                        sequence_number: 5002,
-                        timestamp: 1,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(3),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5002)
+                        .with_timestamp(1)
+                        .with_marker(true),
+                    bytes!(3),
+                ),
+                Packet::new(
                     // Padding packet 1
-                    header: Header {
-                        sequence_number: 5003,
-                        timestamp: 1,
-                        ..Default::default()
-                    },
-                    payload: Bytes::from_static(&[]),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5003)
+                        .with_timestamp(1),
+                    Bytes::from_static(&[]),
+                ),
+                Packet::new(
                     // Padding packet 2
-                    header: Header {
-                        sequence_number: 5004,
-                        timestamp: 1,
-                        ..Default::default()
-                    },
-                    payload: Bytes::from_static(&[]),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5004)
+                        .with_timestamp(1),
+                    Bytes::from_static(&[]),
+                ),
+                Packet::new(
                     // Sixth packet
-                    header: Header {
-                        sequence_number: 5005,
-                        timestamp: 3,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5005)
+                        .with_timestamp(3),
+                    bytes!(1),
+                ),
+                Packet::new(
                     // Seventh packet
-                    header: Header {
-                        sequence_number: 5006,
-                        timestamp: 3,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(7),
-                    ..Default::default()
-                },
-                Packet {
+                    Header::default()
+                        .with_sequence_number(5006)
+                        .with_timestamp(3)
+                        .with_marker(true),
+                    bytes!(7),
+                ),
+                Packet::new(
                     // Seventh packet
-                    header: Header {
-                        sequence_number: 5007,
-                        timestamp: 4,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
+                    Header::default()
+                        .with_sequence_number(5007)
+                        .with_timestamp(4),
+                    bytes!(1),
+                ),
             ],
             samples: vec![
                 Sample {
@@ -1305,25 +1094,19 @@ pub fn test_sample_builder() {
             #[rustfmt::skip]
             message: "Sample builder should build a sample out of a packet that's both start and end".into(),
             packets: vec![
-                Packet {
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 1,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
-                Packet {
-                    header: Header {
-                        sequence_number: 5001,
-                        timestamp: 2,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
+                Packet::new(
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(1)
+                        .with_marker(true),
+                    bytes!(1),
+                ),
+                Packet::new(
+                    Header::default()
+                        .with_sequence_number(5001)
+                        .with_timestamp(2),
+                    bytes!(1),
+                ),
             ],
             samples: vec![Sample {
                 // First sample
@@ -1347,67 +1130,49 @@ pub fn test_sample_builder() {
             message: "Sample builder should build a sample out of a packet that's both start and end following a run of padding packets".into(),
             packets: vec![
                 // First valid packet
-                Packet {
-                    header: Header {
-                        sequence_number: 5000,
-                        timestamp: 1,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
+                Packet::new(
+                    Header::default()
+                        .with_sequence_number(5000)
+                        .with_timestamp(1),
+                    bytes!(1),
+                ),
                 // Second valid packet
-                Packet {
-                    header: Header {
-                        sequence_number: 5001,
-                        timestamp: 1,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(2),
-                    ..Default::default()
-                },
+                Packet::new(
+                    Header::default()
+                        .with_sequence_number(5001)
+                        .with_timestamp(1)
+                        .with_marker(true),
+                    bytes!(2),
+                ),
                 // Padding packet 1
-                Packet {
-                    header: Header {
-                        sequence_number: 5002,
-                        timestamp: 1,
-                        ..Default::default()
-                    },
-                    payload: Bytes::default(),
-                    ..Default::default()
-                },
+                Packet::new(
+                    Header::default()
+                        .with_sequence_number(5002)
+                        .with_timestamp(1),
+                    Bytes::default(),
+                ),
                 // Padding packet 2
-                Packet {
-                    header: Header {
-                        sequence_number: 5003,
-                        timestamp: 1,
-                        ..Default::default()
-                    },
-                    payload: Bytes::default(),
-                    ..Default::default()
-                },
+                Packet::new(
+                    Header::default()
+                        .with_sequence_number(5003)
+                        .with_timestamp(1),
+                    Bytes::default(),
+                ),
                 // Third valid packet
-                Packet {
-                    header: Header {
-                        sequence_number: 5004,
-                        timestamp: 2,
-                        marker: true,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
+                Packet::new(
+                    Header::default()
+                        .with_sequence_number(5004)
+                        .with_timestamp(2)
+                        .with_marker(true),
+                    bytes!(1),
+                ),
                 // Fourth valid packet, start of next sample
-                Packet {
-                    header: Header {
-                        sequence_number: 5005,
-                        timestamp: 3,
-                        ..Default::default()
-                    },
-                    payload: bytes!(1),
-                    ..Default::default()
-                },
+                Packet::new(
+                    Header::default()
+                        .with_sequence_number(5005)
+                        .with_timestamp(3),
+                    bytes!(1),
+                ),
             ],
             samples: vec![
                 Sample {
@@ -1515,36 +1280,24 @@ fn test_sample_builder_max_late() {
 
     s.push(
         now,
-        Packet {
-            header: Header {
-                sequence_number: 0,
-                timestamp: 1,
-                ..Default::default()
-            },
-            payload: bytes!(0x01),
-        },
+        Packet::new(
+            Header::default().with_sequence_number(0).with_timestamp(1),
+            bytes!(0x01),
+        ),
     );
     s.push(
         now,
-        Packet {
-            header: Header {
-                sequence_number: 1,
-                timestamp: 2,
-                ..Default::default()
-            },
-            payload: bytes!(0x01),
-        },
+        Packet::new(
+            Header::default().with_sequence_number(1).with_timestamp(2),
+            bytes!(0x01),
+        ),
     );
     s.push(
         now,
-        Packet {
-            header: Header {
-                sequence_number: 2,
-                timestamp: 3,
-                ..Default::default()
-            },
-            payload: bytes!(0x01),
-        },
+        Packet::new(
+            Header::default().with_sequence_number(2).with_timestamp(3),
+            bytes!(0x01),
+        ),
     );
     assert_eq!(
         s.pop(now),
@@ -1559,36 +1312,30 @@ fn test_sample_builder_max_late() {
 
     s.push(
         now,
-        Packet {
-            header: Header {
-                sequence_number: 5000,
-                timestamp: 500,
-                ..Default::default()
-            },
-            payload: bytes!(0x02),
-        },
+        Packet::new(
+            Header::default()
+                .with_sequence_number(5000)
+                .with_timestamp(500),
+            bytes!(0x02),
+        ),
     );
     s.push(
         now,
-        Packet {
-            header: Header {
-                sequence_number: 5001,
-                timestamp: 501,
-                ..Default::default()
-            },
-            payload: bytes!(0x02),
-        },
+        Packet::new(
+            Header::default()
+                .with_sequence_number(5001)
+                .with_timestamp(501),
+            bytes!(0x02),
+        ),
     );
     s.push(
         now,
-        Packet {
-            header: Header {
-                sequence_number: 5002,
-                timestamp: 502,
-                ..Default::default()
-            },
-            payload: bytes!(0x02),
-        },
+        Packet::new(
+            Header::default()
+                .with_sequence_number(5002)
+                .with_timestamp(502),
+            bytes!(0x02),
+        ),
     );
 
     assert_eq!(
@@ -1605,14 +1352,12 @@ fn test_sample_builder_max_late() {
 
     s.push(
         now,
-        Packet {
-            header: Header {
-                sequence_number: 6000,
-                timestamp: 600,
-                ..Default::default()
-            },
-            payload: bytes!(0x03),
-        },
+        Packet::new(
+            Header::default()
+                .with_sequence_number(6000)
+                .with_timestamp(600),
+            bytes!(0x03),
+        ),
     );
     assert_eq!(
         s.pop(now),
@@ -1697,54 +1442,44 @@ fn test_sample_builder_clean_reference() {
         let mut s = SampleBuilder::new(10, FakeDepacketizer::new(), 1);
         s.push(
             now,
-            Packet {
-                header: Header {
-                    sequence_number: seq_start,
-                    timestamp: 0,
-                    ..Default::default()
-                },
-                payload: bytes!(0x01),
-            },
+            Packet::new(
+                Header::default()
+                    .with_sequence_number(seq_start)
+                    .with_timestamp(0),
+                bytes!(0x01),
+            ),
         );
         s.push(
             now,
-            Packet {
-                header: Header {
-                    sequence_number: seq_start.wrapping_add(1),
-                    timestamp: 0,
-                    ..Default::default()
-                },
-                payload: bytes!(0x02),
-            },
+            Packet::new(
+                Header::default()
+                    .with_sequence_number(seq_start.wrapping_add(1))
+                    .with_timestamp(0),
+                bytes!(0x02),
+            ),
         );
         s.push(
             now,
-            Packet {
-                header: Header {
-                    sequence_number: seq_start.wrapping_add(2),
-                    timestamp: 0,
-                    ..Default::default()
-                },
-                payload: bytes!(0x03),
-            },
+            Packet::new(
+                Header::default()
+                    .with_sequence_number(seq_start.wrapping_add(2))
+                    .with_timestamp(0),
+                bytes!(0x03),
+            ),
         );
-        let pkt4 = Packet {
-            header: Header {
-                sequence_number: seq_start.wrapping_add(14),
-                timestamp: 120,
-                ..Default::default()
-            },
-            payload: bytes!(0x04),
-        };
+        let pkt4 = Packet::new(
+            Header::default()
+                .with_sequence_number(seq_start.wrapping_add(14))
+                .with_timestamp(120),
+            bytes!(0x04),
+        );
         s.push(now, pkt4.clone());
-        let pkt5 = Packet {
-            header: Header {
-                sequence_number: seq_start.wrapping_add(12),
-                timestamp: 120,
-                ..Default::default()
-            },
-            payload: bytes!(0x05),
-        };
+        let pkt5 = Packet::new(
+            Header::default()
+                .with_sequence_number(seq_start.wrapping_add(12))
+                .with_timestamp(120),
+            bytes!(0x05),
+        );
         s.push(now, pkt5.clone());
 
         for i in 0..3 {
@@ -1762,15 +1497,13 @@ fn test_sample_builder_clean_reference() {
 #[test]
 fn test_sample_builder_push_max_zero() {
     let now = Instant::now();
-    let pkt = Packet {
-        header: Header {
-            sequence_number: 0,
-            timestamp: 0,
-            marker: true,
-            ..Default::default()
-        },
-        payload: bytes!(0x01),
-    };
+    let pkt = Packet::new(
+        Header::default()
+            .with_sequence_number(0)
+            .with_timestamp(0)
+            .with_marker(true),
+        bytes!(0x01),
+    );
     let d = FakeDepacketizer {
         head_checker: true,
         head_bytes: vec![bytes!(0x01)],
@@ -1797,29 +1530,25 @@ fn test_too_old_timestamp_wrapping() {
     // Push packet with very high timestamp that would wrap around
     s.push(
         now,
-        Packet {
-            header: Header {
-                sequence_number: 1,
-                timestamp: u32::MAX - 10, // Very high timestamp
-                marker: false,
-                ..Default::default()
-            },
-            payload: bytes!(0x01),
-        },
+        Packet::new(
+            Header::default()
+                .with_sequence_number(1)
+                .with_timestamp(u32::MAX - 10) // Very high timestamp
+                .with_marker(false),
+            bytes!(0x01),
+        ),
     );
 
     // Push packet with wrapped timestamp, too_old will say true and we would get a sample with above packet
     s.push(
         now,
-        Packet {
-            header: Header {
-                sequence_number: 2,
-                timestamp: 38, // Very low timestamp but the ts diff will be > 48
-                marker: false,
-                ..Default::default()
-            },
-            payload: bytes!(0x02),
-        },
+        Packet::new(
+            Header::default()
+                .with_sequence_number(2)
+                .with_timestamp(38) // Very low timestamp but the ts diff will be > 48
+                .with_marker(false),
+            bytes!(0x02),
+        ),
     );
 
     // This test would panic with "attempt to subtract with overflow" if wrapping_sub wasn't used
@@ -1840,29 +1569,25 @@ fn test_too_old_ok_timestamp_wrapping() {
     // Push packet with very high timestamp that would wrap around
     s.push(
         now,
-        Packet {
-            header: Header {
-                sequence_number: 1,
-                timestamp: u32::MAX - 10, // Very high timestamp
-                marker: false,
-                ..Default::default()
-            },
-            payload: bytes!(0x01),
-        },
+        Packet::new(
+            Header::default()
+                .with_sequence_number(1)
+                .with_timestamp(u32::MAX - 10) // Very high timestamp
+                .with_marker(false),
+            bytes!(0x01),
+        ),
     );
 
     // Push packet with low timestamp
     s.push(
         now,
-        Packet {
-            header: Header {
-                sequence_number: 2,
-                timestamp: 10, // Very low timestamp
-                marker: false,
-                ..Default::default()
-            },
-            payload: bytes!(0x02),
-        },
+        Packet::new(
+            Header::default()
+                .with_sequence_number(2)
+                .with_timestamp(10) // Very low timestamp
+                .with_marker(false),
+            bytes!(0x02),
+        ),
     );
 
     // This test would panic with "attempt to subtract with overflow" if wrapping_sub wasn't used
@@ -1880,14 +1605,12 @@ fn test_sample_builder_data() {
     let mut s = SampleBuilder::new(10, FakeDepacketizer::new(), 1);
     let mut j: usize = 0;
     for i in 0..0x20000_usize {
-        let p = Packet {
-            header: Header {
-                sequence_number: i as u16,
-                timestamp: (i + 42) as u32,
-                ..Default::default()
-            },
-            payload: Bytes::copy_from_slice(&[i as u8]),
-        };
+        let p = Packet::new(
+            Header::default()
+                .with_sequence_number(i as u16)
+                .with_timestamp((i + 42) as u32),
+            Bytes::copy_from_slice(&[i as u8]),
+        );
         s.push(now, p);
         while let Some((sample, ts)) = s.pop_with_timestamp(now) {
             assert_eq!(ts, (j + 42) as u32, "timestamp");
@@ -1910,15 +1633,13 @@ fn test_sample_builder_drop_counter_does_not_overflow() {
     for i in 0..70_000u32 {
         s.push(
             now,
-            Packet {
-                header: Header {
-                    marker: true,
-                    sequence_number: i as u16,
-                    timestamp: i,
-                    ..Default::default()
-                },
-                payload: bytes!(0x00, 0x00, 0x00, 0x00, 0x00),
-            },
+            Packet::new(
+                Header::default()
+                    .with_marker(true)
+                    .with_sequence_number(i as u16)
+                    .with_timestamp(i),
+                bytes!(0x00, 0x00, 0x00, 0x00, 0x00),
+            ),
         );
         while s.pop(now).is_some() {}
     }
@@ -1930,20 +1651,18 @@ fn test_sample_builder_drop_counter_does_not_overflow() {
 #[test]
 fn test_duration_across_sequence_number_wrap() {
     let now = Instant::now();
-    let mut builder = SampleBuilder::new(50, rtp::codec::opus::OpusPacket, 48000);
+    let mut builder = SampleBuilder::new(50, rtp::codec::opus::OpusPacket::default(), 48000);
     let mut durations = vec![];
     for i in 0..6u16 {
         builder.push(
             now,
-            Packet {
-                header: Header {
-                    marker: true,
-                    sequence_number: 65533u16.wrapping_add(i),
-                    timestamp: 960 * u32::from(i),
-                    ..Default::default()
-                },
-                payload: bytes!(1, 2),
-            },
+            Packet::new(
+                Header::default()
+                    .with_marker(true)
+                    .with_sequence_number(65533u16.wrapping_add(i))
+                    .with_timestamp(960 * u32::from(i)),
+                bytes!(1, 2),
+            ),
         );
         while let Some(sample) = builder.pop(now) {
             durations.push(sample.duration);

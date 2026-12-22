@@ -137,15 +137,13 @@ impl ReceiverReportInterceptor {
         });
 
         // Create a minimal RTP packet for processing
-        let pkt = rtp::packet::Packet {
-            header: rtp::header::Header {
-                ssrc,
-                sequence_number: seq,
-                timestamp,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let pkt = rtp::packet::Packet::new(
+            rtp::header::Header::default()
+                .with_ssrc(ssrc)
+                .with_sequence_number(seq)
+                .with_timestamp(timestamp),
+            Default::default(),
+        );
 
         stream.process_rtp(now, &pkt);
     }
@@ -232,11 +230,11 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for ReceiverReportInterceptor {
 
             for stream in self.streams.values_mut() {
                 let rr = stream.generate_report(now);
-                self.write_queue.push_back(TaggedPacket {
+                self.write_queue.push_back(TaggedPacket::new(
                     now,
-                    transport: TransportContext::default(),
-                    message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(rr)])),
-                });
+                    TransportContext::default(),
+                    AttributedPacket::new(Packet::Rtcp(vec![Box::new(rr)])),
+                ));
             }
         }
         Ok(())

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 /// One filtered delay-gradient reading.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct DelayTrend {
     /// The raw inter-group measurement, in milliseconds.
     pub measurement_ms: f64,

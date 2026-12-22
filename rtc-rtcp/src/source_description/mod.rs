@@ -96,11 +96,26 @@ impl From<u8> for SdesType {
 
 /// A SourceDescriptionChunk contains items describing a single RTP source
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
+#[non_exhaustive]
 pub struct SourceDescriptionChunk {
     /// The source (ssrc) or contributing source (csrc) identifier this packet describes
     pub source: u32,
     /// The items describing this source.
     pub items: Vec<SourceDescriptionItem>,
+}
+
+impl SourceDescriptionChunk {
+    /// Sets [`source`](Self::source).
+    pub fn with_source(mut self, source: u32) -> Self {
+        self.source = source;
+        self
+    }
+
+    /// Sets [`items`](Self::items).
+    pub fn with_items(mut self, items: Vec<SourceDescriptionItem>) -> Self {
+        self.items = items;
+        self
+    }
 }
 
 impl SourceDescriptionChunk {
@@ -215,6 +230,7 @@ impl Unmarshal for SourceDescriptionChunk {
 
 /// A SourceDescriptionItem is a part of a SourceDescription that describes a stream.
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
+#[non_exhaustive]
 pub struct SourceDescriptionItem {
     /// The type identifier for this item. eg, SDESCNAME for canonical name description.
     ///
@@ -222,6 +238,20 @@ pub struct SourceDescriptionItem {
     pub sdes_type: SdesType,
     /// Text is a unicode text blob associated with the item. Its meaning varies based on the item's Type.
     pub text: Bytes,
+}
+
+impl SourceDescriptionItem {
+    /// Sets [`sdes_type`](Self::sdes_type).
+    pub fn with_sdes_type(mut self, sdes_type: SdesType) -> Self {
+        self.sdes_type = sdes_type;
+        self
+    }
+
+    /// Sets [`text`](Self::text).
+    pub fn with_text(mut self, text: Bytes) -> Self {
+        self.text = text;
+        self
+    }
 }
 
 impl MarshalSize for SourceDescriptionItem {
@@ -313,9 +343,18 @@ impl Unmarshal for SourceDescriptionItem {
 
 /// A SourceDescription (SDES) packet describes the sources in an RTP stream.
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
+#[non_exhaustive]
 pub struct SourceDescription {
     /// One chunk per source described by this packet.
     pub chunks: Vec<SourceDescriptionChunk>,
+}
+
+impl SourceDescription {
+    /// Sets [`chunks`](Self::chunks).
+    pub fn with_chunks(mut self, chunks: Vec<SourceDescriptionChunk>) -> Self {
+        self.chunks = chunks;
+        self
+    }
 }
 
 impl fmt::Display for SourceDescription {

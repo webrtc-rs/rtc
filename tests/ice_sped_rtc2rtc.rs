@@ -83,11 +83,11 @@ impl Wire {
                 .expect("a STUN message a peer wrote decodes");
             let data = match EmbeddedDtls::from_message(&m) {
                 EmbeddedDtls::Packet(packet) => Some(packet),
-                EmbeddedDtls::Absent | EmbeddedDtls::Empty | EmbeddedDtls::Malformed => None,
+                _ => None,
             };
             let acks = match EmbeddedAck::from_message(&m) {
                 EmbeddedAck::List(acks) => Some(acks.iter().collect()),
-                EmbeddedAck::Absent | EmbeddedAck::Malformed => None,
+                _ => None,
             };
             return Self::Stun {
                 data,
@@ -211,25 +211,20 @@ impl Peer {
             .with_configuration(configuration.build())
             .with_setting_engine(setting_engine.build())
             .build(now)?;
-        let host = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: addr.ip().to_string(),
-                port: addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let host = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(addr.ip().to_string())
+                    .with_port(addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
         pc.add_local_candidate(RTCIceCandidate::from(&host).to_json()?)?;
         let channel = pc
             .create_data_channel(
                 "negotiated",
-                Some(RTCDataChannelInit {
-                    negotiated: Some(NEGOTIATED_ID),
-                    ..Default::default()
-                }),
+                Some(RTCDataChannelInit::default().with_negotiated(NEGOTIATED_ID)),
             )?
             .id();
         Ok(Self {
@@ -305,16 +300,11 @@ impl Peer {
                 datagram.transport.peer_addr, self.addr,
                 "{from} misaddressed"
             );
-            self.inbox.push(TaggedBytesMut {
+            self.inbox.push(TaggedBytesMut::new(
                 now,
-                transport: TransportContext {
-                    local_addr: self.addr,
-                    peer_addr: from,
-                    ecn: None,
-                    transport_protocol: TransportProtocol::UDP,
-                },
-                message: datagram.message,
-            });
+                TransportContext::new(self.addr, from, TransportProtocol::UDP),
+                datagram.message,
+            ));
         }
     }
 
@@ -1250,11 +1240,7 @@ fn early_client_hello_is_acknowledged_only_after_the_answer() -> Result<()> {
     // Changing the signed transaction ID must not elicit a response.
     let mut invalid: Vec<_> = checks
         .iter()
-        .map(|p| TaggedBytesMut {
-            now,
-            transport: p.transport,
-            message: p.message.clone(),
-        })
+        .map(|p| TaggedBytesMut::new(now, p.transport, p.message.clone()))
         .collect();
     for packet in &mut invalid {
         packet.message[8] ^= 1;

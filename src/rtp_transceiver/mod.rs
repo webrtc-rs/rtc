@@ -25,10 +25,7 @@
 //! let mut peer_connection = RTCPeerConnectionBuilder::new().build(Instant::now())?;
 //!
 //! // Add a transceiver for sending audio
-//! let init = RTCRtpTransceiverInit {
-//!     direction: RTCRtpTransceiverDirection::Sendrecv,
-//!     ..Default::default()
-//! };
+//! let init = RTCRtpTransceiverInit::default().with_direction(RTCRtpTransceiverDirection::Sendrecv);
 //!
 //! let sender_id = peer_connection
 //!     .add_transceiver_from_track(audio_track, Some(init))?;
@@ -49,10 +46,7 @@
 //! let mut peer_connection = RTCPeerConnectionBuilder::new().build(Instant::now())?;
 //!
 //! // Add a video transceiver for receiving only
-//! let init = RTCRtpTransceiverInit {
-//!     direction: RTCRtpTransceiverDirection::Recvonly,
-//!     ..Default::default()
-//! };
+//! let init = RTCRtpTransceiverInit::default().with_direction(RTCRtpTransceiverDirection::Recvonly);
 //!
 //! let receiver_id = peer_connection
 //!     .add_transceiver_from_kind(RtpCodecKind::Video, Some(init))?;
@@ -203,6 +197,7 @@ impl From<RTCRtpTransceiverId> for RTCRtpReceiverId {
 ///
 /// See [RTCRtpTransceiverInit](https://www.w3.org/TR/webrtc/#dom-rtcrtptransceiverinit)
 #[derive(Default, Clone)]
+#[non_exhaustive]
 pub struct RTCRtpTransceiverInit {
     /// The initial direction of the transceiver.
     pub direction: RTCRtpTransceiverDirection,
@@ -210,6 +205,26 @@ pub struct RTCRtpTransceiverInit {
     pub streams: Vec<MediaStreamId>,
     /// The encoding parameters to use when sending media.
     pub send_encodings: Vec<RTCRtpEncodingParameters>,
+}
+
+impl RTCRtpTransceiverInit {
+    /// Sets [`direction`](Self::direction).
+    pub fn with_direction(mut self, direction: RTCRtpTransceiverDirection) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// Sets [`streams`](Self::streams).
+    pub fn with_streams(mut self, streams: Vec<MediaStreamId>) -> Self {
+        self.streams = streams;
+        self
+    }
+
+    /// Sets [`send_encodings`](Self::send_encodings).
+    pub fn with_send_encodings(mut self, send_encodings: Vec<RTCRtpEncodingParameters>) -> Self {
+        self.send_encodings = send_encodings;
+        self
+    }
 }
 
 /// RTCRtpTransceiver represents a permanent pairing of an RTP sender and RTP receiver that share a common mid.

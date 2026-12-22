@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 /// See [RTCRemoteInboundRtpStreamStats](https://www.w3.org/TR/webrtc-stats/#remoteinboundrtpstats-dict*)
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct RTCRemoteInboundRtpStreamStats {
     /// Base received RTP stream statistics.
     #[serde(flatten)]

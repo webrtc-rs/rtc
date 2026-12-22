@@ -79,17 +79,15 @@ async fn build_peer(
         .with_setting_engine(setting_engine)
         .build(Instant::now())?;
 
-    let candidate = CandidateHostConfig {
-        base_config: CandidateConfig {
-            network: "udp".to_owned(),
-            address: addr.ip().to_string(),
-            port: addr.port(),
-            component: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .new_candidate_host()?;
+    let candidate = CandidateHostConfig::default()
+        .with_base_config(
+            CandidateConfig::default()
+                .with_network("udp".to_owned())
+                .with_address(addr.ip().to_string())
+                .with_port(addr.port())
+                .with_component(1),
+        )
+        .new_candidate_host()?;
     pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
 
     Ok((pc, socket, addr))
@@ -119,11 +117,9 @@ async fn test_slow_consumer_throttles_the_peer_without_losing_data() -> Result<(
     let mut p = connect().await?;
 
     // Reliable and ordered on both sides — the contract this test is about.
-    let init = RTCDataChannelInit {
-        ordered: true,
-        negotiated: Some(NEGOTIATED_ID),
-        ..Default::default()
-    };
+    let init = RTCDataChannelInit::default()
+        .with_ordered(true)
+        .with_negotiated(NEGOTIATED_ID);
     // `NEGOTIATED_ID` is the SCTP stream id the two sides agree on out-of-band. The handle
     // returned here is a separate, connection-local identifier — it is what addresses the
     // channel through `data_channel()` and what events carry.
@@ -258,30 +254,12 @@ async fn test_slow_consumer_throttles_the_peer_without_losing_data() -> Result<(
             }
             r = p.offer_socket.recv_from(&mut offer_buf) => {
                 if let Ok((n, peer)) = r {
-                    p.offer_pc.handle_read(TaggedBytesMut {
-                        now: Instant::now(),
-                        transport: TransportContext {
-                            local_addr: p.offer_addr,
-                            peer_addr: peer,
-                            ecn: None,
-                            transport_protocol: TransportProtocol::UDP,
-                        },
-                        message: bytes::BytesMut::from(&offer_buf[..n]),
-                    }).ok();
+                    p.offer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(p.offer_addr, peer, TransportProtocol::UDP), bytes::BytesMut::from(&offer_buf[..n]))).ok();
                 }
             }
             r = p.answer_socket.recv_from(&mut answer_buf) => {
                 if let Ok((n, peer)) = r {
-                    p.answer_pc.handle_read(TaggedBytesMut {
-                        now: Instant::now(),
-                        transport: TransportContext {
-                            local_addr: p.answer_addr,
-                            peer_addr: peer,
-                            ecn: None,
-                            transport_protocol: TransportProtocol::UDP,
-                        },
-                        message: bytes::BytesMut::from(&answer_buf[..n]),
-                    }).ok();
+                    p.answer_pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(p.answer_addr, peer, TransportProtocol::UDP), bytes::BytesMut::from(&answer_buf[..n]))).ok();
                 }
             }
         }

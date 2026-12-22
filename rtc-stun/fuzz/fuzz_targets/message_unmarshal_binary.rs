@@ -10,10 +10,11 @@ fuzz_target!(|data: &[u8]| {
     let mut m = Message::new();
     m.build(&[
         Box::new(TextAttribute::new(ATTR_SOFTWARE, "software".to_owned())),
-        Box::new(XorMappedAddress {
-            ip: "213.1.223.5".parse().unwrap(),
-            port: 0,
-        }),
+        Box::new(
+            XorMappedAddress::default()
+                .with_ip("213.1.223.5".parse().unwrap())
+                .with_port(0),
+        ),
     ])
     .unwrap();
 

@@ -143,12 +143,7 @@ impl Endpoint {
             let mut conn = DTLSConn::new(client_config, true, initial_state);
             conn.handshake(now)?;
 
-            let transport = TransportContext {
-                local_addr: self.local_addr,
-                peer_addr: remote,
-                ecn: None,
-                transport_protocol: self.transport_protocol,
-            };
+            let transport = TransportContext::new(self.local_addr, remote, self.transport_protocol);
             let datagrams = std::iter::from_fn(|| conn.outgoing_raw_packet()).collect();
             self.retransmission
                 .route(&mut self.transmits, now, transport, datagrams);
@@ -168,16 +163,11 @@ impl Endpoint {
         if let Some(conn) = self.connections.get_mut(&remote) {
             conn.close();
             while let Some(payload) = conn.outgoing_raw_packet() {
-                self.transmits.push_back(TransportMessage {
+                self.transmits.push_back(TransportMessage::new(
                     now,
-                    transport: TransportContext {
-                        local_addr: self.local_addr,
-                        peer_addr: remote,
-                        ecn: None,
-                        transport_protocol: self.transport_protocol,
-                    },
-                    message: payload,
-                });
+                    TransportContext::new(self.local_addr, remote, self.transport_protocol),
+                    payload,
+                ));
             }
         }
         self.connections.remove(&remote)
@@ -190,16 +180,11 @@ impl Endpoint {
         for (remote_addr, conn) in self.connections.iter_mut() {
             conn.close();
             while let Some(payload) = conn.outgoing_raw_packet() {
-                self.transmits.push_back(TransportMessage {
+                self.transmits.push_back(TransportMessage::new(
                     now,
-                    transport: TransportContext {
-                        local_addr: self.local_addr,
-                        peer_addr: *remote_addr,
-                        ecn: None,
-                        transport_protocol: self.transport_protocol,
-                    },
-                    message: payload,
-                });
+                    TransportContext::new(self.local_addr, *remote_addr, self.transport_protocol),
+                    payload,
+                ));
             }
         }
         self.connections.clear();
@@ -278,12 +263,9 @@ impl Endpoint {
             while let Some(message) = conn.incoming_application_data() {
                 messages.push(EndpointEvent::ApplicationData(message));
             }
-            let transport = TransportContext {
-                local_addr: self.local_addr,
-                peer_addr: remote,
-                ecn,
-                transport_protocol: self.transport_protocol,
-            };
+            let mut transport =
+                TransportContext::new(self.local_addr, remote, self.transport_protocol);
+            transport.ecn = ecn;
             let datagrams = std::iter::from_fn(|| conn.outgoing_raw_packet()).collect();
             self.retransmission
                 .route(&mut self.transmits, now, transport, datagrams);
@@ -309,16 +291,11 @@ impl Endpoint {
         if let Some(conn) = self.connections.get_mut(&remote) {
             conn.write(data)?;
             while let Some(payload) = conn.outgoing_raw_packet() {
-                self.transmits.push_back(TransportMessage {
+                self.transmits.push_back(TransportMessage::new(
                     now,
-                    transport: TransportContext {
-                        local_addr: self.local_addr,
-                        peer_addr: remote,
-                        ecn: None,
-                        transport_protocol: self.transport_protocol,
-                    },
-                    message: payload,
-                });
+                    TransportContext::new(self.local_addr, remote, self.transport_protocol),
+                    payload,
+                ));
             }
             Ok(())
         } else {
@@ -343,16 +320,11 @@ impl Endpoint {
                     conn.handshake_timeout(now)?;
                 }
                 while let Some(payload) = conn.outgoing_raw_packet() {
-                    self.transmits.push_back(TransportMessage {
+                    self.transmits.push_back(TransportMessage::new(
                         now,
-                        transport: TransportContext {
-                            local_addr: self.local_addr,
-                            peer_addr: remote,
-                            ecn: None,
-                            transport_protocol: self.transport_protocol,
-                        },
-                        message: payload,
-                    });
+                        TransportContext::new(self.local_addr, remote, self.transport_protocol),
+                        payload,
+                    ));
                 }
             }
             Ok(())

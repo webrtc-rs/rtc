@@ -18,6 +18,7 @@ pub const PLAYOUT_DELAY_MAX_VALUE: u16 = (1 << 12) - 1;
 /// |  ID   | len=2 |       MIN delay       |       MAX delay       |
 /// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 #[derive(PartialEq, Eq, Debug, Default, Copy, Clone)]
+#[non_exhaustive]
 pub struct PlayoutDelayExtension {
     /// The minimum playout delay in 10 ms units.
     pub min_delay: u16,

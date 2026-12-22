@@ -21,6 +21,14 @@ resolver = "2"
 [profile.dev]
 opt-level = 0
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+
+# Every public struct and enum is `#[non_exhaustive]`, see docs/semver.md.
+[workspace.lints.clippy]
+exhaustive_enums = "deny"
+exhaustive_structs = "deny"
+
 [workspace.package]
 version = "0.22.0-alpha.1"
 authors = ["Rain Liu <yliu@webrtc.rs>"]
@@ -140,6 +148,9 @@ crypto-ring = ["crypto/crypto-ring", "dtls/crypto-ring", "rustls/ring", "rcgen/r
 crypto-aws-lc-rs = ["crypto/crypto-aws-lc-rs", "dtls/crypto-aws-lc-rs", "rustls/aws-lc-rs", "rcgen/aws_lc_rs", "ice/crypto-aws-lc-rs", "stun/crypto-aws-lc-rs", "srtp/crypto-aws-lc-rs", "turn/crypto-aws-lc-rs"]
 turn-tls = ["turn/tls"]
 turn-tls-test-support = ["turn-tls", "turn/tls-test-support"]
+
+[lints]
+workspace = true
 
 [dependencies]
 shared = { workspace = true, default-features = false, features = ["marshal", "replay"] }

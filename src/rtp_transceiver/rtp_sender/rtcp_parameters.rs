@@ -4,6 +4,7 @@
 ///
 /// * [W3C](https://www.w3.org/TR/webrtc/#rtcrtcpparameters)
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RTCRtcpParameters {
     /// The Canonical Name (CNAME) used by RTCP (e.g., in SDES messages)
     pub cname: String,
@@ -34,6 +35,7 @@ pub const TYPE_RTCP_FB_NACK: &str = "nack";
 ///
 /// * [ORTC](https://draft.ortc.org/#dom-rtcrtcpfeedback)
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RTCPFeedback {
     /// The type of feedback mechanism.
     ///
@@ -48,4 +50,18 @@ pub struct RTCPFeedback {
     ///
     /// For example: `type="nack" parameter="pli"` indicates Picture Loss Indicator packets.
     pub parameter: String,
+}
+
+impl RTCPFeedback {
+    /// Sets [`typ`](Self::typ).
+    pub fn with_typ(mut self, typ: String) -> Self {
+        self.typ = typ;
+        self
+    }
+
+    /// Sets [`parameter`](Self::parameter).
+    pub fn with_parameter(mut self, parameter: String) -> Self {
+        self.parameter = parameter;
+        self
+    }
 }

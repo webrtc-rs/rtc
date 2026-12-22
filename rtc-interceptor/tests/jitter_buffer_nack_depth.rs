@@ -148,15 +148,12 @@ impl Harness {
     }
 
     fn bind(&mut self) {
-        self.chain.bind_remote_stream(&StreamInfo {
-            ssrc: SSRC,
-            clock_rate: CLOCK,
-            rtcp_feedback: vec![RTCPFeedback {
-                typ: "nack".to_owned(),
-                parameter: String::new(),
-            }],
-            ..Default::default()
-        });
+        self.chain.bind_remote_stream(
+            &StreamInfo::default()
+                .with_ssrc(SSRC)
+                .with_clock_rate(CLOCK)
+                .with_rtcp_feedback(vec![RTCPFeedback::default().with_typ("nack".to_owned())]),
+        );
     }
 
     /// A packet arrives at `at`. The clock is advanced there first: time really does pass while a
@@ -164,19 +161,17 @@ impl Harness {
     fn arrive(&mut self, at: Duration, sequence_number: u16, media_time: Duration) {
         self.advance_to(at);
         self.chain
-            .handle_read(TaggedPacket {
-                now: self.epoch + at,
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-                    header: rtp::header::Header {
-                        ssrc: SSRC,
-                        sequence_number,
-                        timestamp: ticks(media_time),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })),
-            })
+            .handle_read(TaggedPacket::new(
+                self.epoch + at,
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+                    rtp::header::Header::default()
+                        .with_ssrc(SSRC)
+                        .with_sequence_number(sequence_number)
+                        .with_timestamp(ticks(media_time)),
+                    Default::default(),
+                ))),
+            ))
             .expect("handle_read");
     }
 

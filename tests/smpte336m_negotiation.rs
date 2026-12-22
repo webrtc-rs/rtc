@@ -19,31 +19,25 @@ use rtc::rtp_transceiver::{RTCRtpSenderId, RTCRtpTransceiverDirection, RTCRtpTra
 use std::time::Instant;
 
 fn application_codec() -> RTCRtpCodecParameters {
-    RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: MIME_TYPE_SMPTE336M.to_owned(),
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: String::new(),
-            rtcp_feedback: vec![],
-        },
-        payload_type: 96,
-        ..Default::default()
-    }
+    RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(MIME_TYPE_SMPTE336M.to_owned())
+                .with_clock_rate(90000)
+                .with_channels(0),
+        )
+        .with_payload_type(96)
 }
 
 fn video_codec() -> RTCRtpCodecParameters {
-    RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: MIME_TYPE_VP8.to_owned(),
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: String::new(),
-            rtcp_feedback: vec![],
-        },
-        payload_type: 98,
-        ..Default::default()
-    }
+    RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(MIME_TYPE_VP8.to_owned())
+                .with_clock_rate(90000)
+                .with_channels(0),
+        )
+        .with_payload_type(98)
 }
 
 fn media_engine_with_video_and_smpte336m() -> MediaEngine {
@@ -90,28 +84,27 @@ fn test_smpte336m_transceiver_negotiates_alongside_video_and_data_channel() {
     offerer
         .add_transceiver_from_kind(
             RtpCodecKind::Video,
-            Some(RTCRtpTransceiverInit {
-                direction: RTCRtpTransceiverDirection::Sendonly,
-                streams: vec![],
-                send_encodings: vec![RTCRtpEncodingParameters {
-                    codec: video_codec().rtp_codec,
-                    ..Default::default()
-                }],
-            }),
+            Some(
+                RTCRtpTransceiverInit::default()
+                    .with_direction(RTCRtpTransceiverDirection::Sendonly)
+                    .with_send_encodings(vec![
+                        RTCRtpEncodingParameters::default().with_codec(video_codec().rtp_codec),
+                    ]),
+            ),
         )
         .expect("add video transceiver");
 
     let smpte336m_transceiver_id = offerer
         .add_transceiver_from_kind(
             RtpCodecKind::Application,
-            Some(RTCRtpTransceiverInit {
-                direction: RTCRtpTransceiverDirection::Sendonly,
-                streams: vec![],
-                send_encodings: vec![RTCRtpEncodingParameters {
-                    codec: application_codec().rtp_codec,
-                    ..Default::default()
-                }],
-            }),
+            Some(
+                RTCRtpTransceiverInit::default()
+                    .with_direction(RTCRtpTransceiverDirection::Sendonly)
+                    .with_send_encodings(vec![
+                        RTCRtpEncodingParameters::default()
+                            .with_codec(application_codec().rtp_codec),
+                    ]),
+            ),
         )
         .expect("add smpte336m transceiver");
 

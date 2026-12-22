@@ -20,16 +20,15 @@ const VP9_FMTP: &str = "profile-id=0";
 const FEC_FMTP: &str = "repair-window=10000000";
 
 fn codec(mime: &str, payload_type: u8, fmtp: &str) -> RTCRtpCodecParameters {
-    RTCRtpCodecParameters {
-        rtp_codec: RTCRtpCodec {
-            mime_type: mime.to_owned(),
-            clock_rate: 90000,
-            channels: 0,
-            sdp_fmtp_line: fmtp.to_owned(),
-            rtcp_feedback: vec![],
-        },
-        payload_type,
-    }
+    RTCRtpCodecParameters::default()
+        .with_rtp_codec(
+            RTCRtpCodec::default()
+                .with_mime_type(mime.to_owned())
+                .with_clock_rate(90000)
+                .with_channels(0)
+                .with_sdp_fmtp_line(fmtp.to_owned()),
+        )
+        .with_payload_type(payload_type)
 }
 
 fn video_engine(codecs: &[RTCRtpCodecParameters]) -> MediaEngine {

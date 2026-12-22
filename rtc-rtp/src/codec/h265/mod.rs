@@ -104,6 +104,7 @@ impl UnitType {
 
 #[derive(Default, Debug, Clone)]
 /// Packetizes H.265/HEVC NAL units into RTP payloads, fragmenting when needed.
+#[non_exhaustive]
 pub struct HevcPayloader;
 
 impl HevcPayloader {
@@ -326,6 +327,7 @@ const H265NALU_PACI_PACKET_TYPE: u8 = 50;
 ///
 /// [RFC 7798 §1.1.4]: https://tools.ietf.org/html/rfc7798#section-1.1.4
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct H265NALUHeader(pub u16);
 
 impl H265NALUHeader {
@@ -703,7 +705,15 @@ impl H265AggregationPacket {
 /// |S|E|  fu_type   |
 /// +---------------+
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct H265FragmentationUnitHeader(pub u8);
+
+impl H265FragmentationUnitHeader {
+    /// Wraps the value.
+    pub const fn new(value: u8) -> Self {
+        Self(value)
+    }
+}
 
 impl H265FragmentationUnitHeader {
     /// s represents the start of a fragmented NAL unit.
@@ -981,7 +991,15 @@ impl H265PACIPacket {
 ///
 /// [RFC 7798 §4.5]: https://tools.ietf.org/html/rfc7798#section-4.5
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct H265TSCI(pub u32);
+
+impl H265TSCI {
+    /// Wraps the value.
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
+}
 
 impl H265TSCI {
     /// tl0picidx see RFC7798 for more details.

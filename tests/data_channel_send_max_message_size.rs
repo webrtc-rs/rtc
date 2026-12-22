@@ -50,17 +50,15 @@ impl Peer {
             )
             .build(Instant::now())?;
 
-        let candidate = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: addr.ip().to_string(),
-                port: addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let candidate = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(addr.ip().to_string())
+                    .with_port(addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
         pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
 
         Ok(Self {
@@ -73,16 +71,11 @@ impl Peer {
 
     fn handle_datagram(&mut self, n: usize, peer_addr: SocketAddr) {
         self.pc
-            .handle_read(TaggedBytesMut {
-                now: Instant::now(),
-                transport: TransportContext {
-                    local_addr: self.addr,
-                    peer_addr,
-                    ecn: None,
-                    transport_protocol: TransportProtocol::UDP,
-                },
-                message: BytesMut::from(&self.buf[..n]),
-            })
+            .handle_read(TaggedBytesMut::new(
+                Instant::now(),
+                TransportContext::new(self.addr, peer_addr, TransportProtocol::UDP),
+                BytesMut::from(&self.buf[..n]),
+            ))
             .ok();
     }
 }
@@ -122,11 +115,9 @@ async fn send_larger_than_max_message_size_is_rejected() -> Result<()> {
     let mut offer = Peer::new(RTCDtlsRole::Server).await?;
     let mut answer = Peer::new(RTCDtlsRole::Client).await?;
 
-    let init = RTCDataChannelInit {
-        ordered: true,
-        negotiated: Some(NEGOTIATED_ID),
-        ..Default::default()
-    };
+    let init = RTCDataChannelInit::default()
+        .with_ordered(true)
+        .with_negotiated(NEGOTIATED_ID);
     let offer_dc = offer
         .pc
         .create_data_channel("size", Some(init.clone()))?

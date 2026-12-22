@@ -36,11 +36,9 @@ impl Playback {
         let (mut audio, _) =
             OggReader::new(BufReader::new(File::open(dir.join("output.ogg"))?), true)?;
         audio.parse_next_page()?; // OpusTags
-        let codec = RTCRtpCodec {
-            mime_type: "video/VP8".into(),
-            clock_rate: 90000,
-            ..Default::default()
-        };
+        let codec = RTCRtpCodec::default()
+            .with_mime_type("video/VP8".into())
+            .with_clock_rate(90000);
         let packetizer = Box::new(new_packetizer(
             Instant::now(),
             1200,
@@ -90,16 +88,14 @@ pub struct Recording {
 
 impl Recording {
     pub fn new(dir: &Path) -> Result<Self> {
-        let header = IVFFileHeader {
-            signature: *b"DKIF",
-            header_size: 32,
-            four_cc: *b"VP80",
-            width: 640,
-            height: 360,
-            timebase_numerator: 1,
-            timebase_denominator: 30,
-            ..Default::default()
-        };
+        let header = IVFFileHeader::default()
+            .with_signature(*b"DKIF")
+            .with_header_size(32)
+            .with_four_cc(*b"VP80")
+            .with_width(640)
+            .with_height(360)
+            .with_timebase_numerator(1)
+            .with_timebase_denominator(30);
         Ok(Self {
             dir: dir.to_owned(),
             video: IVFWriter::new(File::create(dir.join("record.ivf"))?, &header)?,

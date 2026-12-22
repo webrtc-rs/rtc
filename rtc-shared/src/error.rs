@@ -2411,7 +2411,15 @@ impl Error {
 /// [`io::ErrorKind`], so two `IoError` values are equal when their kinds match.
 #[derive(Debug, Error)]
 #[error("io error: {0}")]
+#[non_exhaustive]
 pub struct IoError(#[from] pub io::Error);
+
+impl IoError {
+    /// Wraps the value.
+    pub const fn new(value: io::Error) -> Self {
+        Self(value)
+    }
+}
 
 // Workaround for wanting PartialEq for io::Error.
 impl PartialEq for IoError {
@@ -2437,7 +2445,15 @@ impl From<io::Error> for Error {
 /// Use [`Error::from_std`] to construct this variant.
 #[derive(Debug, Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct StdError(pub Box<dyn std::error::Error + Send + Sync>);
+
+impl StdError {
+    /// Wraps the value.
+    pub const fn new(value: Box<dyn std::error::Error + Send + Sync>) -> Self {
+        Self(value)
+    }
+}
 
 impl PartialEq for StdError {
     fn eq(&self, _: &Self) -> bool {

@@ -8,18 +8,18 @@ use std::time::{Duration, Instant};
 fn complete_h264_consumes_padding_between_fragments() {
     let now = Instant::now();
     let mut builder = SampleBuilder::new(16, H264Packet::default(), 90_000).with_complete_samples();
-    let packet = |sequence_number, marker, padding, payload: &[u8]| Packet {
-        header: Header {
-            version: 2,
-            payload_type: 96,
-            ssrc: 1,
-            timestamp: 90_000,
-            sequence_number,
-            marker,
-            padding,
-            ..Default::default()
-        },
-        payload: Bytes::copy_from_slice(payload),
+    let packet = |sequence_number, marker, padding, payload: &[u8]| {
+        Packet::new(
+            Header::default()
+                .with_version(2)
+                .with_payload_type(96)
+                .with_ssrc(1)
+                .with_timestamp(90_000)
+                .with_sequence_number(sequence_number)
+                .with_marker(marker)
+                .with_padding(padding),
+            Bytes::copy_from_slice(payload),
+        )
     };
     builder.push(now, packet(1, false, false, &[0x7c, 0x85, 0x11]));
     assert!(builder.pop(now).is_none());
@@ -62,23 +62,21 @@ fn complete_h264_consumes_leading_padding_before_each_au() {
             (1, false, false, &[0x7c, 0x85, 0x11][..]),
             (2, true, false, &[0x7c, 0x45, 0x22][..]),
         ] {
-            let packet = Packet {
-                header: Header {
-                    version: 2,
-                    payload_type: 96,
-                    ssrc: 1,
-                    timestamp: if padding {
+            let packet = Packet::new(
+                Header::default()
+                    .with_version(2)
+                    .with_payload_type(96)
+                    .with_ssrc(1)
+                    .with_timestamp(if padding {
                         timestamp - 3_000
                     } else {
                         timestamp
-                    },
-                    sequence_number: index as u16 * 3 + offset,
-                    marker,
-                    padding,
-                    ..Default::default()
-                },
-                payload: Bytes::copy_from_slice(payload),
-            };
+                    })
+                    .with_sequence_number(index as u16 * 3 + offset)
+                    .with_marker(marker)
+                    .with_padding(padding),
+                Bytes::copy_from_slice(payload),
+            );
             let mut wire = packet.marshal().unwrap();
             builder.push(now, Packet::unmarshal(&mut wire).unwrap());
         }
@@ -104,22 +102,22 @@ fn complete_h264_consumes_leading_padding_before_each_au() {
     assert!(builder.pop(now).is_none());
 
     let mut builder = SampleBuilder::new(16, H264Packet::default(), 90_000).with_complete_samples();
-    let packet = |sequence_number, timestamp, padding: bool| Packet {
-        header: Header {
-            version: 2,
-            payload_type: 96,
-            ssrc: 1,
-            sequence_number,
-            timestamp,
-            marker: !padding,
-            padding,
-            ..Default::default()
-        },
-        payload: if padding {
-            Bytes::new()
-        } else {
-            Bytes::from_static(&[0x65, 0x11, 0x22])
-        },
+    let packet = |sequence_number, timestamp, padding: bool| {
+        Packet::new(
+            Header::default()
+                .with_version(2)
+                .with_payload_type(96)
+                .with_ssrc(1)
+                .with_sequence_number(sequence_number)
+                .with_timestamp(timestamp)
+                .with_marker(!padding)
+                .with_padding(padding),
+            if padding {
+                Bytes::new()
+            } else {
+                Bytes::from_static(&[0x65, 0x11, 0x22])
+            },
+        )
     };
     for packet in [packet(0, 100, false), packet(1, 100, true)] {
         let mut wire = packet.marshal().unwrap();
@@ -162,19 +160,17 @@ fn complete_h264_consumes_leading_padding_before_each_au() {
 }
 
 fn wire_packet(sequence_number: u16, timestamp: u32, marker: bool, payload: &[u8]) -> Packet {
-    let packet = Packet {
-        header: Header {
-            version: 2,
-            ssrc: 1,
-            payload_type: 96,
-            sequence_number,
-            timestamp,
-            marker,
-            padding: payload.is_empty(),
-            ..Default::default()
-        },
-        payload: Bytes::copy_from_slice(payload),
-    };
+    let packet = Packet::new(
+        Header::default()
+            .with_version(2)
+            .with_ssrc(1)
+            .with_payload_type(96)
+            .with_sequence_number(sequence_number)
+            .with_timestamp(timestamp)
+            .with_marker(marker)
+            .with_padding(payload.is_empty()),
+        Bytes::copy_from_slice(payload),
+    );
     Packet::unmarshal(&mut packet.marshal().unwrap()).unwrap()
 }
 

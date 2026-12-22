@@ -32,6 +32,7 @@ pub enum Kind {
 /// One address on one local network interface.
 ///
 /// ICE gathering walks these to produce host candidates.
+#[non_exhaustive]
 pub struct Interface {
     /// The OS name of the interface, such as `en0` or `eth0`.
     pub name: String,
@@ -43,4 +44,23 @@ pub struct Interface {
     pub mask: Option<::std::net::SocketAddr>,
     /// The broadcast or point-to-point destination address, if any.
     pub hop: Option<NextHop>,
+}
+
+impl Interface {
+    /// Creates one from its parts.
+    pub fn new(
+        name: String,
+        kind: Kind,
+        addr: Option<::std::net::SocketAddr>,
+        mask: Option<::std::net::SocketAddr>,
+        hop: Option<NextHop>,
+    ) -> Self {
+        Self {
+            name,
+            kind,
+            addr,
+            mask,
+            hop,
+        }
+    }
 }

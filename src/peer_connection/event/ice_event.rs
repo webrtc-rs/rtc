@@ -72,6 +72,7 @@ use crate::peer_connection::transport::ice::candidate::RTCIceCandidate;
 ///
 /// See [RTCPeerConnectionIceEvent](https://www.w3.org/TR/webrtc/#rtcpeerconnectioniceevent)
 #[derive(Default, Clone, Debug)]
+#[non_exhaustive]
 pub struct RTCPeerConnectionIceEvent {
     /// The ICE candidate that was gathered.
     ///
@@ -84,4 +85,18 @@ pub struct RTCPeerConnectionIceEvent {
     /// This is the URL from the ICE server configuration that was used
     /// to discover this candidate. May be empty for host candidates.
     pub url: String,
+}
+
+impl RTCPeerConnectionIceEvent {
+    /// Sets [`candidate`](Self::candidate).
+    pub fn with_candidate(mut self, candidate: RTCIceCandidate) -> Self {
+        self.candidate = candidate;
+        self
+    }
+
+    /// Sets [`url`](Self::url).
+    pub fn with_url(mut self, url: String) -> Self {
+        self.url = url;
+        self
+    }
 }

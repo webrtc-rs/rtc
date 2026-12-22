@@ -107,16 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match result {
                     Ok((len, src)) => {
                         log::trace!("Received {} bytes from {}", len, src);
-                        let msg = TaggedBytesMut {
-                            now: Instant::now(),
-                            transport: TransportContext {
-                                local_addr: bind_addr,
-                                peer_addr: src,
-                                transport_protocol: TransportProtocol::UDP,
-                                ecn: None,
-                            },
-                            message: BytesMut::from(&buf[..len]),
-                        };
+                        let msg = TaggedBytesMut::new(Instant::now(), TransportContext::new(bind_addr, src, TransportProtocol::UDP), BytesMut::from(&buf[..len]));
                         if let Err(e) = conn.handle_read(msg) {
                             log::warn!("Failed to handle packet: {}", e);
                         }

@@ -57,17 +57,15 @@ impl Peer {
                     .build(),
             )
             .build(now)?;
-        let host = CandidateHostConfig {
-            base_config: CandidateConfig {
-                network: "udp".to_owned(),
-                address: addr.ip().to_string(),
-                port: addr.port(),
-                component: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .new_candidate_host()?;
+        let host = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(addr.ip().to_string())
+                    .with_port(addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
         pc.add_local_candidate(RTCIceCandidate::from(&host).to_json()?)?;
         Ok(Self {
             pc,
@@ -124,16 +122,11 @@ impl Peer {
 
     fn deliver(&mut self, from: SocketAddr, datagrams: Vec<TaggedBytesMut>, now: Instant) {
         for datagram in datagrams {
-            self.inbox.push(TaggedBytesMut {
+            self.inbox.push(TaggedBytesMut::new(
                 now,
-                transport: TransportContext {
-                    local_addr: self.addr,
-                    peer_addr: from,
-                    ecn: None,
-                    transport_protocol: TransportProtocol::UDP,
-                },
-                message: datagram.message,
-            });
+                TransportContext::new(self.addr, from, TransportProtocol::UDP),
+                datagram.message,
+            ));
         }
     }
 }

@@ -12,7 +12,15 @@ use std::fmt;
 /// RawPacket represents an unparsed RTCP packet. It's returned by Unmarshal when
 /// a packet with an unknown type is encountered.
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
+#[non_exhaustive]
 pub struct RawPacket(pub Bytes);
+
+impl RawPacket {
+    /// Wraps the value.
+    pub const fn new(value: Bytes) -> Self {
+        Self(value)
+    }
+}
 
 impl fmt::Display for RawPacket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

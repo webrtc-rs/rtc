@@ -107,17 +107,15 @@
 //! # let encoded_frame = vec![0u8; 100];
 //!
 //! // Create RTP packet
-//! let rtp_packet = rtp::Packet {
-//!     header: rtp::Header {
-//!         version: 2,
-//!         payload_type: 111,
-//!         sequence_number: 1234,
-//!         timestamp: 48000,
-//!         ssrc: 0x12345678,
-//!         ..Default::default()
-//!     },
-//!     payload: encoded_frame.into(),
-//! };
+//! let rtp_packet = rtp::Packet::new(
+//!     rtp::Header::default()
+//!         .with_version(2)
+//!         .with_payload_type(111)
+//!         .with_sequence_number(1234)
+//!         .with_timestamp(48000)
+//!         .with_ssrc(0x12345678),
+//!     encoded_frame.into(),
+//! );
 //!
 //! // Send media
 //! let message = RTCMessage::RtpPacket(track_id, rtp_packet);
@@ -150,17 +148,15 @@
 //!
 //! # fn send_data(channel_id: RTCDataChannelId) {
 //! // Send text
-//! let text = RTCDataChannelMessage {
-//!     is_string: true,
-//!     data: BytesMut::from("Hello, peer!"),
-//! };
+//! let text = RTCDataChannelMessage::default()
+//!     .with_is_string(true)
+//!     .with_data(BytesMut::from("Hello, peer!"));
 //! let msg1 = RTCMessage::DataChannelMessage(channel_id, text);
 //!
 //! // Send binary
-//! let binary = RTCDataChannelMessage {
-//!     is_string: false,
-//!     data: BytesMut::from(&[0xFF, 0xD8, 0xFF, 0xE0][..]), // JPEG header
-//! };
+//! let binary = RTCDataChannelMessage::default()
+//!     .with_is_string(false)
+//!     .with_data(BytesMut::from(&[0xFF, 0xD8, 0xFF, 0xE0][..])); // JPEG header
 //! let msg2 = RTCMessage::DataChannelMessage(channel_id, binary);
 //! # }
 //! ```
@@ -296,17 +292,15 @@ pub(crate) mod internal;
 ///
 /// # fn example(channel_id: RTCDataChannelId) -> Result<(), Box<dyn std::error::Error>> {
 /// // Create a text message
-/// let text_msg = RTCDataChannelMessage {
-///     is_string: true,
-///     data: BytesMut::from("Hello, WebRTC!"),
-/// };
+/// let text_msg = RTCDataChannelMessage::default()
+///     .with_is_string(true)
+///     .with_data(BytesMut::from("Hello, WebRTC!"));
 /// let message = RTCMessage::DataChannelMessage(channel_id, text_msg);
 ///
 /// // Or create a binary message
-/// let binary_msg = RTCDataChannelMessage {
-///     is_string: false,
-///     data: BytesMut::from(&[0x01, 0x02, 0x03, 0x04][..]),
-/// };
+/// let binary_msg = RTCDataChannelMessage::default()
+///     .with_is_string(false)
+///     .with_data(BytesMut::from(&[0x01, 0x02, 0x03, 0x04][..]));
 /// let message2 = RTCMessage::DataChannelMessage(channel_id, binary_msg);
 /// # Ok(())
 /// # }
@@ -529,17 +523,15 @@ pub enum RTCMessage {
     ///
     /// # fn example(channel_id: RTCDataChannelId) {
     /// // Text message
-    /// let text_msg = RTCDataChannelMessage {
-    ///     is_string: true,
-    ///     data: BytesMut::from("Hello!"),
-    /// };
+    /// let text_msg = RTCDataChannelMessage::default()
+    ///     .with_is_string(true)
+    ///     .with_data(BytesMut::from("Hello!"));
     /// let message = RTCMessage::DataChannelMessage(channel_id, text_msg);
     ///
     /// // Binary message
-    /// let binary_msg = RTCDataChannelMessage {
-    ///     is_string: false,
-    ///     data: BytesMut::from(&[1, 2, 3, 4][..]),
-    /// };
+    /// let binary_msg = RTCDataChannelMessage::default()
+    ///     .with_is_string(false)
+    ///     .with_data(BytesMut::from(&[1, 2, 3, 4][..]));
     /// let message2 = RTCMessage::DataChannelMessage(channel_id, binary_msg);
     /// # }
     /// ```
@@ -553,10 +545,18 @@ pub enum RTCMessage {
 /// the message; on the way out (`poll_read`) it is when the packet was **observed at the
 /// socket**, which is what RTT and jitter estimation want — not when the application got round
 /// to draining it.
+#[non_exhaustive]
 pub struct TaggedRTCMessage {
     /// The instant this message belongs to. See the type documentation for which instant that
     /// is in each direction.
     pub now: Instant,
     /// The message itself.
     pub message: RTCMessage,
+}
+
+impl TaggedRTCMessage {
+    /// Creates one from its parts.
+    pub fn new(now: Instant, message: RTCMessage) -> Self {
+        Self { now, message }
+    }
 }

@@ -34,14 +34,9 @@
 //!     "audio-track-id".to_string(),
 //!     "Microphone".to_string(),
 //!     RtpCodecKind::Audio,
-//!     vec![RTCRtpEncodingParameters {
-//!         rtp_coding_parameters: RTCRtpCodingParameters {
-//!             ssrc: Some(12345),
-//!             ..Default::default()
-//!         },
-//!         codec: RTCRtpCodec::default(),
-//!         ..Default::default()
-//!     }],
+//!     vec![RTCRtpEncodingParameters::default()
+//!         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
+//!         .with_codec(RTCRtpCodec::default())],
 //! );
 //!
 //! // Create video track
@@ -50,14 +45,9 @@
 //!     "video-track-id".to_string(),
 //!     "Camera".to_string(),
 //!     RtpCodecKind::Video,
-//!     vec![RTCRtpEncodingParameters {
-//!         rtp_coding_parameters: RTCRtpCodingParameters {
-//!             ssrc: Some(67890),
-//!             ..Default::default()
-//!         },
-//!         codec: RTCRtpCodec::default(),
-//!         ..Default::default()
-//!     }],
+//!     vec![RTCRtpEncodingParameters::default()
+//!         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(67890))
+//!         .with_codec(RTCRtpCodec::default())],
 //! );
 //!
 //! // Create stream with both tracks
@@ -107,14 +97,9 @@
 //!     "track-id".to_string(),
 //!     "My Track".to_string(),
 //!     RtpCodecKind::Audio,
-//!     vec![RTCRtpEncodingParameters {
-//!         rtp_coding_parameters: RTCRtpCodingParameters {
-//!             ssrc: Some(12345),
-//!             ..Default::default()
-//!         },
-//!         codec: RTCRtpCodec::default(),
-//!         ..Default::default()
-//!     }],
+//!     vec![RTCRtpEncodingParameters::default()
+//!         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
+//!         .with_codec(RTCRtpCodec::default())],
 //! );
 //! stream.add_track(track);
 //!
@@ -184,14 +169,9 @@ pub type MediaStreamId = String;
 ///     "track-id".to_string(),
 ///     "My Track".to_string(),
 ///     RtpCodecKind::Audio,
-///     vec![RTCRtpEncodingParameters {
-///         rtp_coding_parameters: RTCRtpCodingParameters {
-///             ssrc: Some(12345),
-///             ..Default::default()
-///         },
-///         codec: RTCRtpCodec::default(),
-///         ..Default::default()
-///     }],
+///     vec![RTCRtpEncodingParameters::default()
+///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
+///         .with_codec(RTCRtpCodec::default())],
 /// );
 ///
 /// let stream = MediaStream::new("my-stream".to_string(), vec![track]);
@@ -232,14 +212,9 @@ impl MediaStream {
     ///     "track-1".to_string(),
     ///     "Microphone".to_string(),
     ///     RtpCodecKind::Audio,
-    ///     vec![RTCRtpEncodingParameters {
-    ///         rtp_coding_parameters: RTCRtpCodingParameters {
-    ///             ssrc: Some(12345),
-    ///             ..Default::default()
-    ///         },
-    ///         codec: RTCRtpCodec::default(),
-    ///         ..Default::default()
-    ///     }],
+    ///     vec![RTCRtpEncodingParameters::default()
+    ///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
+    ///         .with_codec(RTCRtpCodec::default())],
     /// );
     ///
     /// let stream = MediaStream::new("stream-1".to_string(), vec![track]);
@@ -460,14 +435,9 @@ impl MediaStream {
     ///     "track-id".to_string(),
     ///     "Microphone".to_string(),
     ///     RtpCodecKind::Audio,
-    ///     vec![RTCRtpEncodingParameters {
-    ///         rtp_coding_parameters: RTCRtpCodingParameters {
-    ///             ssrc: Some(12345),
-    ///             ..Default::default()
-    ///         },
-    ///         codec: RTCRtpCodec::default(),
-    ///         ..Default::default()
-    ///     }],
+    ///     vec![RTCRtpEncodingParameters::default()
+    ///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
+    ///         .with_codec(RTCRtpCodec::default())],
     /// );
     ///
     /// stream.add_track(track);
@@ -505,13 +475,9 @@ impl MediaStream {
     /// # let mut stream = MediaStream::new("stream-id".to_string(), vec![]);
     /// # let track = MediaStreamTrack::new(
     /// #     "stream-id".to_string(), "track-id".to_string(), "Microphone".to_string(),
-    /// #     RtpCodecKind::Audio, vec![RTCRtpEncodingParameters {
-    /// #         rtp_coding_parameters: RTCRtpCodingParameters {
-    /// #             ssrc: Some(12345), ..Default::default()
-    /// #         },
-    /// #         codec: RTCRtpCodec::default(),
-    /// #         ..Default::default()
-    /// #     }],
+    /// #     RtpCodecKind::Audio, vec![RTCRtpEncodingParameters::default()
+    /// #         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
+    /// #         .with_codec(RTCRtpCodec::default())],
     /// # );
     /// # stream.add_track(track);
     /// let removed_track = stream.remove_track(&"track-id".to_string());

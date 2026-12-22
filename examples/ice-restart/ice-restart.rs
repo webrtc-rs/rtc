@@ -320,16 +320,7 @@ async fn main() -> Result<()> {
                 } => {
                     if let Ok((n, peer_addr)) = res {
                         if let Some(local) = local_addr {
-                            pc.handle_read(TaggedBytesMut {
-                                now: Instant::now(),
-                                transport: TransportContext {
-                                    local_addr: local,
-                                    peer_addr,
-                                    ecn: None,
-                                    transport_protocol: TransportProtocol::UDP,
-                                },
-                                message: BytesMut::from(&buf[..n]),
-                            }).ok();
+                            pc.handle_read(TaggedBytesMut::new(Instant::now(), TransportContext::new(local, peer_addr, TransportProtocol::UDP), BytesMut::from(&buf[..n]))).ok();
                         }
                     }
                 }
@@ -359,69 +350,63 @@ async fn main() -> Result<()> {
         } else {
             // No peer connection yet, wait for commands
             tokio::select! {
-                Some(cmd) = cmd_rx.recv() => {
-                    match cmd {
-                        Command::DoSignaling { offer, response_tx } => {
-                            println!("Received signaling request");
+                            Some(cmd) = cmd_rx.recv() => {
+                                match cmd {
+                                    Command::DoSignaling { offer, response_tx } => {
+                                        println!("Received signaling request");
 
-                            // Create peer connection
-                            let sock = UdpSocket::bind("127.0.0.1:0").await?;
-                            let local = sock.local_addr()?;
-                            local_addr = Some(local);
-                            println!("Bound to {}", local);
+                                        // Create peer connection
+                                        let sock = UdpSocket::bind("127.0.0.1:0").await?;
+                                        let local = sock.local_addr()?;
+                                        local_addr = Some(local);
+                                        println!("Bound to {}", local);
 
-                            let setting_engine = SettingEngineBuilder::new()
-                                .with_answering_dtls_role(RTCDtlsRole::Client)
-                                .build();
+                                        let setting_engine = SettingEngineBuilder::new()
+                                            .with_answering_dtls_role(RTCDtlsRole::Client)
+                                            .build();
 
-                            let config = RTCConfigurationBuilder::new()
-                                .with_ice_servers(vec![RTCIceServer {
-                                    urls: vec!["stun:stun.l.google.com:19302".to_owned()],
-                                    ..Default::default()
-                                }])
+                                        let config = RTCConfigurationBuilder::new()
+                                            .with_ice_servers(vec![RTCIceServer::default()
+            .with_urls(vec!["stun:stun.l.google.com:19302".to_owned()])])
 
-                                .build();
+                                            .build();
 
-                            let mut pc = RTCPeerConnectionBuilder::new().with_configuration(config)
-                               .with_setting_engine(setting_engine).build(Instant::now())?;
-                            println!("Created peer connection");
+                                        let mut pc = RTCPeerConnectionBuilder::new().with_configuration(config)
+                                           .with_setting_engine(setting_engine).build(Instant::now())?;
+                                        println!("Created peer connection");
 
-                            // Add local candidate
-                            let candidate = CandidateHostConfig {
-                                base_config: CandidateConfig {
-                                    network: "udp".to_owned(),
-                                    address: local.ip().to_string(),
-                                    port: local.port(),
-                                    component: 1,
-                                    ..Default::default()
-                                },
-                                ..Default::default()
+                                        // Add local candidate
+                                        let candidate = CandidateHostConfig::default()
+            .with_base_config(CandidateConfig::default()
+            .with_network("udp".to_owned())
+            .with_address(local.ip().to_string())
+            .with_port(local.port())
+            .with_component(1))
+                                        .new_candidate_host()?;
+                                        let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
+                                        pc.add_local_candidate(local_candidate_init)?;
+
+                                        // Process the offer
+                                        println!("Set remote description {}", offer);
+                                        pc.set_remote_description(Instant::now(), offer)?;
+
+                                        let answer = pc.create_answer(None)?;
+                                        pc.set_local_description(Instant::now(), answer.clone())?;
+                                        println!("Created and set answer {}", answer);
+
+                                        // Send answer back to HTTP handler
+                                        let _ = response_tx.send(answer).await;
+
+                                        peer_connection = Some(pc);
+                                        socket = Some(sock);
+                                    }
+                                }
                             }
-                            .new_candidate_host()?;
-                            let local_candidate_init = RTCIceCandidate::from(&candidate).to_json()?;
-                            pc.add_local_candidate(local_candidate_init)?;
-
-                            // Process the offer
-                            println!("Set remote description {}", offer);
-                            pc.set_remote_description(Instant::now(), offer)?;
-
-                            let answer = pc.create_answer(None)?;
-                            pc.set_local_description(Instant::now(), answer.clone())?;
-                            println!("Created and set answer {}", answer);
-
-                            // Send answer back to HTTP handler
-                            let _ = response_tx.send(answer).await;
-
-                            peer_connection = Some(pc);
-                            socket = Some(sock);
+                            _ = &mut ctrl_c => {
+                                println!();
+                                break 'EventLoop;
+                            }
                         }
-                    }
-                }
-                _ = &mut ctrl_c => {
-                    println!();
-                    break 'EventLoop;
-                }
-            }
         }
     }
 

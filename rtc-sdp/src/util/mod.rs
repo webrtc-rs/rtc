@@ -11,6 +11,7 @@ pub const ATTRIBUTE_KEY: &str = "a=";
 
 /// ConnectionRole indicates which of the end points should initiate the connection establishment
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ConnectionRole {
     #[default]
     /// No `a=setup` attribute was present.
@@ -84,6 +85,7 @@ pub(crate) fn new_session_id() -> u64 {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 /// One codec offered by a media section, assembled from its `a=rtpmap`, `a=fmtp` and
 /// `a=rtcp-fb` attributes.
+#[non_exhaustive]
 pub struct Codec {
     /// The RTP payload type that identifies this codec in the stream.
     pub payload_type: u8,

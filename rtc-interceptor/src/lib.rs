@@ -130,21 +130,15 @@
 //! let mut chain = Registry::new().build();
 //!
 //! // Create stream info with NACK and TWCC support
-//! let stream_info = StreamInfo {
-//!     ssrc: 0x12345678,
-//!     clock_rate: 90000,
-//!     mime_type: "video/VP8".to_string(),
-//!     payload_type: 96,
-//!     rtcp_feedback: vec![RTCPFeedback {
-//!         typ: "nack".to_string(),
-//!         parameter: String::new(),
-//!     }],
-//!     rtp_header_extensions: vec![RTPHeaderExtension {
-//!         uri: "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01".to_string(),
-//!         id: 5,
-//!     }],
-//!     ..Default::default()
-//! };
+//! let stream_info = StreamInfo::default()
+//!     .with_ssrc(0x12345678)
+//!     .with_clock_rate(90000)
+//!     .with_mime_type("video/VP8".to_string())
+//!     .with_payload_type(96)
+//!     .with_rtcp_feedback(vec![RTCPFeedback::default().with_typ("nack".to_string())])
+//!     .with_rtp_header_extensions(vec![RTPHeaderExtension::default()
+//!         .with_uri("http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01".to_string())
+//!         .with_id(5)]);
 //!
 //! // Bind for outgoing streams (sender side)
 //! chain.bind_local_stream(&stream_info);

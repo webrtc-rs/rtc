@@ -105,6 +105,7 @@ pub type TypeSpecificField = u8;
 /// blocks, these values will not be accurate until the corresponding
 /// packet is marshaled.
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
+#[non_exhaustive]
 pub struct XRHeader {
     /// Which kind of report block follows.
     pub block_type: BlockType,
@@ -173,6 +174,7 @@ impl Unmarshal for XRHeader {
 /// :                         report blocks                         :
 /// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 #[derive(Debug, PartialEq, Default, Clone)]
+#[non_exhaustive]
 pub struct ExtendedReport {
     /// The SSRC of the sender of this extended report.
     pub sender_ssrc: u32,

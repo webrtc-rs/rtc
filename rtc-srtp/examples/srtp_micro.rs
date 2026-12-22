@@ -73,19 +73,17 @@ fn sample_packet() -> BytesMut {
     for i in 0..1200 {
         pld.extend_from_slice(&[i as u8]);
     }
-    let pkt = rtp::packet::Packet {
-        header: rtp::header::Header {
-            sequence_number: 1,
-            timestamp: 1,
-            extension_profile: 48862,
-            marker: true,
-            padding: false,
-            extension: true,
-            payload_type: 96,
-            ..Default::default()
-        },
-        payload: pld.freeze(),
-    };
+    let pkt = rtp::packet::Packet::new(
+        rtp::header::Header::default()
+            .with_sequence_number(1)
+            .with_timestamp(1)
+            .with_extension_profile(48862)
+            .with_marker(true)
+            .with_padding(false)
+            .with_extension(true)
+            .with_payload_type(96),
+        pld.freeze(),
+    );
     pkt.marshal().unwrap()
 }
 

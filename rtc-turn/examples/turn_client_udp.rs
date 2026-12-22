@@ -82,18 +82,16 @@ fn main() -> Result<()> {
 
     let turn_server_addr = format!("{host}:{port}");
 
-    let cfg = ClientConfig {
-        stun_serv_addr: turn_server_addr.clone(),
-        turn_serv_addr: turn_server_addr,
-        local_addr,
-        transport_protocol: TransportProtocol::UDP,
-        username: cred[0].to_string(),
-        password: cred[1].to_string(),
-        realm: realm.to_string(),
-        software: String::new(),
-        rto_in_ms: 0,
-        allocation_refresh_interval_cap: None,
-    };
+    let cfg = ClientConfig::default()
+        .with_stun_serv_addr(turn_server_addr.clone())
+        .with_turn_serv_addr(turn_server_addr)
+        .with_local_addr(local_addr)
+        .with_transport_protocol(TransportProtocol::UDP)
+        .with_username(cred[0].to_string())
+        .with_password(cred[1].to_string())
+        .with_realm(realm.to_string())
+        .with_software(String::new())
+        .with_rto_in_ms(0);
 
     // An application selects the crypto provider; library code never resolves a default.
     let provider = crypto::default_provider().map_err(|e| Error::Other(e.to_string()))?;
@@ -226,16 +224,15 @@ fn main() -> Result<()> {
 fn read_socket_input(socket: &UdpSocket, buf: &mut [u8]) -> Option<TransportMessage<BytesMut>> {
     match socket.recv_from(buf) {
         Ok((n, peer_addr)) => {
-            return Some(TransportMessage {
-                now: Instant::now(),
-                transport: TransportContext {
-                    local_addr: socket.local_addr().unwrap(),
+            return Some(TransportMessage::new(
+                Instant::now(),
+                TransportContext::new(
+                    socket.local_addr().unwrap(),
                     peer_addr,
-                    transport_protocol: TransportProtocol::UDP,
-                    ecn: None,
-                },
-                message: BytesMut::from(&buf[..n]),
-            });
+                    TransportProtocol::UDP,
+                ),
+                BytesMut::from(&buf[..n]),
+            ));
         }
 
         Err(e) => match e.kind() {

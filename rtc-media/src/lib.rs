@@ -31,12 +31,9 @@
 //! let now = Instant::now();
 //!
 //! // One encoded frame, ready to hand to a sample-based local track.
-//! let sample = Sample {
-//!     data: Bytes::from_static(&[0u8; 128]),
-//!     timestamp: now,
-//!     duration: Duration::from_millis(33), // ~30 fps
-//!     ..Sample::new(now)
-//! };
+//! let sample = Sample::new(now)
+//!     .with_data(Bytes::from_static(&[0u8; 128]))
+//!     .with_duration(Duration::from_millis(33)); // ~30 fps
 //! assert_eq!(sample.data.len(), 128);
 //! ```
 //!
@@ -55,6 +52,7 @@ use std::time::{Duration, Instant};
 
 /// A Sample contains encoded media and timing information
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Sample {
     /// The assembled data in the sample, as a bitstream.
     ///
@@ -96,19 +94,49 @@ pub struct Sample {
     /// # use bytes::Bytes;
     /// # use std::time::{Instant, Duration};
     /// # use rtc_media::Sample;
-    /// # let sample = Sample {
-    /// #   data: Bytes::new(),
-    /// #   timestamp: Instant::now(),
-    /// #   duration: Duration::from_secs(0),
-    /// #   packet_timestamp: 0,
-    /// #   prev_dropped_packets: 10,
-    /// #   prev_padding_packets: 15
-    /// # };
+    /// # let sample = Sample::new(Instant::now())
+    /// #     .with_data(Bytes::new())
+    /// #     .with_duration(Duration::from_secs(0))
+    /// #     .with_packet_timestamp(0)
+    /// #     .with_prev_dropped_packets(10)
+    /// #     .with_prev_padding_packets(15);
     /// #
     /// let adjusted_dropped =
     /// sample.prev_dropped_packets.saturating_sub(sample.prev_padding_packets);
     /// ```
     pub prev_padding_packets: u16,
+}
+
+impl Sample {
+    /// Sets [`data`](Self::data).
+    pub fn with_data(mut self, data: Bytes) -> Self {
+        self.data = data;
+        self
+    }
+
+    /// Sets [`duration`](Self::duration).
+    pub fn with_duration(mut self, duration: Duration) -> Self {
+        self.duration = duration;
+        self
+    }
+
+    /// Sets [`packet_timestamp`](Self::packet_timestamp).
+    pub fn with_packet_timestamp(mut self, packet_timestamp: u32) -> Self {
+        self.packet_timestamp = packet_timestamp;
+        self
+    }
+
+    /// Sets [`prev_dropped_packets`](Self::prev_dropped_packets).
+    pub fn with_prev_dropped_packets(mut self, prev_dropped_packets: u16) -> Self {
+        self.prev_dropped_packets = prev_dropped_packets;
+        self
+    }
+
+    /// Sets [`prev_padding_packets`](Self::prev_padding_packets).
+    pub fn with_prev_padding_packets(mut self, prev_padding_packets: u16) -> Self {
+        self.prev_padding_packets = prev_padding_packets;
+        self
+    }
 }
 
 impl Sample {

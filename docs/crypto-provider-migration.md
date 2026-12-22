@@ -245,10 +245,10 @@ impl SigningKey for KmsKey {
     }
 
     fn public_key(&self) -> PublicKey<'_> {
-        PublicKey {
-            encoding: PublicKeyEncoding::SubjectPublicKeyInfoDer,
-            bytes: &[], // cached SPKI DER
-        }
+        PublicKey::new(
+            PublicKeyEncoding::SubjectPublicKeyInfoDer,
+            &[], // cached SPKI DER
+        )
     }
 
     fn sign(&self, scheme: SignatureScheme, message: &[u8]) -> Result<Vec<u8>, CryptoError> {

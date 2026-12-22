@@ -116,14 +116,14 @@ impl Harness {
     }
 
     fn bind_protected_as(&mut self, payload_type_fec: u8) {
-        self.chain.bind_local_stream(&StreamInfo {
-            ssrc: MEDIA_SSRC,
-            ssrc_fec: Some(REPAIR_SSRC),
-            payload_type: MEDIA_PT,
-            payload_type_fec: Some(payload_type_fec),
-            clock_rate: 90_000,
-            ..Default::default()
-        });
+        self.chain.bind_local_stream(
+            &StreamInfo::default()
+                .with_ssrc(MEDIA_SSRC)
+                .with_ssrc_fec(REPAIR_SSRC)
+                .with_payload_type(MEDIA_PT)
+                .with_payload_type_fec(payload_type_fec)
+                .with_clock_rate(90_000),
+        );
     }
 
     fn send(&mut self, sequence_number: u16) {
@@ -132,20 +132,18 @@ impl Harness {
 
     fn send_on(&mut self, ssrc: u32, sequence_number: u16) {
         self.chain
-            .handle_write(TaggedPacket {
-                now: self.epoch,
-                transport: TransportContext::default(),
-                message: AttributedPacket::new(Packet::Rtp(rtp::Packet {
-                    header: rtp::header::Header {
-                        version: 2,
-                        payload_type: MEDIA_PT,
-                        sequence_number,
-                        ssrc,
-                        ..Default::default()
-                    },
-                    payload: vec![1, 2, 3, 4].into(),
-                })),
-            })
+            .handle_write(TaggedPacket::new(
+                self.epoch,
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+                    rtp::header::Header::default()
+                        .with_version(2)
+                        .with_payload_type(MEDIA_PT)
+                        .with_sequence_number(sequence_number)
+                        .with_ssrc(ssrc),
+                    vec![1, 2, 3, 4].into(),
+                ))),
+            ))
             .expect("handle_write");
     }
 
@@ -178,22 +176,15 @@ impl Harness {
 fn a_stream_without_a_repair_association_is_not_protected() {
     for info in [
         // Neither half.
-        StreamInfo {
-            ssrc: MEDIA_SSRC,
-            ..Default::default()
-        },
+        StreamInfo::default().with_ssrc(MEDIA_SSRC),
         // SSRC but no payload type.
-        StreamInfo {
-            ssrc: MEDIA_SSRC,
-            ssrc_fec: Some(REPAIR_SSRC),
-            ..Default::default()
-        },
+        StreamInfo::default()
+            .with_ssrc(MEDIA_SSRC)
+            .with_ssrc_fec(REPAIR_SSRC),
         // Payload type but no SSRC.
-        StreamInfo {
-            ssrc: MEDIA_SSRC,
-            payload_type_fec: Some(REPAIR_PT),
-            ..Default::default()
-        },
+        StreamInfo::default()
+            .with_ssrc(MEDIA_SSRC)
+            .with_payload_type_fec(REPAIR_PT),
     ] {
         let mut harness = Harness::new(2, 1);
         harness.chain.bind_local_stream(&info);
@@ -229,10 +220,9 @@ fn unbinding_stops_protection() {
     harness.send(2);
     assert_eq!(1, harness.repair_packets().len());
 
-    harness.chain.unbind_local_stream(&StreamInfo {
-        ssrc: MEDIA_SSRC,
-        ..Default::default()
-    });
+    harness
+        .chain
+        .unbind_local_stream(&StreamInfo::default().with_ssrc(MEDIA_SSRC));
 
     harness.send(3);
     harness.send(4);
@@ -349,12 +339,12 @@ fn the_repair_stream_goes_on_after_a_time_without_fec() {
     harness.bind_protected();
     harness.send(1);
     harness.send(2);
-    harness.chain.bind_local_stream(&StreamInfo {
-        ssrc: MEDIA_SSRC,
-        payload_type: MEDIA_PT,
-        clock_rate: 90_000,
-        ..Default::default()
-    });
+    harness.chain.bind_local_stream(
+        &StreamInfo::default()
+            .with_ssrc(MEDIA_SSRC)
+            .with_payload_type(MEDIA_PT)
+            .with_clock_rate(90_000),
+    );
     harness.send(3);
     harness.send(4);
     assert_eq!(harness.repair_packets().len(), 1);
@@ -456,11 +446,11 @@ fn rtcp_is_not_protected() {
 
     harness
         .chain
-        .handle_write(TaggedPacket {
-            now: harness.epoch,
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtcp(vec![])),
-        })
+        .handle_write(TaggedPacket::new(
+            harness.epoch,
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtcp(vec![])),
+        ))
         .expect("handle_write");
 
     assert!(harness.repair_packets().is_empty());

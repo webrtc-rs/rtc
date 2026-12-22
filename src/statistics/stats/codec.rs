@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 /// See [RTCCodecStats](https://www.w3.org/TR/webrtc-stats/#codec-dict*)
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct RTCCodecStats {
     /// Base statistics fields (timestamp, type, id).
     #[serde(flatten)]
