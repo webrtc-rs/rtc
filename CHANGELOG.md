@@ -238,6 +238,25 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- **Offers as endpoints other than browsers make them.**
+  - A session-level `a=fingerprint` that differs from the media-level one is no longer a conflict:
+    it is only for the sections without their own (RFC 8122 §5; [webrtc#994](https://github.com/webrtc-rs/webrtc/issues/994)).
+  - An offer with `a=setup:active` is answered `passive`, and one with `passive` is answered
+    `active`, also over `with_answering_dtls_role` (RFC 4145 §4.1; [webrtc#995](https://github.com/webrtc-rs/webrtc/issues/995)).
+  - `RTCRtpSender::write_rtp` drops packets, without an error, while the negotiated direction does
+    not let this side send, or the track is not negotiated yet (RFC 9429 §5.11; [webrtc#996](https://github.com/webrtc-rs/webrtc/issues/996)).
+  - A section offered with another media type than before is rejected as the type offered, instead
+    of being answered with the old one (RFC 3264 §6.1; [webrtc#997](https://github.com/webrtc-rs/webrtc/issues/997)).
+  - A section without a direction has that of the session, or else is `sendrecv`, and one of an
+    unknown media type is rejected. Both were left out of the answer (RFC 3264 §6; [webrtc#998](https://github.com/webrtc-rs/webrtc/issues/998)).
+  - A stream whose SSRC is not signaled is received also if the application has tracks that are not
+    negotiated yet, and one without `a=msid` gets a track id and a default stream id
+    (RFC 8834 §4.8, RFC 8830 §3.1; [webrtc#999](https://github.com/webrtc-rs/webrtc/issues/999)).
+  - A data channel section with port 0 is rejected, and rejected sections have no candidates. An
+    offer without a BUNDLE group gets its first section accepted instead of rejected
+    (RFC 3264 §8.2; [webrtc#1000](https://github.com/webrtc-rs/webrtc/issues/1000)).
+  - A remote description that is refused leaves the signaling state, the transceivers and the media
+    as they were (RFC 9429 §5.10; [webrtc#1001](https://github.com/webrtc-rs/webrtc/issues/1001)).
 - Codec preferences reach the SDP as the application gave them and stay in effect
   ([#328](https://github.com/webrtc-rs/rtc/issues/328)). Format parameters such as `sprop-stereo=1`
   and the RTCP feedback were replaced with the media engine's, and every remote description replaced
