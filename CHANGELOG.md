@@ -240,6 +240,7 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `SampleBuilder` no longer gives a sample a duration of 0 where the RTP sequence numbers wrap.
 - An ICE restart also replaces credentials set with `SettingEngineBuilder::with_ice_credentials`
   (RFC 8445 §9). It kept them, so the peer could not see the restart. The `ice_restart` option has no
   effect on an initial offer (RFC 9429 §5.2.3.1).

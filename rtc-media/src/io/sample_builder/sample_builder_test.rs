@@ -1681,3 +1681,30 @@ fn test_sample_builder_drop_counter_does_not_overflow() {
     }
     assert_eq!(s.dropped_packets, u16::MAX);
 }
+
+/// The packet after sequence number 65535 has a lower number, and still tells how long the sample
+/// before it is.
+#[test]
+fn test_duration_across_sequence_number_wrap() {
+    let now = Instant::now();
+    let mut builder = SampleBuilder::new(50, rtp::codec::opus::OpusPacket, 48000);
+    let mut durations = vec![];
+    for i in 0..6u16 {
+        builder.push(
+            now,
+            Packet {
+                header: Header {
+                    marker: true,
+                    sequence_number: 65533u16.wrapping_add(i),
+                    timestamp: 960 * u32::from(i),
+                    ..Default::default()
+                },
+                payload: bytes!(1, 2),
+            },
+        );
+        while let Some(sample) = builder.pop(now) {
+            durations.push(sample.duration);
+        }
+    }
+    assert_eq!(durations, vec![Duration::from_millis(20); 5]);
+}

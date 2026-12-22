@@ -287,15 +287,17 @@ impl<T: Depacketizer> SampleBuilder<T> {
         }
 
         let sample_timestamp = self.fetch_timestamp(&self.active).unwrap_or(0);
-        let mut after_timestamp = sample_timestamp;
 
         // scan for any packet after the current and use that time stamp as the diff point
-        for i in consume.tail..self.active.tail {
-            if let Some(ref packet) = self.buffer[i as usize] {
-                after_timestamp = packet.header.timestamp;
-                break;
-            }
-        }
+        let following = SampleSequenceLocation {
+            head: consume.tail,
+            tail: self.active.tail,
+        };
+        let after_timestamp = following
+            .range(&self.buffer)
+            .flatten()
+            .next()
+            .map_or(sample_timestamp, |p| p.header.timestamp);
 
         // prior to decoding all the packets, check if this packet
         // would end being disposed anyway
