@@ -1433,8 +1433,13 @@ impl RTCPeerConnection {
                 }
             }
 
-            // Disable RTX/FEC on RTPSenders if the remote didn't support it
+            // Disable RTX/FEC on RTPSenders if the remote didn't support it. Not with preferences of
+            // the application's: a later description may have what this one has not, and without
+            // the codec neither the SDP nor the interceptors use its SSRC.
             for transceiver in &mut self.rtp_transceivers {
+                if transceiver.preferred_by_application() {
+                    continue;
+                }
                 if let Some(sender) = transceiver.sender_mut() {
                     let (is_rtx_enabled, is_fec_enabled) = (
                         self.media_engine
@@ -1490,7 +1495,7 @@ impl RTCPeerConnection {
                         if let Some(transceiver) = transceiver {
                             transceiver.set_codecs_from_remote_description(
                                 media,
-                                &self.media_engine,
+                                &mut self.media_engine,
                                 DescriptionRole::Offer,
                             )?;
 
@@ -1517,7 +1522,7 @@ impl RTCPeerConnection {
 
                             transceiver.set_codecs_from_remote_description(
                                 media,
-                                &self.media_engine,
+                                &mut self.media_engine,
                                 DescriptionRole::Offer,
                             )?;
 
@@ -1575,7 +1580,7 @@ impl RTCPeerConnection {
 
                         transceiver.set_codecs_from_remote_description(
                             media,
-                            &self.media_engine,
+                            &mut self.media_engine,
                             DescriptionRole::Answer,
                         )?;
                     }

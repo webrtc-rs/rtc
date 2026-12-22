@@ -323,6 +323,105 @@ fn an_answer_has_the_offers_payload_types() {
     assert_eq!(section(&offer, "video")[0], "120 121 126");
 }
 
+/// The payload types that the sender and the receiver of a transceiver use.
+fn in_use(pc: &mut RTCPeerConnection, id: RTCRtpTransceiverId) -> [Vec<u8>; 2] {
+    let payload_types =
+        |codecs: &[RTCRtpCodecParameters]| codecs.iter().map(|c| c.payload_type).collect();
+    let sender = pc.rtp_transceiver(id).unwrap().sender().unwrap();
+    let receiver = pc.rtp_transceiver(id).unwrap().receiver().unwrap();
+    [
+        payload_types(
+            &pc.rtp_sender(sender)
+                .unwrap()
+                .get_parameters()
+                .rtp_parameters
+                .codecs,
+        ),
+        payload_types(
+            &pc.rtp_receiver(receiver)
+                .unwrap()
+                .get_parameters()
+                .rtp_parameters
+                .codecs,
+        ),
+    ]
+}
+
+#[test]
+fn later_offers_have_the_preferences_an_answer_left_out() {
+    let (mut pc, mut other) = (peer(), other_peer());
+    let video = add(&mut pc, RtpCodecKind::Video);
+    prefer(
+        &mut pc,
+        video,
+        &[vp8(120), rtx(121, 120), h264(122), rtx(123, 122)],
+    );
+    let theirs = add(&mut other, RtpCodecKind::Video);
+    prefer(&mut other, theirs, &[vp8(0)]);
+
+    // The other side takes only VP8, without RTX.
+    let [offer, answer] = negotiate(&mut pc, &mut other);
+    assert_eq!(section(&offer, "video")[0], "120 121 122 123");
+    assert_eq!(section(&answer, "video")[0], "120");
+    assert_eq!(in_use(&mut pc, video), [vec![120], vec![120]]);
+
+    // Every offer has all of it again, with the same payload types and the RTX flow.
+    let [again, answer] = negotiate(&mut pc, &mut other);
+    assert_eq!(section(&again, "video"), section(&offer, "video"));
+    assert!(again.contains("a=ssrc-group:FID 2 "), "{again}");
+    assert_eq!(section(&answer, "video")[0], "120");
+
+    // Now the other side wants H.264 as well, which neither side had negotiated.
+    prefer(&mut other, theirs, &[h264(0), rtx(0, 126), vp8(0)]);
+    let [_, answer] = negotiate(&mut pc, &mut other);
+    assert_eq!(section(&answer, "video")[0], "122 123 120");
+    for (pc, id) in [(&mut pc, video), (&mut other, theirs)] {
+        let expected = vec![122, 123, 120];
+        assert_eq!(in_use(pc, id), [expected.clone(), expected]);
+    }
+
+    // And offers it with the payload types it now has.
+    let [offer, answer] = negotiate(&mut other, &mut pc);
+    assert_eq!(section(&offer, "video")[0], "122 123 120");
+    assert_eq!(section(&answer, "video")[0], "120 122 123");
+}
+
+#[test]
+fn codecs_that_were_not_negotiated_can_be_preferred_later() {
+    // The other side offers H.264 only once VP8 is negotiated, with the payload type that this
+    // side has it registered with, and VP8 with that of this side's H.264.
+    let mut other = peer_with(&[], &[vp8(102), rtx(103, 102), h264(96), rtx(97, 96)]);
+    let mut pc = peer();
+    let theirs = add(&mut other, RtpCodecKind::Video);
+    let video = add(&mut pc, RtpCodecKind::Video);
+    prefer(&mut other, theirs, &[vp8(102)]);
+    prefer(&mut pc, video, &[vp8(96)]);
+    let [_, answer] = negotiate(&mut other, &mut pc);
+    assert_eq!(section(&answer, "video")[0], "102");
+
+    // H.264 cannot be offered as 102 anymore.
+    prefer(&mut pc, video, &[h264(102), rtx(103, 102), vp8(96)]);
+    let offer = pc.create_offer(None).unwrap().sdp;
+    let lines = section(&offer, "video");
+    assert_eq!(lines[0], "98 103 102");
+    for line in [
+        "rtpmap:98 H264/90000",
+        "fmtp:103 apt=98",
+        "rtpmap:102 VP8/90000",
+    ] {
+        assert!(lines.iter().any(|l| l == line), "no {line} in {lines:?}");
+    }
+
+    // An offer with it is answered with its payload types.
+    prefer(&mut other, theirs, &[vp8(102), h264(96), rtx(97, 96)]);
+    let [_, answer] = negotiate(&mut other, &mut pc);
+    assert_eq!(section(&answer, "video")[0], "96 97 102");
+    let expected = vec![96, 97, 102];
+    assert_eq!(in_use(&mut pc, video), [expected.clone(), expected]);
+    let [offer, _] = negotiate(&mut pc, &mut other);
+    assert_eq!(section(&offer, "video")[0], "96 97 102");
+}
+
 #[test]
 fn preferences_set_on_a_waiting_offer_apply_to_its_answer() {
     let (mut offerer, mut pc) = (other_peer(), peer());

@@ -83,11 +83,12 @@
 use crate::peer_connection::sdp::{
     MediaDescriptionExt, codecs_from_media_description, rtp_extensions_from_media_description,
 };
+use crate::rtp_transceiver::codec_preferences::{is_rtx, is_same_format};
 use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
 use crate::rtp_transceiver::fmtp;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
-    CodecMatch, RTCRtpCodec, RtpCodecKind, codec_parameters_fuzzy_search,
-    rtcp_feedback_intersection,
+    CodecMatch, RTCRtpCodec, RtpCodecKind, codec_parameters_fuzzy_search, find_rtx_payload_type,
+    parse_rtx_apt, rtcp_feedback_intersection,
 };
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
 use crate::rtp_transceiver::rtp_sender::rtp_header_extension_capability::RTCRtpHeaderExtensionCapability;
@@ -1095,13 +1096,78 @@ impl MediaEngine {
         .collect()
     }
 
-    /// Whether a remote description gave codecs of this kind their payload types.
-    pub(crate) fn is_kind_negotiated(&self, kind: RtpCodecKind) -> bool {
+    /// The payload types of the codecs of other kinds, registered or negotiated.
+    pub(crate) fn payload_types_of_other_kinds(&self, kind: RtpCodecKind) -> Vec<PayloadType> {
+        [
+            RtpCodecKind::Audio,
+            RtpCodecKind::Video,
+            RtpCodecKind::Application,
+        ]
+        .into_iter()
+        .filter(|other| *other != kind)
+        .flat_map(|other| {
+            self.registered_codecs_by_kind(other)
+                .iter()
+                .chain(self.negotiated_codecs_by_kind(other))
+        })
+        .map(|codec| codec.payload_type)
+        .collect()
+    }
+
+    /// The codecs that remote descriptions gave their payload types.
+    pub(crate) fn negotiated_codecs_by_kind(&self, kind: RtpCodecKind) -> &[RTCRtpCodecParameters] {
         match kind {
-            RtpCodecKind::Audio => self.negotiated_audio,
-            RtpCodecKind::Video => self.negotiated_video,
-            RtpCodecKind::Application => self.negotiated_application,
-            RtpCodecKind::Unspecified => false,
+            RtpCodecKind::Audio => &self.negotiated_audio_codecs,
+            RtpCodecKind::Video => &self.negotiated_video_codecs,
+            RtpCodecKind::Application => &self.negotiated_application_codecs,
+            RtpCodecKind::Unspecified => &[],
+        }
+    }
+
+    /// Adds the codecs of a remote media section, already limited to supported ones, that were not
+    /// negotiated before. For sections with codec preferences: others stay with the codecs of the
+    /// first section, see `update_from_remote_description`.
+    pub(crate) fn add_negotiated_codecs(
+        &mut self,
+        section: &[RTCRtpCodecParameters],
+        kind: RtpCodecKind,
+    ) {
+        let (is_negotiated, negotiated) = match kind {
+            RtpCodecKind::Audio => (self.negotiated_audio, &mut self.negotiated_audio_codecs),
+            RtpCodecKind::Video => (self.negotiated_video, &mut self.negotiated_video_codecs),
+            _ => return,
+        };
+        if !is_negotiated {
+            return;
+        }
+        for codec in section.iter().filter(|codec| !is_rtx(codec)) {
+            let is_known = negotiated.iter().any(|known| {
+                known.payload_type == codec.payload_type
+                    || is_same_format(&known.rtp_codec, &codec.rtp_codec)
+            });
+            if !is_known {
+                negotiated.push(codec.clone());
+            }
+        }
+        for rtx in section.iter().filter(|codec| is_rtx(codec)) {
+            let Some(apt) = parse_rtx_apt(&rtx.rtp_codec.sdp_fmtp_line) else {
+                continue;
+            };
+            // Only if the primary codec has the same payload type here.
+            let has_primary = negotiated.iter().any(|known| {
+                known.payload_type == apt
+                    && section.iter().any(|codec| {
+                        codec.payload_type == apt
+                            && is_same_format(&known.rtp_codec, &codec.rtp_codec)
+                    })
+            });
+            let is_known = find_rtx_payload_type(apt, negotiated).is_some()
+                || negotiated
+                    .iter()
+                    .any(|known| known.payload_type == rtx.payload_type);
+            if has_primary && !is_known {
+                negotiated.push(rtx.clone());
+            }
         }
     }
 

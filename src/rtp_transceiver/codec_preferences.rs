@@ -1,7 +1,8 @@
 //! Applies the codec preferences an application set to the codecs available to a media section.
 
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
-    find_rtx_payload_type, is_repair_codec, parse_rtx_apt, rtcp_feedback_intersection,
+    CodecMatch, codec_parameters_fuzzy_search, find_rtx_payload_type, is_repair_codec,
+    parse_rtx_apt, rtcp_feedback_intersection,
 };
 use crate::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters};
 use crate::rtp_transceiver::{PayloadType, fmtp};
@@ -99,6 +100,117 @@ pub(crate) fn resolve(
         }
     }
     Ok(renumber(codecs, &names, &payload_types))
+}
+
+/// The resolved `preferences`, all of them, for an offer: with the payload types that the codecs
+/// already have, which must not change within a session (RFC 3264 section 8.3.2). Those come from
+/// `section`, the remote side's codecs of the same media section, or else from `negotiated`, the
+/// ones of other sections of this kind.
+///
+/// Any other codec has the preference's payload type, or a free one if a negotiated codec or one
+/// of another kind (`other_kinds`) has that: bundled sections share the payload types. `reserved`
+/// are payload types not to pick as free.
+pub(crate) fn offer(
+    preferences: &[RTCRtpCodecParameters],
+    section: &[RTCRtpCodecParameters],
+    negotiated: &[RTCRtpCodecParameters],
+    other_kinds: &[PayloadType],
+    reserved: &[PayloadType],
+) -> Vec<RTCRtpCodecParameters> {
+    let mut payload_types: Vec<Option<PayloadType>> = vec![None; preferences.len()];
+    let assign = |payload_types: &mut Vec<Option<PayloadType>>, i: usize, payload_type| {
+        if payload_types[i].is_none() && !payload_types.contains(&Some(payload_type)) {
+            payload_types[i] = Some(payload_type);
+        }
+    };
+    for known in [section, negotiated] {
+        let matches = find_matches(
+            preferences,
+            known,
+            &[Closeness::Exact, Closeness::Format],
+            true,
+        );
+        for (i, j) in matches.iter().enumerate() {
+            if let Some(j) = *j {
+                assign(&mut payload_types, i, known[j].payload_type);
+            }
+        }
+    }
+
+    // The payload types RTX and RED name the codecs by.
+    let names: Vec<Option<PayloadType>> = preferences
+        .iter()
+        .map(|codec| (!is_rtx(codec)).then_some(codec.payload_type))
+        .collect();
+    for (i, preference) in preferences.iter().enumerate() {
+        let known_rtx = parse_rtx_apt(&preference.rtp_codec.sdp_fmtp_line)
+            .filter(|_| is_rtx(preference))
+            .and_then(|apt| named(&names, i, apt))
+            .and_then(|primary| payload_types[primary])
+            .and_then(|primary| {
+                find_rtx_payload_type(primary, section)
+                    .or_else(|| find_rtx_payload_type(primary, negotiated))
+            });
+        if let Some(payload_type) = known_rtx {
+            assign(&mut payload_types, i, payload_type);
+        }
+    }
+
+    let is_used = |payload_types: &[Option<PayloadType>], payload_type| {
+        payload_types.contains(&Some(payload_type))
+            || other_kinds.contains(&payload_type)
+            || section
+                .iter()
+                .chain(negotiated)
+                .any(|codec| codec.payload_type == payload_type)
+    };
+    for (i, preference) in preferences.iter().enumerate() {
+        if payload_types[i].is_some() {
+            continue;
+        }
+        payload_types[i] = if is_used(&payload_types, preference.payload_type) {
+            free_payload_type(|p| {
+                is_used(&payload_types, p)
+                    || reserved.contains(&p)
+                    || preferences.iter().any(|codec| codec.payload_type == p)
+            })
+        } else {
+            Some(preference.payload_type)
+        };
+    }
+
+    renumber(preferences.to_vec(), &names, &payload_types)
+}
+
+/// The codecs of a remote description that `registered` has too, with only the RTCP feedback both
+/// have, and RTX codecs only with their primary codec.
+pub(crate) fn supported(
+    remote_codecs: &[RTCRtpCodecParameters],
+    registered: &[RTCRtpCodecParameters],
+) -> Vec<RTCRtpCodecParameters> {
+    let mut codecs = remote_codecs.to_vec();
+    codecs.retain_mut(|codec| {
+        if is_rtx(codec) {
+            return registered.iter().any(is_rtx);
+        }
+        let (local, match_type) = codec_parameters_fuzzy_search(&codec.rtp_codec, registered);
+        codec.rtp_codec.rtcp_feedback = rtcp_feedback_intersection(
+            &codec.rtp_codec.rtcp_feedback,
+            &local.rtp_codec.rtcp_feedback,
+        );
+        match_type != CodecMatch::None
+    });
+    let primaries: Vec<PayloadType> = codecs
+        .iter()
+        .filter(|codec| !is_rtx(codec))
+        .map(|codec| codec.payload_type)
+        .collect();
+    codecs.retain(|codec| {
+        !is_rtx(codec)
+            || parse_rtx_apt(&codec.rtp_codec.sdp_fmtp_line)
+                .is_some_and(|apt| primaries.contains(&apt))
+    });
+    codecs
 }
 
 /// The `preferences` that `offered` codecs match, for an answer: in the order and with the format
@@ -272,10 +384,10 @@ fn is_match(
 /// Whether two codecs are the same media format: the parameters that identify its configuration,
 /// which an answer has to keep or else leave the format out, are equal or inferred to be. Others,
 /// such as the level of H.264 or Opus' `sprop-stereo`, may differ.
-fn is_same_format(a: &RTCRtpCodec, b: &RTCRtpCodec) -> bool {
+pub(crate) fn is_same_format(a: &RTCRtpCodec, b: &RTCRtpCodec) -> bool {
     if !a.mime_type.eq_ignore_ascii_case(&b.mime_type)
         || (a.clock_rate != b.clock_rate && a.clock_rate != 0 && b.clock_rate != 0)
-        || a.channels.max(1) != b.channels.max(1)
+        || (a.channels != b.channels && a.channels != 0 && b.channels != 0)
     {
         return false;
     }
@@ -340,7 +452,7 @@ fn subtype_of(mime_type: &str) -> String {
         .map_or(mime_type.clone(), |(_, subtype)| subtype.to_owned())
 }
 
-fn is_rtx(codec: &RTCRtpCodecParameters) -> bool {
+pub(crate) fn is_rtx(codec: &RTCRtpCodecParameters) -> bool {
     subtype(codec) == "rtx"
 }
 
@@ -588,6 +700,72 @@ mod codec_preferences_test {
                 Err(Error::InvalidModificationError)
             );
         }
+    }
+
+    #[test]
+    fn an_offer_keeps_negotiated_payload_types_and_has_every_preference() {
+        let preferences = [
+            codec("video/VP8", 96, "x-custom=1", &["nack"]),
+            codec("video/rtx", 97, "apt=96", &[]),
+            codec("video/VP9", 98, "profile-id=0", &[]),
+            codec("video/rtx", 99, "apt=98", &[]),
+            codec("video/flexfec-03", 118, "repair-window=10000000", &[]),
+        ];
+        let offer = |section: &[_], negotiated: &[_], other_kinds: &[_]| {
+            offer(&preferences, section, negotiated, other_kinds, &[100])
+                .into_iter()
+                .map(|c| (c.payload_type, c.rtp_codec.sdp_fmtp_line))
+                .collect::<Vec<_>>()
+        };
+        let expected = |payload_types: [u8; 5]| {
+            let [vp8, vp8_rtx, vp9, vp9_rtx, fec] = payload_types;
+            vec![
+                (vp8, "x-custom=1".to_owned()),
+                (vp8_rtx, format!("apt={vp8}")),
+                (vp9, "profile-id=0".to_owned()),
+                (vp9_rtx, format!("apt={vp9}")),
+                (fec, "repair-window=10000000".to_owned()),
+            ]
+        };
+
+        // Nothing negotiated: as preferred.
+        assert_eq!(offer(&[], &[], &[111]), expected([96, 97, 98, 99, 118]));
+        // The remote side took VP8 without RTX. The others are still offered.
+        let vp8 = codec("video/VP8", 96, "", &[]);
+        let section = std::slice::from_ref(&vp8);
+        assert_eq!(offer(section, &[], &[]), expected([96, 97, 98, 99, 118]));
+        // It numbers VP8 as VP9 is preferred, and its RTX as VP9's.
+        let section = [
+            codec("video/VP8", 98, "", &[]),
+            codec("video/rtx", 99, "apt=98", &[]),
+        ];
+        assert_eq!(offer(&section, &[], &[]), expected([98, 99, 101, 102, 118]));
+        // VP9 has a payload type from another section, and an audio codec has that of FlexFEC.
+        let negotiated = [
+            codec("video/VP8", 120, "", &[]),
+            codec("video/VP9", 122, "", &[]),
+            codec("video/rtx", 123, "apt=122", &[]),
+        ];
+        assert_eq!(
+            offer(&section, &negotiated, &[118]),
+            expected([98, 99, 122, 123, 101])
+        );
+    }
+
+    #[test]
+    fn remote_codecs_are_supported_with_their_primary() {
+        let remote = [
+            codec("video/VP8", 120, "", &["nack", "goog-remb"]),
+            codec("video/rtx", 121, "apt=120", &[]),
+            codec("video/unknown", 122, "", &[]),
+            codec("video/rtx", 123, "apt=122", &[]),
+        ];
+        let codecs = supported(&remote, &registered());
+        assert_eq!(
+            summary(&codecs),
+            [("video/VP8", 120, ""), ("video/rtx", 121, "apt=120")]
+        );
+        assert_eq!(codecs[0].rtp_codec.rtcp_feedback.len(), 1);
     }
 
     #[test]

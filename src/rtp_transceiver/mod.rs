@@ -385,13 +385,13 @@ impl RTCRtpTransceiver<'_> {
     /// the codecs that were offered, with the offer's payload types.
     ///
     /// They stay in effect for every later offer and answer, whatever the remote side describes,
-    /// until this method is called again. They do not change what is sent and received until then.
+    /// until this method is called again: an offer has all of them, also those that an earlier
+    /// answer left out. Codecs that were negotiated keep the payload types they have. They do not change what is sent and received until then.
     ///
     /// # Errors
     ///
     /// Returns an error if any codec in the list is not supported by the media engine, or if the
-    /// list has only RTX, RED and FEC codecs or different codecs with the same payload type. Once codecs of this kind are negotiated, only the
-    /// negotiated ones are supported.
+    /// list has only RTX, RED and FEC codecs or different codecs with the same payload type.
     ///
     /// # Specification
     ///
@@ -405,7 +405,7 @@ impl RTCRtpTransceiver<'_> {
         );
         self.peer_connection.rtp_transceivers[self.id].set_codec_preferences(
             codecs,
-            &self.peer_connection.media_engine,
+            &mut self.peer_connection.media_engine,
             answering,
         )
     }
