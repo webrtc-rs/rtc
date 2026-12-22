@@ -26,9 +26,9 @@ function tone() {
     return {track:dest.stream.getAudioTracks()[0], stop() {wave.stop(); ctx.close();}};
 }
 
-function preferVP8(t) {
+function preferVP8(t, ...others) {
     const codecs = RTCRtpReceiver.getCapabilities("video").codecs;
-    t.setCodecPreferences(codecs.filter(c => c.mimeType.toLowerCase() === "video/vp8"));
+    t.setCodecPreferences(codecs.filter(c => ["video/vp8", ...others].includes(c.mimeType.toLowerCase())));
 }
 
 // Activate each RID independently so bandwidth adaptation cannot starve a layer.
@@ -70,7 +70,7 @@ async function mediaTest(mode) {
     function transmit(source, init = {}) {
         sources.push(source);
         const t = pc.addTransceiver(source.track, {direction:"sendonly", ...init});
-        if (source.track.kind === "video") preferVP8(t);
+        if (source.track.kind === "video") preferVP8(t, ...(mode === "loss_browser" ? ["video/rtx"] : []));
     }
     try {
         if (rtcOffers) {
@@ -182,6 +182,18 @@ async function mediaTest(mode) {
                 return s.video >= 10 && s.rtcp >= 2 && s.inboundSR > 0;
             }, "incoming reports");
             break;
+        case "loss_browser": {
+            // Every lost packet comes back through RTX, and is not requested again after that.
+            check(/ rtx\/90000/.test(pc.remoteDescription.sdp), "RTX not negotiated");
+            let s;
+            await waitFor(async () => {
+                s = await snapshot();
+                return s.dropped >= 30 && s.dropped - s.recovered <= 3;
+            }, "recovery of lost packets", 30);
+            check(s.lateNacks === 0, "requested after recovery: " + JSON.stringify(s));
+            check(s.nacks >= s.recovered && s.nacks <= 6 * s.dropped, "requests: " + JSON.stringify(s));
+            break;
+        }
         case "feedback":
             await waitFor(async () => (await snapshot()).rtcp >= 2, "sender keyframe feedback");
             break;
