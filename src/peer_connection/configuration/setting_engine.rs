@@ -558,6 +558,7 @@ impl SettingEngine {
     }
 
     /// Set ICE credentials on this engine.
+    #[deprecated(note = "use `SettingEngineBuilder::with_ice_credentials`")]
     #[doc(hidden)]
     pub fn set_ice_credentials(&mut self, username_fragment: String, password: String) {
         self.candidates.username_fragment = username_fragment;
@@ -1859,6 +1860,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn test_ice_credentials_roundtrip() {
         let setting_engine = SettingEngine::default();
         assert_eq!(setting_engine.ice_credentials(), ("", ""));
