@@ -507,12 +507,18 @@ async fn late_packets_do_not_take_over_a_paused_track() -> Result<()> {
     let opened = pair.opened.clone();
 
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    for msg in delayed {
-        let peer_addr = msg.transport.peer_addr;
-        pair.offerer.socket.send_to(&msg.message, peer_addr).await?;
-    }
-    for _ in 0..5 {
-        pair.pump().await?;
+    // Most in a burst, and well after it the oldest and the newest.
+    let newest = delayed.pop().context("newest")?;
+    let oldest = delayed.remove(0);
+    for (msgs, pause) in [(delayed, 240), (vec![oldest, newest], 0)] {
+        for msg in msgs {
+            let peer_addr = msg.transport.peer_addr;
+            pair.offerer.socket.send_to(&msg.message, peer_addr).await?;
+        }
+        for _ in 0..5 {
+            pair.pump().await?;
+        }
+        tokio::time::sleep(Duration::from_millis(pause)).await;
     }
     assert_eq!(opened, pair.opened);
     assert_eq!(tracks, pair.media().await?);

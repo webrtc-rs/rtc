@@ -69,17 +69,19 @@ struct LearnedStream {
 #[derive(Debug, Clone)]
 struct ReturningStream {
     ssrc: SSRC,
-    since: Instant,
-    last: Instant,
+    /// When the last packet that counted arrived.
+    last_counted: Instant,
+    /// The newest packet, counted or not.
     last_sequence_number: u16,
     packets: usize,
 }
 
-/// A returning SSRC is on probation until it has sent this many packets, each newer than the one
-/// before, as RFC 3550 appendix A.1 has a new source do ...
+/// A returning SSRC is on probation until it has sent this many packets, each newer than the ones
+/// before, as RFC 3550 appendix A.1 has a new source do, ...
 const RETURNING_STREAM_PACKETS: usize = 5;
-/// ... over at least this long, so that late packets released in one burst do not count, ...
-const RETURNING_STREAM_DURATION: Duration = Duration::from_millis(200);
+/// ... counting only those at least this long after the last one counted, so that late packets
+/// released in a burst count as one, ...
+const RETURNING_STREAM_INTERVAL: Duration = Duration::from_millis(50);
 /// ... and without a gap this long, so that neither do single late packets.
 const RETURNING_STREAM_MAX_GAP: Duration = Duration::from_secs(1);
 
@@ -357,21 +359,21 @@ impl RTCRtpReceiverInternal {
         let returning = &mut self.learned_stream.returning;
         if let Some(stream) = returning
             && stream.ssrc == ssrc
-            && now.saturating_duration_since(stream.last) < RETURNING_STREAM_MAX_GAP
+            && now.saturating_duration_since(stream.last_counted) < RETURNING_STREAM_MAX_GAP
         {
             let ahead = sequence_number.wrapping_sub(stream.last_sequence_number);
             if ahead != 0 && ahead < 1 << 15 {
-                stream.last = now;
                 stream.last_sequence_number = sequence_number;
-                stream.packets += 1;
+                if now.saturating_duration_since(stream.last_counted) >= RETURNING_STREAM_INTERVAL {
+                    stream.last_counted = now;
+                    stream.packets += 1;
+                }
             }
-            return stream.packets >= RETURNING_STREAM_PACKETS
-                && now.saturating_duration_since(stream.since) >= RETURNING_STREAM_DURATION;
+            return stream.packets >= RETURNING_STREAM_PACKETS;
         }
         *returning = Some(ReturningStream {
             ssrc,
-            since: now,
-            last: now,
+            last_counted: now,
             last_sequence_number: sequence_number,
             packets: 1,
         });
@@ -880,23 +882,38 @@ mod learned_ssrc_tests {
 
     #[test]
     fn late_packets_do_not_bring_a_retired_ssrc_back() {
-        // One, a burst, single ones far apart, and duplicates.
+        // One, a burst, single ones far apart, duplicates, and a burst with stragglers: an older
+        // one, a newer one, and another burst.
         let burst: Vec<(u64, u16)> = (0..50).map(|i| (u64::from(i), i)).collect();
         let apart: Vec<(u64, u16)> = (0..10).map(|i| (u64::from(i) * 1000, i)).collect();
         let same: Vec<(u64, u16)> = (0..50).map(|i| (i * 20, 7)).collect();
-        for packets in [&[(0, 7)][..], &burst, &apart, &same] {
+        let reordered = [(0, 2), (1, 3), (2, 4), (3, 5), (4, 6), (240, 1)];
+        let straggler = [(0, 2), (1, 3), (2, 4), (3, 5), (4, 6), (240, 7)];
+        let bursts: Vec<(u64, u16)> = (0..50)
+            .map(|i| (u64::from(i / 25) * 240 + u64::from(i), i))
+            .collect();
+        for packets in [
+            &[(0, 7)][..],
+            &burst,
+            &apart,
+            &same,
+            &reordered,
+            &straggler,
+            &bursts,
+        ] {
             assert_eq!(returns_at(&mut receiver(), packets), None, "{packets:?}");
         }
     }
 
     #[test]
     fn a_retired_ssrc_that_sends_again_returns() {
-        // Every 20 ms, across the sequence number's wrap, also with every other packet lost.
+        // Every 20 ms, of which every third counts, across the sequence number's wrap, also with
+        // every other packet lost.
         for step in [1, 2] {
             let packets: Vec<(u64, u16)> = (0..20u16)
                 .map(|i| (u64::from(i) * 20, 65_530u16.wrapping_add(i * step)))
                 .collect();
-            assert_eq!(returns_at(&mut receiver(), &packets), Some(10));
+            assert_eq!(returns_at(&mut receiver(), &packets), Some(12));
         }
     }
 
