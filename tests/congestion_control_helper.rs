@@ -1,6 +1,6 @@
 //! `configure_congestion_control` composes a working chain (P7-08).
 //!
-//! The helper declares three named slots and never has to know what else the caller registered, or
+//! The helper uses named slots and never has to know what else the caller registered, or
 //! in what order — so what is worth checking is that it composes at all, with either feedback
 //! format and with an estimator the application brought itself.
 

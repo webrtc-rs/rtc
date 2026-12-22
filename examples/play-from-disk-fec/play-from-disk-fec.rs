@@ -8,11 +8,12 @@
 //! browser receives a stream with holes in it and reconstructs the missing packets from the repair
 //! stream.
 //!
-//! The drop sits at [`DROP_FILTER_PLACE`], below every built-in interceptor, because it is standing
-//! in for the network. Anywhere higher and some sender-side mechanism would be told about a loss
-//! the network caused: above the FEC encoder, nothing would ever be protected and the example would
-//! recover nothing; above the NACK responder, dropped packets would never enter the retransmission
-//! buffer; above congestion control, the estimator would not count the bytes that were sent.
+//! The drop sits at [`DROP_FILTER_PLACE`], closest to the wire, because it is standing in for the
+//! network. Anywhere else and some sender-side mechanism would be told about a loss the network
+//! caused: on the application side of the FEC encoder, nothing would ever be protected and the
+//! example would recover nothing; on the application side of the NACK responder, dropped packets
+//! would never enter the retransmission buffer; on the application side of congestion control, the
+//! estimator would not count the bytes that were sent.
 
 use anyhow::Result;
 use bytes::BytesMut;
@@ -80,7 +81,7 @@ const FLEX_FEC_PAYLOAD_TYPE: u8 = 49;
 const NUM_MEDIA_PACKETS: u32 = 10;
 const NUM_FEC_PACKETS: u32 = 1;
 
-/// Where [`DropFilter`] sits: closest to the wire, below every built-in interceptor.
+/// Where [`DropFilter`] sits: closest to the wire.
 ///
 /// The write walk runs from the application down to the wire, so this is the last thing a
 /// departing packet meets — which is exactly where a network loss belongs. It matches where pion's
@@ -135,18 +136,19 @@ struct Loss {
 ///
 /// # Where it sits, and why that matters
 ///
-/// At [`DROP_FILTER_PLACE`], below every built-in interceptor. The write walk runs from the
+/// At [`DROP_FILTER_PLACE`], closest to the wire. The write walk runs from the
 /// application down to the wire, so this is the last thing a departing packet meets: the FEC
 /// encoder has already built its repair block from the complete stream, the NACK responder has
 /// already buffered the packet for retransmission, and congestion control has already counted it.
 /// Then this throws some of that media away — which is precisely what a lossy path does, and why
 /// the repair packets still go out for the receiver to rebuild from.
 ///
-/// Every slot above changes what is being demonstrated rather than how much is lost. Above the FEC
-/// encoder, nothing is ever protected and the example recovers nothing while appearing to run
-/// correctly. Above the NACK responder, dropped packets never enter the retransmission buffer, so
-/// the sender cannot answer a NACK for a packet the network lost. Above congestion control, the
-/// estimator undercounts what was actually sent.
+/// Any place further from the wire changes what is being demonstrated rather than how much is lost.
+/// On the application side of the FEC encoder, nothing is ever protected and the example recovers
+/// nothing while appearing to run correctly. On the application side of the NACK responder, dropped
+/// packets never enter the retransmission buffer, so the sender cannot answer a NACK for a packet
+/// the network lost. On the application side of congestion control, the estimator undercounts what
+/// was actually sent.
 ///
 /// Repair packets are never dropped: they are identified by the FEC SSRC the stream negotiated and
 /// pass through untouched. Dropping them too would only add a second, uninteresting variable.
@@ -245,8 +247,8 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for DropFilter {
                 rtp_packet.header.sequence_number,
                 rtp_packet.payload
             );
-            // Swallowed: the packet is not queued, so nothing below this interceptor — the pacer,
-            // the TWCC sender, the send history — ever sees it, exactly as if the path had lost it.
+            // Swallowed: the packet is not queued, so it does not leave, exactly as if the path had
+            // lost it.
             return Ok(());
         }
 

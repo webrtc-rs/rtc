@@ -78,25 +78,26 @@ impl<E: BandwidthEstimator> CongestionControlBuilder<E> {
 ///
 /// # Where this belongs in the chain
 ///
-/// **Wire-most.** It is the only position that sees every byte that leaves: nothing exits the chain
-/// except through the interceptors ahead of it in the walk, so a retransmission emitted by the NACK
-/// responder and a repair packet emitted by the FEC encoder both arrive here, already paced and
-/// already numbered. An estimator reading a history that omits them sees fewer bytes than are on
-/// the wire, infers headroom, and raises the target during loss — a positive feedback loop that is
-/// hard to spot, because the estimator's own accounting stays internally consistent throughout.
+/// At [`Slot::CongestionControl`](crate::Slot::CongestionControl), **closest to the wire**. It is
+/// the only position that sees every byte that leaves: nothing exits the chain except through the
+/// interceptors ahead of it in the walk, so a retransmission emitted by the NACK responder and a
+/// repair packet emitted by the FEC encoder both arrive here, already paced and already numbered.
+/// An estimator reading a history that omits them sees fewer bytes than are on the wire, infers
+/// headroom, and raises the target during loss — a positive feedback loop that is hard to spot,
+/// because the estimator's own accounting stays internally consistent throughout.
 ///
-/// It also has to be **below the pacer**, so `packet.now` is the instant the packet was *released*
-/// rather than the instant the application enqueued it. A pacer can hold a packet for tens of
-/// milliseconds; counting that as network delay is exactly the error that makes a delay-based
-/// estimate collapse.
+/// It also has to be on the **wire side of the pacer**, so `packet.now` is the instant the packet
+/// was *released* rather than the instant the application enqueued it. A pacer can hold a packet
+/// for tens of milliseconds; counting that as network delay is exactly the error that makes a
+/// delay-based estimate collapse.
 ///
 /// # How the estimate gets out
 ///
 /// On the read leg, attached to the feedback packet that produced it, as
-/// [`Attribute::TargetBitrateChanged`]. The pacer sits application-ward of this interceptor, so it
-/// sees that packet *after* this one does and reads the attribute on its way past. That is the only
-/// leg the estimate can cross on: on the write leg this interceptor is last, and anything it
-/// attached would already have gone by everything that cares.
+/// [`Attribute::TargetBitrateChanged`]. The pacer is on the application side of this interceptor,
+/// so it sees that packet *after* this one does and reads the attribute on its way past. That is
+/// the only leg the estimate can cross on: on the write leg this interceptor is last, and anything
+/// it attached would already have gone by everything that cares.
 pub struct CongestionControlInterceptor<E: BandwidthEstimator> {
     estimator: E,
     history: History,
@@ -124,8 +125,8 @@ impl<E: BandwidthEstimator> CongestionControlInterceptor<E> {
     /// The transport-wide sequence number the TWCC sender wrote, if this stream carries one.
     ///
     /// The sender sits between the pacer and here, so by the time a packet arrives the number is
-    /// already in its header — which is the whole reason this interceptor is wire-most rather than
-    /// the sender being.
+    /// already in its header — which is the whole reason this interceptor is closest to the wire
+    /// rather than the sender.
     fn twcc_sequence_number(&self, rtp_packet: &rtp::Packet) -> Option<u16> {
         let stream = self.streams.get(&rtp_packet.header.ssrc)?;
         let mut extension = rtp_packet.header.get_extension(stream.hdr_ext_id)?;
@@ -194,7 +195,7 @@ impl<E: BandwidthEstimator> Protocol<TaggedPacket, TaggedPacket, ()>
             let target = self.estimator.target_bitrate();
             if target != self.last_target {
                 self.last_target = target;
-                // Onto *this* packet: the pacer is application-ward of here, so it sees this
+                // Onto *this* packet: the pacer is on the application side, so it sees this
                 // packet after this interceptor does and reads the attribute on its way past.
                 msg.message.add(Attribute::TargetBitrateChanged {
                     bits_per_second: target,

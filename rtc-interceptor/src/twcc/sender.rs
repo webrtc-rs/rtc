@@ -61,13 +61,13 @@ struct LocalStream {
 ///
 /// # Where this belongs in the chain
 ///
-/// **Between the pacer and the send history**, near the wire. Numbering identifies a
-/// *transmission*, not a packet, so it has to happen after the pacer has decided what actually
-/// leaves and before the history records it — a retransmission is a separate transmission and gets
-/// its own number.
+/// At [`Slot::TwccSender`](crate::Slot::TwccSender), **between the pacer and the send history**.
+/// Numbering identifies a *transmission*, not a packet, so it has to happen after the pacer has
+/// decided what actually leaves and before the history records it — a retransmission is a separate
+/// transmission and gets its own number.
 ///
-/// Under the nested chain this could not hold: a retransmission left from the NACK responder's own
-/// queue and never reached the tagger at all.
+/// The FEC encoder has protected the packet by then. The space for the number is therefore reserved
+/// before, see [`Interceptor::reserve_header`], and only filled in here.
 ///
 /// [`draft-holmer-rmcat-transport-wide-cc-extensions-01`]: http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01
 #[derive(Default)]

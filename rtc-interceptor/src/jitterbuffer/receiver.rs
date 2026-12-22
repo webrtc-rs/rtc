@@ -175,6 +175,14 @@ impl Stream {
 
 /// Holds each stream's packets for a fixed span of time, then releases them in order.
 ///
+/// # Where this belongs in the chain
+///
+/// At [`Slot::JitterBuffer`](crate::Slot::JitterBuffer), on the application side of everything that
+/// reports arrivals, recovers packets or looks for loss. A packet recovered by FEC or RTX then
+/// takes its place, and nothing takes the time of release for that of arrival.
+///
+/// # Differences from upstream
+///
 /// The `jitterbuffer::receiver` module documentation covers how this differs from upstream.
 pub struct JitterBufferInterceptor {
     depth: Duration,
@@ -338,8 +346,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
                 };
                 stream.deadlines.remove(&front);
                 // Rule 3 of the chain contract: the packet carries the instant it was released,
-                // not the instant it arrived, so nothing downstream counts this buffer's own
-                // holding time as network delay.
+                // not the instant it arrived.
                 packet.now = now;
                 due.push(packet);
             }
@@ -355,8 +362,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
         }
 
         // Queued for `poll_read`, which puts them back on the belt, so a released packet
-        // traverses every interceptor ahead of this one exactly as a live one would. The nested design
-        // did this by re-injecting through `inner` by hand.
+        // traverses every interceptor ahead of this one exactly as a live one would.
         self.due.extend(due);
         Ok(())
     }

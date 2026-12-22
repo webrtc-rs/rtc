@@ -106,14 +106,13 @@ impl PacerBuilder {
 ///
 /// # Where this belongs in the chain
 ///
-/// **Close to the wire, with every generator on the application side of it.** Everything after it
-/// on the write path observes the *release* instant, so a send history goes there and records what
-/// actually left; placed the other way round it would record the enqueue instant and charge this
-/// queueing delay to the network.
+/// At [`Slot::Pacer`](crate::Slot::Pacer), **with every generator on the application side of it**.
+/// Everything on its wire side observes the *release* instant, so the send history is there and
+/// records what actually left; placed the other way round it would record the enqueue instant and
+/// charge this queueing delay to the network.
 ///
-/// Retransmissions, FEC repair packets and generated RTCP are all produced further out and reach
-/// the pacer on the belt, so they are metered along with everything else. Under the nested chain
-/// they bypassed it entirely.
+/// Retransmissions, FEC repair packets and generated RTCP are all produced on the application side
+/// and reach the pacer on the belt.
 ///
 /// # Audio
 ///
@@ -232,9 +231,9 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for PacerInterceptor {
         // Follow the congestion controller's estimate.
         //
         // It arrives on the **read** leg because that is the only one it can cross on. The
-        // controller is wire-most, so on the write leg it is the last interceptor to see a packet
-        // and anything it attached would already have gone past here. On the read leg it is the
-        // first, and this is downstream of it — so the feedback packet that produced the estimate
+        // controller is closest to the wire, so on the write leg it is the last interceptor to see
+        // a packet and anything it attached would already have gone past here. On the read leg it
+        // is the first, and this comes after it — so the feedback packet that produced the estimate
         // carries it here on its way to the application.
         //
         // Observed, not consumed: the packet carries on with the attribute attached, so anything
@@ -319,7 +318,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for PacerInterceptor {
             let mut packet = self.queue.pop_front().expect("front just checked");
             self.queued_bits -= bits;
             self.pacer.consume(bits);
-            // Rule 3: the packet departs now. Anything below recording departure — the send
+            // The packet departs now. Anything on the wire side that records departure — the send
             // history congestion control reads — must see the release instant, not the enqueue
             // instant, or this queueing delay is charged to the network.
             packet.now = now;

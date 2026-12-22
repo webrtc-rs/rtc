@@ -1,10 +1,10 @@
 //! Send-side FlexFEC draft-03: which streams get protected, and what reaches the network.
 //!
-//! A marker interceptor sits below the FEC layer and records everything that passes. That
-//! placement is the point: repair packets must arrive there through `inner.handle_write`, because
-//! a repair packet is a real outgoing RTP packet that still needs the layers below it — a
-//! transport-wide sequence number, and a place in the send history congestion control reads. A
-//! repair packet returned from a local queue would skip all of that.
+//! A marker on the wire side of the encoder records everything that passes. That placement is the
+//! point: repair packets must rejoin the belt, because a repair packet is a real outgoing RTP
+//! packet that still needs the interceptors between the encoder and the wire — a transport-wide
+//! sequence number, and a place in the send history congestion control reads. A repair packet
+//! returned from a local queue would skip all of that.
 
 use rtc_interceptor::{
     Attribute, AttributedPacket, FlexFec03SendBuilder, Interceptor, Packet, Registry, Slot,
@@ -411,8 +411,8 @@ fn a_block_with_a_gap_produces_no_repair_packets_and_does_not_stall() {
     );
 }
 
-/// The repair packets are re-injected through `inner`, so a downstream layer sees them exactly as
-/// it sees media. If they were returned from a local queue instead, they would reach the network
+/// The repair packets rejoin the belt, so an interceptor on the wire side sees them exactly as it
+/// sees media. If they were sent past the chain instead, they would reach the network
 /// without a transport-wide sequence number or an entry in the send history.
 #[test]
 fn repair_packets_traverse_the_layers_below() {

@@ -20,10 +20,10 @@ use std::collections::BTreeMap;
 ///
 /// ```text
 /// Registry::new()
-///     .with(Slot::TwccSender, a)     // closest to the wire
+///     .with(Slot::TwccSender, a)               // closest to the wire
 ///     .with(Slot::NackGenerator, b)
-///     .with(Slot::JitterBuffer, c)   // closest to the application
-///     .build().unwrap()
+///     .with(Slot::NackGenerator.app_side(1), c)  // closest to the application
+///     .build()?
 ///
 /// read:   a → b → c → application
 /// write:  application → c → b → a → wire
@@ -31,10 +31,12 @@ use std::collections::BTreeMap;
 ///
 /// Declaring the position rather than relying on call order is what makes the helpers in
 /// `rtc` composable: those of `configure_twcc` and `configure_nack` interleave, and do so correctly
-/// however the caller sequences them. With order taken from insertion, calling them in either sequence produced a chain that was wrong in a different
-/// way each time, and nothing caught it — the nested registry that preceded this added *innermost*
-/// first, so `register_default_interceptors` assembled TWCC receiver → RTCP reports → NACK
-/// generator, the reverse of what the chain contract documented.
+/// however the caller sequences them. With order taken from insertion, calling them in either
+/// sequence would produce a chain that is wrong in a different way each time.
+///
+/// [`build`](Self::build) checks the order as well: it returns an error if two interceptors are the
+/// wrong way round for their [`Role`](crate::Role)s, which an interceptor at a place of its own can
+/// be.
 ///
 /// A place holds one interceptor. Several of your own go next to a slot at different distances, see
 /// [`Slot`](crate::Slot).
@@ -47,7 +49,8 @@ use std::collections::BTreeMap;
 /// let chain = Registry::new()
 ///     .with(Slot::TwccSender, TwccSenderBuilder::new().build())        // closest to the wire
 ///     .with(Slot::NackGenerator, NackGeneratorBuilder::new().build())  // sees arrivals after it
-///     .build().unwrap();                                                        // terminus appended here
+///     .build()                                                         // terminus appended here
+///     .unwrap();
 /// # let _ = chain;
 /// ```
 #[derive(Default)]
@@ -140,7 +143,7 @@ impl Registry {
     /// in the order [`build`](Self::build) will compose them.
     ///
     /// Present so a caller assembling a chain from several helpers can assert what it got. Each
-    /// helper places interceptors at its own landmarks and none of them sees the whole, so the
+    /// helper places interceptors at its own slots and none of them sees the whole, so the
     /// composition is precisely the thing no single helper can check.
     pub fn slots(&self) -> Vec<(Place, String)> {
         // Already wire-to-application: a `BTreeMap` iterates in key order, and `Place` orders by
@@ -153,10 +156,10 @@ impl Registry {
 
     /// Assemble the interceptor chain.
     ///
-    /// [`NoopInterceptor`] is appended last, so every chain ends the inbound RTCP path. That is a
-    /// property of a chain rather than something a caller opts into: left out, an application would
-    /// get a stream of control traffic it never asked for, and the omission would look like working
-    /// code.
+    /// [`NoopInterceptor`] is appended last, at the application end, so every chain ends the
+    /// inbound RTCP path. That is a property of a chain rather than something a caller opts into:
+    /// left out, an application would get a stream of control traffic it never asked for, and the
+    /// omission would look like working code.
     ///
     /// What gets past it is decided per packet, by an interceptor attaching
     /// [`Attribute::DeliverToApplication`](crate::Attribute::DeliverToApplication) to the ones it
@@ -288,9 +291,9 @@ mod tests {
             .unwrap()
     }
 
-    /// Slots decide the order, not the sequence of calls. Adding application-most first must
-    /// compose the same chain as adding wire-most first — the property the helpers in `rtc` rely
-    /// on to be callable in any sequence.
+    /// Slots decide the order, not the sequence of calls. Adding the one closest to the application
+    /// first must compose the same chain as adding the one closest to the wire first — the property
+    /// the helpers in `rtc` rely on to be callable in any sequence.
     #[test]
     fn call_order_does_not_decide_chain_order() {
         let log = Log::default();
@@ -423,7 +426,7 @@ mod tests {
 
     /// A registry records what each interceptor is called, which a chain of trait objects could not
     /// tell you afterwards. It is what makes a composed chain inspectable — several helpers each
-    /// place interceptors at their own landmarks, and this is the only view of the result.
+    /// place interceptors at their own slots, and this is the only view of the result.
     #[test]
     fn slots_carry_the_interceptor_names() {
         let log = Log::default();

@@ -17,24 +17,30 @@
 //! there is no way out of the chain except through the interceptors that follow.
 //!
 //! The same list serves both directions, so "closest to the wire" means one thing rather than
-//! opposite things per direction — the send history and FEC decode both sit near index 0, one
-//! being the last thing on the way out and the other the first on the way in.
+//! opposite things per direction. [`Slot`](crate::Slot) names the positions, from
+//! [`Slot::Wire`](crate::Slot::Wire) to [`Slot::App`](crate::Slot::App).
 //!
 //! # Ordering
 //!
-//! | # | Interceptor | Why there |
-//! |---|---|---|
-//! | 0 | congestion control — send history, feedback ingest | records what actually left, after everything |
-//! | 1 | TWCC sender | tags every departing packet, before the history keys on it |
-//! | 2 | pacer | gates departures; everything that generates a packet sits above it |
-//! | 3 | NACK responder | its retransmissions reach 2, 1, 0 |
-//! | 4 | FEC encoder | its repair packets reach 3, 2, 1, 0 |
-//! | 5–7 | TWCC receiver, RFC 8888, RTCP receiver reports | **arrival recorders — before anything adds, removes or delays a packet** |
-//! | 8 | FEC decoder | recovery before anything looks for loss |
-//! | 9 | RTX receiver | a retransmission takes its place in the stream |
-//! | 10 | NACK generator | loss detected from arrivals, not from released packets |
-//! | 11–12 | RTCP sender reports, interval PLI | generators with no read-side ordering constraint |
-//! | 13 | jitter buffer | delays and re-stamps; releases toward the application |
+//! | [`Slot`](crate::Slot) | Why there |
+//! |---|---|
+//! | `Wire` | the network; holds no interceptor |
+//! | `CongestionControl` | send history and feedback ingest: records what actually left, after everything |
+//! | `TwccSender` | numbers every departing packet, before the history keys on it |
+//! | `Pacer` | gates departures; everything that generates a packet is on its application side |
+//! | `NackResponder` | its retransmissions are paced, numbered and recorded |
+//! | `FecEncoder` | so are its repair packets, and retransmissions do not break up its blocks |
+//! | `TwccReceiver`, `Rfc8888`, `ReceiverReport` | **arrival recorders — before anything adds, removes or delays a packet** |
+//! | `FecDecoder` | recovery before anything looks for loss |
+//! | `RtxReceiver` | a retransmission takes its place in the stream |
+//! | `NackGenerator` | loss detected from arrivals, not from released packets |
+//! | `SenderReport`, `IntervalPli` | generators with no read-side ordering constraint |
+//! | `JitterBuffer` | delays and re-stamps; releases toward the application |
+//! | `App` | the application; holds no interceptor |
+//!
+//! An interceptor of an application goes next to one of these, at a [`Place`](crate::Place).
+//! [`Registry::build`](crate::Registry::build) compares the [`Role`](crate::Role)s of all of them,
+//! and refuses a chain in which two are the wrong way round.
 //!
 //! TWCC receiver and RFC 8888 do the same job in different formats — a chain carries one or the
 //! other — so they are listed together; the receiver reports beside them are RFC 3550 reception

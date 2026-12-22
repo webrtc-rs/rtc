@@ -113,8 +113,14 @@ impl NackGeneratorBuilder {
 /// tracks which sequence numbers have been received, and generates RTCP
 /// TransportLayerNack packets for missing sequences.
 ///
-/// It takes [`RtxReceiverInterceptor`](crate::RtxReceiverInterceptor) before this one to notice that
-/// a packet has come as RTX. Nothing is requested on the RTX and FEC streams themselves: "NACKs MUST be sent only for the original RTP stream" (RFC 4588 section 6.3).
+/// Nothing is requested on the RTX and FEC streams themselves: "NACKs MUST be sent only for the
+/// original RTP stream" (RFC 4588 section 6.3).
+///
+/// # Where this belongs in the chain
+///
+/// At [`Slot::NackGenerator`](crate::Slot::NackGenerator), after what recovers packets and before
+/// what delays them. It takes [`RtxReceiverInterceptor`](crate::RtxReceiverInterceptor) on its wire
+/// side to notice that a packet has come as RTX.
 pub struct NackGeneratorInterceptor {
     /// Configuration
     size: u16,

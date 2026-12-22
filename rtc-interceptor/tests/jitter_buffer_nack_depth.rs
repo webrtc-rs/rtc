@@ -100,21 +100,18 @@ struct Harness {
 }
 
 impl Harness {
-    /// NACK generator **outermost**, jitter buffer below it.
+    /// The NACK generator on the wire side of the jitter buffer.
     ///
-    /// Loss has to be detected from arrivals, not from playout: a generator sitting below the
-    /// buffer would only see packets after they were released, delaying every NACK by the depth.
-    /// The inverse arrangement used to be measured here, by building a chain with the buffer
-    /// wire-ward of the generator, which a chain can still express — the registry reads in the
-    /// order it runs, so the mistake is now visible in the source rather than hidden behind a
-    /// composition rule. Not worth a test of its own.
+    /// Loss has to be detected from arrivals, not from playout: a generator after the buffer would
+    /// only see packets once they were released, delaying every NACK by the depth.
+    /// `Registry::build` refuses that order.
     fn new(depth: Duration) -> Self {
         let epoch = Instant::now();
         let released = Arc::new(Mutex::new(Vec::new()));
 
         let marker_released = Arc::clone(&released);
         // Slot order does the arranging: the generator sees arrivals, the buffer holds them, and
-        // the marker at the application-most slot records what is finally played out.
+        // the marker after it records what is finally played out.
         let chain = Registry::new()
             .with(
                 Slot::NackGenerator,
@@ -128,7 +125,7 @@ impl Harness {
                 JitterBufferBuilder::new().with_depth(depth).build(),
             )
             .with(
-                // Application-ward of the jitter buffer, so it records playout.
+                // After the jitter buffer, so it records playout.
                 Slot::JitterBuffer.app_side(1),
                 Marker {
                     released: marker_released,
@@ -178,9 +175,9 @@ impl Harness {
 
     /// Fire a timeout and then pull, which is what a driver does.
     ///
-    /// The pulling is load-bearing on the belt and was not under nesting: a released packet is
-    /// handed on by the buffer's `poll_read`, so it reaches the stages between the buffer and the
-    /// application only when the chain's `poll_read` walk runs.
+    /// The pulling matters: a released packet is handed on by the buffer's `poll_read`, so it
+    /// reaches the interceptors between the buffer and the application only when the chain's
+    /// `poll_read` walk runs.
     fn tick(&mut self, at: Duration) {
         self.chain
             .handle_timeout(self.epoch + at)
@@ -345,5 +342,5 @@ fn the_boundary_is_detection_plus_the_round_trip() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Why the generator sits above the buffer
+// Why the generator is on the wire side of the buffer
 // ---------------------------------------------------------------------------------------

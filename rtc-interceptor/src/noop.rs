@@ -26,20 +26,15 @@ use std::time::Instant;
 ///
 /// # Where this belongs in the chain
 ///
-/// **Last**, so every interceptor that reads RTCP has already seen it by the time it is dropped.
-/// Anywhere else it would starve the ones beyond it — a NACK responder placed after this would
-/// never see a NACK. [`Registry::build`](crate::Registry::build) appends it for that reason,
-/// rather than leaving the position to each caller.
+/// **Last**, at the application end, so every interceptor that reads RTCP has already seen it by
+/// the time it is dropped. Anywhere else it would starve the ones beyond it — a NACK responder
+/// placed after this would never see a NACK. [`Registry::build`](crate::Registry::build) appends it
+/// for that reason, after everything that was added, even at `Slot::App.wire_side(1)`.
 ///
 /// # Why marking is the mechanism, and not re-emitting a copy
 ///
-/// Under the nested chain an application could add an interceptor that kept a copy of each RTCP
-/// packet and returned it from its own `poll_read` ahead of delegating inward. That worked because
-/// a local `poll_read` queue was *terminal*: the copy bypassed everything below and escaped this
-/// one.
-///
-/// On the belt it does not. What an interceptor emits from `poll_read` rejoins the belt **behind
-/// itself**, so it arrives here like any other packet and is dropped like any other packet — the
+/// What an interceptor emits from `poll_read` rejoins the belt **behind itself**, so a copy arrives
+/// here like any other packet and is dropped like any other packet — the
 /// original *and* the copy, twice over. Since this is always the last interceptor, no position
 /// exists from which to forward past it. Marking the packet works precisely because it does not try
 /// to get around this one: the packet travels the whole chain as normal, and this reads the mark
@@ -47,9 +42,8 @@ use std::time::Instant;
 ///
 /// # Naming
 ///
-/// It was a no-op in the nested chain, where its job was to terminate the recursion and hand
-/// packets back. The belt needs no terminator, so all that is left is the one decision it always
-/// quietly made.
+/// It does nothing to a packet but let it pass or not. It is not a placeholder for an empty slot: a
+/// slot without an interceptor is just left out of the chain.
 #[derive(Default)]
 pub struct NoopInterceptor {
     read_queue: VecDeque<TaggedPacket>,
@@ -163,8 +157,8 @@ mod tests {
         assert!(chain.poll_write().is_some());
     }
 
-    /// An interceptor wire-ward of the terminus still sees inbound RTCP — that is the whole point of it
-    /// being application-most.
+    /// An interceptor on the wire side of the terminus still sees inbound RTCP — that is the whole
+    /// point of it being last.
     #[test]
     fn stages_before_it_still_see_inbound_rtcp() {
         #[derive(Default)]

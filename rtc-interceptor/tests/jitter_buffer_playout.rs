@@ -5,9 +5,9 @@
 //! interceptor against an explicit clock — no sleeping — so the assertions are about the policy
 //! and not about how fast the machine running them happens to be.
 //!
-//! A marker interceptor sits below the buffer to record what is released and when. That placement
-//! matters: released packets must arrive through `inner.handle_read`, so a downstream interceptor
-//! sees them exactly as it would a live packet (the chain contract's rule 2).
+//! A marker on the application side of the buffer records what is released and when. That placement
+//! matters: released packets must rejoin the belt, so an interceptor there sees them exactly as it
+//! would a live packet.
 
 use rtc_interceptor::{
     AttributedPacket, Interceptor, JitterBufferBuilder, Packet, Registry, Slot, StreamInfo,
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 // Harness
 // ---------------------------------------------------------------------------------------
 
-/// One released packet, as the layer below the buffer saw it.
+/// One released packet, as the interceptor after the buffer saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Released {
     ssrc: u32,
@@ -94,8 +94,6 @@ impl Harness {
         let released = Arc::new(Mutex::new(Vec::new()));
 
         let marker_released = Arc::clone(&released);
-        // The marker sits at the application-most slot, so it records what is played out rather
-        // than what arrives.
         let chain = Registry::new()
             .with(
                 Slot::JitterBuffer,
@@ -105,7 +103,7 @@ impl Harness {
                     .build(),
             )
             .with(
-                // Application-ward of the jitter buffer, so it records playout.
+                // After the jitter buffer, so it records what is played out, not what arrives.
                 Slot::JitterBuffer.app_side(1),
                 Marker {
                     released: marker_released,
@@ -154,12 +152,11 @@ impl Harness {
             .expect("handle_read");
     }
 
-    /// Advance the clock to `at` and let the buffer release whatever is due.
     /// Fire a timeout and then pull, which is what a driver does.
     ///
-    /// The pulling is load-bearing on the belt and was not under nesting: a released packet is
-    /// handed on by the buffer's `poll_read`, so it reaches the stages between the buffer and the
-    /// application only when the chain's `poll_read` walk runs.
+    /// The pulling matters: a released packet is handed on by the buffer's `poll_read`, so it
+    /// reaches the interceptors between the buffer and the application only when the chain's
+    /// `poll_read` walk runs.
     fn tick(&mut self, at: Duration) {
         self.chain
             .handle_timeout(self.epoch + at)
@@ -573,8 +570,8 @@ fn packets_for_unbound_streams_pass_straight_through() {
 // Chain contract
 // ---------------------------------------------------------------------------------------
 
-/// Rule 3: the released packet carries the instant it was released, so a downstream history does
-/// not record this buffer's own holding time as network delay.
+/// The released packet carries the instant it was released, so what follows does not take the time
+/// this buffer held it for network delay.
 #[test]
 fn a_released_packet_carries_the_release_instant() {
     let mut harness = Harness::new(DEPTH, 64);

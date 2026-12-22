@@ -117,6 +117,11 @@ struct ProtectedStream {
 /// needs its own SSRC to send on and its own payload type to be recognised by, and half an
 /// association is not usable. Those come from the negotiated `a=ssrc-group:FEC-FR`.
 ///
+/// # Where this belongs in the chain
+///
+/// At [`Slot::FecEncoder`](crate::Slot::FecEncoder), on the application side of the pacer, the TWCC
+/// sender and the send history, so that its repair packets are paced, numbered and recorded.
+///
 /// It protects a packet with zero in the header extensions that are written as it is sent, such as
 /// the transport-wide sequence number. An interceptor on the wire side that adds an extension has to
 /// reserve its space with [`Interceptor::reserve_header`]. Otherwise the packet that is sent is
@@ -130,7 +135,6 @@ pub struct FlexFec03SendInterceptor {
     loss: Option<f64>,
     /// Keyed by the **media** SSRC being protected.
     streams: HashMap<u32, ProtectedStream>,
-    /// Repair packets the encoder produced, waiting to join the belt.
     /// Inbound packets ready for the next interceptor.
     read_queue: VecDeque<TaggedPacket>,
     /// Outbound packets ready for the next interceptor: what passed through, plus

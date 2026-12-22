@@ -243,8 +243,8 @@ fn reports_carry_the_transport_wide_sequence_numbers() {
     );
 }
 
-/// A changed estimate leaves on the feedback packet that produced it, so the pacer — which sits
-/// application-ward — reads it on its way past.
+/// A changed estimate leaves on the feedback packet that produced it, so the pacer — on its
+/// application side — reads it on its way past.
 #[test]
 fn a_changed_estimate_rides_out_on_the_feedback_packet() {
     let epoch = Instant::now();
@@ -351,10 +351,10 @@ fn unacknowledged_packets_are_written_off_after_the_prune_horizon() {
 /// has to count it as one.
 ///
 /// This is what the plan expected `Attribute::Retransmission` to be needed for. It is not: the NACK
-/// responder is application-ward of this interceptor, so its retransmission travels the write leg
-/// and passes here like any other departing packet, picking up its own transport-wide sequence
-/// number from the TWCC sender on the way. Two departures, two history entries — by ordering, not
-/// by inspection.
+/// responder is on the application side of this interceptor, so its retransmission travels the
+/// write leg and passes here like any other departing packet, picking up its own transport-wide
+/// sequence number from the TWCC sender on the way. Two departures, two history entries — by
+/// ordering, not by inspection.
 ///
 /// The attribute still earns its place by letting an estimator *tell them apart* if it wants to;
 /// it is not needed for the byte total to be right.

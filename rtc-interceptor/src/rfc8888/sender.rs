@@ -85,6 +85,11 @@ impl Rfc8888Builder {
 
 /// Reports when each packet of each bound remote stream arrived ([RFC 8888]).
 ///
+/// # Where this belongs in the chain
+///
+/// At [`Slot::Rfc8888`](crate::Slot::Rfc8888), for the same reasons as
+/// [`TwccReceiverInterceptor`](crate::TwccReceiverInterceptor). Use one or the other.
+///
 /// # Differences from upstream
 ///
 /// `pion/interceptor` injects a `SenderTicker` and a `SenderNow` so its tests can control time.

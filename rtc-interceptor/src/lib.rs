@@ -21,6 +21,13 @@
 //! | [`RtxReceiverInterceptor`] | Turns received RTX packets back into the packets they carry (RFC 4588) |
 //! | [`NackResponderInterceptor`] | Buffers sent packets and retransmits on NACK, with optional RTX support (RFC 4588) |
 //!
+//! ## FEC (Forward Error Correction)
+//!
+//! | Interceptor | Description |
+//! |-------------|-------------|
+//! | [`FlexFec03SendInterceptor`] | Adds FlexFEC repair packets to outgoing media |
+//! | [`FlexFec03ReceiveInterceptor`] | Rebuilds lost packets from received repair packets |
+//!
 //! ## TWCC (Transport Wide Congestion Control)
 //!
 //! | Interceptor | Description |
@@ -32,6 +39,7 @@
 //!
 //! | Interceptor | Description |
 //! |-------------|-------------|
+//! | [`CongestionControlInterceptor`] | Records what is sent, and estimates the bandwidth from the feedback |
 //! | [`PacerInterceptor`] | Releases outgoing packets at a target rate rather than in bursts |
 //! | [`Rfc8888Interceptor`] | Reports per-packet arrival times back to the sender (RFC 8888) |
 //!
@@ -39,6 +47,8 @@
 //!
 //! | Interceptor | Description |
 //! |-------------|-------------|
+//! | [`IntervalPliInterceptor`] | Requests a keyframe from the remote at regular intervals |
+//! | [`JitterBufferInterceptor`] | Holds received packets to release them in order and evenly |
 //! | [`NoopInterceptor`] | Ends the inbound RTCP path; the last interceptor in a chain |
 //!
 //! # Design
@@ -73,15 +83,33 @@
 //! except through the interceptors that follow.
 //!
 //! One list serves both directions, so "closest to the wire" means one thing rather than opposite
-//! things per direction — which is why the send history and the FEC decoder sit next to each
-//! other, one being the last thing on the way out and the other the first on the way in.
+//! things per direction.
+//!
+//! # Position
+//!
+//! [`Slot`] lists the positions by name, from [`Slot::Wire`] to [`Slot::App`]. These two are the
+//! ends of the chain and only show the direction. Each of the others is meant for one of the
+//! interceptors above, and its documentation says why it is where it is.
+//!
+//! An interceptor of your own goes next to a slot, on either side: [`Slot::app_side`] and
+//! [`Slot::wire_side`] return a [`Place`], at a distance from the slot that starts at 1.
+//!
+//! ```text
+//! Slot::Wire.app_side(1)         closest to the network
+//! Slot::FecDecoder.app_side(1)   directly after the FEC decoder on the read path
+//! Slot::App.wire_side(1)         closest to the application
+//! ```
+//!
+//! [`Registry::build`] returns an error if two interceptors are the wrong way round for what they
+//! do, which each says with its [`Role`]s.
 //!
 //! # Quick Start
 //!
 //! ```
 //! use rtc_interceptor::{
 //!     NackGeneratorBuilder, NackResponderBuilder, ReceiverReportBuilder,
-//!     Registry, SenderReportBuilder, Slot, TwccReceiverBuilder, TwccSenderBuilder,
+//!     Registry, RtxReceiverInterceptor, SenderReportBuilder, Slot, TwccReceiverBuilder,
+//!     TwccSenderBuilder,
 //! };
 //! use std::time::Duration;
 //!
@@ -91,9 +119,10 @@
 //! let chain = Registry::new()
 //!     .with(Slot::TwccSender, TwccSenderBuilder::new().build())
 //!     .with(Slot::NackResponder, NackResponderBuilder::new().build())
-//!     .with(Slot::NackGenerator, NackGeneratorBuilder::new().build())
 //!     .with(Slot::TwccReceiver, TwccReceiverBuilder::new().build())
 //!     .with(Slot::ReceiverReport, ReceiverReportBuilder::new().build())
+//!     .with(Slot::RtxReceiver, RtxReceiverInterceptor::new())
+//!     .with(Slot::NackGenerator, NackGeneratorBuilder::new().build())
 //!     .with(Slot::SenderReport, SenderReportBuilder::new().with_interval(Duration::from_secs(1)).build())
 //!     .build()
 //!     .unwrap();
@@ -151,8 +180,8 @@
 //!
 //! # Writing your own
 //!
-//! Implement [`sansio::Protocol`] and [`Interceptor`], then add it wherever it belongs in the
-//! list. What `handle_*` takes in, `poll_*` gives back — so even a pass-through needs a queue,
+//! Implement [`sansio::Protocol`] and [`Interceptor`], then add it next to the [`Slot`] it relates
+//! to. What `handle_*` takes in, `poll_*` gives back — so even a pass-through needs a queue,
 //! because the queue is what the next interceptor is fed from:
 //!
 //! ```
@@ -203,13 +232,24 @@
 //!     fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
 //! }
 //!
-//! let chain = Registry::new().with(Slot::NackGenerator, Counter::default()).build().unwrap();
+//! // Closest to the wire, so that it counts everything that leaves.
+//! let chain = Registry::new()
+//!     .with(Slot::Wire.app_side(1), Counter::default())
+//!     .build()
+//!     .unwrap();
 //! # let _ = chain;
 //! ```
 //!
 //! Queue nothing to drop or delay a packet, and queue delayed or generated ones whenever they are
 //! ready — from [`handle_timeout`](sansio::Protocol::handle_timeout), say. They leave through
 //! `poll_*` and continue through every interceptor ahead.
+//!
+//! Two methods of [`Interceptor`] have a default that is right for a counter, but not for every
+//! interceptor:
+//!
+//! - [`Interceptor::roles`]: what it does that depends on its position, for
+//!   [`Registry::build`] to check.
+//! - [`Interceptor::reserve_header`]: needed if it adds a header extension to outbound packets.
 
 #![warn(rust_2018_idioms)]
 #![warn(missing_docs)]
@@ -335,18 +375,18 @@ pub use twcc::sender::{TwccSenderBuilder, TwccSenderInterceptor};
 /// # What you emit continues
 ///
 /// A packet returned from `poll_write` is handed to the next interceptor in the walk and passes
-/// through every one still ahead of it. Nothing can bypass an interceptor by being generated past
-/// it — which is the class of bug the previous, nested design allowed, and why a retransmission
-/// used to escape the pacer, the transport-wide numbering and the send history.
+/// through every one still ahead of it. A retransmission, for example, still passes the pacer, the
+/// transport-wide numbering and the send history.
 ///
 /// The same is true in reverse: it also means **nothing reaches the wire or the application except
 /// by passing through the interceptors that follow it**. An interceptor that keeps a packet to
-/// itself keeps it from everything downstream, deliberately.
+/// itself keeps it from all of those, deliberately.
 ///
 /// # Direction
 ///
 /// Read walks the list forwards, write walks it in reverse, so one ordering serves both: the first
-/// interceptor is closest to the network in both directions.
+/// interceptor is closest to the network in both directions. [`Slot`] names the positions, from
+/// [`Slot::Wire`] to [`Slot::App`].
 ///
 pub trait Interceptor:
     sansio::Protocol<

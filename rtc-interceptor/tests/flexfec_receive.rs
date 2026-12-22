@@ -2,11 +2,11 @@
 //!
 //! There is no upstream counterpart to compare against — pion's decoder is never constructed
 //! outside its own unit tests — so the evidence here has to come from the chain itself: a marker
-//! interceptor below records exactly what the rest of the pipeline is offered.
+//! after the decoder records exactly what the rest of the pipeline is offered.
 //!
-//! Two properties carry the task. Repair packets must never appear below: they are not media, and
+//! Two properties carry the task. Repair packets must never appear there: they are not media, and
 //! an interceptor treating their sequence numbers as a media stream's would report gaps that do
-//! not exist. And a recovered packet must arrive through `inner.handle_read`, indistinguishable
+//! not exist. And a recovered packet must rejoin the belt, indistinguishable
 //! from one that was never lost.
 
 use rtc_interceptor::{
@@ -24,7 +24,7 @@ const MEDIA_SSRC: u32 = 476_325_762;
 const REPAIR_SSRC: u32 = 867_589_674;
 const REPAIR_PT: u8 = 49;
 
-/// What the layer below the FEC interceptor saw, in full, so the test can compare bytes.
+/// What the interceptor after the FEC decoder saw, in full, so the test can compare bytes.
 struct Marker {
     seen: Arc<Mutex<Vec<rtp::Packet>>>,
     read_queue: VecDeque<TaggedPacket>,
@@ -78,8 +78,8 @@ impl Harness {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let marker_seen = Arc::clone(&seen);
 
-        // The marker sits application-ward of the decoder, so it sees what the decoder passes on:
-        // repair packets swallowed, recovered ones added.
+        // The marker is on the application side of the decoder, so it sees what the decoder passes
+        // on: repair packets swallowed, recovered ones added.
         let chain = Registry::new()
             .with(Slot::FecDecoder, FlexFec03ReceiveBuilder::new().build())
             .with(
@@ -455,10 +455,10 @@ fn a_packet_is_recovered_at_most_once() {
 /// `Attribute::RecoveredByFec` documents itself as *"a NACK generator that sees this must not ask
 /// for the packet again"*. This asks whether that needs an attribute check at all.
 ///
-/// The chain ordering already arranges it: the FEC decoder is wire-ward of the NACK generator, so a
-/// recovered packet reaches the generator on the read walk like any other arrival and fills the gap
-/// in its receive log. The generator then has nothing to ask for — not because it inspected an
-/// attribute, but because the packet is *there*.
+/// The chain ordering already arranges it: the FEC decoder is on the wire side of the NACK
+/// generator, so a recovered packet reaches the generator on the read walk like any other arrival
+/// and fills the gap in its receive log. The generator then has nothing to ask for — not because it
+/// inspected an attribute, but because the packet is *there*.
 ///
 /// If this passes with no attribute check anywhere, the attribute's claim is about a mechanism that
 /// does not exist, and the doc is what needs fixing.

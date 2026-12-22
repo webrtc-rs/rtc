@@ -12,10 +12,10 @@
 //! # Interceptor Chain Architecture
 //!
 //! A chain is a flat list of interceptors ordered by **distance from the wire**: the first is
-//! closest to the network, the last closest to the application. Each interceptor declares that
-//! distance as a [`Slot`], so the position is a property of the
-//! interceptor rather than of the order the helpers below happened to be called in — which is what
-//! lets them be called in any order. Direction is a property of the walk rather than of the list:
+//! closest to the network, the last closest to the application. Each helper below puts its
+//! interceptors at a named [`Slot`], which decides the position, and not the order of the calls —
+//! which is what lets the helpers be called in any order. Direction is a property of the walk
+//! rather than of the list:
 //!
 //! ```text
 //! read   (network → application)   forward:  first → … → last
@@ -28,25 +28,31 @@
 //! [`register_default_interceptors`] composes this chain, listed wire-to-application:
 //!
 //! ```text
-//!   wire-most   [NACK Responder]    buffers sent RTP, retransmits on NACK
-//!               [TWCC Receiver]     records arrivals, emits TransportLayerCC
-//!               [Receiver Report]   emits RR from inbound RTP statistics
-//!               [RTX Receiver]      unwraps retransmissions
-//!               [NACK Generator]    detects gaps in inbound RTP, emits NACK
-//!    app-most   [Sender Report]     emits SR, filters hop-by-hop RTCP
-//!                     ↓
-//!               [Noop]              ends the inbound RTCP path
+//!   Slot::Wire             the network
+//!   Slot::NackResponder    buffers sent RTP, retransmits on NACK
+//!   Slot::TwccReceiver     records arrivals, emits TransportLayerCC
+//!   Slot::ReceiverReport   emits RR from inbound RTP statistics
+//!   Slot::RtxReceiver      unwraps retransmissions
+//!   Slot::NackGenerator    detects gaps in inbound RTP, emits NACK
+//!   Slot::SenderReport     emits SR, filters hop-by-hop RTCP
+//!   (NoopInterceptor)      ends the inbound RTCP path
+//!   Slot::App              the application
 //! ```
 //!
-//! The NACK responder is wire-most because its retransmissions must still pass everything between
-//! it and the network. The arrival recorders come before anything that recovers, delays or
-//! re-stamps an inbound packet.
+//! The NACK responder is closest to the wire, so that its retransmissions are paced and numbered if
+//! there is congestion control. The interceptors that report arrivals come before anything that
+//! recovers, delays or re-stamps an inbound packet.
 //!
-//! When adding an interceptor that **delays** a packet (jitter buffer, pacer) or **generates**
-//! one (FEC repair, a recovered packet), its position stops being a preference and becomes a
-//! correctness property. The named slots carry those rules; one of your own goes at
-//! `slot.app_side(n)` or `slot.wire_side(n)`. The rules are documented on [`Slot`],
-//! [`Registry`] and on the interceptor trait itself.
+//! # An interceptor of your own
+//!
+//! It goes next to the slot it relates to, at `slot.app_side(n)` or `slot.wire_side(n)`, with `n`
+//! from 1. The two ends hold no interceptor themselves, but `Slot::Wire.app_side(1)` is the place
+//! closest to the network and `Slot::App.wire_side(1)` the one closest to the application.
+//!
+//! For one that **delays** packets or **generates** them, the position is not a preference but a
+//! correctness property. The rules are documented on [`Slot`]. If the interceptor states its
+//! [`Role`](interceptor::Role)s, `RTCPeerConnectionBuilder::build` returns an error when they are
+//! broken.
 //!
 //! # Quick Start
 //!
@@ -115,11 +121,12 @@
 //! | Function | Description |
 //! |----------|-------------|
 //! | [`register_default_interceptors`] | Standard WebRTC setup (NACK + Reports + TWCC Receiver) |
-//! | [`configure_nack`] | NACK generator and responder for loss recovery |
+//! | [`configure_nack`] | NACK generator, RTX receiver and NACK responder for loss recovery |
 //! | [`configure_rtcp_reports`] | Sender and Receiver Reports |
 //! | [`configure_twcc`] | Full TWCC (sender + receiver) |
 //! | [`configure_twcc_sender_only`] | TWCC sender only (remote generates feedback) |
 //! | [`configure_twcc_receiver_only`] | TWCC receiver only (generates feedback for remote) |
+//! | [`configure_congestion_control`] | Bandwidth estimation, pacing and the feedback for it |
 //! | [`configure_simulcast_extension_headers`] | RTP extensions for simulcast |
 //!
 //! # References
@@ -155,7 +162,7 @@ use std::time::Duration;
 /// Registers a standard set of interceptors for typical WebRTC usage.
 ///
 /// This function configures the following interceptors:
-/// - **NACK**: Detects packet loss and requests retransmissions (video only)
+/// - **NACK**: Detects packet loss, requests retransmissions and unwraps them (video only)
 /// - **RTCP Reports**: Generates Sender Reports (SR) and Receiver Reports (RR)
 /// - **Simulcast Headers**: Enables RTP extensions for multi-resolution streaming
 /// - **TWCC Receiver**: Generates transport-wide congestion control feedback
@@ -197,8 +204,7 @@ pub fn register_default_interceptors(
     registry: Registry,
     media_engine: &mut MediaEngine,
 ) -> Result<Registry> {
-    // Order is not decided here — `Registry::build` decides it. These may be called in
-    // any sequence.
+    // Order is not decided here — the slots decide it. These may be called in any sequence.
     let registry = configure_nack(registry, media_engine);
 
     configure_simulcast_extension_headers(media_engine)?;
@@ -635,8 +641,8 @@ const PACER_MAX_QUEUE_TIME: Duration = Duration::from_secs(2);
 /// |---|---|---|
 /// | [`Slot::CongestionControl`] | send history and feedback ingest | the only position that sees every byte that leaves |
 /// | [`Slot::TwccSender`] | transport-wide sequence numbers | so the history keys on a number that already exists |
-/// | [`Slot::Pacer`] | paces departures | above the two, so `packet.now` is the release instant |
-/// | [`Slot::TwccReceiver`] or [`Slot::Rfc8888`] | records arrivals, reports them to the remote | an arrival recorder, so it precedes the jitter buffer |
+/// | [`Slot::Pacer`] | paces departures | on the application side of the two, so `packet.now` is the release instant |
+/// | [`Slot::TwccReceiver`] or [`Slot::Rfc8888`] | records arrivals, reports them to the remote | before anything that recovers or delays packets |
 ///
 /// The first three are this endpoint's own control loop: number what leaves, ingest the feedback
 /// that comes back, pace to the result. The recorder is the other half — it serves the *remote's*

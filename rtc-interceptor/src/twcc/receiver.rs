@@ -71,6 +71,12 @@ struct RemoteStream {
 ///
 /// This interceptor examines incoming RTP packets for transport-wide CC sequence
 /// numbers and periodically generates TransportLayerCC feedback packets.
+///
+/// # Where this belongs in the chain
+///
+/// At [`Slot::TwccReceiver`](crate::Slot::TwccReceiver), on the wire side of everything that adds,
+/// removes or delays inbound packets. After the FEC decoder it would report lost packets as
+/// received and miss the repair packets.
 pub struct TwccReceiverInterceptor {
     /// Configuration
     interval: Duration,

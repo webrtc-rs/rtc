@@ -21,6 +21,13 @@ struct RtxStream {
 /// [`JitterBufferInterceptor`](crate::JitterBufferInterceptor) puts it in its place. It carries
 /// [`Attribute::Retransmission`].
 ///
+/// # Where this belongs in the chain
+///
+/// At [`Slot::RtxReceiver`](crate::Slot::RtxReceiver), after the FEC decoder, which needs packets
+/// as they were protected, and before the two above.
+///
+/// # What it does not turn back
+///
 /// An RTX packet that carries no packet, which senders use to probe the bandwidth, ends here.
 ///
 /// The streams are learned from [`StreamInfo::ssrc_rtx`] and [`StreamInfo::payload_type_rtx`]. RTX

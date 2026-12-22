@@ -56,14 +56,15 @@ pub enum Packet {
 pub enum Attribute {
     /// Rebuilt by FEC rather than received: these bytes never arrived on the wire.
     ///
-    /// Not needed by the NACK generator, despite the obvious guess. The FEC decoder is wire-ward of
-    /// it, so a rebuilt packet reaches the generator on the read walk like any other arrival and
+    /// Not needed by the NACK generator, despite the obvious guess. The FEC decoder is on its wire
+    /// side, so a rebuilt packet reaches the generator on the read walk like any other arrival and
     /// fills the gap in its receive log — there is nothing left to ask for, by ordering rather than
     /// by inspection. `tests/flexfec_receive.rs` pins that.
     ///
-    /// It matters to anything that must distinguish *arrived* from *present*: an arrival recorder
-    /// telling the remote a packet turned up, when in fact it was lost and rebuilt here, overstates
-    /// what the path delivered.
+    /// Nor is it needed by the interceptors that report arrivals to the remote: they are on the
+    /// wire side of the decoder, and never see a rebuilt packet. It matters to one on the
+    /// application side that must distinguish *arrived* from *present*, such as a counter of
+    /// recovered packets.
     RecoveredByFec,
 
     /// A retransmission answering a NACK, not a first transmission.
@@ -91,9 +92,9 @@ pub enum Attribute {
 
     /// The congestion controller's estimate, in bits per second.
     ///
-    /// Rides outbound so the pacer reads it on the way past. A bitrate is connection state rather
-    /// than a property of the packet carrying it — it travels this way because with no event
-    /// channel there is nowhere else for it to go.
+    /// Rides inbound, on the feedback that produced it, so the pacer reads it on the way past. A
+    /// bitrate is connection state rather than a property of the packet carrying it — it travels
+    /// this way because with no event channel there is nowhere else for it to go.
     TargetBitrateChanged {
         /// The new target, in bits per second.
         bits_per_second: f64,
@@ -111,10 +112,10 @@ pub enum Attribute {
 
     /// How much the FEC encoder is to protect from its next block on, for all streams.
     ///
-    /// For an interceptor of the application to attach, to any packet it handles or to an empty RTCP
-    /// packet, on either leg. The encoder has to be further along on that leg: at
-    /// [`Slot::FecEncoder`](crate::Slot::FecEncoder), inbound packets reach it from smaller slots
-    /// and outbound ones from larger slots.
+    /// For an interceptor of the application to attach, to any packet it handles or to an empty
+    /// RTCP packet, on either leg. The encoder has to be further along on that leg: at
+    /// [`Slot::FecEncoder`](crate::Slot::FecEncoder), inbound packets reach it from slots on its
+    /// wire side and outbound ones from slots on its application side.
     FecProtection {
         /// Media packets gathered before a repair block is produced.
         num_media_packets: u32,

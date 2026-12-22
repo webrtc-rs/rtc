@@ -438,7 +438,7 @@
 //! let mut media_engine = MediaEngine::default();
 //! let registry = Registry::new();
 //!
-//! // Ask for what you want, in any order — each interceptor carries the slot it belongs in.
+//! // Ask for what you want, in any order — each of these puts its interceptors at the right slots.
 //! let registry = configure_nack(registry, &mut media_engine);     // Packet loss recovery
 //! let registry = configure_rtcp_reports(registry);                // SR/RR statistics
 //! let registry = configure_twcc(registry, &mut media_engine)?;    // Full TWCC (sender + receiver)

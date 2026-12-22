@@ -5,8 +5,8 @@
 //! does. Upstream cannot do this without a fake clock, which is why its own tests check only that
 //! packets come out.
 //!
-//! A marker below the pacer records what the rest of the chain saw and when — that placement is
-//! the point, since everything below the pacer must observe the release instant rather than the
+//! A marker on the wire side of the pacer records what the rest of the chain saw and when — that
+//! placement is the point, since everything there must observe the release instant rather than the
 //! instant the application enqueued.
 
 use rtc_interceptor::{
@@ -164,22 +164,12 @@ impl Harness {
         );
     }
 
-    /// Fire a timeout and then drain, which is what a driver does.
-    ///
-    /// The draining is load-bearing on the belt and was not under nesting: a released packet is
-    /// handed on by the pacer's `poll_write`, so it only reaches the stages between the pacer and
-    /// the wire when the chain's `poll_write` walk runs. `handle_timeout` alone moves a packet out
-    /// of the pacer's queue and no further.
-    /// Tell the pacer a new target rate.
-    ///
-    /// With no event channel the estimate travels as an attribute on an outgoing packet, which is
-    /// how a congestion controller application-ward of the pacer would deliver it.
     /// Tell the pacer a new target rate.
     ///
     /// On the **read** leg, because that is the only one the estimate can cross on: the congestion
-    /// controller is wire-*ward* of the pacer, so on the write leg it never sees a packet before the
-    /// pacer does. It attaches the attribute to the inbound feedback packet that produced the
-    /// estimate, and the pacer reads it on the way past.
+    /// controller is on the wire side of the pacer, so on the write leg it never sees a packet
+    /// before the pacer does. It attaches the attribute to the inbound feedback packet that
+    /// produced the estimate, and the pacer reads it on the way past.
     fn retarget(&mut self, bits_per_second: f64) {
         let mut msg = TaggedPacket::new(
             self.epoch,
@@ -192,6 +182,12 @@ impl Harness {
         while self.chain.poll_read().is_some() {}
     }
 
+    /// Fire a timeout and then drain, which is what a driver does.
+    ///
+    /// The draining matters: a released packet is handed on by the pacer's `poll_write`, so it only
+    /// reaches the interceptors between the pacer and
+    /// the wire when the chain's `poll_write` walk runs. `handle_timeout` alone moves a packet out
+    /// of the pacer's queue and no further.
     fn tick(&mut self, at: Duration) {
         self.chain
             .handle_timeout(self.epoch + at)
@@ -356,9 +352,9 @@ fn packets_arriving_mid_drain_keep_their_order() {
 // The chain contract
 // ---------------------------------------------------------------------------------------
 
-/// Rule 3. Everything below the pacer must see the release instant; recording the enqueue instant
-/// would charge this queueing delay to the network, which is what makes a bandwidth estimate
-/// collapse.
+/// Everything on the wire side of the pacer must see the release instant; recording the enqueue
+/// instant would charge this queueing delay to the network, which is what makes a bandwidth
+/// estimate collapse.
 #[test]
 fn a_released_packet_carries_the_release_instant_not_the_enqueue_instant() {
     let mut harness = Harness::new();
@@ -376,7 +372,7 @@ fn a_released_packet_carries_the_release_instant_not_the_enqueue_instant() {
     );
 }
 
-/// Rule 2. Released packets travel through `inner`, so a downstream layer sees each exactly once.
+/// Released packets rejoin the belt, so an interceptor on the wire side sees each exactly once.
 #[test]
 fn each_packet_reaches_the_layer_below_exactly_once() {
     let mut harness = Harness::new();

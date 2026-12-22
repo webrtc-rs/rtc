@@ -18,9 +18,8 @@ pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(3);
 ///
 /// # Where this belongs in the chain
 ///
-/// It only generates, and what it generates is RTCP, so its position is fixed by nothing except
-/// being on the application side of the pacer — as everything that generates is, so that what it
-/// produces is still metered on its way out.
+/// At [`Slot::IntervalPli`](crate::Slot::IntervalPli). It only generates, so its position is fixed
+/// by nothing except being on the application side of the pacer, as everything that generates is.
 ///
 /// Sans-I/O has no clock of its own, so the interval is measured from the first `Instant` the
 /// interceptor is handed, whether that arrives via `handle_read` or `handle_timeout`.
