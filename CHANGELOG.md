@@ -120,7 +120,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preferences leave out ([#328](https://github.com/webrtc-rs/rtc/issues/328)). The W3C text has the
   method "disable the negotiation of specific codecs (including RTX/RED/FEC)". **An application that
   prefers only, say, VP8 loses retransmission unless it lists VP8's RTX codec too.** Preferences of
-  only such codecs are refused with `InvalidModificationError`. Without preferences nothing
+  only such codecs, or with one payload type for different codecs, are refused with
+  `InvalidModificationError`. Without preferences nothing
   changes: a track's codec still brings its repair codecs along.
 - `get_capabilities` of `RTCRtpSender` and `RTCRtpReceiver` returns the media engine's codecs of the
   kind ([#328](https://github.com/webrtc-rs/rtc/issues/328)), not the codecs in use, of which there
@@ -242,7 +243,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   and the RTCP feedback were replaced with the media engine's, and every remote description replaced
   the preferences. Now only `set_codec_preferences` changes them (W3C webrtc-pc). An answer has
   those of them that were offered, with the offer's payload types, and rejects a section that offers
-  none (RFC 9429 section 5.3.1).
+  none, which includes another H.264 packetization mode or profile (RFC 9429 section 5.3.1, RFC 6184
+  section 8.2.2). Every later offer has all of them again, also those an answer left out (RFC 9429
+  section 5.2.2), and codecs that were not negotiated so far can be preferred.
 - A remote media section whose `a=msid` has no track id gets a receiver track
   ([#339](https://github.com/webrtc-rs/rtc/issues/339)). RFC 8830 makes the appdata optional and
   RFC 9429 section 5.2.1 has senders omit it, but such sections had no track and their media was
