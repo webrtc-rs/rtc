@@ -51,14 +51,30 @@ fn h264(level: &str) -> Vec<RTCRtpCodecParameters> {
     ]
 }
 
+/// The SSRC and the payload type of an RTP datagram. SRTP leaves the header readable.
+fn rtp_header(datagram: &[u8]) -> Option<(u32, u8)> {
+    let is_rtp = datagram.len() >= 12
+        && (128..192).contains(&datagram[0])
+        && !(64..96).contains(&(datagram[1] & 0x7f));
+    is_rtp.then(|| {
+        let ssrc = u32::from_be_bytes(datagram[8..12].try_into().unwrap());
+        (ssrc, datagram[1] & 0x7f)
+    })
+}
+
 /// A peer that sends two videos.
 struct Side {
     pc: RTCPeerConnection,
     socket: UdpSocket,
     senders: Vec<(RTCRtpSenderId, u32)>,
     sequence: u16,
-    /// (SSRC, payload type) of each packet the application received.
-    received: Vec<(u32, u8)>,
+    /// The SSRC of a stream whose next packet gets lost.
+    lose: Option<u32>,
+    lost: Vec<u32>,
+    /// (SSRC, payload type) of each RTP packet sent.
+    sent: Vec<(u32, u8)>,
+    /// (SSRC, payload type, sequence number) of each packet the application received.
+    received: Vec<(u32, u8, u16)>,
 }
 
 impl Side {
@@ -111,6 +127,9 @@ impl Side {
             socket,
             senders,
             sequence: 0,
+            lose: None,
+            lost: vec![],
+            sent: vec![],
             received: vec![],
         })
     }
@@ -138,6 +157,14 @@ impl Side {
     async fn pump(&mut self) -> Result<()> {
         self.pc.handle_timeout(Instant::now())?;
         while let Some(msg) = self.pc.poll_write() {
+            if let Some((ssrc, payload_type)) = rtp_header(&msg.message) {
+                self.sent.push((ssrc, payload_type));
+                if self.lose == Some(ssrc) {
+                    self.lose = None;
+                    self.lost.push(ssrc);
+                    continue;
+                }
+            }
             let to = msg.transport.peer_addr;
             self.socket.send_to(&msg.message, to).await?;
         }
@@ -158,7 +185,8 @@ impl Side {
         while let Some(msg) = self.pc.poll_read() {
             if let RTCMessage::RtpPacket(_, packet) = msg.message {
                 let header = packet.header;
-                self.received.push((header.ssrc, header.payload_type));
+                self.received
+                    .push((header.ssrc, header.payload_type, header.sequence_number));
             }
         }
         Ok(())
@@ -193,7 +221,7 @@ async fn media(sides: &mut [Side; 2], payload_types: [u8; 2]) -> Result<()> {
             (0..2).all(|i| {
                 let expected = (ssrcs[side][i], payload_types[i]);
                 let new = &sides[side].received[before[side]..];
-                new.iter().filter(|p| **p == expected).count() >= 5
+                new.iter().filter(|p| (p.0, p.1) == expected).count() >= 5
             })
         });
         if is_complete {
@@ -205,6 +233,46 @@ async fn media(sides: &mut [Side; 2], payload_types: [u8; 2]) -> Result<()> {
             sides.each_ref().map(|side| side.received.last())
         );
     }
+}
+
+/// Loses a packet of each video each way, and waits until it was received after all.
+async fn retransmission(sides: &mut [Side; 2], rtx_payload_types: [u8; 2]) -> Result<()> {
+    for from in 0..2 {
+        for (i, rtx_payload_type) in rtx_payload_types.into_iter().enumerate() {
+            let ssrc = sides[from].senders[i].1;
+            let sent_before = sides[from].sent.len();
+            sides[from].lose = Some(ssrc);
+            sides[from].send()?;
+            let lost = sides[from].sequence;
+            let until = Instant::now() + Duration::from_secs(5);
+            while !sides[1 - from]
+                .received
+                .iter()
+                .any(|(s, _, sequence)| (*s, *sequence) == (ssrc, lost))
+            {
+                ensure!(
+                    Instant::now() < until,
+                    "{ssrc} was not retransmitted as {rtx_payload_type}, sent: {:?}",
+                    sides[from].sent[sent_before..]
+                        .iter()
+                        .filter(|(s, _)| sides[from].senders.iter().all(|(_, ssrc)| ssrc != s))
+                        .collect::<Vec<_>>()
+                );
+                for side in sides.iter_mut() {
+                    side.send()?;
+                    side.pump().await?;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            ensure!(sides[from].lost.last() == Some(&ssrc), "nothing was lost");
+            let sent = &sides[from].sent[sent_before..];
+            ensure!(
+                sent.iter().any(|(_, p)| *p == rtx_payload_type),
+                "retransmitted, but not as {rtx_payload_type}"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -222,6 +290,7 @@ async fn media_follows_a_sections_payload_types() -> Result<()> {
     let [offerer, answerer] = &mut sides;
     negotiate(offerer, answerer)?;
     media(&mut sides, [102, 102]).await?;
+    retransmission(&mut sides, [103, 103]).await?;
 
     // Another level cannot have the payload type that the first section has.
     let mut transceiver = sides[0].pc.rtp_transceiver(second).context("transceiver")?;
@@ -229,9 +298,11 @@ async fn media_follows_a_sections_payload_types() -> Result<()> {
     let [offerer, answerer] = &mut sides;
     negotiate(offerer, answerer)?;
     media(&mut sides, [102, 96]).await?;
+    retransmission(&mut sides, [103, 97]).await?;
 
     // Nor does it change if the other side offers.
     let [offerer, answerer] = &mut sides;
     negotiate(answerer, offerer)?;
-    media(&mut sides, [102, 96]).await
+    media(&mut sides, [102, 96]).await?;
+    retransmission(&mut sides, [103, 97]).await
 }

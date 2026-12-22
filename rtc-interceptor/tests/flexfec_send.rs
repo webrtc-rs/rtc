@@ -112,11 +112,15 @@ impl Harness {
     }
 
     fn bind_protected(&mut self) {
+        self.bind_protected_as(REPAIR_PT);
+    }
+
+    fn bind_protected_as(&mut self, payload_type_fec: u8) {
         self.chain.bind_local_stream(&StreamInfo {
             ssrc: MEDIA_SSRC,
             ssrc_fec: Some(REPAIR_SSRC),
             payload_type: MEDIA_PT,
-            payload_type_fec: Some(REPAIR_PT),
+            payload_type_fec: Some(payload_type_fec),
             clock_rate: 90_000,
             ..Default::default()
         });
@@ -316,6 +320,26 @@ fn the_repair_stream_has_its_own_identity_and_sequence_numbers() {
             .collect::<Vec<_>>(),
         "the repair stream numbers its own packets consecutively"
     );
+}
+
+/// Bound again with another payload type, the repair stream's sequence numbers go on.
+#[test]
+fn the_repair_stream_goes_on_with_another_payload_type() {
+    let mut harness = Harness::new(2, 1);
+    harness.bind_protected();
+    harness.send(1);
+    harness.send(2);
+    harness.bind_protected_as(REPAIR_PT + 1);
+    harness.send(3);
+    harness.send(4);
+
+    let sent = harness.sent.lock().unwrap().clone();
+    let repair: Vec<_> = sent
+        .iter()
+        .filter(|packet| packet.ssrc == REPAIR_SSRC)
+        .map(|packet| (packet.payload_type, packet.sequence_number))
+        .collect();
+    assert_eq!(repair, [(REPAIR_PT, 0), (REPAIR_PT + 1, 1)]);
 }
 
 /// The media packet goes out before the repair packets that protect it — a receiver cannot use a

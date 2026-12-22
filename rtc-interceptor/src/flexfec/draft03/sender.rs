@@ -189,6 +189,13 @@ impl Interceptor for FlexFec03SendInterceptor {
         // type has nothing to mark its packets with, and a payload type with no SSRC has nowhere
         // to send them.
         if let (Some(ssrc_fec), Some(payload_type_fec)) = (info.ssrc_fec, info.payload_type_fec) {
+            // If it is bound again, the repair stream's sequence numbers go on.
+            if let Some(stream) = self.streams.get_mut(&info.ssrc)
+                && stream.encoder.ssrc() == ssrc_fec
+            {
+                stream.encoder.set_payload_type(payload_type_fec);
+                return;
+            }
             self.streams.insert(
                 info.ssrc,
                 ProtectedStream {
@@ -196,6 +203,8 @@ impl Interceptor for FlexFec03SendInterceptor {
                     block: Vec::new(),
                 },
             );
+        } else {
+            self.streams.remove(&info.ssrc);
         }
     }
 

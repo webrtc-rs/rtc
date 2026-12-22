@@ -69,6 +69,16 @@ impl FlexFec03Encoder {
         }
     }
 
+    /// Go on with another payload type.
+    pub(crate) fn set_payload_type(&mut self, payload_type: u8) {
+        self.payload_type = payload_type;
+    }
+
+    /// The SSRC of the repair stream.
+    pub(crate) fn ssrc(&self) -> u32 {
+        self.ssrc
+    }
+
     /// Start the repair stream's sequence numbers at `sequence_number`.
     pub fn with_base_sequence_number(mut self, sequence_number: u16) -> Self {
         self.next_sequence_number = sequence_number;

@@ -1441,6 +1441,43 @@ fn nack_sender(size: u16, rtx: bool) -> NackSender<impl Interceptor> {
     NackSender::new(chain, rtx)
 }
 
+/// Bound again with other payload types, a stream goes on with its RTX sequence numbers, but does
+/// not send packets of the payload type before again.
+#[test]
+fn test_nack_responder_goes_on_with_other_payload_types() {
+    let mut sender = nack_sender(16, true);
+    let before = sender.send(0, 100);
+    assert_eq!(sender.nack_one(100, before), [before]);
+
+    let ssrc = sender.ssrc;
+    let mut info = nack_rtx_stream_info(ssrc, ssrc + 1, 99);
+    info.payload_type = 98;
+    sender.chain.bind_local_stream(&info);
+    assert!(sender.nack_one(300, before).is_empty());
+
+    let after = sender.send(400, 100);
+    let nack = create_nack_packet(
+        sender.at(500),
+        1,
+        ssrc,
+        vec![NackPair {
+            packet_id: after,
+            lost_packets: 0,
+        }],
+    );
+    sender.chain.handle_read(nack).unwrap();
+    let packet = sender.chain.poll_write().unwrap().message.packet;
+    let Packet::Rtp(rtp) = packet else {
+        panic!("{packet:?}");
+    };
+    assert_eq!((rtp.header.ssrc, rtp.header.payload_type), (ssrc + 1, 99));
+    assert_eq!(rtp.header.sequence_number, 1);
+
+    // Without NACK, nothing is sent again.
+    sender.chain.bind_local_stream(&no_nack_stream_info(ssrc));
+    assert!(sender.nack_one(700, after).is_empty());
+}
+
 /// A packet is sent again once, however often it is NACKed at a time.
 #[test]
 fn test_nack_responder_does_not_repeat_retransmissions() {

@@ -1094,9 +1094,17 @@ impl RTCPeerConnection {
 
             if let Some(sender) = transceiver.sender_mut()
                 && sender.is_negotiated()
-                && !sender.has_sent()
                 && !sender.track().codings().is_empty()
             {
+                if sender.has_sent() {
+                    sender.interceptor_local_streams_op(
+                        &self.media_engine,
+                        &mut self.interceptor,
+                        true,
+                    );
+                    continue;
+                }
+
                 // Collect SSRCs for stats accumulator creation
                 for (encoding_index, coding) in sender.track().codings().iter().enumerate() {
                     if let Some(ssrc) = coding.rtp_coding_parameters.ssrc {

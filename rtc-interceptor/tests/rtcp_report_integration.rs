@@ -158,6 +158,8 @@ fn test_sender_report_tracks_packet_statistics() {
         let timestamp = seq as u32 * 3000;
         let pkt = create_rtp_packet_with_time(base_time, ssrc, seq as u16, timestamp, size);
         chain.handle_write(pkt).unwrap();
+        // Bound again, as for another payload type, it goes on counting.
+        chain.bind_local_stream(&video_stream_info(ssrc));
     }
 
     // Drain RTP packets

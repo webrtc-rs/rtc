@@ -13,6 +13,7 @@ use crate::rtp_transceiver::rtp_sender::rtp_encoding_parameters::RTCRtpEncodingP
 use crate::rtp_transceiver::rtp_sender::rtp_header_extension_capability::RTCRtpHeaderExtensionCapability;
 use crate::rtp_transceiver::rtp_sender::rtp_send_parameters::RTCRtpSendParameters;
 use crate::rtp_transceiver::rtp_sender::set_parameter_options::RTCSetParameterOptions;
+use crate::rtp_transceiver::{PayloadType, SSRC};
 use interceptor::Interceptor;
 use shared::error::{Error, Result};
 use shared::util::math_rand_alpha;
@@ -53,6 +54,10 @@ pub(crate) struct RTCRtpSenderInternal {
     /// Whether SDP negotiation has occurred for this sender
     negotiated: bool,
     sent: bool,
+
+    /// What the interceptors know of each stream: its SSRC, and the payload types of the codec, RTX
+    /// and FEC.
+    bound_payload_types: Vec<(SSRC, PayloadType, Option<PayloadType>, Option<PayloadType>)>,
 }
 
 impl RTCRtpSenderInternal {
@@ -88,6 +93,7 @@ impl RTCRtpSenderInternal {
             last_returned_parameters: None,
             negotiated: false,
             sent: false,
+            bound_payload_types: vec![],
         }
     }
 
@@ -386,6 +392,7 @@ impl RTCRtpSenderInternal {
 
         self.negotiated = false;
         self.sent = false;
+        self.bound_payload_types.clear();
 
         Ok(())
     }
@@ -417,6 +424,7 @@ impl RTCRtpSenderInternal {
         }
     }
 
+    /// Binds the streams, or if they are, those whose payload types a negotiation changed.
     pub(crate) fn interceptor_local_streams_op(
         &mut self,
         media_engine: &MediaEngine,
@@ -424,6 +432,7 @@ impl RTCRtpSenderInternal {
         is_binding: bool,
     ) {
         let parameters = self.get_parameters(media_engine).clone();
+        let mut bound_payload_types = vec![];
 
         for coding in self.track().codings() {
             let (codec, match_type) =
@@ -451,11 +460,21 @@ impl RTCRtpSenderInternal {
                 );
 
                 if is_binding {
-                    interceptor.bind_local_stream(&stream_info);
+                    let payload_types = (
+                        ssrc,
+                        stream_info.payload_type,
+                        stream_info.payload_type_rtx,
+                        stream_info.payload_type_fec,
+                    );
+                    if !self.bound_payload_types.contains(&payload_types) {
+                        interceptor.bind_local_stream(&stream_info);
+                    }
+                    bound_payload_types.push(payload_types);
                 } else {
                     interceptor.unbind_local_stream(&stream_info);
                 }
             }
         }
+        self.bound_payload_types = bound_payload_types;
     }
 }

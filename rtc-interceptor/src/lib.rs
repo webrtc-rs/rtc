@@ -362,6 +362,10 @@ pub trait Interceptor:
 {
     /// bind_local_stream lets you modify any outgoing RTP packets. It is called once for per LocalStream. The returned method
     /// will be called once per rtp packet.
+    ///
+    /// It is called again, without `unbind_local_stream`, if a renegotiation changes the payload
+    /// types of a stream. Counters such as the sequence numbers of its RTX or FEC stream have to go
+    /// on then: with SRTP, a sequence number must not be used twice.
     fn bind_local_stream(&mut self, info: &StreamInfo);
 
     /// unbind_local_stream is called when the Stream is removed. It can be used to clean up any data related to that track.
