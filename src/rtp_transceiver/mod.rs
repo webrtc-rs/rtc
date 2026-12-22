@@ -392,7 +392,8 @@ impl RTCRtpTransceiver<'_> {
     /// # Errors
     ///
     /// Returns an error if any codec in the list is not supported by the media engine, or if the
-    /// list has only RTX, RED and FEC codecs or different codecs with the same payload type.
+    /// list has only RTX, RED and FEC codecs, different codecs with the same payload type, or a
+    /// payload type that is not 0 to 63 or 96 to 127: 64 to 95 are RTCP's (RFC 5761 section 4).
     ///
     /// # Specification
     ///

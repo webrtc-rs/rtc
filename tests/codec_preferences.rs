@@ -650,9 +650,21 @@ fn preferences_need_a_supported_media_codec() {
         transceiver.set_codec_preferences(vec![codec("video/unknown", "", &[], 99)]),
         Err(Error::ErrRTPTransceiverCodecUnsupported)
     );
+    for payload_type in [64, 95, 128] {
+        assert_eq!(
+            transceiver.set_codec_preferences(vec![vp8(payload_type)]),
+            Err(Error::InvalidModificationError)
+        );
+    }
     // The refused lists changed nothing.
     let sdp = pc.create_offer(None).unwrap().sdp;
     assert_eq!(section(&sdp, "video")[0], "96 97 102 103");
+
+    for payload_type in [63, 96, 127] {
+        prefer(&mut pc, video, &[vp8(payload_type)]);
+        let sdp = pc.create_offer(None).unwrap().sdp;
+        assert_eq!(section(&sdp, "video")[0], payload_type.to_string());
+    }
 }
 
 #[test]

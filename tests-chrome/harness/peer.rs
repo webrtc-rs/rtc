@@ -81,7 +81,7 @@ fn track(stream: &str, id: &str, video: bool, ssrc: u32) -> MediaStreamTrack {
 /// under the same one.
 fn set_preferences(pc: &mut RTCPeerConnection, case: &str) -> Result<()> {
     let (opus, vp8) = match case {
-        "prefs_browser" => (77, 78),
+        "prefs_browser" => (100, 101),
         "prefs_bundle" => (120, 120),
         _ => (111, 96),
     };

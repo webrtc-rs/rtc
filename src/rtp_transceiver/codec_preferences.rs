@@ -26,7 +26,8 @@ enum Closeness {
 /// A preference without a payload type (0) gets the registered one, or a free one if another
 /// preference has that. `reserved` are payload types not to pick as free. RTX and RED follow the
 /// codecs they name by payload type, and an RTX codec whose primary codec is not preferred is left
-/// out, as are duplicates. Two codecs given the same payload type are an error.
+/// out, as are duplicates. Two codecs given the same payload type are an error, and so is one that
+/// RTP cannot have.
 pub(crate) fn resolve(
     preferences: &[RTCRtpCodecParameters],
     registered: &[RTCRtpCodecParameters],
@@ -38,9 +39,10 @@ pub(crate) fn resolve(
             continue;
         }
         if preference.payload_type != 0
-            && codecs
-                .iter()
-                .any(|codec| codec.payload_type == preference.payload_type)
+            && (!is_valid_payload_type(preference.payload_type)
+                || codecs
+                    .iter()
+                    .any(|codec| codec.payload_type == preference.payload_type))
         {
             return Err(Error::InvalidModificationError);
         }
@@ -83,7 +85,7 @@ pub(crate) fn resolve(
             matches[i].map(|j| registered[j].payload_type)
         };
         payload_types[i] = registered_payload_type.and_then(|payload_type| {
-            if payload_types.contains(&Some(payload_type)) {
+            if payload_types.contains(&Some(payload_type)) || !is_valid_payload_type(payload_type) {
                 free_payload_type(|p| reserved.contains(&p) || payload_types.contains(&Some(p)))
             } else {
                 Some(payload_type)
@@ -420,6 +422,12 @@ fn renumber_one(
             .join("/");
     }
     Some(codec)
+}
+
+/// Whether RTP can have a payload type: one of seven bits (RFC 3550 section 5.1), without those that
+/// cannot be told from RTCP on the same port (RFC 5761 section 4), as `a=rtcp-mux` is always used.
+fn is_valid_payload_type(payload_type: PayloadType) -> bool {
+    matches!(payload_type, 0..=63 | 96..=127)
 }
 
 /// A payload type that is not used: a dynamic one, or else one that is not statically assigned nor
@@ -1114,6 +1122,28 @@ mod codec_preferences_test {
             [("video/VP8", 120, ""), ("video/rtx", 121, "apt=120")]
         );
         assert_eq!(codecs[0].rtp_codec.rtcp_feedback.len(), 1);
+    }
+
+    #[test]
+    fn payload_types_are_seven_bits_and_not_rtcps() {
+        let numbered = |payload_type, registered| {
+            let preferences = [codec("video/VP8", payload_type, "", &[])];
+            let registered = [codec("video/VP8", registered, "", &[])];
+            resolve(&preferences, &registered, &[]).map(|codecs| codecs[0].payload_type)
+        };
+        for valid in [1, 63, 96, 127] {
+            assert_eq!(numbered(valid, 100), Ok(valid));
+        }
+        for invalid in [64, 72, 95, 128, 255] {
+            assert_eq!(
+                numbered(invalid, 100),
+                Err(Error::InvalidModificationError),
+                "{invalid}"
+            );
+            // Nor from the media engine.
+            assert_eq!(numbered(0, invalid), Ok(96));
+        }
+        assert_eq!(numbered(0, 100), Ok(100));
     }
 
     #[test]
