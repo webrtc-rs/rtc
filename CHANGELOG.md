@@ -245,7 +245,10 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   those of them that were offered, with the offer's payload types, and rejects a section that offers
   none, which includes another H.264 packetization mode or profile (RFC 9429 section 5.3.1, RFC 6184
   section 8.2.2). Every later offer has all of them again, also those an answer left out (RFC 9429
-  section 5.2.2), and codecs that were not negotiated so far can be preferred.
+  section 5.2.2), and codecs that were not negotiated so far can be preferred. An answer does not
+  raise the level of H.264 or H.265 beyond what the offer allows (RFC 6184 section 8.2.2, RFC 7798
+  section 7.2.2), and an offer moves a codec to another payload type where a different section has
+  a different codec with it (RFC 9143 section 9.1.1).
 - A remote media section whose `a=msid` has no track id gets a receiver track
   ([#339](https://github.com/webrtc-rs/rtc/issues/339)). RFC 8830 makes the appdata optional and
   RFC 9429 section 5.2.1 has senders omit it, but such sections had no track and their media was
