@@ -41,8 +41,9 @@ pub const DEFAULT_MAX_BITRATE: f64 = 100_000_000.0;
 ///   configured range, and the two disagree.
 /// - **D4 — loss may move the target alone.** See [`LossController`].
 /// - **No hidden headroom.** [`target_bitrate`](Self::target_bitrate) is what the pacer is asked
-///   for. Upstream's pacer silently multiplies by 1.5, so its reported target and its wire rate
-///   differ by half again.
+///   for. Upstream's pacer silently multiplies by 1.5. Here a pacer empties its queue faster than
+///   the target only if it is told to, with
+///   [`PacerBuilder::with_headroom`](crate::PacerBuilder::with_headroom).
 /// - **No clock.** Every instant is a parameter, which is what makes a bitrate trajectory
 ///   reproducible.
 pub struct Gcc {

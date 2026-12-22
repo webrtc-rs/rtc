@@ -26,6 +26,11 @@ pub struct Pacer {
     /// a field instead would lose which of the two it was the moment it was written, and
     /// [`Pacer::set_target_bitrate`] could not tell whether it was allowed to replace it.
     configured_burst_bits: Option<f64>,
+    /// How much faster than the target rate the budget grows.
+    headroom: f64,
+    /// The least rate the budget grows at, in bits per second, while a queue has to be emptied in
+    /// time.
+    min_rate: f64,
     /// Currently available budget, in bits.
     budget_bits: f64,
     /// When the budget was last brought up to date.
@@ -41,6 +46,8 @@ impl Pacer {
         Self {
             bitrate: bits_per_second.max(0.0),
             configured_burst_bits: None,
+            headroom: 1.0,
+            min_rate: 0.0,
             budget_bits: Self::burst_for(bits_per_second),
             last_refill: None,
         }
@@ -55,6 +62,29 @@ impl Pacer {
         self.configured_burst_bits = Some(burst_bits.max(MIN_BURST_BITS));
         self.budget_bits = self.budget_bits.min(self.burst_bits());
         self
+    }
+
+    /// Let the budget grow at `headroom` times the target rate.
+    ///
+    /// The burst still follows from the target rate alone.
+    pub(crate) fn with_headroom(mut self, headroom: f64) -> Self {
+        self.headroom = headroom.max(1.0);
+        self
+    }
+
+    /// Let the budget grow at `bits_per_second` or faster, whatever the target rate is, until
+    /// [`Pacer::reset_min_rate`].
+    pub(crate) fn raise_min_rate(&mut self, bits_per_second: f64) {
+        self.min_rate = self.min_rate.max(bits_per_second);
+    }
+
+    pub(crate) fn reset_min_rate(&mut self) {
+        self.min_rate = 0.0;
+    }
+
+    /// The rate the budget grows at, in bits per second.
+    fn rate(&self) -> f64 {
+        (self.bitrate * self.headroom).max(self.min_rate)
     }
 
     /// The burst that goes with a rate: a tenth of a second's worth, floored at one packet.
@@ -85,7 +115,7 @@ impl Pacer {
     pub fn refill(&mut self, now: Instant) {
         if let Some(last) = self.last_refill {
             let elapsed = now.saturating_duration_since(last).as_secs_f64();
-            self.budget_bits = (self.budget_bits + elapsed * self.bitrate).min(self.burst_bits());
+            self.budget_bits = (self.budget_bits + elapsed * self.rate()).min(self.burst_bits());
         }
         self.last_refill = Some(now);
     }
@@ -104,6 +134,15 @@ impl Pacer {
         self.budget_bits -= bits;
     }
 
+    /// Spend `bits` on a packet that was sent whatever the budget is.
+    ///
+    /// What is owed for such packets is limited to one burst. Otherwise, those that alone exceed
+    /// the rate would keep all others from being sent, even long after there are fewer of them.
+    pub(crate) fn consume_unpaced(&mut self, bits: f64) {
+        let least = self.budget_bits.min(-self.burst_bits());
+        self.budget_bits = (self.budget_bits - bits).max(least);
+    }
+
     /// How long until `bits` becomes affordable.
     ///
     /// `Duration::ZERO` when it already is. At a zero rate nothing ever becomes affordable, which
@@ -112,11 +151,11 @@ impl Pacer {
         if self.budget_bits >= bits {
             return Some(Duration::ZERO);
         }
-        if self.bitrate <= 0.0 {
+        if self.rate() <= 0.0 {
             return None;
         }
         Some(Duration::from_secs_f64(
-            (bits - self.budget_bits) / self.bitrate,
+            (bits - self.budget_bits) / self.rate(),
         ))
     }
 
@@ -138,12 +177,11 @@ impl Pacer {
     /// possibly help. Gating on a full budget rather than releasing unconditionally is what keeps
     /// a run of oversized packets paced: each drives the budget negative and the next must wait
     /// for it to recover, so they leave at the target rate instead of all at once.
+    ///
+    /// A budget that is short of less than one bit is enough: [`Pacer::releasable_at`] is rounded
+    /// to a nanosecond, and at that instant the packet has to be released.
     pub fn can_release(&self, bits: f64) -> bool {
-        let burst_bits = self.burst_bits();
-        if bits > burst_bits {
-            return self.budget_bits >= burst_bits;
-        }
-        self.budget_bits >= bits
+        self.budget_bits + 1.0 > bits.min(self.burst_bits())
     }
 
     /// The instant `bits` may be released, per [`Pacer::can_release`].
@@ -396,5 +434,20 @@ mod tests {
             pacer.budget_bits(),
             "and recovers to the burst"
         );
+    }
+
+    /// At the instant that is given for a release, the packet can be released, whatever the rate.
+    /// Otherwise the same instant is given again, and a driver does not get past it.
+    #[test]
+    fn a_packet_can_be_released_at_the_instant_given() {
+        let start = Instant::now();
+        for rate in (0..5000).map(|i| 100_000.0 * 1.002f64.powi(i)) {
+            let mut pacer = Pacer::new(rate).with_burst_bits(MIN_BURST_BITS);
+            pacer.refill(start);
+            pacer.consume(MIN_BURST_BITS);
+            let at = pacer.releasable_at(9999.0).unwrap();
+            pacer.refill(at);
+            assert!(pacer.can_release(9999.0), "{rate}");
+        }
     }
 }

@@ -7,8 +7,8 @@ use crate::{Attribute, Packet, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use shared::marshal::MarshalSize;
-use std::collections::VecDeque;
-use std::time::Instant;
+use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 /// Rate used when none is configured: 1 Mb/s.
 pub const DEFAULT_BITRATE: f64 = 1_000_000.0;
@@ -31,6 +31,8 @@ pub struct PacerBuilder {
     bitrate: f64,
     burst_bits: Option<f64>,
     queue_limit: usize,
+    headroom: f64,
+    max_queue_time: Option<Duration>,
 }
 
 impl Default for PacerBuilder {
@@ -39,6 +41,8 @@ impl Default for PacerBuilder {
             bitrate: DEFAULT_BITRATE,
             burst_bits: None,
             queue_limit: DEFAULT_QUEUE_LIMIT,
+            headroom: 1.0,
+            max_queue_time: None,
         }
     }
 }
@@ -69,13 +73,32 @@ impl PacerBuilder {
         self
     }
 
+    /// Release queued packets at `headroom` times the target rate.
+    ///
+    /// An encoder keeps to the target only on average, and a keyframe is many times larger than
+    /// other frames. With headroom it is sent sooner, at the cost of a short queue in the network.
+    /// The target itself is not changed. The default is 1.0, and lower values are taken as that.
+    pub fn with_headroom(mut self, headroom: f64) -> Self {
+        self.headroom = headroom;
+        self
+    }
+
+    /// Release every packet `max_queue_time` after it was queued at the latest.
+    ///
+    /// As many packets as cannot leave in this time at the target rate, or that times the
+    /// [headroom](Self::with_headroom), are released faster. By default there is no limit.
+    pub fn with_max_queue_time(mut self, max_queue_time: Duration) -> Self {
+        self.max_queue_time = Some(max_queue_time.max(Duration::from_millis(1)));
+        self
+    }
+
     /// Build the interceptor.
     pub fn build(self) -> PacerInterceptor {
-        let bucket = match self.burst_bits {
-            Some(burst_bits) => LeakyBucket::new(self.bitrate).with_burst_bits(burst_bits),
-            None => LeakyBucket::new(self.bitrate),
-        };
-        PacerInterceptor::new(bucket, self.queue_limit)
+        let mut bucket = LeakyBucket::new(self.bitrate).with_headroom(self.headroom);
+        if let Some(burst_bits) = self.burst_bits {
+            bucket = bucket.with_burst_bits(burst_bits);
+        }
+        PacerInterceptor::new(bucket, self.queue_limit, self.max_queue_time)
     }
 }
 
@@ -92,6 +115,12 @@ impl PacerBuilder {
 /// the pacer on the belt, so they are metered along with everything else. Under the nested chain
 /// they bypassed it entirely.
 ///
+/// # Audio
+///
+/// Audio is not queued, as in libwebrtc: it has a low and steady rate, and would otherwise wait
+/// behind every video keyframe. It counts against the budget, so that video makes room for it. The
+/// streams are known as audio by the MIME type they are bound with.
+///
 /// # Differences from upstream
 ///
 /// - **No ticker and no goroutine.** Upstream runs a loop on a 5 ms `time.Ticker`; here the
@@ -105,7 +134,12 @@ impl PacerBuilder {
 pub struct PacerInterceptor {
     pacer: LeakyBucket,
     queue: VecDeque<TaggedPacket>,
+    /// The size of the packets in `queue`.
+    queued_bits: f64,
     queue_limit: usize,
+    max_queue_time: Option<Duration>,
+    /// The SSRCs of the audio streams.
+    audio: HashSet<u32>,
     /// Packets refused because the queue was full.
     dropped: u64,
     /// Packets the budget has released, waiting to join the belt.
@@ -118,14 +152,17 @@ pub struct PacerInterceptor {
 }
 
 impl PacerInterceptor {
-    fn new(pacer: LeakyBucket, queue_limit: usize) -> Self {
+    fn new(pacer: LeakyBucket, queue_limit: usize, max_queue_time: Option<Duration>) -> Self {
         Self {
             read_queue: VecDeque::new(),
             write_queue: VecDeque::new(),
             released: VecDeque::new(),
             pacer,
             queue: VecDeque::new(),
+            queued_bits: 0.0,
             queue_limit: queue_limit.max(1),
+            max_queue_time,
+            audio: HashSet::new(),
             dropped: 0,
         }
     }
@@ -161,7 +198,26 @@ impl PacerInterceptor {
     /// The instant the head of the queue can next be released.
     fn next_release(&self) -> Option<Instant> {
         let head = self.queue.front()?;
-        self.pacer.releasable_at(Self::bits_of(head))
+        let affordable = self.pacer.releasable_at(Self::bits_of(head));
+        affordable.into_iter().chain(self.deadline(head)).min()
+    }
+
+    /// Raise the rate if the queue would otherwise not be empty by the deadline of its last packet.
+    /// It stays that high until the queue is empty, for the packets before it, too.
+    fn keep_queue_time(&mut self, now: Instant) {
+        let Some(deadline) = self.queue.back().and_then(|last| self.deadline(last)) else {
+            return;
+        };
+        let remaining = deadline.saturating_duration_since(now);
+        let owed = (-self.pacer.budget_bits()).max(0.0);
+        self.pacer.raise_min_rate(
+            (self.queued_bits + owed) / remaining.max(Duration::from_millis(1)).as_secs_f64(),
+        );
+    }
+
+    /// The instant a queued packet is released even if the budget does not allow it.
+    fn deadline(&self, packet: &TaggedPacket) -> Option<Instant> {
+        self.max_queue_time.map(|time| packet.now + time)
     }
 }
 
@@ -207,14 +263,24 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for PacerInterceptor {
 
         // RTCP is control traffic and mostly time-sensitive — feedback is only useful while it is
         // fresh — so it is not paced.
-        if matches!(msg.message.packet, Packet::Rtcp(_)) {
+        let Packet::Rtp(rtp_packet) = &msg.message.packet else {
             self.write_queue.push_back(msg);
             return Ok(());
-        }
+        };
+        let ssrc = rtp_packet.header.ssrc;
+        let bits = Self::bits_of(&msg);
+        let now = msg.now;
 
         // Keeping the budget current at enqueue time is what lets `poll_timeout` compute a
         // deadline that is never in the past, even before the first `handle_timeout`.
         self.pacer.refill(msg.now);
+
+        if self.audio.contains(&ssrc) {
+            self.pacer.consume_unpaced(bits);
+            self.keep_queue_time(now);
+            self.write_queue.push_back(msg);
+            return Ok(());
+        }
 
         if self.queue.len() >= self.queue_limit {
             // Refuse the arrival rather than evicting something already queued: the queued
@@ -227,12 +293,14 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for PacerInterceptor {
 
         // Held: it leaves later, from `poll_write`, when the budget allows.
         self.queue.push_back(msg);
+        self.queued_bits += bits;
+        self.keep_queue_time(now);
         Ok(())
     }
 
     fn poll_write(&mut self) -> Option<TaggedPacket> {
-        // Unpaced traffic goes first — RTCP is only useful while it is fresh, and holding it
-        // behind the budget would be pacing it after all.
+        // Unpaced traffic goes first — RTCP and audio are only useful while they are fresh, and
+        // holding them behind the budget would be pacing them after all.
         self.write_queue
             .pop_front()
             .or_else(|| self.released.pop_front())
@@ -243,11 +311,13 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for PacerInterceptor {
 
         while let Some(head) = self.queue.front() {
             let bits = Self::bits_of(head);
-            if !self.pacer.can_release(bits) {
+            let is_due = self.deadline(head).is_some_and(|deadline| deadline <= now);
+            if !is_due && !self.pacer.can_release(bits) {
                 break;
             }
 
             let mut packet = self.queue.pop_front().expect("front just checked");
+            self.queued_bits -= bits;
             self.pacer.consume(bits);
             // Rule 3: the packet departs now. Anything below recording departure — the send
             // history congestion control reads — must see the release instant, not the enqueue
@@ -256,6 +326,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for PacerInterceptor {
             // Queued for `poll_write`, which puts it back on the belt so it traverses every
             // interceptor ahead — numbering, and the send history reading the release instant just set.
             self.released.push_back(packet);
+        }
+        if self.queue.is_empty() {
+            self.queued_bits = 0.0;
+            self.pacer.reset_min_rate();
         }
         Ok(())
     }
@@ -266,9 +340,21 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for PacerInterceptor {
 }
 
 impl Interceptor for PacerInterceptor {
-    fn bind_local_stream(&mut self, _info: &StreamInfo) {}
+    fn bind_local_stream(&mut self, info: &StreamInfo) {
+        let is_audio = info
+            .mime_type
+            .get(..6)
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("audio/"));
+        if is_audio {
+            self.audio.insert(info.ssrc);
+        } else {
+            self.audio.remove(&info.ssrc);
+        }
+    }
 
-    fn unbind_local_stream(&mut self, _info: &StreamInfo) {}
+    fn unbind_local_stream(&mut self, info: &StreamInfo) {
+        self.audio.remove(&info.ssrc);
+    }
 
     fn bind_remote_stream(&mut self, _info: &StreamInfo) {}
 

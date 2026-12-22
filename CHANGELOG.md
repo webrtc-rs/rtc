@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `PacerBuilder::with_headroom` lets the pacer empty its queue faster than the target rate, and
+  `PacerBuilder::with_max_queue_time` limits how long it holds a packet
+  ([#440](https://github.com/webrtc-rs/rtc/issues/440)). `configure_congestion_control` sets them
+  to 2.5 and 2 s.
 - **Several frames in one RTP packet**, for payload formats that allow it, such as mpeg4-generic
   (RFC 3640) ([#323](https://github.com/webrtc-rs/rtc/issues/323)). `Payloader::payload_frames`,
   `Packetizer::packetize_frames` and `Depacketizer::depacketize_frames` take or return `Frame`s,
@@ -280,6 +284,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `PacerInterceptor` no longer queues audio behind video. Audio leaves at once and counts against the
+  budget ([#440](https://github.com/webrtc-rs/rtc/issues/440)). The deadline it gives for a packet is
+  no longer rounded to an instant just before the packet can leave.
 - `Gcc` no longer lowers its target to the minimum on a path with random loss below 10 %
   ([#439](https://github.com/webrtc-rs/rtc/issues/439)). `LossController` judges the loss of at
   least a second and 20 packets, where it judged that of each report. Loss without a growing delay

@@ -151,6 +151,7 @@ use interceptor::{
 /// does.
 pub use interceptor::{Registry, Slot};
 use shared::error::Result;
+use std::time::Duration;
 
 /// Registers a standard set of interceptors for typical WebRTC usage.
 ///
@@ -617,6 +618,14 @@ pub enum CongestionFeedback {
     Rfc8888,
 }
 
+/// How much faster than the estimate the pacer of [`configure_congestion_control`] empties its
+/// queue: `kDefaultPaceMultiplier` of libwebrtc.
+const PACER_HEADROOM: f64 = 2.5;
+
+/// How long the pacer of [`configure_congestion_control`] holds a packet at most:
+/// `kMaxExpectedQueueLength` of libwebrtc.
+const PACER_MAX_QUEUE_TIME: Duration = Duration::from_secs(2);
+
 /// Configure send-side congestion control around `estimator`.
 ///
 /// Places interceptors at the slots the chain contract reserves for them:
@@ -635,6 +644,10 @@ pub enum CongestionFeedback {
 ///
 /// The order is declared, not implied by the order these are added, so this composes with
 /// [`configure_nack`] and the rest in any sequence.
+///
+/// The pacer sends a queue at up to 2.5 times the estimate, so that a keyframe does not hold up the
+/// frames after it, and holds no packet longer than 2 s. Audio is not queued. For other values, put
+/// your own pacer at [`Slot::Pacer`] afterwards.
 ///
 /// # Not a default (D6)
 ///
@@ -714,7 +727,13 @@ pub fn configure_congestion_control<E: BandwidthEstimator + 'static>(
             Slot::CongestionControl,
             CongestionControlBuilder::new(estimator).build(),
         )
-        .with(Slot::Pacer, PacerBuilder::new().build());
+        .with(
+            Slot::Pacer,
+            PacerBuilder::new()
+                .with_headroom(PACER_HEADROOM)
+                .with_max_queue_time(PACER_MAX_QUEUE_TIME)
+                .build(),
+        );
 
     // The other half of the loop: what this endpoint reports about what it *receives*, so the
     // remote's estimator has something to work with. One recorder or the other, never both —
@@ -862,6 +881,67 @@ mod slot_order_tests {
                 Slot::TwccReceiver,
             ],
             slots(&registry)
+        );
+    }
+
+    /// A keyframe of 100 kB leaves at 2.5 times the 1 Mb/s the pacer starts with, so in 0.3 s and
+    /// not 0.8 s, and audio does not wait for it (webrtc-rs/rtc#440).
+    #[test]
+    fn congestion_control_does_not_hold_back_a_keyframe_or_audio() {
+        use interceptor::{AttributedPacket, Gcc, Interceptor, Packet, StreamInfo, TaggedPacket};
+        use sansio::Protocol;
+        use std::time::Instant;
+
+        let mut chain = configure_congestion_control(
+            Registry::new(),
+            Gcc::default(),
+            CongestionFeedback::Twcc,
+            &mut MediaEngine::default(),
+        )
+        .expect("congestion control")
+        .build();
+        for (ssrc, mime_type) in [(1, "video/VP8"), (2, "audio/opus")] {
+            chain.bind_local_stream(
+                &StreamInfo::default()
+                    .with_ssrc(ssrc)
+                    .with_mime_type(mime_type.to_owned()),
+            );
+        }
+
+        let start = Instant::now();
+        let packet = |ssrc, len| {
+            TaggedPacket::new(
+                start,
+                Default::default(),
+                AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+                    rtp::Header::default().with_version(2).with_ssrc(ssrc),
+                    vec![0; len].into(),
+                ))),
+            )
+        };
+        for _ in 0..84 {
+            chain.handle_write(packet(1, 1188)).unwrap();
+        }
+        chain.handle_write(packet(2, 100)).unwrap();
+
+        let mut sent = vec![];
+        let mut now = start;
+        while sent.len() < 85 {
+            while let Some(packet) = chain.poll_write() {
+                if let Packet::Rtp(rtp_packet) = packet.message.packet {
+                    sent.push((rtp_packet.header.ssrc, now - start));
+                }
+            }
+            if let Some(at) = chain.poll_timeout() {
+                now = now.max(at);
+                chain.handle_timeout(now).unwrap();
+            }
+        }
+        assert_eq!((2, Duration::ZERO), sent[0]);
+        let last = sent[84].1;
+        assert!(
+            (Duration::from_millis(200)..Duration::from_millis(320)).contains(&last),
+            "{last:?}"
         );
     }
 
