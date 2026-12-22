@@ -224,6 +224,7 @@ impl RTCPeerConnection {
             data_channel_created: false,
             rtp_transceivers: Vec::new(),
             greater_mid: -1,
+            default_remote_stream_id: None,
             sdp_origin: Origin::default(),
             last_offer: String::new(),
             last_answer: String::new(),
@@ -1316,6 +1317,14 @@ impl RTCPeerConnection {
         } else {
             vec![]
         };
+        for track in &mut incoming_tracks {
+            if track.stream_id.is_empty() {
+                let default_stream_id = self
+                    .default_remote_stream_id
+                    .get_or_insert_with(|| math_rand_alpha(16));
+                track.stream_id.clone_from(default_stream_id);
+            }
+        }
         self.assign_remote_track_ids(&mut incoming_tracks);
 
         for incoming_track in incoming_tracks.into_iter() {
@@ -1452,7 +1461,8 @@ impl RTCPeerConnection {
         Ok(())
     }
 
-    /// Assigns a track id to every incoming track whose `a=msid` carried only the stream id.
+    /// Assigns a track id to every incoming track whose `a=msid` carried only the stream id, or that
+    /// has none.
     ///
     /// RFC 8830 section 3 has the receiver assign the id of such a track, and section 3.2.2 creates
     /// it only if no track is associated with the media section yet. So a section keeps the id it
@@ -1484,7 +1494,7 @@ impl RTCPeerConnection {
         let mut unnamed: Vec<(&mut sdp::TrackDetails, Option<&RTCRtpReceiverInternal>)> =
             incoming_tracks
                 .iter_mut()
-                .filter(|track| track.track_id.is_empty() && !track.stream_id.is_empty())
+                .filter(|track| track.track_id.is_empty())
                 .map(|track| {
                     let receiver = self
                         .rtp_transceivers

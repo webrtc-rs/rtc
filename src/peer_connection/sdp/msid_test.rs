@@ -173,7 +173,12 @@ fn appdata_on_either_line_names_the_track() {
 fn malformed_msid_is_ignored() {
     for value in ["a=msid:", "a=msid:stream track extra", "a=msid: track"] {
         let tracks = parse(&[section("0", &[value])]);
-        assert!(tracks.is_empty(), "{value}: {:?}", summary(&tracks));
+        // As without one: there is a track, whose ids the receiver assigns.
+        assert_eq!(
+            summary(&tracks),
+            [track("0", "", "", None, None)],
+            "{value}"
+        );
     }
 }
 

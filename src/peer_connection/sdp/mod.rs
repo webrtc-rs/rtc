@@ -407,31 +407,23 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
             }
             None => source_msids.next(),
         };
-        if let Some(msid) = msid {
-            let rids = get_rids(media);
-            if !rids.is_empty() {
-                let simulcast_track = TrackDetails {
-                    mid: mid_value.to_string(),
-                    kind: codec_type,
-                    stream_id: msid.stream_id.to_owned(),
-                    track_id: msid.track_id.to_owned(),
-                    rids: rids.iter().map(|r| r.id.clone()).collect(),
-                    ..Default::default()
-                };
-
-                tracks_in_media_section = vec![simulcast_track];
-            } else if tracks_in_media_section.is_empty() {
-                // no rids, no ssrc set
-                let implicit_track = TrackDetails {
-                    mid: mid_value.to_string(),
-                    kind: codec_type,
-                    stream_id: msid.stream_id.to_owned(),
-                    track_id: msid.track_id.to_owned(),
-                    ..Default::default()
-                };
-
-                tracks_in_media_section = vec![implicit_track];
-            }
+        // Without an `a=msid` there still is a track, in a default stream (RFC 9429 section 5.8.2,
+        // RFC 8830 section 3.1). Both ids are left empty, for `start_rtp` to assign.
+        let msid = msid.unwrap_or(Msid {
+            stream_id: "",
+            track_id: "",
+        });
+        let rids: Vec<RtpStreamId> = get_rids(media).into_iter().map(|rid| rid.id).collect();
+        // Layers, or a stream with neither SSRC nor RID.
+        if !rids.is_empty() || tracks_in_media_section.is_empty() {
+            tracks_in_media_section = vec![TrackDetails {
+                mid: mid_value.to_string(),
+                kind: codec_type,
+                stream_id: msid.stream_id.to_owned(),
+                track_id: msid.track_id.to_owned(),
+                rids,
+                ..Default::default()
+            }];
         }
         incoming_tracks.extend(tracks_in_media_section);
     }

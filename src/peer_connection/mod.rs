@@ -753,6 +753,8 @@ pub struct RTCPeerConnection {
     pub(super) rtp_transceivers: Vec<RTCRtpTransceiverInternal>,
 
     greater_mid: isize,
+    /// The id of the stream of the remote tracks that have no `a=msid`, once there is one.
+    default_remote_stream_id: Option<String>,
     sdp_origin: Origin,
     last_offer: String,
     last_answer: String,
