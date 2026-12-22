@@ -116,6 +116,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `RTCRtpTransceiver::set_codec_preferences` no longer adds RTX, RED and FEC codecs that the
+  preferences leave out ([#328](https://github.com/webrtc-rs/rtc/issues/328)). The W3C text has the
+  method "disable the negotiation of specific codecs (including RTX/RED/FEC)". **An application that
+  prefers only, say, VP8 loses retransmission unless it lists VP8's RTX codec too.** Preferences of
+  only such codecs are refused with `InvalidModificationError`. Without preferences nothing
+  changes: a track's codec still brings its repair codecs along.
+- `get_capabilities` of `RTCRtpSender` and `RTCRtpReceiver` returns the media engine's codecs of the
+  kind ([#328](https://github.com/webrtc-rs/rtc/issues/328)), not the codecs in use, of which there
+  were none before negotiation.
 - The ICE agent replaces each reflexive local candidate with its base when it forms the checklist,
   and drops the pairs that become redundant (RFC 8445 §6.1.2.4)
   ([webrtc#985](https://github.com/webrtc-rs/webrtc/issues/985)). A server reflexive candidate,
@@ -228,6 +237,12 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- Codec preferences reach the SDP as the application gave them and stay in effect
+  ([#328](https://github.com/webrtc-rs/rtc/issues/328)). Format parameters such as `sprop-stereo=1`
+  and the RTCP feedback were replaced with the media engine's, and every remote description replaced
+  the preferences. Now only `set_codec_preferences` changes them (W3C webrtc-pc). An answer has
+  those of them that were offered, with the offer's payload types, and rejects a section that offers
+  none (RFC 9429 section 5.3.1).
 - A remote media section whose `a=msid` has no track id gets a receiver track
   ([#339](https://github.com/webrtc-rs/rtc/issues/339)). RFC 8830 makes the appdata optional and
   RFC 9429 section 5.2.1 has senders omit it, but such sections had no track and their media was
