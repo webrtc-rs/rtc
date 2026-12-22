@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Several frames in one RTP packet**, for payload formats that allow it, such as mpeg4-generic
+  (RFC 3640) ([#323](https://github.com/webrtc-rs/rtc/issues/323)). `Payloader::payload_frames`,
+  `Packetizer::packetize_frames` and `Depacketizer::depacketize_frames` take or return `Frame`s,
+  and `SampleBuilder` gives a sample for each frame. By default they do the same as `payload`,
+  `packetize` and `depacketize`, so existing implementations need no change.
 - `SettingEngineBuilder::with_ice_restart_credentials` takes a function that provides the ICE
   credentials for each ICE restart ([webrtc#1001](https://github.com/webrtc-rs/webrtc/issues/1001)).
 - **`RTCTrackEvent::OnMute` and `RTCTrackEvent::OnUnmute`**

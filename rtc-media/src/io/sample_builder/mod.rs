@@ -8,9 +8,8 @@ pub mod sample_sequence_location;
 
 use self::sample_sequence_location::{Comparison, SampleSequenceLocation};
 use crate::Sample;
-use bytes::Bytes;
 use rtp::Packet;
-use rtp::packetizer::Depacketizer;
+use rtp::packetizer::{Depacketizer, Frame};
 use std::time::{Duration, Instant};
 
 /// SampleBuilder buffers packets until media frames are complete.
@@ -297,7 +296,7 @@ impl<T: Depacketizer> SampleBuilder<T> {
             .range(&self.buffer)
             .flatten()
             .next()
-            .map_or(sample_timestamp, |p| p.header.timestamp);
+            .map(|p| p.header.timestamp);
 
         // prior to decoding all the packets, check if this packet
         // would end being disposed anyway
@@ -329,56 +328,36 @@ impl<T: Depacketizer> SampleBuilder<T> {
         // the head set of packets is now fully consumed
         self.active.head = consume.tail;
 
-        // Assemble the sample payload from the consumed packets. For the common
-        // single-packet sample (all audio, and any frame that fits one RTP
-        // packet) hand back the depacketized `Bytes` directly — it is
-        // refcounted, so no copy is needed. Only multi-packet samples require
-        // concatenation, and even then `Bytes::from(data)` reuses the `Vec`'s
-        // buffer instead of copying it a second time.
-        let sample_data: Bytes = if consume.count() == 1 {
-            let payload = self.buffer[consume.head as usize]
-                .as_ref()
-                .map(|p| &p.payload)
-                .ok_or(BuildError::GapInSegment)?;
-            self.depacketizer
-                .depacketize(payload)
-                .map_err(|_| BuildError::DepacketizerFailed)?
-        } else {
-            let mut data: Vec<u8> = Vec::new();
-            let mut i = consume.head;
-            while i != consume.tail {
-                let payload = self.buffer[i as usize]
-                    .as_ref()
-                    .map(|p| &p.payload)
-                    .ok_or(BuildError::GapInSegment)?;
+        let frames = self.assemble_frames(&consume)?;
+        if frames.is_empty() {
+            self.dropped_packets = self.dropped_packets.saturating_add(consume.count());
+        }
+        let mut timestamp = sample_timestamp;
+        let mut left = frames.len();
+        for frame in frames {
+            left -= 1;
+            // The next packet tells how long the last frame is.
+            let samples = match after_timestamp {
+                Some(after) if left == 0 => {
+                    let total = after.wrapping_sub(sample_timestamp);
+                    let elapsed = timestamp.wrapping_sub(sample_timestamp);
+                    total.checked_sub(elapsed).unwrap_or(frame.samples)
+                }
+                _ => frame.samples,
+            };
 
-                let p = self
-                    .depacketizer
-                    .depacketize(payload)
-                    .map_err(|_| BuildError::DepacketizerFailed)?;
-
-                data.extend_from_slice(&p);
-                i = i.wrapping_add(1);
-            }
-            Bytes::from(data)
-        };
-        let samples = after_timestamp.wrapping_sub(sample_timestamp);
-
-        let sample = Sample {
-            data: sample_data,
-            timestamp: now,
-            duration: Duration::from_secs_f64((samples as f64) / (self.sample_rate as f64)),
-            packet_timestamp: sample_timestamp,
-            prev_dropped_packets: self.dropped_packets,
-            prev_padding_packets: self.padding_packets,
-        };
-
-        self.dropped_packets = 0;
-        self.padding_packets = 0;
+            self.prepared_samples[self.prepared.tail as usize] = Some(Sample {
+                data: frame.data,
+                timestamp: now,
+                duration: Duration::from_secs_f64((samples as f64) / (self.sample_rate as f64)),
+                packet_timestamp: timestamp,
+                prev_dropped_packets: std::mem::take(&mut self.dropped_packets),
+                prev_padding_packets: std::mem::take(&mut self.padding_packets),
+            });
+            self.prepared.tail = self.prepared.tail.wrapping_add(1);
+            timestamp = timestamp.wrapping_add(frame.samples);
+        }
         self.last_sample_timestamp = Some(sample_timestamp);
-
-        self.prepared_samples[self.prepared.tail as usize] = Some(sample);
-        self.prepared.tail = self.prepared.tail.wrapping_add(1);
 
         self.purge_consumed_location(&consume, true);
         self.purge_consumed_buffers();
@@ -386,8 +365,53 @@ impl<T: Depacketizer> SampleBuilder<T> {
         Ok(consume)
     }
 
+    /// The frames in the packets of one partition.
+    fn assemble_frames(
+        &mut self,
+        consume: &SampleSequenceLocation,
+    ) -> Result<Vec<Frame>, BuildError> {
+        let depacketizer = &mut self.depacketizer;
+        let mut payloads = consume.range(&self.buffer).map(|packet| {
+            let packet = packet.ok_or(BuildError::GapInSegment)?;
+            depacketizer
+                .depacketize_frames(&packet.payload)
+                .map_err(|_| BuildError::DepacketizerFailed)
+        });
+
+        // For the common single-packet sample (all audio, and any frame that fits one RTP
+        // packet) hand back the depacketized `Bytes` directly — it is refcounted, so no copy is
+        // needed. Only multi-packet samples require concatenation, and even then
+        // `Bytes::from(data)` reuses the `Vec`'s buffer instead of copying it a second time.
+        if consume.count() == 1 {
+            return payloads.next().unwrap_or(Err(BuildError::GapInSegment));
+        }
+
+        let mut frames = vec![];
+        let mut last: Option<(Vec<u8>, u32)> = None;
+        for payload in payloads {
+            for (i, frame) in payload?.into_iter().enumerate() {
+                match &mut last {
+                    // The first frame of a payload continues the one before it.
+                    Some((data, samples)) if i == 0 => {
+                        data.extend_from_slice(&frame.data);
+                        *samples = frame.samples;
+                    }
+                    _ => {
+                        let next = (frame.data.to_vec(), frame.samples);
+                        let done = last.replace(next);
+                        frames.extend(done.map(|(data, samples)| Frame::new(data.into(), samples)));
+                    }
+                }
+            }
+        }
+        frames.extend(last.map(|(data, samples)| Frame::new(data.into(), samples)));
+        Ok(frames)
+    }
+
     /// Compiles pushed RTP packets into media samples and then
     /// returns the next valid sample (or None if no sample is compiled).
+    ///
+    /// One packet can give several samples, so call this until it returns `None`.
     pub fn pop(&mut self, now: Instant) -> Option<Sample> {
         let _ = self.build_sample(now, false);
 

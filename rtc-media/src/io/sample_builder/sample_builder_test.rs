@@ -1,3 +1,4 @@
+use bytes::Bytes;
 use rtp::Header;
 use rtp::Packet;
 use rtp::packetizer::Depacketizer;
