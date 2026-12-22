@@ -327,6 +327,11 @@ impl Peer {
                 set_feedback_preferences(&mut pc, 0, &["transport-cc"])?;
                 set_feedback_preferences(&mut pc, 1, &["transport-cc"])?;
             }
+            "prefs_answer" => {
+                add_track(&mut pc, true, 1001)?;
+                add_track(&mut pc, true, 1003)?;
+                set_feedback_preferences(&mut pc, 1, &["transport-cc"])?;
+            }
             "prefs_formats" => {
                 add_track(&mut pc, true, 1001)?;
                 set_format_preferences(&mut pc)?;

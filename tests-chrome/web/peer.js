@@ -218,6 +218,7 @@ ws.onopen = async () => {
         else if (["before","single","hold","recycle","reverse","tag","tag_reverse"].includes(scenario))
             await stopTest(scenario);
         else if (scenario === "prefs_reoffer") await preferenceChangeTest();
+        else if (scenario === "prefs_answer") await answeredPreferencesTest();
         else if (scenario === "prefs_formats") await preferredFormatsTest();
         else if (scenario.startsWith("prefs_")) await preferencesTest(scenario);
         else if (scenario.startsWith("replace")) await replaceTest(scenario);

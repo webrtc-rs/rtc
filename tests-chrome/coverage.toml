@@ -82,6 +82,7 @@ fixture = "local Chrome peer"
 evidence = "scenario assertions in the named integration function"
 
 [api]
+"chrome_codec_preferences::prefs_answer" = { id = "api/chrome_codec_preferences/prefs_answer", capabilities = [], risk = false }
 "chrome_codec_preferences::prefs_browser" = { id = "api/chrome_codec_preferences/prefs_browser", capabilities = [], risk = false }
 "chrome_codec_preferences::prefs_bundle" = { id = "api/chrome_codec_preferences/prefs_bundle", capabilities = [], risk = false }
 "chrome_codec_preferences::prefs_formats" = { id = "api/chrome_codec_preferences/prefs_formats", capabilities = [], risk = false }

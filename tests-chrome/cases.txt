@@ -1,3 +1,4 @@
+chrome_codec_preferences::prefs_answer
 chrome_codec_preferences::prefs_browser
 chrome_codec_preferences::prefs_bundle
 chrome_codec_preferences::prefs_formats

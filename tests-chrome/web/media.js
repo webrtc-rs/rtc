@@ -591,3 +591,81 @@ async function preferenceChangeTest() {
         videos.forEach(video => video.remove());
     }
 }
+
+// rtc#328. Chrome offers two videos, and rtc has preferences for the second only. The sections of an
+// answer must describe a payload type identically (RFC 8859 section 4.7). Then Chrome offers the
+// first with other payload types, which rtc has to answer and send with (RFC 9429 section 5.11).
+async function answeredPreferencesTest() {
+    const sources = [pattern(), pattern()], videos = [];
+    pc.ontrack = ({track}) => {
+        const video = document.createElement("video");
+        video.autoplay = video.muted = true;
+        video.srcObject = new MediaStream([track]);
+        document.body.append(video);
+        videos.push(video);
+    };
+    const sections = sdp => sdp.split(/(?=^m=)/m).filter(s => s.startsWith("m=video 9 "));
+    const vp8 = section => section.match(/^a=rtpmap:(\d+) VP8\//m)?.[1];
+    const describe = (section, type) => section.split("\r\n")
+        .filter(line => new RegExp(`^a=(rtpmap|fmtp|rtcp-fb):${type} `).test(line)).sort().join("\n");
+    // The payload types and frames of the VP8 streams, sent in the order of the sections, received
+    // by SSRC.
+    async function streams() {
+        const stats = await pc.getStats(), of = {};
+        for (const s of stats.values()) {
+            if (!["inbound-rtp", "outbound-rtp"].includes(s.type) || s.kind !== "video") continue;
+            const key = s.type === "inbound-rtp" ? s.ssrc : "sent" + s.mid;
+            of[key] = {frames: s.framesDecoded ?? s.framesEncoded, type: String(stats.get(s.codecId)?.payloadType)};
+        }
+        return of;
+    }
+    async function flowing(types) {
+        const mids = pc.getTransceivers().map(t => "sent" + t.mid);
+        const first = await streams(), packets = (await snapshot()).video;
+        const expected = [[1001, types[0]], [1003, types[1]], [mids[0], types[0]], [mids[1], types[1]]];
+        await waitFor(async () => {
+            const now = await streams();
+            return expected.every(([key, type]) => now[key]?.type === type
+                    && now[key].frames >= (first[key]?.frames || 0) + 5)
+                && (await snapshot()).video >= packets + 10;
+        }, "no media as " + types + ": " + JSON.stringify(await streams()));
+    }
+    async function chromeOffers(munge) {
+        const {sdp} = await pc.createOffer();
+        await pc.setLocalDescription({type: "offer", sdp: munge(sdp)});
+        const answer = await call("remote", pc.localDescription.sdp);
+        const offered = sections(pc.localDescription.sdp), answered = sections(answer);
+        check(answered.length === 2, "sections: " + answer);
+        const types = answered.map(vp8);
+        check(types.join() === offered.map(vp8).join(), "offered " + offered.map(vp8) + ", answered " + types);
+        await pc.setRemoteDescription({type: "answer", sdp: answer});
+        return {types, described: answered.map((section, i) => describe(section, types[i]))};
+    }
+    try {
+        for (const source of sources) {
+            const transceiver = pc.addTransceiver(source.track);
+            transceiver.setCodecPreferences(RTCRtpReceiver.getCapabilities("video").codecs
+                .filter(c => ["video/VP8", "video/rtx"].includes(c.mimeType)));
+        }
+        const {types, described} = await chromeOffers(sdp => sdp);
+        check(types[0] === types[1], "Chrome offered " + types);
+        check(described[0] === described[1] && described[0].includes("transport-cc")
+              && !described[0].includes("nack"), "described: " + described.join(" | "));
+        await flowing(types);
+
+        const {types: moved} = await chromeOffers(sdp => {
+            const [session, first, ...others] = sdp.split(/(?=^m=)/m);
+            const rtx = first.match(new RegExp(`^a=fmtp:(\\d+) apt=${types[0]}\\r?$`, "m"))[1];
+            const renumber = (text, from, to) => text
+                .replace(new RegExp(`^(m=video .*SAVPF.*) ${from}\\b`, "m"), `$1 ${to}`)
+                .replace(new RegExp(`^(a=(rtpmap|fmtp|rtcp-fb):)${from} `, "gm"), `$1${to} `)
+                .replace(new RegExp(`apt=${from}\\b`), `apt=${to}`);
+            return [session, renumber(renumber(first, types[0], "120"), rtx, "121"), ...others].join("");
+        });
+        check(moved.join() === ["120", types[1]].join(), "payload types: " + moved);
+        await flowing(moved);
+    } finally {
+        sources.forEach(source => source.stop());
+        videos.forEach(video => video.remove());
+    }
+}
