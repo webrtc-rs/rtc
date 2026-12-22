@@ -242,6 +242,10 @@ async fn run_main_loop(
     let mut pending_offer: Option<String> = None;
     let mut buf = vec![0; 2000];
 
+    // One listener for the whole loop: a SIGINT that arrives while the loop is busy outside
+    // `select!` is lost by a listener created anew in each `select!`.
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
     loop {
         // Process TURN client
         // Poll TURN client writes
@@ -557,7 +561,7 @@ async fn run_main_loop(
                         info!("Rejecting connection, already have active WebSocket");
                     }
                 }
-                _ = tokio::signal::ctrl_c() => {
+                _ = &mut ctrl_c => {
                     println!();
                     break;
                 }
@@ -722,7 +726,7 @@ async fn run_main_loop(
                         }
                     }
                 }
-                _ = tokio::signal::ctrl_c() => {
+                _ = &mut ctrl_c => {
                     println!();
                     break;
                 }

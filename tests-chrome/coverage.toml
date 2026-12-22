@@ -6,27 +6,27 @@ target_count = 37
 "_root" = "cf00a913686aa928477b860dbcac9959c9f47eac63d0870b7577b19a9be8540f"
 "bandwidth-estimation-from-disk" = "844c0df88795e21b128f052d4f9f145ea232df9b5ad7b18850f669f3ae4c9504"
 "broadcast" = "8c49575c4bbed463ac3645331053c9073ab0739f2eca0a500f66a88a8ca5f3af"
+"data-channels" = "16abaf45beeaa2519989e17d54b1a46ad25bea74aecf867b40b7662a2521b6bd"
 "data-channels-close" = "a43374890b14e36b634a98d56ecc5559db7ac3f870bc814f2f4a6c0c9299aabd"
 "data-channels-create" = "8e7286d04003da4dd9e4d5006331d88bd1f365b91e4f18de95e60867ba28c765"
 "data-channels-flow-control" = "77e4cb894e40c7dd0c356f1ee4965babd37032fbd4de12ff031b0983faa6e80b"
-"data-channels-offer-answer" = "175ca443638b1626bac2f98d398ea47a2c9888635aceab79f24892330b18ec61"
+"data-channels-offer-answer" = "fd09a73513e0e057e6911fba772c76037c104f17a4f5ed0659593c1fe48ad75c"
 "data-channels-simple" = "e8ccd43d35e0bb88bd113272a80ba28c8bada054c79ec92c7b7fbd94edb259e4"
-"data-channels" = "16abaf45beeaa2519989e17d54b1a46ad25bea74aecf867b40b7662a2521b6bd"
-"ice-restart" = "601400f79c521b0fc7c81a7f63b24ae61809331dc91c6aa48f14faf265a735c7"
-"ice-tcp-active-passive" = "90f9d76f2c9566e86f329a5d08a0f2f2dbb10ddd2e347a9f07f17d62bfbce994"
-"ice-tcp" = "506f9b6226a6c63aedfdcd94dcc02cc17d4cf306fd5a9174c25ee6335a3c4d20"
-"insertable-streams" = "88134dec103ada5c89ef79ff23ecce4954bbe3ac188045cbbb8cc3e11bef8093"
+"ice-restart" = "a0c4fba3ef8e6e5b6bcfbc0f4693f2b9944cb68979c8639b76e682970f305163"
+"ice-tcp" = "ef6c254ed2e08747732079bc1064b288742a31f60e764f5bdee7d8a4637a90b5"
+"ice-tcp-active-passive" = "f97337aded2f8ee8346e36c0ae62fc48c1f30aa5912c58b8f307f29e156ea694"
+"insertable-streams" = "4dee67bc9213bc2d07f041f5e6c20b8c73112720330da5a2d0424ec9fede0be8"
 "mdns-query-and-gather" = "b45e9e201c988798b656e57436d62259e7e8f5426f079ec51d1bff5101c45d39"
 "perfect-negotiation" = "6c881178f8cde04ff4dae4471278a716a6c5ef41ace8dc934127c9298a0f19df"
-"play-from-disk-fec" = "b0df9196dfb1eef293ef5cd445292c27af897060c77aeb5c4c4295faaf6a9a2f"
-"play-from-disk-h26x" = "9500f0ff3820b40cb4a5e4e172436df399fa2cc08768064932a13eedf5c5676a"
+"play-from-disk-fec" = "75ea9385289b998c7b2204e2d999920557a39471a28bcde0c11f97225862386c"
+"play-from-disk-h26x" = "a6a9ab37c33d0b779e1fe72c78de0261b092fd65b63798573fb2531efacff070"
 "play-from-disk-playlist-control" = "4fe3b131edde372e341125add81a93886e8def46ee4802749ca080d1716406cd"
 "play-from-disk-renegotiation" = "0bf7b35cc8d860db4f6bfe1fb4d08ecb12dca793d141a3e9d1add2541063dff1"
-"play-from-disk-vpx" = "dbda65de0848d06ef7e1eddeaf518a71e99ef42cc054ce1ca515ef9ba54b537e"
+"play-from-disk-vpx" = "40d4b8904106b4046d42d8ef67e7a294c91a741879d40a7c40e34e2f717076e3"
 "reflect" = "3446dc688601b4a37ab7ce7db195d53c23e4cfc6ed2734f4699b40c5bcb2b384"
-"rtcp-processing" = "4fb503676f5c05ffd471d4ec14e672f1b87d8dd335570902585defbff05a3a25"
-"rtp-forwarder" = "e3b00574cea337c903c5fd7231169ae3d4cf008c1cdaff2a6cdbcaae1b9d0543"
-"rtp-to-webrtc" = "b736e45ef649f253302d12c7c9ee2162e86a1977847821746dd0cd115fb3eaf4"
+"rtcp-processing" = "2ce679064e3faef40b19678ac07bf9522d880dd0eaca4450139e900bd259d247"
+"rtp-forwarder" = "c0a388ee1f1509c48c1aae0cc2fcb5d4c154f1f4504529d903cab3c6247b10fe"
+"rtp-to-webrtc" = "4d7671b16b2a175da4a747d6cfa51622aeaa64bc4bede5ea64f624a16c8a0d63"
 "save-to-disk-av1" = "932e6e93a3799fa54cb085ffccda8fdce0123bc3c609b2115a2c71017901fab3"
 "save-to-disk-fec" = "5e497ae24ae293ee6bd22d3342d9b2dbb757ec823b0572185cecd1d74d2ee61b"
 "save-to-disk-h26x" = "f5cc0d53a4a51d630b543db73263f6eccb2a8d2dbaf989cb9571c3540e750578"
@@ -37,10 +37,10 @@ target_count = 37
 "stats" = "63e7a12b9e474e6d7e95bbfd8adfa6f432e788399bb9da9b848b8519cc456ff7"
 "swap-tracks" = "c1396c7639e1782f0029cf02696116d7696d024603a52e2d358c43717f164653"
 "test-data" = "7d2d77cc4271336436789e469a9ad15909e5a74999a3f28c58681137fa4d481c"
-"trickle-ice-host" = "88fb95776e4fc48f5aacbc168b1538a3f049c62678b5869a3c30fd847f740f72"
-"trickle-ice-relay" = "ddf63e23970408b7e367d0f61e63738b8fdc54eee295d85890dc594be6226162"
-"trickle-ice-srflx" = "ff821d8b6ccac64c16584a31f91623d80c8b5313da2317fbf494b1f0535c8ff6"
-"trickle-ice" = "056fd0ef70202c402c18affe689c332997cb749e5e9583f60f2d0cf1d78eed7f"
+"trickle-ice" = "83704420e41a8e82caa7c91a76388c4a05c62b728befb2b6002bff90e623a671"
+"trickle-ice-host" = "f2101593db96b1e00467f806b835ade79431f10125777a228ddab516e5065f78"
+"trickle-ice-relay" = "caad28ef179e31301f1001f02e54e8c09590b073bd7fbc1fcdb9206659dc872f"
+"trickle-ice-srflx" = "e8fb63d87bdb1739907a13f4f1e7dda9082ba2b0793df4504ac85a2229171c7a"
 
 [gaps.hevc]
 expires = 2027-03-21
@@ -82,6 +82,12 @@ fixture = "local Chrome peer"
 evidence = "scenario assertions in the named integration function"
 
 [api]
+"chrome_codec_preferences::prefs_answer" = { id = "api/chrome_codec_preferences/prefs_answer", capabilities = [], risk = false }
+"chrome_codec_preferences::prefs_browser" = { id = "api/chrome_codec_preferences/prefs_browser", capabilities = [], risk = false }
+"chrome_codec_preferences::prefs_bundle" = { id = "api/chrome_codec_preferences/prefs_bundle", capabilities = [], risk = false }
+"chrome_codec_preferences::prefs_formats" = { id = "api/chrome_codec_preferences/prefs_formats", capabilities = [], risk = false }
+"chrome_codec_preferences::prefs_reoffer" = { id = "api/chrome_codec_preferences/prefs_reoffer", capabilities = [], risk = false }
+"chrome_codec_preferences::prefs_rtc" = { id = "api/chrome_codec_preferences/prefs_rtc", capabilities = [], risk = false }
 "chrome_data_channels::channel_browser" = { id = "api/chrome_data_channels/channel_browser", capabilities = [], risk = false }
 "chrome_data_channels_close_by_browser::close_browser" = { id = "api/chrome_data_channels_close_by_browser/close_browser", capabilities = [], risk = false }
 "chrome_data_channels_close_by_rtc::close_rtc" = { id = "api/chrome_data_channels_close_by_rtc/close_rtc", capabilities = [], risk = false }
@@ -97,10 +103,34 @@ evidence = "scenario assertions in the named integration function"
 "chrome_mdns_query_and_gather::query_rtc" = { id = "api/chrome_mdns_query_and_gather/query_rtc", capabilities = ["mdns"], risk = false }
 "chrome_media_rejection::reject_audio" = { id = "api/chrome_media_rejection/reject_audio", capabilities = [], risk = false }
 "chrome_media_rejection::video_only" = { id = "api/chrome_media_rejection/video_only", capabilities = [], risk = false }
+"chrome_msid_without_appdata::msid_bare" = { id = "api/chrome_msid_without_appdata/msid_bare", capabilities = [], risk = false }
+"chrome_msid_without_appdata::msid_bare_layers" = { id = "api/chrome_msid_without_appdata/msid_bare_layers", capabilities = [], risk = false }
+"chrome_msid_without_appdata::msid_bare_mid" = { id = "api/chrome_msid_without_appdata/msid_bare_mid", capabilities = [], risk = false }
+"chrome_msid_without_appdata::msid_dropped" = { id = "api/chrome_msid_without_appdata/msid_dropped", capabilities = [], risk = false }
+"chrome_msid_without_appdata::msid_moved" = { id = "api/chrome_msid_without_appdata/msid_moved", capabilities = [], risk = false }
+"chrome_msid_without_appdata::msid_new_ssrc" = { id = "api/chrome_msid_without_appdata/msid_new_ssrc", capabilities = [], risk = false }
+"chrome_msid_without_appdata::msid_reordered" = { id = "api/chrome_msid_without_appdata/msid_reordered", capabilities = [], risk = false }
 "chrome_play_from_disk_remote_first::disk_after" = { id = "api/chrome_play_from_disk_remote_first/disk_after", capabilities = [], risk = false }
 "chrome_play_from_disk_vpx::disk_before" = { id = "api/chrome_play_from_disk_vpx/disk_before", capabilities = [], risk = false }
 "chrome_reflect_browser_to_rtc::reflect_browser" = { id = "api/chrome_reflect_browser_to_rtc/reflect_browser", capabilities = [], risk = false }
 "chrome_reflect_rtc_to_browser::reflect_rtc" = { id = "api/chrome_reflect_rtc_to_browser/reflect_rtc", capabilities = [], risk = false }
+"chrome_remote_offers::offer_bundle_only" = { id = "api/chrome_remote_offers/offer_bundle_only", capabilities = [], risk = false }
+"chrome_remote_offers::offer_bundled_transports" = { id = "api/chrome_remote_offers/offer_bundled_transports", capabilities = [], risk = false }
+"chrome_remote_offers::offer_disabled_data" = { id = "api/chrome_remote_offers/offer_disabled_data", capabilities = [], risk = false }
+"chrome_remote_offers::offer_fingerprint" = { id = "api/chrome_remote_offers/offer_fingerprint", capabilities = [], risk = false }
+"chrome_remote_offers::offer_hold" = { id = "api/chrome_remote_offers/offer_hold", capabilities = [], risk = false }
+"chrome_remote_offers::offer_new_type" = { id = "api/chrome_remote_offers/offer_new_type", capabilities = [], risk = false }
+"chrome_remote_offers::offer_no_direction" = { id = "api/chrome_remote_offers/offer_no_direction", capabilities = [], risk = false }
+"chrome_remote_offers::offer_no_group" = { id = "api/chrome_remote_offers/offer_no_group", capabilities = [], risk = false }
+"chrome_remote_offers::offer_refused" = { id = "api/chrome_remote_offers/offer_refused", capabilities = [], risk = false }
+"chrome_remote_offers::offer_sendonly" = { id = "api/chrome_remote_offers/offer_sendonly", capabilities = [], risk = false }
+"chrome_remote_offers::offer_setup_active" = { id = "api/chrome_remote_offers/offer_setup_active", capabilities = [], risk = false }
+"chrome_remote_offers::offer_setup_passive" = { id = "api/chrome_remote_offers/offer_setup_passive", capabilities = [], risk = false }
+"chrome_remote_offers::offer_transports" = { id = "api/chrome_remote_offers/offer_transports", capabilities = [], risk = false }
+"chrome_remote_offers::offer_unknown_type" = { id = "api/chrome_remote_offers/offer_unknown_type", capabilities = [], risk = false }
+"chrome_replace_track::replace" = { id = "api/chrome_replace_track/replace", capabilities = [], risk = false }
+"chrome_replace_track::replace_refused" = { id = "api/chrome_replace_track/replace_refused", capabilities = [], risk = false }
+"chrome_replace_track::replace_renegotiate" = { id = "api/chrome_replace_track/replace_renegotiate", capabilities = [], risk = false }
 "chrome_rtcp_processing::feedback" = { id = "api/chrome_rtcp_processing/feedback", capabilities = [], risk = false }
 "chrome_rtcp_processing::rtcp_browser" = { id = "api/chrome_rtcp_processing/rtcp_browser", capabilities = [], risk = false }
 "chrome_rtcp_processing::rtcp_rtc" = { id = "api/chrome_rtcp_processing/rtcp_rtc", capabilities = [], risk = false }

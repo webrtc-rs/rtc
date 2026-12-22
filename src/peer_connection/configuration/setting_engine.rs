@@ -216,6 +216,7 @@ impl Default for MulticastDNS {
 
 type InterfaceFilter = dyn Fn(&str) -> bool + Send + Sync;
 type IpFilter = dyn Fn(IpAddr) -> bool + Send + Sync;
+type IceRestartCredentials = dyn Fn() -> (String, String) + Send + Sync;
 
 /// Local ICE address policy shared by the peer connection and its socket owner.
 ///
@@ -457,6 +458,7 @@ pub struct SettingEngine {
     pub(crate) dtls_maximum_retransmit_number: Option<usize>,
     pub(crate) receive_mtu: usize,
     pub(crate) mid_generator: Option<Arc<dyn Fn(isize) -> String + Send + Sync>>,
+    pub(crate) ice_restart_credentials: Option<Arc<IceRestartCredentials>>,
     /// Determines the max size of any message that may be sent through an SCTP transport.
     pub(crate) sctp_max_message_size: SctpMaxMessageSize,
     /// Overrides the SCTP receive-buffer size (the a_rwnd flow-control window), in bytes.
@@ -556,6 +558,7 @@ impl SettingEngine {
     }
 
     /// Set ICE credentials on this engine.
+    #[deprecated(note = "use `SettingEngineBuilder::with_ice_credentials`")]
     #[doc(hidden)]
     pub fn set_ice_credentials(&mut self, username_fragment: String, password: String) {
         self.candidates.username_fragment = username_fragment;
@@ -966,10 +969,20 @@ impl SettingEngineBuilder {
     ///
     /// # Parameters
     ///
-    /// * `ips` - List of external/public IP addresses
+    /// * `ips` - External/public IP addresses. Each entry is either `external`, the one external
+    ///   IP of its address family, used for every local IP of that family, or `external/local`,
+    ///   mapping one local IP. The two forms cannot be mixed within a family.
     /// * `candidate_type` - How to advertise the public IPs:
     ///   - `RTCIceCandidateType::Host`: Replace private IP with public IP (mDNS disabled)
-    ///   - `RTCIceCandidateType::Srflx`: Add public IP as server reflexive candidate
+    ///   - `RTCIceCandidateType::Srflx`: Add public IP as server reflexive candidate, for UDP
+    ///     host candidates
+    ///
+    /// A local IP without an external one keeps its address. The mapping applies to the
+    /// candidates passed to `RTCPeerConnection::add_local_candidate`; the server reflexive
+    /// candidate it adds is announced with its own `OnIceCandidateEvent`. With `Srflx` type and
+    /// `MulticastDnsMode::QueryAndGather`, a server reflexive candidate whose base is the
+    /// mDNS-hidden host is signaled with `raddr 0.0.0.0 rport 9` (`::` for IPv6), so the private
+    /// IP is not revealed.
     ///
     /// # Examples
     ///
@@ -1001,8 +1014,9 @@ impl SettingEngineBuilder {
     ///
     /// - With `Host` type, the private IP is not advertised to the peer
     /// - With `Srflx` type, both private and public IPs are available
-    /// - Cannot use STUN servers when using `Srflx` type
-    /// - Cannot use with mDNS when using `Host` type
+    /// - Building the peer connection fails if a mapping is invalid, if `Host` type is used with
+    ///   `MulticastDnsMode::QueryAndGather`, or if the candidate type it advertises is disabled
+    ///   (for instance `Srflx` with ICE lite, or either with a relay-only transport policy)
     pub fn with_nat_1to1_ips(
         mut self,
         ips: Vec<String>,
@@ -1091,6 +1105,9 @@ impl SettingEngineBuilder {
     /// session. Setting static credentials allows for signalless WebRTC or
     /// reproducible testing environments.
     ///
+    /// They are in effect until ICE restarts, which has to change both (RFC 8445 section 9). See
+    /// [`with_ice_restart_credentials`](Self::with_ice_restart_credentials) for those after that.
+    ///
     /// # Parameters
     ///
     /// * `username_fragment` - ICE username fragment (ufrag)
@@ -1120,6 +1137,58 @@ impl SettingEngineBuilder {
     pub fn with_ice_credentials(mut self, username_fragment: String, password: String) -> Self {
         self.0.candidates.username_fragment = username_fragment;
         self.0.candidates.password = password;
+        self
+    }
+
+    /// Sets a function that provides the ICE credentials for each ICE restart.
+    ///
+    /// By default, a restart generates random credentials, also if the first ones were set with
+    /// [`with_ice_credentials`](Self::with_ice_credentials).
+    ///
+    /// # Parameters
+    ///
+    /// * `f` - Function that returns the username fragment (ufrag) and the password. One that is
+    ///   empty is generated.
+    ///
+    /// It is called when `create_offer` makes an offer that restarts ICE, and when
+    /// `set_remote_description` gets one. Both must differ from the current ones
+    /// (RFC 8445 section 9). The username fragment has 4 to 32 characters and the password 22 to
+    /// 256, all of them letters, digits, `+` or `/` (RFC 8839 section 5.4). Otherwise that call
+    /// fails, and the connection stays as it is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+    /// use std::sync::atomic::{AtomicUsize, Ordering};
+    ///
+    /// // Reproducible, for testing only.
+    /// let restarts = AtomicUsize::new(0);
+    /// let setting_engine = SettingEngineBuilder::new()
+    ///     .with_ice_credentials("ufrag0".to_string(), "passwordForTestingOnly0".to_string())
+    ///     .with_ice_restart_credentials(move || {
+    ///         let n = restarts.fetch_add(1, Ordering::Relaxed) + 1;
+    ///         (format!("ufrag{n}"), format!("passwordForTestingOnly{n}"))
+    ///     })
+    ///     .build();
+    /// ```
+    ///
+    /// # Security Note
+    ///
+    /// Only the form is checked. Outside of tests the credentials must be chosen randomly for each
+    /// restart, the username fragment with at least 24 bits of randomness and the password with at
+    /// least 128 (RFC 8445 section 5.3).
+    ///
+    /// # Note
+    ///
+    /// Peer connections built from clones of one setting engine share the function. Where they also
+    /// share a socket, each needs a username fragment of its own, and one that was replaced is not
+    /// free again at once.
+    pub fn with_ice_restart_credentials(
+        mut self,
+        f: impl Fn() -> (String, String) + Send + Sync + 'static,
+    ) -> Self {
+        self.0.ice_restart_credentials = Some(Arc::new(f));
         self
     }
 
@@ -1799,6 +1868,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn test_ice_credentials_roundtrip() {
         let setting_engine = SettingEngine::default();
         assert_eq!(setting_engine.ice_credentials(), ("", ""));

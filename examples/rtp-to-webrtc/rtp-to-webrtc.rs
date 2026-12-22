@@ -198,6 +198,10 @@ async fn run_peer_connection(offer: RTCSessionDescription, rtp_listener: UdpSock
     println!("Press ctrl-c to stop");
 
     // Event loop
+    // One listener for the whole loop: a SIGINT that arrives while the loop is busy outside
+    // `select!` is lost by a listener created anew in each `select!`.
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
     'EventLoop: loop {
         // Write outgoing messages
         while let Some(msg) = peer_connection.poll_write() {
@@ -268,7 +272,7 @@ async fn run_peer_connection(offer: RTCSessionDescription, rtp_listener: UdpSock
 
         tokio::select! {
             // Handle Ctrl-C
-            _ = tokio::signal::ctrl_c() => {
+            _ = &mut ctrl_c => {
                 println!("\nReceived Ctrl-C, shutting down...");
                 break 'EventLoop;
             }

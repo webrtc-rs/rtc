@@ -31,6 +31,26 @@ function preferVP8(t) {
     t.setCodecPreferences(codecs.filter(c => c.mimeType.toLowerCase() === "video/vp8"));
 }
 
+// Activate each RID independently so bandwidth adaptation cannot starve a layer.
+async function activateLayersInTurn() {
+    const sender = pc.getSenders()[0];
+    for (const rid of LAYERS.map(l => l.rid)) {
+        const params = sender.getParameters();
+        for (const e of params.encodings) e.active = e.rid === rid;
+        await sender.setParameters(params);
+        await waitFor(async () => {
+            const s = await snapshot();
+            return s.sources[s.rids[rid]] >= 25;
+        }, "missing layer " + rid);
+    }
+}
+
+const LAYERS = [
+    {rid:"low", maxBitrate:40000, scaleResolutionDownBy:8},
+    {rid:"mid", maxBitrate:70000, scaleResolutionDownBy:4},
+    {rid:"high", maxBitrate:130000, scaleResolutionDownBy:2}
+];
+
 async function mediaTest(mode) {
     const sources = [];
     const video = document.createElement("video");
@@ -85,11 +105,7 @@ async function mediaTest(mode) {
                 preferVP8(pc.addTransceiver("video", {direction:"recvonly"}));
                 pc.addTransceiver("audio", {direction:"recvonly"});
             } else if (mode === "receive_layers") {
-                transmit(pattern(), {sendEncodings: [
-                    {rid:"low", maxBitrate:40000, scaleResolutionDownBy:8},
-                    {rid:"mid", maxBitrate:70000, scaleResolutionDownBy:4},
-                    {rid:"high", maxBitrate:130000, scaleResolutionDownBy:2}
-                ]});
+                transmit(pattern(), {sendEncodings: LAYERS});
             } else if (mode === "three_tracks") {
                 for (let i=0; i<3; ++i) transmit(pattern());
             } else {
@@ -116,19 +132,7 @@ async function mediaTest(mode) {
                 check(answer.sdp.includes("a=simulcast:recv low;mid;high"), "missing receive layers");
         }
         await waitFor(() => pc.connectionState === "connected", "media transport", 20);
-        if (mode === "receive_layers") {
-            // Activate each RID independently so bandwidth adaptation cannot starve a layer.
-            const sender = pc.getSenders()[0];
-            for (const rid of ["low","mid","high"]) {
-                const params = sender.getParameters();
-                for (const e of params.encodings) e.active = e.rid === rid;
-                await sender.setParameters(params);
-                await waitFor(async () => {
-                    const s = await snapshot();
-                    return s.sources[s.rids[rid]] >= 25;
-                }, "missing layer " + rid);
-            }
-        }
+        if (mode === "receive_layers") await activateLayersInTurn();
         switch (mode) {
         case "video_only":
         case "reject_audio":
@@ -201,5 +205,467 @@ async function mediaTest(mode) {
         sources.forEach(s => s.stop());
         video.remove();
         sink.remove();
+    }
+}
+
+// rtc#339. RFC 8830 makes the a=msid appdata (the track id) optional and RFC 9429 section 5.2.1
+// has a sender omit it. Chrome still writes it, so its offer is rewritten the way such a sender
+// would write it before rtc applies it; Chrome's own descriptions are unchanged. rtc must then
+// assign the track id itself and keep it across renegotiation (RFC 8830 section 3.2.2), once per
+// track, while Chrome's media keeps flowing.
+//   msid_bare         one video track, appdata removed
+//   msid_bare_layers  three RID layers of one track, appdata removed
+//   msid_bare_mid     three video sections, appdata and every a=ssrc line removed, so the streams
+//                     are identified by MID alone (RFC 9143 section 9.2)
+//   msid_dropped      appdata present in the first offer and removed from the second
+//   msid_moved        setStreams moves the track to another stream before the second offer, which
+//                     has no appdata: the track must not open again
+//   msid_new_ssrc     two sections as in msid_bare_mid; Chrome's second offer has the first
+//                     section send from new SSRCs: the new stream must take over the track
+//   msid_reordered    a=msid after the a=ssrc lines, which no longer name the track themselves
+const bareMsid = sdp => sdp
+    .replace(/^(a=msid:\S+) \S+\r$/gm, "$1\r")
+    .replace(/^(a=ssrc:\d+ msid:\S+) \S+\r$/gm, "$1\r");
+const noSsrc = sdp => sdp.replace(/^a=ssrc(?:-group)?:.*\r\n/gm, "");
+const msidLast = sdp => sdp.split(/(?=^m=)/m).map(section => {
+    const msid = section.match(/^a=msid:.*\r\n/gm) || [];
+    return section.replace(/^a=msid:.*\r\n/gm, "").replace(/^a=ssrc:\d+ msid:.*\r\n/gm, "")
+        + msid.join("");
+}).join("");
+
+async function msidTest(mode) {
+    const munge = {msid_bare: bareMsid, msid_bare_layers: bareMsid, msid_bare_mid: s => noSsrc(bareMsid(s)),
+        msid_dropped: s => s, msid_moved: s => s, msid_new_ssrc: s => noSsrc(bareMsid(s)),
+        msid_reordered: msidLast}[mode];
+    const renegotiated = ["msid_dropped", "msid_moved"].includes(mode) ? bareMsid : munge;
+    const named = ["msid_dropped", "msid_moved", "msid_reordered"].includes(mode);
+    const byMid = ["msid_bare_mid", "msid_new_ssrc"].includes(mode);
+    const count = {msid_bare_mid: 3, msid_new_ssrc: 2}[mode] || 1;
+    const stream = new MediaStream();
+    const sources = [];
+    for (let i = 0; i < count; ++i) {
+        const source = pattern();
+        sources.push(source);
+        const init = {direction: "sendonly", streams: [stream]};
+        if (mode === "msid_bare_layers") init.sendEncodings = LAYERS;
+        preferVP8(pc.addTransceiver(source.track, init));
+    }
+    const chromeTracks = sources.map(s => s.track.id);
+    // `rewriteLocal` changes Chrome's own offer, `rewrite` only the copy rtc gets.
+    async function negotiate(rewrite, rewriteLocal = s => s) {
+        const {sdp: created} = await pc.createOffer();
+        await pc.setLocalDescription({type: "offer", sdp: rewriteLocal(created)});
+        const offer = rewrite(pc.localDescription.sdp);
+        check(/^a=msid:/m.test(offer), "offer without a=msid");
+        check(named || !chromeTracks.some(id => offer.includes(id)), "appdata left in the offer");
+        if (byMid) check(!/^a=ssrc/m.test(offer), "a=ssrc left in the offer");
+        const sdp = await call("remote", offer);
+        await pc.setRemoteDescription({type: "answer", sdp});
+    }
+    // 25 more packets reach rtc's application than `before` counted: on each source
+    // when they are identified by MID, which only their media SSRCs may claim.
+    async function flowing(before, message) {
+        await waitFor(async () => {
+            const s = await snapshot();
+            if (s.opens.length < count) return false;
+            if (!byMid) return s.video >= (before?.video || 0) + 25;
+            const ssrcs = Object.keys(s.sources);
+            return ssrcs.length === count && ssrcs.every(ssrc => s.sources[ssrc] >= (before?.sources[ssrc] || 0) + 25);
+        }, message);
+        return snapshot();
+    }
+    // Each open is [track id, stream ids]: one per track, or per RID layer of the one track, in
+    // Chrome's stream, with the id Chrome named or else one rtc assigned.
+    function checkOpens(s) {
+        const opens = mode === "msid_bare_layers" ? LAYERS.length : count;
+        check(s.opens.length === opens, "track opens: " + JSON.stringify(s.opens));
+        const ids = s.opens.map(([track]) => track);
+        check(new Set(ids).size === count && ids.every(Boolean), "track ids: " + ids);
+        check(s.opens.every(([, streams]) => streams.length === 1 && streams[0] === stream.id),
+              "stream ids: " + JSON.stringify(s.opens) + " expected " + stream.id);
+        if (named) check(ids.every(id => chromeTracks.includes(id)), "track ids " + ids + " expected " + chromeTracks);
+        else check(!ids.some(id => chromeTracks.includes(id)), "appdata reached rtc: " + ids);
+    }
+    try {
+        await negotiate(munge);
+        await waitFor(() => pc.connectionState === "connected", "media transport", 20);
+        if (mode === "msid_bare_layers") {
+            await activateLayersInTurn();
+            const s = await snapshot();
+            const mapped = LAYERS.map(l => s.rids[l.rid]);
+            check(mapped.every(Boolean) && new Set(mapped).size === 3, "RID mapping: " + JSON.stringify(s.rids));
+        }
+        const first = await flowing(null, "media before renegotiation");
+        checkOpens(first);
+
+        if (mode === "msid_moved") {
+            const other = new MediaStream();
+            pc.getSenders()[0].setStreams(other);
+            await negotiate(s => {
+                check(s.includes("a=msid:" + other.id), "Chrome kept the stream");
+                return bareMsid(s);
+            });
+        }
+        if (mode === "msid_new_ssrc") {
+            await negotiate(munge, sdp => {
+                const section = sdp.split(/(?=^m=)/m)[1];
+                const old = [...new Set([...section.matchAll(/^a=ssrc:(\d+)/gm)].map(m => m[1]))];
+                return sdp.replace(section, old.reduce(
+                    (s, ssrc) => s.replaceAll(ssrc, String((ssrc ^ 0x10000) >>> 0)), section));
+            });
+            const ssrc = pc.localDescription.sdp.match(/^a=ssrc:(\d+)/m)[1];
+            check(!(ssrc in first.sources), "Chrome kept the SSRC");
+            await waitFor(async () => (await snapshot()).sources[ssrc] >= 25, "no media from the new SSRC");
+            const {opens} = await snapshot();
+            const track = opens[opens.length - 1][0];
+            check(opens.length === 3 && first.opens.some(([id]) => id === track),
+                  "track opens: " + JSON.stringify(first.opens) + " then " + JSON.stringify(opens));
+            return;
+        }
+
+        await negotiate(renegotiated);
+        const second = await flowing(first, "media after renegotiation");
+        checkOpens(second);
+        check(JSON.stringify(second.opens) === JSON.stringify(first.opens),
+              "renegotiation changed the tracks: " + JSON.stringify(first.opens) + " then " + JSON.stringify(second.opens));
+    } finally {
+        sources.forEach(s => s.stop());
+    }
+}
+
+// rtc sends one video track, track1001 in stream "stream", and replaces it on its sender with
+// a track in stream "other". Chrome must keep receiving on the same track in the same stream:
+// a replacement goes out on the negotiated RTP stream and does not change the msid.
+async function replaceTest(mode) {
+    const events = [];
+    let removed = 0;
+    const video = document.createElement("video");
+    video.autoplay = video.muted = true;
+    document.body.append(video);
+    pc.ontrack = ({track, streams}) => {
+        events.push({track, streams: streams.map(s => s.id)});
+        for (const stream of streams) stream.onremovetrack = () => ++removed;
+        video.srcObject = new MediaStream([track]);
+    };
+    async function decoding(message) {
+        const previous = await frames();
+        await waitFor(async () => await frames() >= previous + 3, message);
+    }
+    function unchanged(message) {
+        check(events.length === 1 && events[0].track.readyState === "live" &&
+            events[0].streams.join() === "stream" && !removed, message);
+    }
+    const msid = sdp => sdp.match(/^a=msid:(.*)$/gm)?.join();
+    try {
+        const offer = await exchange();
+        check(msid(offer) === "a=msid:stream track1001", "unexpected initial msid");
+        await waitFor(async () => await frames() >= 2, "initial VP8 decode");
+        if (mode === "replace_refused") {
+            const ssrc = await call("replace", "ssrc");
+            check(ssrc === "ErrRTPSenderNewTrackHasIncorrectEnvelope",
+                `a track on another SSRC was not refused: ${ssrc}`);
+            const kind = await call("replace", "audio");
+            check(kind === "ErrRTPSenderNewTrackHasIncorrectKind",
+                `an audio track was not refused: ${kind}`);
+            await decoding("a refused replacement stopped the video");
+            unchanged("a refused replacement changed Chrome's track");
+            return;
+        }
+        const refusal = await call("replace", "same");
+        check(refusal === null, `a track on the sender's SSRC was refused: ${refusal}`);
+        await decoding("no video after the replacement");
+        unchanged("the replacement changed Chrome's track");
+        if (mode === "replace_renegotiate") {
+            const next = await exchange();
+            await decoding("no video after renegotiating");
+            unchanged("renegotiating after the replacement changed Chrome's track or stream");
+            check(msid(next) === "a=msid:stream track1001", "the replacement changed the msid");
+        }
+    } finally {
+        video.remove();
+    }
+}
+
+// rtc#328. rtc prefers Opus with sprop-stereo=1 and without NACK, and VP8 without RTX, once, on
+// both sending transceivers. Every description it writes must have exactly that, whatever Chrome
+// describes, with VP8 and Opus flowing both ways throughout.
+//   prefs_rtc      rtc offers first, then again, then Chrome does
+//   prefs_bundle   the same, where rtc prefers one payload type for both codecs
+//   prefs_browser  Chrome offers first, where rtc prefers payload types Chrome does not use
+async function preferencesTest(mode) {
+    const sources = {audio: tone(), video: pattern()};
+    const video = document.createElement("video");
+    video.autoplay = video.muted = true;
+    document.body.append(video);
+    pc.ontrack = ({track, transceiver}) => {
+        if (track.kind === "video") video.srcObject = new MediaStream([track]);
+        if (transceiver.sender.track) return;
+        transceiver.direction = "sendrecv";
+        transceiver.sender.replaceTrack(sources[track.kind].track);
+    };
+    const section = (sdp, kind) => sdp.split(/(?=^m=)/m).find(s => s.startsWith("m=" + kind));
+    // The payload types Chrome gives the codecs, or takes over from rtc's offer.
+    const payloadType = (sdp, name) => sdp.match(new RegExp(`^a=rtpmap:(\\d+) ${name}/`, "mi"))[1];
+    function checkPreferred(sdp, chrome) {
+        const audio = section(sdp, "audio"), vp8 = section(sdp, "video");
+        const opus = payloadType(section(chrome, "audio"), "opus");
+        const pt = payloadType(section(chrome, "video"), "VP8");
+        check(opus !== pt, "one payload type for two codecs: " + sdp);
+        check(audio.startsWith("m=audio 9 UDP/TLS/RTP/SAVPF " + opus + "\r\n"), "audio codecs: " + audio);
+        check(new RegExp(`^a=fmtp:${opus} .*sprop-stereo=1`, "m").test(audio), "sprop-stereo lost: " + audio);
+        check(/^a=rtcp-fb:\d+ transport-cc/m.test(audio) && !/^a=rtcp-fb:\d+ nack/m.test(audio),
+              "audio feedback: " + audio);
+        check(vp8.startsWith("m=video 9 UDP/TLS/RTP/SAVPF " + pt + "\r\n"), "video codecs: " + vp8);
+        check(!/rtx|ssrc-group:FID/.test(vp8), "RTX added: " + vp8);
+    }
+    async function rtcOffers() {
+        const sdp = await exchange();
+        checkPreferred(sdp, pc.localDescription.sdp);
+        check(!/^a=rtpmap:\d+ rtx/mi.test(section(pc.localDescription.sdp, "video")), "Chrome answered RTX");
+    }
+    async function chromeOffers() {
+        await pc.setLocalDescription(await pc.createOffer());
+        const sdp = await call("remote", pc.localDescription.sdp);
+        check(/^a=rtpmap:\d+ rtx/mi.test(pc.localDescription.sdp), "Chrome did not offer RTX");
+        checkPreferred(sdp, pc.localDescription.sdp);
+        await pc.setRemoteDescription({type: "answer", sdp});
+    }
+    async function flowing(message) {
+        const first = await snapshot(), decoded = await frames(), heard = await audio();
+        await waitFor(async () => {
+            const s = await snapshot();
+            return s.video >= first.video + 25 && s.audio >= first.audio + 25
+                && await frames() >= decoded + 3 && await audio() >= heard + 25;
+        }, "no media " + message);
+    }
+    try {
+        if (mode === "prefs_browser") {
+            for (const kind of ["audio", "video"]) pc.addTransceiver(sources[kind].track);
+            await chromeOffers();
+        } else {
+            await rtcOffers();
+        }
+        await flowing("after the first exchange");
+        await rtcOffers();
+        await flowing("after rtc offered again");
+        await chromeOffers();
+        await flowing("after Chrome offered");
+    } finally {
+        Object.values(sources).forEach(s => s.stop());
+        video.remove();
+    }
+}
+
+// rtc#328. rtc prefers VP8 as payload type 102, which its media engine has for H.264, and H.264 in
+// packetization mode 1 without a payload type. Chrome's answers and offers choose between them.
+async function preferredFormatsTest() {
+    const source = pattern();
+    let transceiver;
+    pc.ontrack = event => {
+        transceiver = event.transceiver;
+        transceiver.direction = "sendrecv";
+        transceiver.sender.replaceTrack(source.track);
+    };
+    const codecs = RTCRtpReceiver.getCapabilities("video").codecs;
+    const vp8 = codecs.filter(c => c.mimeType === "video/VP8");
+    const h264 = mode => codecs.filter(c => c.mimeType === "video/H264"
+        && c.sdpFmtpLine.includes("packetization-mode=" + mode) && c.sdpFmtpLine.includes("42001f"));
+    check(h264(0).length && h264(1).length, "Chrome has no H.264 Baseline");
+    const rtx = codecs.filter(c => c.mimeType === "video/rtx");
+    const formats = sdp => sdp.match(/^m=video .*/m)[0].split(" ").slice(3);
+    async function rtcOffers(choice) {
+        const sdp = await call("offer");
+        await pc.setRemoteDescription({type: "offer", sdp});
+        transceiver.setCodecPreferences(choice);
+        await pc.setLocalDescription(await pc.createAnswer());
+        await call("answer", pc.localDescription.sdp);
+        return {offer: sdp, answer: pc.localDescription.sdp};
+    }
+    // Chrome sends with the codec, and rtc knows its payload type.
+    async function sending(mimeType) {
+        const codec = async () => {
+            const stats = await pc.getStats();
+            const sent = [...stats.values()].find(s => s.type === "outbound-rtp" && s.kind === "video");
+            return stats.get(sent?.codecId);
+        };
+        await waitFor(async () => (await codec())?.mimeType === mimeType, "Chrome does not send " + mimeType);
+        const first = (await snapshot()).video;
+        await waitFor(async () => (await snapshot()).video >= first + 25, "rtc receives no " + mimeType);
+        return String((await codec()).payloadType);
+    }
+    try {
+        const first = await rtcOffers(vp8);
+        const offered = formats(first.offer);
+        check(offered.length === 4 && new Set(offered).size === 4, "payload types: " + offered);
+        const h264Type = offered[2];
+        check(/^a=rtpmap:102 VP8\//m.test(first.offer)
+            && new RegExp(`^a=rtpmap:${h264Type} H264/`, "m").test(first.offer)
+            && new RegExp(`^a=fmtp:${offered[3]} apt=${h264Type}`, "m").test(first.offer),
+              "codecs: " + first.offer);
+        check(formats(first.answer).join() === "102", "Chrome answered " + formats(first.answer));
+        check(await sending("video/VP8") === "102", "VP8 payload type");
+
+        // H.264 was not answered, but is offered again, and now taken.
+        const second = await rtcOffers([...h264(1), ...rtx]);
+        check(formats(second.offer).join() === offered.join(), "later offer: " + formats(second.offer));
+        check(second.offer.includes("a=ssrc-group:FID 1001 "), "no RTX flow: " + second.offer);
+        check(formats(second.answer).join() === offered.slice(2).join(), "Chrome answered " + formats(second.answer));
+
+        // Chrome goes on sending the offer's first codec, whatever it answered, so it has to offer
+        // H.264 itself to send it. rtc answers with the payload types it gave.
+        await pc.setLocalDescription(await pc.createOffer());
+        const third = await call("remote", pc.localDescription.sdp);
+        check(formats(third).join() === offered.slice(2).join(), "rtc answered " + formats(third));
+        await pc.setRemoteDescription({type: "answer", sdp: third});
+        check(await sending("video/H264") === h264Type, "H.264 payload type");
+
+        // rtc prefers Level 3.1, but must not answer with it if only a lower one is offered and
+        // the levels must not differ. Only to look at the answer: Chrome does not apply these.
+        const offer = (await pc.createOffer()).sdp;
+        const low = offer.replace(/level-asymmetry-allowed=1;(.*)=42001f/g, "level-asymmetry-allowed=0;$1=42000d");
+        check(low !== offer, "no H.264 level in " + offer);
+        for (const [sdp, level] of [[low, "42000d"], [offer, "42001f"]]) {
+            const levels = (await call("remote", sdp)).match(/profile-level-id=\w+/g);
+            check(levels?.join() === "profile-level-id=" + level, "level: " + levels);
+        }
+
+        // Another packetization mode is not what rtc prefers.
+        transceiver.setCodecPreferences(h264(0));
+        await pc.setLocalDescription(await pc.createOffer());
+        check(/packetization-mode=0/.test(pc.localDescription.sdp)
+            && !/packetization-mode=1/.test(pc.localDescription.sdp), "Chrome offered mode 1");
+        const answer = await call("remote", pc.localDescription.sdp);
+        check(/^m=video 0 /m.test(answer), "not rejected: " + answer);
+    } finally {
+        source.stop();
+    }
+}
+
+// rtc#328. rtc sends two VP8 tracks with one payload type, then prefers other RTCP feedback for the
+// second. Bundled sections must describe a payload type identically (RFC 8859 section 4.7), so the
+// second gets another one, the first keeps its own, and Chrome goes on decoding both.
+async function preferenceChangeTest() {
+    const videos = [];
+    pc.ontrack = ({track}) => {
+        const video = document.createElement("video");
+        video.autoplay = video.muted = true;
+        video.srcObject = new MediaStream([track]);
+        document.body.append(video);
+        videos.push(video);
+    };
+    const formats = sdp => [...sdp.matchAll(/^m=video 9 UDP\/TLS\/RTP\/SAVPF (.*?)\r?$/gm)].map(m => m[1]);
+    // The decoded frames and the payload type of each received stream, by its SSRC.
+    async function streams() {
+        const stats = await pc.getStats();
+        return Object.fromEntries([...stats.values()]
+            .filter(s => s.type === "inbound-rtp" && s.kind === "video")
+            .map(s => [s.ssrc, {frames: s.framesDecoded, type: String(stats.get(s.codecId)?.payloadType)}]));
+    }
+    async function decoding(types) {
+        const first = await streams();
+        await waitFor(async () => {
+            const now = await streams();
+            return [1001, 1003].every((ssrc, i) => now[ssrc]?.type === types[i]
+                && now[ssrc].frames >= (first[ssrc]?.frames || 0) + 5);
+        }, "not decoding both tracks as " + types + ": " + JSON.stringify(await streams()));
+    }
+    try {
+        let types = formats(await exchange());
+        check(types.join() === "96,96", "payload types: " + types);
+        await decoding(types);
+
+        await call("new");
+        const sdp = await exchange();
+        types = formats(sdp);
+        check(types.length === 2 && types[0] === "96" && types[1] !== "96", "payload types: " + types);
+        check(sdp.includes("a=rtcp-fb:96 transport-cc") && !sdp.includes("a=rtcp-fb:" + types[1] + " "),
+              "feedback: " + sdp);
+        check(formats(pc.localDescription.sdp).join() === types.join(),
+              "Chrome answered " + formats(pc.localDescription.sdp));
+        await decoding(types);
+
+        // It stays that way.
+        check(formats(await exchange()).join() === types.join(), "payload types changed again");
+        await decoding(types);
+    } finally {
+        videos.forEach(video => video.remove());
+    }
+}
+
+// rtc#328. Chrome offers two videos, and rtc has preferences for the second only. The sections of an
+// answer must describe a payload type identically (RFC 8859 section 4.7). Then Chrome offers the
+// first with other payload types, which rtc has to answer and send with (RFC 9429 section 5.11).
+async function answeredPreferencesTest() {
+    const sources = [pattern(), pattern()], videos = [];
+    pc.ontrack = ({track}) => {
+        const video = document.createElement("video");
+        video.autoplay = video.muted = true;
+        video.srcObject = new MediaStream([track]);
+        document.body.append(video);
+        videos.push(video);
+    };
+    const sections = sdp => sdp.split(/(?=^m=)/m).filter(s => s.startsWith("m=video 9 "));
+    const vp8 = section => section.match(/^a=rtpmap:(\d+) VP8\//m)?.[1];
+    const describe = (section, type) => section.split("\r\n")
+        .filter(line => new RegExp(`^a=(rtpmap|fmtp|rtcp-fb):${type} `).test(line)).sort().join("\n");
+    // The payload types and frames of the VP8 streams, sent in the order of the sections, received
+    // by SSRC.
+    async function streams() {
+        const stats = await pc.getStats(), of = {};
+        for (const s of stats.values()) {
+            if (!["inbound-rtp", "outbound-rtp"].includes(s.type) || s.kind !== "video") continue;
+            const key = s.type === "inbound-rtp" ? s.ssrc : "sent" + s.mid;
+            of[key] = {frames: s.framesDecoded ?? s.framesEncoded, type: String(stats.get(s.codecId)?.payloadType)};
+        }
+        return of;
+    }
+    async function flowing(types) {
+        const mids = pc.getTransceivers().map(t => "sent" + t.mid);
+        const first = await streams(), packets = (await snapshot()).video;
+        const expected = [[1001, types[0]], [1003, types[1]], [mids[0], types[0]], [mids[1], types[1]]];
+        await waitFor(async () => {
+            const now = await streams();
+            return expected.every(([key, type]) => now[key]?.type === type
+                    && now[key].frames >= (first[key]?.frames || 0) + 5)
+                && (await snapshot()).video >= packets + 10;
+        }, "no media as " + types + ": " + JSON.stringify(await streams()));
+    }
+    async function chromeOffers(munge) {
+        const {sdp} = await pc.createOffer();
+        await pc.setLocalDescription({type: "offer", sdp: munge(sdp)});
+        const answer = await call("remote", pc.localDescription.sdp);
+        const offered = sections(pc.localDescription.sdp), answered = sections(answer);
+        check(answered.length === 2, "sections: " + answer);
+        const types = answered.map(vp8);
+        check(types.join() === offered.map(vp8).join(), "offered " + offered.map(vp8) + ", answered " + types);
+        await pc.setRemoteDescription({type: "answer", sdp: answer});
+        return {types, described: answered.map((section, i) => describe(section, types[i]))};
+    }
+    try {
+        for (const source of sources) {
+            const transceiver = pc.addTransceiver(source.track);
+            transceiver.setCodecPreferences(RTCRtpReceiver.getCapabilities("video").codecs
+                .filter(c => ["video/VP8", "video/rtx"].includes(c.mimeType)));
+        }
+        const {types, described} = await chromeOffers(sdp => sdp);
+        check(types[0] === types[1], "Chrome offered " + types);
+        check(described[0] === described[1] && described[0].includes("transport-cc")
+              && !described[0].includes("nack"), "described: " + described.join(" | "));
+        await flowing(types);
+
+        const {types: moved} = await chromeOffers(sdp => {
+            const [session, first, ...others] = sdp.split(/(?=^m=)/m);
+            const rtx = first.match(new RegExp(`^a=fmtp:(\\d+) apt=${types[0]}\\r?$`, "m"))[1];
+            const renumber = (text, from, to) => text
+                .replace(new RegExp(`^(m=video .*SAVPF.*) ${from}\\b`, "m"), `$1 ${to}`)
+                .replace(new RegExp(`^(a=(rtpmap|fmtp|rtcp-fb):)${from} `, "gm"), `$1${to} `)
+                .replace(new RegExp(`apt=${from}\\b`), `apt=${to}`);
+            return [session, renumber(renumber(first, types[0], "120"), rtx, "121"), ...others].join("");
+        });
+        check(moved.join() === ["120", types[1]].join(), "payload types: " + moved);
+        await flowing(moved);
+    } finally {
+        sources.forEach(source => source.stop());
+        videos.forEach(video => video.remove());
     }
 }

@@ -23,10 +23,14 @@ impl Browser {
             format!(
                 r#"<!doctype html><meta charset="utf-8"><body>
 <script>const port={port}, token="{token}", scenario="{case}";</script>
-<script src="media.js"></script><script src="peer.js"></script>"#
+<script src="media.js"></script><script src="offers.js"></script><script src="peer.js"></script>"#
             ),
         )?;
         fs::write(browser.dir.join("peer.js"), include_str!("../web/peer.js"))?;
+        fs::write(
+            browser.dir.join("offers.js"),
+            include_str!("../web/offers.js"),
+        )?;
         fs::write(
             browser.dir.join("media.js"),
             include_str!("../web/media.js"),

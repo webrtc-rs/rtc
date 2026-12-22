@@ -147,6 +147,11 @@
 //TODO: #[cfg(test)]
 //TODO: mod sdp_test;
 
+#[cfg(test)]
+mod msid_test;
+#[cfg(test)]
+mod transport_test;
+
 pub(crate) mod sdp_type;
 pub(crate) mod session_description;
 
@@ -156,21 +161,24 @@ pub use session_description::RTCSessionDescription;
 use crate::media_stream::MediaStreamId;
 use crate::media_stream::track::MediaStreamTrackId;
 use crate::peer_connection::RTCPeerConnection;
-use crate::peer_connection::configuration::media_engine::MediaEngine;
+use crate::peer_connection::configuration::media_engine::{MIME_TYPE_RTX, MediaEngine};
 use crate::peer_connection::state::ice_gathering_state::RTCIceGatheringState;
 use crate::peer_connection::transport::dtls::fingerprint::RTCDtlsFingerprint;
 use crate::peer_connection::transport::ice::candidate::RTCIceCandidate;
 use crate::peer_connection::transport::ice::parameters::RTCIceParameters;
 use crate::peer_connection::transport::sctp::snap::{ATTR_KEY_SCTP_INIT, SctpInitAttribute};
+use crate::rtp_transceiver::codec_preferences;
 use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
-use crate::rtp_transceiver::rtp_sender::rtp_codec::{RTCRtpCodec, RtpCodecKind};
+use crate::rtp_transceiver::rtp_sender::rtp_codec::{
+    RTCRtpCodec, RtpCodecKind, find_fec_payload_type,
+};
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
 use crate::rtp_transceiver::{
     PayloadType, RtpStreamId, SSRC, internal::RTCRtpTransceiverInternal,
     rtp_sender::rtcp_parameters::RTCPFeedback,
 };
 use ice::candidate::{Candidate, unmarshal_candidate};
-use sdp::description::common::{Address, ConnectionInformation};
+use sdp::description::common::{Address, Attribute, ConnectionInformation};
 use sdp::description::media::*;
 use sdp::description::session::*;
 use sdp::extmap::ExtMap;
@@ -216,8 +224,51 @@ pub(crate) fn track_details_for_rid<'a>(
         .find(|x| &x.mid == mid && x.rids.contains(rid))
 }
 
-pub(crate) fn filter_track_with_ssrc(incoming_tracks: &mut Vec<TrackDetails>, ssrc: SSRC) {
-    incoming_tracks.retain(|x| x.ssrc != Some(ssrc));
+/// An `a=msid` value: `msid-value = msid-id [ SP msid-appdata ]` (RFC 8830 section 2).
+///
+/// `track_id` is empty when the appdata is absent; the receiver then assigns the track's id
+/// (RFC 8830 section 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Msid<'a> {
+    stream_id: &'a str,
+    track_id: &'a str,
+}
+
+impl<'a> Msid<'a> {
+    /// This msid with its missing track id taken from `other`, if that names the same stream.
+    /// The media-level and source-level lines of a section describe the same track, and either
+    /// may be the one that carries the appdata.
+    fn or_track_id_of(self, other: Option<Msid<'a>>) -> Self {
+        match other {
+            Some(other) if self.track_id.is_empty() && self.stream_id == other.stream_id => other,
+            _ => self,
+        }
+    }
+}
+
+/// Parses an `a=msid` value. A value that does not conform is ignored (RFC 8830 section 3).
+fn parse_msid(value: &str) -> Option<Msid<'_>> {
+    let mut split = value.split(' ');
+    match (split.next(), split.next(), split.next()) {
+        (Some(stream_id), track_id, None)
+            if !stream_id.is_empty() && track_id.is_none_or(|id| !id.is_empty()) =>
+        {
+            Some(Msid {
+                stream_id,
+                track_id: track_id.unwrap_or_default(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The repair SSRC paired with `base_ssrc`, if a group declared one.
+fn repair_flow_for(flows: &HashMap<SSRC, SSRC>, base_ssrc: SSRC) -> Option<SSRC> {
+    flows
+        .iter()
+        .filter(|(_, base)| **base == base_ssrc)
+        .map(|(repair, _)| *repair)
+        .min()
 }
 
 /// extract all TrackDetails from an SDP.
@@ -225,18 +276,8 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
     let mut incoming_tracks = vec![];
 
     for media in &s.media_descriptions {
-        let mut tracks_in_media_section = vec![];
-        let mut rtx_repair_flows = HashMap::new();
-        let mut fec_repair_flows = HashMap::new();
-
-        let mut stream_id = "";
-        let mut track_id = "";
-
         // If media section is recvonly or inactive skip
-        if media.is_rejected()
-            || media.attribute(ATTR_KEY_RECV_ONLY).is_some()
-            || media.attribute(ATTR_KEY_INACTIVE).is_some()
-        {
+        if media.is_rejected() || !get_peer_direction(s, media).has_send() {
             continue;
         }
 
@@ -254,196 +295,136 @@ pub(crate) fn track_details_from_sdp(s: &SessionDescription) -> Vec<TrackDetails
             continue;
         }
 
+        // Collect first and build afterwards, so the result does not depend on the order of the
+        // section's attributes: an `a=msid` or `a=ssrc-group` line may come before or after the
+        // `a=ssrc` lines it applies to.
+        let mut section_msid: Option<Msid<'_>> = None;
+        let mut ssrcs: Vec<SSRC> = vec![];
+        let mut ssrc_msids: HashMap<SSRC, Msid<'_>> = HashMap::new();
+        // repair SSRC -> the SSRC it repairs (RFC 5576 FID and FEC-FR groups)
+        let mut rtx_repair_flows: HashMap<SSRC, SSRC> = HashMap::new();
+        let mut fec_repair_flows: HashMap<SSRC, SSRC> = HashMap::new();
+
         for attr in &media.attributes {
             match attr.key.as_str() {
+                // `a=ssrc-group:FID <primary> <rtx>` declares an RTX repair flow (RFC 4588) and
+                // `a=ssrc-group:FEC-FR <primary> <fec>` an FEC one, as specified in RFC 5576. The
+                // repair SSRCs are not tracks of their own.
                 ATTR_KEY_SSRC_GROUP => {
-                    if let Some(value) = &attr.value {
-                        let split: Vec<&str> = value.split(' ').collect();
-                        if split[0] == SEMANTIC_TOKEN_FLOW_IDENTIFICATION {
-                            // Add rtx ssrcs to blacklist, to avoid adding them as tracks
-                            // Essentially lines like `a=ssrc-group:FID 2231627014 632943048` are processed by this section
-                            // as this declares that the second SSRC (632943048) is a rtx repair flow (RFC4588) for the first
-                            // (2231627014) as specified in RFC5576
-                            if split.len() == 3 {
-                                let base_ssrc = match split[1].parse::<u32>() {
-                                    Ok(ssrc) => ssrc,
-                                    Err(err) => {
-                                        log::warn!("Failed to parse SSRC: {err}");
-                                        continue;
-                                    }
-                                };
-                                let rtx_repair_flow = match split[2].parse::<u32>() {
-                                    Ok(n) => n,
-                                    Err(err) => {
-                                        log::warn!("Failed to parse SSRC: {err}");
-                                        continue;
-                                    }
-                                };
-                                rtx_repair_flows.insert(rtx_repair_flow, base_ssrc);
-                                // Remove if rtx was added as track before
-                                filter_track_with_ssrc(
-                                    &mut tracks_in_media_section,
-                                    rtx_repair_flow as SSRC,
-                                );
-
-                                tracks_in_media_section.iter_mut().for_each(|x| {
-                                    if x.ssrc.is_some_and(|ssrc| ssrc == base_ssrc) {
-                                        x.rtx_ssrc = Some(rtx_repair_flow);
-                                    }
-                                });
-                            }
-                        } else if split[0] == SEMANTIC_TOKEN_FORWARD_ERROR_CORRECTION_FRAMEWORK {
-                            // Similar to above, lines like `a=ssrc-group:FEC-FR aaaaa bbbbb`
-                            // means for video ssrc aaaaa, there's a FEC track bbbbb
-                            if split.len() == 3 {
-                                let base_ssrc = match split[1].parse::<u32>() {
-                                    Ok(ssrc) => ssrc,
-                                    Err(err) => {
-                                        log::warn!("Failed to parse SSRC: {err}");
-                                        continue;
-                                    }
-                                };
-                                let fec_repair_flow = match split[2].parse::<u32>() {
-                                    Ok(n) => n,
-                                    Err(err) => {
-                                        log::warn!("Failed to parse SSRC: {err}");
-                                        continue;
-                                    }
-                                };
-                                fec_repair_flows.insert(fec_repair_flow, base_ssrc);
-                                // Remove if fec was added as track before
-                                filter_track_with_ssrc(
-                                    &mut tracks_in_media_section,
-                                    fec_repair_flow as SSRC,
-                                );
-
-                                tracks_in_media_section.iter_mut().for_each(|x| {
-                                    if x.ssrc.is_some_and(|ssrc| ssrc == base_ssrc) {
-                                        x.fec_ssrc = Some(fec_repair_flow);
-                                    }
-                                });
-                            }
+                    let Some(value) = &attr.value else { continue };
+                    let split: Vec<&str> = value.split(' ').collect();
+                    let flows = if split[0] == SEMANTIC_TOKEN_FLOW_IDENTIFICATION {
+                        &mut rtx_repair_flows
+                    } else if split[0] == SEMANTIC_TOKEN_FORWARD_ERROR_CORRECTION_FRAMEWORK {
+                        &mut fec_repair_flows
+                    } else {
+                        continue;
+                    };
+                    if split.len() != 3 {
+                        continue;
+                    }
+                    match (split[1].parse::<SSRC>(), split[2].parse::<SSRC>()) {
+                        (Ok(base_ssrc), Ok(repair_ssrc)) => {
+                            flows.insert(repair_ssrc, base_ssrc);
                         }
+                        (Err(err), _) | (_, Err(err)) => log::warn!("Failed to parse SSRC: {err}"),
                     }
                 }
 
-                // Handle `a=msid:<stream_id> <track_label>` The first value is the same as MediaStream.id
-                // in the browser and can be used to figure out which tracks belong to the same stream. The browser should
-                // figure this out automatically when an ontrack event is emitted on RTCPeerConnection.
+                // `a=msid:<stream id> [<track id>]`. The stream id is the same as MediaStream.id in
+                // the browser and can be used to figure out which tracks belong to the same stream.
+                // Only the first well-formed line is used: a track belongs to one stream here.
                 ATTR_KEY_MSID => {
-                    if let Some(value) = &attr.value {
-                        let mut split = value.split(' ');
-
-                        if let (Some(sid), Some(tid), None) =
-                            (split.next(), split.next(), split.next())
-                        {
-                            stream_id = sid;
-                            track_id = tid;
-                        }
+                    if section_msid.is_none() {
+                        section_msid = attr.value.as_deref().and_then(parse_msid);
                     }
                 }
 
+                // `a=ssrc:<ssrc> <attribute>[:<value>]` (RFC 5576), including the source-level
+                // `a=ssrc:<ssrc> msid:<stream id> [<track id>]`.
                 ATTR_KEY_SSRC => {
-                    if let Some(value) = &attr.value {
-                        let split: Vec<&str> = value.split(' ').collect();
-                        let ssrc = match split[0].parse::<u32>() {
-                            Ok(ssrc) => ssrc,
-                            Err(err) => {
-                                log::warn!("Failed to parse SSRC: {err}");
-                                continue;
-                            }
-                        };
-
-                        if rtx_repair_flows.contains_key(&ssrc) {
-                            continue; // This ssrc is a RTX repair flow, ignore
+                    let Some(value) = &attr.value else { continue };
+                    let (ssrc, source_attribute) = value.split_once(' ').unwrap_or((value, ""));
+                    let ssrc = match ssrc.parse::<SSRC>() {
+                        Ok(ssrc) => ssrc,
+                        Err(err) => {
+                            log::warn!("Failed to parse SSRC: {err}");
+                            continue;
                         }
-                        if fec_repair_flows.contains_key(&ssrc) {
-                            continue; // This ssrc is a FEC repair flow, ignore
-                        }
-
-                        if split.len() == 3 && split[1].starts_with("msid:") {
-                            stream_id = &split[1]["msid:".len()..];
-                            track_id = split[2];
-                        }
-
-                        let mut track_idx = tracks_in_media_section.len();
-                        for (i, t) in tracks_in_media_section.iter().enumerate() {
-                            if t.ssrc == Some(ssrc) {
-                                track_idx = i;
-                                break;
-                            }
-                        }
-
-                        if track_idx < tracks_in_media_section.len() {
-                            tracks_in_media_section[track_idx].mid = mid_value.to_string();
-                            tracks_in_media_section[track_idx].kind = codec_type;
-                            stream_id.clone_into(&mut tracks_in_media_section[track_idx].stream_id);
-                            track_id.clone_into(&mut tracks_in_media_section[track_idx].track_id);
-                            tracks_in_media_section[track_idx].ssrc = Some(ssrc);
-                        } else {
-                            let track_details = TrackDetails {
-                                mid: mid_value.to_string(),
-                                kind: codec_type,
-                                stream_id: stream_id.to_owned(),
-                                track_id: track_id.to_owned(),
-                                ssrc: Some(ssrc),
-                                ..Default::default()
-                            };
-                            tracks_in_media_section.push(track_details);
-                        }
+                    };
+                    if !ssrcs.contains(&ssrc) {
+                        ssrcs.push(ssrc);
+                    }
+                    if let Some(msid) = source_attribute.strip_prefix("msid:").and_then(parse_msid)
+                    {
+                        ssrc_msids.entry(ssrc).or_insert(msid);
                     }
                 }
                 _ => {}
             };
         }
 
-        for (repair_ssrc, base_ssrc) in rtx_repair_flows {
-            for track in &mut tracks_in_media_section {
-                if track.ssrc == Some(base_ssrc) {
-                    track.rtx_ssrc = Some(repair_ssrc);
+        let mut tracks_in_media_section: Vec<TrackDetails> = ssrcs
+            .iter()
+            .filter(|ssrc| {
+                !rtx_repair_flows.contains_key(ssrc) && !fec_repair_flows.contains_key(ssrc)
+            })
+            .map(|&ssrc| {
+                // A source-level msid names this SSRC's track; otherwise the media-level one does.
+                let msid = ssrc_msids
+                    .get(&ssrc)
+                    .map(|msid| msid.or_track_id_of(section_msid))
+                    .or(section_msid);
+                TrackDetails {
+                    mid: mid_value.to_string(),
+                    kind: codec_type,
+                    stream_id: msid.map(|m| m.stream_id.to_owned()).unwrap_or_default(),
+                    track_id: msid.map(|m| m.track_id.to_owned()).unwrap_or_default(),
+                    ssrc: Some(ssrc),
+                    rtx_ssrc: repair_flow_for(&rtx_repair_flows, ssrc),
+                    fec_ssrc: repair_flow_for(&fec_repair_flows, ssrc),
+                    rids: vec![],
                 }
-            }
-        }
-
-        for (repair_ssrc, base_ssrc) in fec_repair_flows {
-            for track in &mut tracks_in_media_section {
-                if track.ssrc == Some(base_ssrc) {
-                    track.fec_ssrc = Some(repair_ssrc);
-                }
-            }
-        }
+            })
+            .collect();
 
         // If media line is using RTP Stream Identifier Source Description per RFC8851
         // we will need to override tracks, and remove ssrcs.
         // This is in particular important for Firefox, as it uses both 'rid', 'simulcast'
         // and 'a=ssrc' lines.
-        if !track_id.is_empty() && !stream_id.is_empty() {
-            let rids = get_rids(media);
-            if !rids.is_empty() {
-                let simulcast_track = TrackDetails {
-                    mid: mid_value.to_string(),
-                    kind: codec_type,
-                    stream_id: stream_id.to_owned(),
-                    track_id: track_id.to_owned(),
-                    rids: rids.iter().map(|r| r.id.clone()).collect(),
-                    ..Default::default()
-                };
-
-                tracks_in_media_section = vec![simulcast_track];
-            } else if tracks_in_media_section.is_empty() {
-                // no rids, no ssrc set
-                let implicit_track = TrackDetails {
-                    mid: mid_value.to_string(),
-                    kind: codec_type,
-                    stream_id: stream_id.to_owned(),
-                    track_id: track_id.to_owned(),
-                    ..Default::default()
-                };
-
-                tracks_in_media_section = vec![implicit_track];
+        //
+        // RFC 8830 section 2 makes the track id (`msid-appdata`) optional and RFC 9429 section
+        // 5.2.1 has senders omit it, so the stream id alone is enough here. A missing track id is
+        // left empty; the receiver assigns one (RFC 8830 section 3.2.2), see `start_rtp`.
+        let mut source_msids = ssrcs
+            .iter()
+            .filter_map(|ssrc| ssrc_msids.get(ssrc).copied());
+        let msid = match section_msid {
+            Some(msid) => {
+                let named =
+                    source_msids.find(|m| m.stream_id == msid.stream_id && !m.track_id.is_empty());
+                Some(msid.or_track_id_of(named))
             }
+            None => source_msids.next(),
+        };
+        // Without an `a=msid` there still is a track, in a default stream (RFC 9429 section 5.8.2,
+        // RFC 8830 section 3.1). Both ids are left empty, for `start_rtp` to assign.
+        let msid = msid.unwrap_or(Msid {
+            stream_id: "",
+            track_id: "",
+        });
+        let rids: Vec<RtpStreamId> = get_rids(media).into_iter().map(|rid| rid.id).collect();
+        // Layers, or a stream with neither SSRC nor RID.
+        if !rids.is_empty() || tracks_in_media_section.is_empty() {
+            tracks_in_media_section = vec![TrackDetails {
+                mid: mid_value.to_string(),
+                kind: codec_type,
+                stream_id: msid.stream_id.to_owned(),
+                track_id: msid.track_id.to_owned(),
+                rids,
+                ..Default::default()
+            }];
         }
-
         incoming_tracks.extend(tracks_in_media_section);
     }
 
@@ -638,6 +619,7 @@ pub(crate) struct AddTransceiverSdpParams {
     ignore_rid_pause_for_recv: bool,
     write_ssrc_attributes_for_simulcast: bool,
     role: DescriptionRole,
+    codecs: Vec<RTCRtpCodecParameters>,
 }
 
 impl RTCPeerConnection {
@@ -680,7 +662,7 @@ impl RTCPeerConnection {
                 .with_property_attribute(ATTR_KEY_RTCPMUX.to_owned())
                 .with_property_attribute(ATTR_KEY_RTCPRSIZE.to_owned());
 
-        let codecs = transceiver.get_codecs(media_engine);
+        let codecs = params.codecs;
         for codec in &codecs {
             let name = codec
                 .rtp_codec
@@ -712,8 +694,9 @@ impl RTCPeerConnection {
             }
         }
         if codecs.is_empty() {
-            // If we are sender and have no codecs throw an error early
-            if transceiver.sender().is_some() {
+            // If we are sender and have no codecs throw an error early. Not in an answer: a section
+            // that offers no supported or preferred codec is rejected (RFC 9429 section 5.3.1).
+            if transceiver.sender().is_some() && params.role == DescriptionRole::Offer {
                 return Err(Error::ErrSenderWithNoCodecs);
             }
 
@@ -826,6 +809,7 @@ impl RTCPeerConnection {
                 transceiver,
                 write_ssrc_attributes_for_simulcast,
                 send_sc_list.is_empty(),
+                &codecs,
             );
 
             // Simulcast
@@ -881,25 +865,35 @@ impl RTCPeerConnection {
         transceiver: &mut RTCRtpTransceiverInternal,
         write_ssrc_attributes_for_simulcast: bool,
         write_rid_attributes: bool,
+        codecs: &[RTCRtpCodecParameters],
     ) -> (MediaDescription, Vec<RtpStreamId>) {
         let mut send_rids = vec![];
 
         if let Some(sender) = transceiver.sender_mut() {
-            let (encodings, track) = (
+            // The sender's msid, not its current track's: replacing the track does not change it.
+            let (mut encodings, stream_id, track_id) = (
                 sender.get_parameters(media_engine).encodings.clone(),
-                sender.track(),
+                sender.msid_stream_id().clone(),
+                sender.msid_track_id().clone(),
             );
+
+            // A repair flow needs a codec in this section that carries it.
+            let has_rtx = codecs
+                .iter()
+                .any(|c| c.rtp_codec.mime_type.eq_ignore_ascii_case(MIME_TYPE_RTX));
+            let has_fec = find_fec_payload_type(codecs).is_some();
+            for encoding in &mut encodings {
+                let coding = &mut encoding.rtp_coding_parameters;
+                coding.rtx = coding.rtx.take().filter(|_| has_rtx);
+                coding.fec = coding.fec.take().filter(|_| has_fec);
+            }
 
             let is_simulcast = encodings.len() > 1
                 && encodings
                     .iter()
                     .all(|encoding| !encoding.rtp_coding_parameters.rid.is_empty());
 
-            media = media.with_property_attribute(format!(
-                "msid:{} {}",
-                track.stream_id(),
-                track.track_id()
-            ));
+            media = media.with_property_attribute(format!("msid:{} {}", stream_id, track_id));
 
             if write_ssrc_attributes_for_simulcast || !is_simulcast {
                 for encoding in &encodings {
@@ -932,26 +926,26 @@ impl RTCPeerConnection {
 
                         media = media.with_media_source(
                             ssrc,
-                            track.stream_id().clone(),    /* cname */
-                            track.stream_id().to_owned(), /* stream_id */
-                            track.track_id().to_owned(),
+                            stream_id.clone(),    /* cname */
+                            stream_id.to_owned(), /* stream_id */
+                            track_id.to_owned(),
                         );
 
                         if let Some(rtx) = encoding.rtp_coding_parameters.rtx.as_ref() {
                             media = media.with_media_source(
                                 rtx.ssrc,
-                                track.stream_id().clone(),    /* cname */
-                                track.stream_id().to_owned(), /* stream_id */
-                                track.track_id().to_owned(),
+                                stream_id.clone(),    /* cname */
+                                stream_id.to_owned(), /* stream_id */
+                                track_id.to_owned(),
                             );
                         }
 
                         if let Some(fec) = encoding.rtp_coding_parameters.fec.as_ref() {
                             media = media.with_media_source(
                                 fec.ssrc,
-                                track.stream_id().clone(),    /* cname */
-                                track.stream_id().to_owned(), /* stream_id */
-                                track.track_id().to_owned(),
+                                stream_id.clone(),    /* cname */
+                                stream_id.to_owned(), /* stream_id */
+                                track_id.to_owned(),
                             );
                         }
                     }
@@ -1077,6 +1071,40 @@ impl RTCPeerConnection {
             .map(|(i, _v)| i)
     }
 
+    /// Whether an offered section can only be rejected: it is disabled, its media type is not
+    /// known, or it is not the one its transceiver has. A transceiver keeps its kind, so it cannot
+    /// follow a section that changes its type (RFC 3264 section 8.3.3).
+    pub(crate) fn is_unacceptable(
+        media: &MediaDescription,
+        local_transceivers: &[RTCRtpTransceiverInternal],
+    ) -> bool {
+        let transceiver = get_mid_value(media)
+            .and_then(|mid| Self::find_by_mid(mid, local_transceivers))
+            .map(|i| &local_transceivers[i]);
+        if media.is_webrtc_datachannel() {
+            return media.is_rejected() || transceiver.is_some_and(|t| !t.stopped());
+        }
+        let kind = RtpCodecKind::from(media.media_name.media.as_str());
+        media.is_rejected()
+            || kind == RtpCodecKind::Unspecified
+            || transceiver.is_some_and(|t| t.kind() != kind)
+    }
+
+    /// `offer` with every section that can only be rejected marked as such. For the transport see
+    /// [`with_one_transport`].
+    pub(crate) fn acceptable_sections(
+        offer: &SessionDescription,
+        local_transceivers: &[RTCRtpTransceiverInternal],
+    ) -> SessionDescription {
+        let mut offer = offer.clone();
+        for media in &mut offer.media_descriptions {
+            if Self::is_unacceptable(media, local_transceivers) {
+                reject(media);
+            }
+        }
+        offer
+    }
+
     /// Given a direction+type pluck a transceiver from the passed list
     /// if no entry satisfies the requested type+direction return a inactive Transceiver
     pub(crate) fn satisfy_type_and_direction(
@@ -1115,6 +1143,71 @@ impl RTCPeerConnection {
         None
     }
 
+    /// The codecs of each media section, none for rejected and data sections.
+    ///
+    /// All sections are in one BUNDLE group, where every section has to describe a payload type
+    /// identically (RFC 9143 section 9.1.1, RFC 8859 section 4.7). So in an offer, those that are
+    /// free to choose, by an application's codec preferences, go around the ones that are not, and
+    /// around those of the sections before. The payload types of an answer are the offer's: there,
+    /// the sections agree on a description, which is one with preferences if any has them.
+    fn section_codecs(
+        media_engine: &MediaEngine,
+        transceivers: &[RTCRtpTransceiverInternal],
+        media_sections: &[MediaSection],
+        params: &PopulateSdpParams,
+    ) -> Vec<Vec<RTCRtpCodecParameters>> {
+        let role = params.role;
+        let sections: Vec<Option<&RTCRtpTransceiverInternal>> = media_sections
+            .iter()
+            .map(|m| {
+                let has_codecs = m.rejected.is_none() && !m.data;
+                has_codecs.then(|| transceivers.get(m.transceiver_index))?
+            })
+            .collect();
+        let is_offer = role == DescriptionRole::Offer;
+        let mut codecs: Vec<Vec<RTCRtpCodecParameters>> = sections
+            .iter()
+            .map(|section| match section {
+                Some(transceiver) if is_offer => transceiver.get_fixed_codecs(media_engine),
+                Some(transceiver) => transceiver.get_codecs(media_engine, role, &[], &[]),
+                None => vec![],
+            })
+            .collect();
+
+        let chooses = |transceiver: &&RTCRtpTransceiverInternal| transceiver.chooses_codecs();
+        // The sections that cannot choose another payload type for a codec.
+        let mut bound: Vec<(bool, &mut Vec<RTCRtpCodecParameters>)> = codecs
+            .iter_mut()
+            .zip(sections.iter().zip(media_sections))
+            .filter(|(_, (_, m))| bundle_match(params.match_bundle_group.as_ref(), &m.mid))
+            .filter_map(|(codecs, (section, _))| Some((codecs, section.as_ref()?)))
+            .filter(|(_, section)| !is_offer || !chooses(section))
+            .map(|(codecs, section)| (section.preferred_by_application(), codecs))
+            .collect();
+        bound.sort_by_key(|(is_preferred, _)| !is_preferred);
+        codec_preferences::unify(&mut bound);
+        if !is_offer {
+            return codecs;
+        }
+
+        let reserved: Vec<PayloadType> = sections
+            .iter()
+            .flatten()
+            .filter(|transceiver| chooses(transceiver))
+            .flat_map(|transceiver| transceiver.get_codec_preferences())
+            .map(|codec| codec.payload_type)
+            .collect();
+        for (i, section) in sections.iter().enumerate() {
+            let Some(transceiver) = section.filter(chooses) else {
+                continue;
+            };
+            codecs[i].clear();
+            let others = codecs.concat();
+            codecs[i] = transceiver.get_codecs(media_engine, role, &others, &reserved);
+        }
+        codecs
+    }
+
     /// populate_sdp serializes a PeerConnections state into an SDP
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn populate_sdp(
@@ -1133,14 +1226,31 @@ impl RTCPeerConnection {
             vec![]
         };
 
-        let mut bundle_value = "BUNDLE".to_owned();
-        let mut bundle_count = 0;
-        let append_bundle = |mid_value: &str, value: &mut String, count: &mut i32| {
-            *value = value.clone() + " " + mid_value;
-            *count += 1;
-        };
+        let mut section_codecs =
+            RTCPeerConnection::section_codecs(media_engine, transceivers, media_sections, &params);
 
-        for m in media_sections {
+        // The accepted sections share the one transport. The first of them has the candidates, in
+        // the order of the BUNDLE group that is answered (RFC 9143 section 7.3.1).
+        let mut accepted: Vec<usize> = (0..media_sections.len())
+            .filter(|&i| {
+                let section = &media_sections[i];
+                section.rejected.is_none() && (section.data || !section_codecs[i].is_empty())
+            })
+            .collect();
+        if let Some(group) = &params.match_bundle_group {
+            accepted.sort_by_key(|&i| {
+                group
+                    .split_whitespace()
+                    .position(|mid| mid == media_sections[i].mid)
+            });
+        }
+        let tag = accepted.first().copied();
+        let is_bundled = params
+            .match_bundle_group
+            .as_ref()
+            .is_none_or(|group| !group.is_empty());
+
+        for (i, m) in media_sections.iter().enumerate() {
             if let Some(name) = &m.rejected {
                 // RFC 9429 §5.2.2 and RFC 9143 §7.5.3. Keep the MID for correlation,
                 // without advertising a track, transport or BUNDLE membership.
@@ -1161,9 +1271,9 @@ impl RTCPeerConnection {
                 return Err(Error::ErrSDPMediaSectionTrackInvalid);
             }
 
-            let should_add_candidates = bundle_count == 0;
+            let should_add_candidates = tag == Some(i);
 
-            let should_add_id = if m.data {
+            if m.data {
                 let params = AddDataMediaSectionParams {
                     should_add_candidates,
                     mid_value: m.mid.clone(),
@@ -1174,7 +1284,6 @@ impl RTCPeerConnection {
                     sctp_init: params.sctp_init.clone(),
                 };
                 d = add_data_media_section(d, &media_dtls_fingerprints, candidates, params)?;
-                true
             } else {
                 let params = AddTransceiverSdpParams {
                     should_add_candidates,
@@ -1184,8 +1293,9 @@ impl RTCPeerConnection {
                     ignore_rid_pause_for_recv: params.ignore_rid_pause_for_recv,
                     write_ssrc_attributes_for_simulcast: params.write_ssrc_attributes_for_simulcast,
                     role: params.role,
+                    codecs: std::mem::take(&mut section_codecs[i]),
                 };
-                let (d1, should_add_id) = RTCPeerConnection::add_transceiver_sdp(
+                (d, _) = RTCPeerConnection::add_transceiver_sdp(
                     d,
                     &media_dtls_fingerprints,
                     media_engine,
@@ -1195,19 +1305,6 @@ impl RTCPeerConnection {
                     m,
                     params,
                 )?;
-                d = d1;
-                should_add_id
-            };
-
-            if should_add_id {
-                if bundle_match(params.match_bundle_group.as_ref(), &m.mid) {
-                    append_bundle(&m.mid, &mut bundle_value, &mut bundle_count);
-                } else if let Some(desc) = d.media_descriptions.last_mut() {
-                    desc.media_name.port = RangedPort {
-                        value: 0,
-                        range: None,
-                    }
-                }
             }
         }
 
@@ -1230,8 +1327,10 @@ impl RTCPeerConnection {
             d = d.with_property_attribute(ATTR_KEY_EXTMAP_ALLOW_MIXED.to_owned());
         }
 
-        if bundle_count > 0 {
-            d = d.with_value_attribute(ATTR_KEY_GROUP.to_owned(), bundle_value);
+        if is_bundled && !accepted.is_empty() {
+            let mids = accepted.iter().map(|&i| media_sections[i].mid.as_str());
+            let group: Vec<&str> = std::iter::once("BUNDLE").chain(mids).collect();
+            d = d.with_value_attribute(ATTR_KEY_GROUP.to_owned(), group.join(" "));
         }
 
         Ok(d)
@@ -1247,113 +1346,228 @@ pub(crate) fn get_mid_value(media: &MediaDescription) -> Option<&String> {
     None
 }
 
-pub(crate) fn get_peer_direction(media: &MediaDescription) -> RTCRtpTransceiverDirection {
-    for a in &media.attributes {
-        let direction = RTCRtpTransceiverDirection::from(a.key.as_str());
-        if direction != RTCRtpTransceiverDirection::Unspecified {
-            return direction;
-        }
-    }
-    RTCRtpTransceiverDirection::Unspecified
+/// The direction of a media section of `desc`: its own, or else that of the session, or else
+/// `sendrecv` (RFC 8866 section 6.7, RFC 3264 section 6.1).
+pub(crate) fn get_peer_direction(
+    desc: &SessionDescription,
+    media: &MediaDescription,
+) -> RTCRtpTransceiverDirection {
+    media
+        .attributes
+        .iter()
+        .chain(&desc.attributes)
+        .map(|a| RTCRtpTransceiverDirection::from(a.key.as_str()))
+        .find(|direction| *direction != RTCRtpTransceiverDirection::Unspecified)
+        .unwrap_or(RTCRtpTransceiverDirection::Sendrecv)
 }
 
-pub(crate) fn extract_fingerprint(desc: &SessionDescription) -> Result<(String, String)> {
+/// The identification tags of the BUNDLE groups of `desc`.
+fn get_bundle_groups(desc: &SessionDescription) -> impl Iterator<Item = Vec<&str>> {
+    desc.attributes
+        .iter()
+        .filter(|a| a.key == ATTR_KEY_GROUP)
+        .filter_map(|a| a.value.as_ref())
+        .filter_map(|group| {
+            let mut group = group.split_whitespace();
+            (group.next() == Some("BUNDLE")).then(|| group.collect())
+        })
+}
+
+/// The value of the BUNDLE group of `desc`, starting with `BUNDLE`, if it has one.
+pub(crate) fn get_bundle_group(desc: &SessionDescription) -> Option<&String> {
+    desc.attributes
+        .iter()
+        .filter(|a| a.key == ATTR_KEY_GROUP)
+        .filter_map(|a| a.value.as_ref())
+        .find(|group| group.split_whitespace().next() == Some("BUNDLE"))
+}
+
+/// Marks an offered section as one that is rejected.
+fn reject(media: &mut MediaDescription) {
+    media.media_name.port.value = 0;
+    media.attributes.retain(|a| a.key != "bundle-only");
+}
+
+/// `offer` as far as one transport can serve it: the sections of a BUNDLE group, or without one a
+/// single section. The others, each with a transport of its own, are marked as rejected.
+///
+/// The group that is left starts with the section whose transport it is: the first that is going to
+/// be accepted, by `is_usable`, and has a port. Without one there is no group, and what is
+/// `a=bundle-only` is rejected (RFC 9143 section 7.3.1).
+pub(crate) fn with_one_transport(
+    mut offer: SessionDescription,
+    is_usable: impl Fn(&MediaDescription) -> bool,
+) -> SessionDescription {
+    fn mid_of(media: &MediaDescription) -> Option<&str> {
+        get_mid_value(media).map(String::as_str)
+    }
+    let with_port: Vec<&MediaDescription> = offer
+        .media_descriptions
+        .iter()
+        .filter(|m| m.media_name.port.value != 0)
+        .collect();
+    let usable = with_port.iter().filter(|m| is_usable(m));
+    let usable: Vec<&str> = usable.filter_map(|m| mid_of(m)).collect();
+    let group = get_bundle_groups(&offer).find_map(|mids| {
+        let tag = *mids.iter().find(|mid| usable.contains(mid))?;
+        let others = mids.into_iter().filter(|mid| *mid != tag);
+        Some(std::iter::once(tag).chain(others).collect::<Vec<_>>())
+    });
+    let is_group = group.is_some();
+    let served = group.unwrap_or_else(|| {
+        // If nothing is usable, the answer rejects this one as well.
+        let first = with_port.first().and_then(|m| mid_of(m));
+        usable.first().copied().or(first).into_iter().collect()
+    });
+    let served: Vec<String> = served.into_iter().map(str::to_owned).collect();
+
+    for media in &mut offer.media_descriptions {
+        if !get_mid_value(media).is_some_and(|mid| served.contains(mid)) {
+            reject(media);
+        }
+    }
+    offer.attributes.retain(|a| a.key != ATTR_KEY_GROUP);
+    if is_group {
+        let group = format!("BUNDLE {}", served.join(" "));
+        offer = offer.with_value_attribute(ATTR_KEY_GROUP.to_owned(), group);
+    }
+    offer
+}
+
+/// The section whose transport attributes are those of the one transport there is: the tagged
+/// section of the BUNDLE group (RFC 9143 section 7.1.3), or else the first that is not rejected, if
+/// possible one with media.
+fn get_transport_section(desc: &SessionDescription) -> Option<&MediaDescription> {
+    let sections = || desc.media_descriptions.iter().filter(|m| !m.is_rejected());
+    get_bundle_groups(desc)
+        .flatten()
+        .find_map(|tag| sections().find(|m| get_mid_value(m).is_some_and(|mid| mid == tag)))
+        .or_else(|| sections().find(|m| !is_inactive(desc, m)))
+        .or_else(|| sections().next())
+}
+
+fn is_inactive(desc: &SessionDescription, media: &MediaDescription) -> bool {
+    get_peer_direction(desc, media) == RTCRtpTransceiverDirection::Inactive
+}
+
+/// The value of `a=setup` for the transport: that of its section, or else that of the session, or
+/// else the first of another section.
+pub(crate) fn get_connection_setup(desc: &SessionDescription) -> Option<&str> {
+    fn of_section(media: &MediaDescription) -> Option<&str> {
+        media.attribute(ATTR_KEY_CONNECTION_SETUP).flatten()
+    }
+    let mut sections = desc.media_descriptions.iter().filter(|m| !m.is_rejected());
+    get_transport_section(desc)
+        .and_then(of_section)
+        .or_else(|| {
+            desc.attribute(ATTR_KEY_CONNECTION_SETUP)
+                .map(String::as_str)
+        })
+        .or_else(|| sections.find_map(of_section))
+}
+
+/// The fingerprints that the certificate of the peer has to match one of.
+///
+/// One at session level is only for the sections that have none of their own (RFC 8122 section 5).
+/// Of several, those with the preferred hash function count (RFC 8122 section 5.1).
+pub(crate) fn extract_fingerprints(desc: &SessionDescription) -> Result<Vec<RTCDtlsFingerprint>> {
+    let session = parse_fingerprints(&desc.attributes)?;
+    let mut sections = vec![];
+    for media in desc.media_descriptions.iter().filter(|m| !m.is_rejected()) {
+        sections.push(parse_fingerprints(&media.attributes)?);
+    }
+    let transport = get_transport_section(desc)
+        .map(|media| parse_fingerprints(&media.attributes))
+        .transpose()?
+        .unwrap_or_default();
+
+    let fingerprints = [transport, session]
+        .into_iter()
+        .chain(sections.iter().cloned())
+        .find(|fingerprints| !fingerprints.is_empty())
+        .ok_or(Error::ErrSessionDescriptionNoFingerprint)?;
+
+    // All sections share the transport, so none can ask for another certificate.
+    let is_same = |section: &Vec<RTCDtlsFingerprint>| {
+        section.len() == fingerprints.len() && section.iter().all(|f| fingerprints.contains(f))
+    };
+    if sections
+        .iter()
+        .any(|section| !section.is_empty() && !is_same(section))
+    {
+        return Err(Error::ErrSessionDescriptionConflictingFingerprints);
+    }
+    Ok(fingerprints)
+}
+
+/// The `a=fingerprint` lines among `attributes`, only the SHA-256 ones if there are any.
+fn parse_fingerprints(attributes: &[Attribute]) -> Result<Vec<RTCDtlsFingerprint>> {
     let mut fingerprints = vec![];
-
-    if let Some(fingerprint) = desc.attribute("fingerprint") {
-        fingerprints.push(fingerprint.clone());
+    for attribute in attributes.iter().filter(|a| a.key == "fingerprint") {
+        let value = attribute.value.as_deref().unwrap_or_default();
+        let mut parts = value.split_whitespace();
+        let (Some(algorithm), Some(value), None) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(Error::ErrSessionDescriptionInvalidFingerprint);
+        };
+        fingerprints.push(RTCDtlsFingerprint {
+            algorithm: algorithm.to_lowercase(),
+            value: value.to_lowercase(),
+        });
     }
-
-    for m in &desc.media_descriptions {
-        if let Some(fingerprint) = m.attribute("fingerprint").and_then(|o| o) {
-            fingerprints.push(fingerprint.to_owned());
-        }
+    if fingerprints.iter().any(|f| f.algorithm == "sha-256") {
+        fingerprints.retain(|f| f.algorithm == "sha-256");
     }
-
-    if fingerprints.is_empty() {
-        return Err(Error::ErrSessionDescriptionNoFingerprint);
-    }
-
-    for m in 1..fingerprints.len() {
-        if fingerprints[m] != fingerprints[0] {
-            return Err(Error::ErrSessionDescriptionConflictingFingerprints);
-        }
-    }
-
-    let parts: Vec<&str> = fingerprints[0].split(' ').collect();
-    if parts.len() != 2 {
-        return Err(Error::ErrSessionDescriptionInvalidFingerprint);
-    }
-
-    Ok((parts[1].to_owned(), parts[0].to_owned()))
+    Ok(fingerprints)
 }
 
+/// The ICE credentials and candidates of the transport.
+///
+/// Those at session level are only for the sections without their own (RFC 8839 section 5.4), and in
+/// a BUNDLE group those of the tagged section count (RFC 9143 section 7.1.3): the others can have
+/// different ones (RFC 9429 section 5.2.1), with candidates of transports that are not used.
 pub(crate) fn extract_ice_details(
     desc: &SessionDescription,
 ) -> Result<(String, String, Vec<Candidate>)> {
+    fn own<'a>(media: &'a MediaDescription, key: &str) -> Option<&'a str> {
+        media.attribute(key).flatten()
+    }
+    let sections = || desc.media_descriptions.iter().filter(|m| !m.is_rejected());
+    let transport = get_transport_section(desc);
+    let of_transport = |key: &str| {
+        transport
+            .and_then(|media| own(media, key))
+            .or_else(|| desc.attribute(key).map(String::as_str))
+            .or_else(|| sections().find_map(|media| own(media, key)))
+    };
+    let ufrag = of_transport("ice-ufrag").ok_or(Error::ErrSessionDescriptionMissingIceUfrag)?;
+    let pwd = of_transport("ice-pwd").ok_or(Error::ErrSessionDescriptionMissingIcePwd)?;
+
+    let bundled: Vec<&str> = get_bundle_groups(desc).next().unwrap_or_default();
     let mut candidates = vec![];
-
-    // Backup ufrag/pwd is the first inactive credentials found.
-    // We will return the backup credentials to solve the corner case where
-    // all media lines/transceivers are set to inactive.
-    //
-    // This should probably be handled in a better way by the caller.
-    let mut backup_ufrag = None;
-    let mut backup_pwd = None;
-
-    let mut remote_ufrag = desc.attribute("ice-ufrag").map(|s| s.as_str());
-    let mut remote_pwd = desc.attribute("ice-pwd").map(|s| s.as_str());
-
-    for m in &desc.media_descriptions {
-        if m.is_rejected() {
-            continue;
-        }
-        let ufrag = m.attribute("ice-ufrag").and_then(|o| o);
-        let pwd = m.attribute("ice-pwd").and_then(|o| o);
-
-        if m.attribute(ATTR_KEY_INACTIVE).is_some() {
-            if backup_ufrag.is_none() {
-                backup_ufrag = ufrag;
+    for media in sections() {
+        let has_other_ufrag = own(media, "ice-ufrag").is_some_and(|own| own != ufrag);
+        let has_other_pwd = own(media, "ice-pwd").is_some_and(|own| own != pwd);
+        if has_other_ufrag || has_other_pwd {
+            // Only an answer has such a section, and there is no transport for its media.
+            let is_bundled =
+                get_mid_value(media).is_some_and(|mid| bundled.contains(&mid.as_str()));
+            if is_bundled || is_inactive(desc, media) {
+                continue;
             }
-            if backup_pwd.is_none() {
-                backup_pwd = pwd;
-            }
-            continue;
+            return Err(if has_other_ufrag {
+                Error::ErrSessionDescriptionConflictingIceUfrag
+            } else {
+                Error::ErrSessionDescriptionConflictingIcePwd
+            });
         }
-
-        if remote_ufrag.is_none() {
-            remote_ufrag = ufrag;
-        }
-        if remote_pwd.is_none() {
-            remote_pwd = pwd;
-        }
-
-        if ufrag.is_some() && ufrag != remote_ufrag {
-            return Err(Error::ErrSessionDescriptionConflictingIceUfrag);
-        }
-        if pwd.is_some() && pwd != remote_pwd {
-            return Err(Error::ErrSessionDescriptionConflictingIcePwd);
-        }
-
-        for a in &m.attributes {
-            if a.is_ice_candidate()
-                && let Some(value) = &a.value
-            {
-                let c: Candidate = unmarshal_candidate(value)?;
-                //let candidate = RTCIceCandidate::from(&c);
-                candidates.push(c);
+        for a in media.attributes.iter().filter(|a| a.is_ice_candidate()) {
+            if let Some(value) = &a.value {
+                candidates.push(unmarshal_candidate(value)?);
             }
         }
     }
-
-    let remote_ufrag = remote_ufrag
-        .or(backup_ufrag)
-        .ok_or(Error::ErrSessionDescriptionMissingIceUfrag)?;
-    let remote_pwd = remote_pwd
-        .or(backup_pwd)
-        .ok_or(Error::ErrSessionDescriptionMissingIcePwd)?;
-
-    Ok((remote_ufrag.to_owned(), remote_pwd.to_owned(), candidates))
+    Ok((ufrag.to_owned(), pwd.to_owned(), candidates))
 }
 
 pub(crate) fn is_lite_set(desc: &SessionDescription) -> bool {
@@ -1450,10 +1664,10 @@ pub(crate) fn get_by_mid<'a>(
 pub(crate) fn get_application_media(desc: &SessionDescription) -> Option<&MediaDescription> {
     desc.media_descriptions
         .iter()
-        .find(|media_description| media_description.is_webrtc_datachannel())
+        .find(|media| media.is_webrtc_datachannel() && !media.is_rejected())
 }
 
-/// have_data_channel return MediaDescription with MediaName equal application
+/// have_data_channel return MediaDescription with MediaName equal application, if not rejected
 pub(crate) fn have_data_channel(
     desc: &session_description::RTCSessionDescription,
 ) -> Option<&MediaDescription> {

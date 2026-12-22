@@ -73,8 +73,11 @@ impl NackResponderBuilder {
 
 /// Per-stream state for the responder.
 struct LocalStream {
-    /// Buffer of sent packets for retransmission.
-    send_buffer: SendBuffer,
+    /// Buffer of sent packets for retransmission. `None` while a renegotiation has given up NACK:
+    /// the stream is kept for its RTX sequence numbers, which SRTP allows to be used only once.
+    send_buffer: Option<SendBuffer>,
+    /// Payload type of the stream.
+    payload_type: u8,
     /// RTX SSRC for RFC4588 retransmission (if configured).
     ssrc_rtx: Option<u32>,
     /// RTX payload type for RFC4588 retransmission (if configured).
@@ -133,13 +136,14 @@ impl NackResponderInterceptor {
         let Some(stream) = self.streams.get_mut(&nack.media_ssrc) else {
             return;
         };
+        let Some(send_buffer) = &mut stream.send_buffer else {
+            return;
+        };
 
         // Queue retransmissions
         for seq in nack.nacks.iter().flat_map(|nack_pair| *nack_pair) {
             let Some(original_packet) =
-                stream
-                    .send_buffer
-                    .get_to_retransmit(seq, now, MIN_RETRANSMIT_INTERVAL)
+                send_buffer.get_to_retransmit(seq, now, MIN_RETRANSMIT_INTERVAL)
             else {
                 continue;
             };
@@ -192,7 +196,7 @@ impl NackResponderInterceptor {
                 original_packet.clone()
             };
 
-            stream.send_buffer.set_retransmitted(seq, now);
+            send_buffer.set_retransmitted(seq, now);
 
             // Tagged so a send history downstream counts it as new bytes on the wire rather
             // than as the original transmission. A bandwidth estimator that cannot tell the two
@@ -242,7 +246,9 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for NackResponderInterceptor {
             && let Some(stream) = self.streams.get_mut(&rtp_packet.header.ssrc)
         {
             stream.earn_budget(rtp_packet);
-            stream.send_buffer.add(rtp_packet.clone());
+            if let Some(send_buffer) = &mut stream.send_buffer {
+                send_buffer.add(rtp_packet.clone());
+            }
         }
 
         self.write_queue.push_back(msg);
@@ -266,14 +272,27 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for NackResponderInterceptor {
 
 impl Interceptor for NackResponderInterceptor {
     fn bind_local_stream(&mut self, info: &StreamInfo) {
-        if stream_supports_nack(info)
-            && let Some(send_buffer) = SendBuffer::new(self.size)
-        {
+        if !stream_supports_nack(info) {
+            if let Some(stream) = self.streams.get_mut(&info.ssrc) {
+                stream.send_buffer = None;
+            }
+        } else if let Some(send_buffer) = SendBuffer::new(self.size) {
+            if let Some(stream) = self.streams.get_mut(&info.ssrc) {
+                stream.ssrc_rtx = info.ssrc_rtx;
+                stream.payload_type_rtx = info.payload_type_rtx;
+                // The new RTX payload type does not stand for packets of another payload type.
+                if stream.payload_type != info.payload_type || stream.send_buffer.is_none() {
+                    stream.payload_type = info.payload_type;
+                    stream.send_buffer = Some(send_buffer);
+                }
+                return;
+            }
             let max_budget = MIN_BUDGET_PACKETS.max(self.size.into()) * BUDGET_PER_PACKET;
             self.streams.insert(
                 info.ssrc,
                 LocalStream {
-                    send_buffer,
+                    send_buffer: Some(send_buffer),
+                    payload_type: info.payload_type,
                     ssrc_rtx: info.ssrc_rtx,
                     payload_type_rtx: info.payload_type_rtx,
                     rtx_sequence_number: 0,

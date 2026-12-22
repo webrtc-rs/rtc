@@ -249,8 +249,11 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for ReceiverReportInterceptor {
 
 impl Interceptor for ReceiverReportInterceptor {
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
-        let stream = ReceiverStream::new(info.ssrc, info.clock_rate);
-        self.streams.insert(info.ssrc, stream);
+        // If it is bound again, its counts go on.
+        self.streams
+            .entry(info.ssrc)
+            .or_insert_with(|| ReceiverStream::new(info.ssrc, info.clock_rate))
+            .set_clock_rate(info.clock_rate);
     }
 
     fn unbind_remote_stream(&mut self, info: &StreamInfo) {

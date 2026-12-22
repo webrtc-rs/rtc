@@ -260,7 +260,9 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for NackGeneratorInterceptor {
 
 impl Interceptor for NackGeneratorInterceptor {
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
-        if stream_supports_nack(info)
+        if !stream_supports_nack(info) {
+            self.unbind_remote_stream(info);
+        } else if !self.receive_logs.contains_key(&info.ssrc)
             && let Some(receive_log) = ReceiveLog::new(self.size)
         {
             self.receive_logs.insert(info.ssrc, receive_log);

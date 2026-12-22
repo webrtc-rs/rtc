@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SettingEngineBuilder::with_ice_restart_credentials` takes a function that provides the ICE
+  credentials for each ICE restart ([webrtc#1001](https://github.com/webrtc-rs/webrtc/issues/1001)).
 - **`RTCTrackEvent::OnMute` and `RTCTrackEvent::OnUnmute`**
   ([#382](https://github.com/webrtc-rs/rtc/issues/382)). A remote track is muted when a session
   description stops this side receiving on its transceiver, as when the remote peer sets the
@@ -117,6 +119,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `H264Payloader::with_preserve_nalus` sends AUD, filler data, SPS and PPS NAL units on their own
   and in input order, instead of dropping AUD and filler data and aggregating SPS and PPS into a
   STAP-A. The depacketized access unit is then the one that was packetized. Off by default.
+- `rtc_ice::Agent::new_with_nat_1to1_ips` builds an agent with 1:1 NAT mappings
+  ([webrtc#985](https://github.com/webrtc-rs/webrtc/issues/985)), leaving `AgentConfig` as it was.
 
 ### Changed
 
@@ -134,6 +138,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose padding count is 0 ([#327](https://github.com/webrtc-rs/rtc/issues/327)). The count includes
   the octet that holds it (RFC 3550 section 5.1), so such a packet is malformed; its last octet used
   to be taken for payload. A peer connection drops such a packet with a warning.
+- `RTCRtpTransceiver::set_codec_preferences` no longer adds RTX, RED and FEC codecs that the
+  preferences leave out ([#328](https://github.com/webrtc-rs/rtc/issues/328)). The W3C text has the
+  method "disable the negotiation of specific codecs (including RTX/RED/FEC)". **An application that
+  prefers only, say, VP8 loses retransmission unless it lists VP8's RTX codec too.** Preferences of
+  only such codecs, with one payload type for different codecs, or with a payload type that is not 0
+  to 63 or 96 to 127 (RFC 5761 section 4) are refused with `InvalidModificationError`. Without
+  preferences nothing changes: a track's codec still brings its repair codecs along.
+- `get_capabilities` of `RTCRtpSender` and `RTCRtpReceiver` returns the media engine's codecs of the
+  kind ([#328](https://github.com/webrtc-rs/rtc/issues/328)), not the codecs in use, of which there
+  were none before negotiation.
+- The ICE agent replaces each reflexive local candidate with its base when it forms the checklist,
+  and drops the pairs that become redundant (RFC 8445 §6.1.2.4)
+  ([webrtc#985](https://github.com/webrtc-rs/webrtc/issues/985)). A server reflexive candidate,
+  gathered from STUN or from a 1:1 NAT mapping, is still advertised, but checks go only from its
+  base, so `get_stats` no longer reports a srflx candidate pair beside its host pair.
+- Local candidates are redundant only when both their address and their base are equal (RFC 8445
+  §5.1.3). Two local bases behind one external address both stay usable; the address is signaled
+  once.
+- With `MulticastDnsMode::QueryAndGather`, a server reflexive candidate whose base is the mDNS-hidden
+  host is signaled with `raddr 0.0.0.0 rport 9` (`::` for IPv6), as RFC 8839 §5.1 specifies for a
+  related address kept private. `Candidate::related_address` returns these values; `base_addr`
+  still returns the base.
 - DTLS handshake retransmissions now use exponential backoff per
   [RFC 6347 §4.2.4.1](https://www.rfc-editor.org/rfc/rfc6347#section-4.2.4.1).
   With the default one-second initial timeout and seven retries, an unanswered
@@ -189,10 +215,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   type 116 is no longer present. ULPFEC will return to the defaults once receive-side recovery
   is implemented.
 - Upgrade `nix` to the newer version that allow compile `ohos` targets.
+- Upgrade dependencies to their current major lines
+  ([#330](https://github.com/webrtc-rs/rtc/issues/330)): `aes` 0.9, `ctr` 0.10, `ccm` 0.6,
+  `hmac` 0.13, `sha1` and `md-5` 0.11 in `rtc-crypto`; `x509-parser` 0.18, `der-parser` 10 and
+  `pem` 4 in `rtc-dtls` and `rtc`; `bitflags` 2 in `rtc-shared`. None of them appears in a
+  public API. A downstream graph no longer builds a second RustCrypto stack, `pem`, `bitflags`,
+  `thiserror` 1 or `rand_core` 0.6 because of rtc. SRTP AES-CM/HMAC-SHA1 protect and unprotect
+  run 35-49% faster on Apple silicon.
 
 ### Deprecated
 
--
+- `SettingEngine::set_ice_credentials`: use `SettingEngineBuilder::with_ice_credentials`.
 
 ### Removed
 
@@ -227,6 +260,105 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- An ICE restart also replaces credentials set with `SettingEngineBuilder::with_ice_credentials`
+  (RFC 8445 §9). It kept them, so the peer could not see the restart. The `ice_restart` option has no
+  effect on an initial offer (RFC 9429 §5.2.3.1).
+- **Offers as endpoints other than browsers make them.**
+  - A session-level `a=fingerprint` that differs from the media-level one is no longer a conflict:
+    it is only for the sections without their own (RFC 8122 §5; [webrtc#994](https://github.com/webrtc-rs/webrtc/issues/994)).
+  - An offer with `a=setup:active` is answered `passive`, and one with `passive` is answered
+    `active`, also over `with_answering_dtls_role` (RFC 4145 §4.1; [webrtc#995](https://github.com/webrtc-rs/webrtc/issues/995)).
+  - `RTCRtpSender::write_rtp` drops packets, without an error, while the negotiated direction does
+    not let this side send, or the track is not negotiated yet (RFC 9429 §5.11; [webrtc#996](https://github.com/webrtc-rs/webrtc/issues/996)).
+  - A section offered with another media type than before is rejected as the type offered, instead
+    of being answered with the old one (RFC 3264 §6.1; [webrtc#997](https://github.com/webrtc-rs/webrtc/issues/997)).
+  - A section without a direction has that of the session, or else is `sendrecv`, and one of an
+    unknown media type is rejected. Both were left out of the answer (RFC 3264 §6; [webrtc#998](https://github.com/webrtc-rs/webrtc/issues/998)).
+  - A stream whose SSRC is not signaled is received also if the application has tracks that are not
+    negotiated yet, and one without `a=msid` gets a track id and a default stream id
+    (RFC 8834 §4.8, RFC 8830 §3.1; [webrtc#999](https://github.com/webrtc-rs/webrtc/issues/999)).
+  - A data channel section with port 0 is rejected, and rejected sections have no candidates
+    (RFC 3264 §8.2; [webrtc#1000](https://github.com/webrtc-rs/webrtc/issues/1000)).
+  - Of an offer without a BUNDLE group the first section that can be accepted is, and the others
+    are rejected. Their ICE credentials and fingerprints no longer make the offer fail
+    (RFC 8122 §5; [webrtc#994](https://github.com/webrtc-rs/webrtc/issues/994), [webrtc#1000](https://github.com/webrtc-rs/webrtc/issues/1000)).
+  - The ICE credentials of a section go before those of the session (RFC 8839 §5.4), and in a BUNDLE
+    group those of the tagged section count, which can differ from the others (RFC 9143 §7.1.3).
+    A group without a section that can be tagged is none, and its `a=bundle-only` sections are
+    rejected (RFC 9143 §7.3.1).
+  - A remote description that is refused leaves the signaling state, the transceivers and the media
+    as they were (RFC 9429 §5.10; [webrtc#1001](https://github.com/webrtc-rs/webrtc/issues/1001)).
+- Codec preferences reach the SDP as the application gave them and stay in effect
+  ([#328](https://github.com/webrtc-rs/rtc/issues/328)). Format parameters such as `sprop-stereo=1`
+  and the RTCP feedback were replaced with the media engine's, and every remote description replaced
+  the preferences. Now only `set_codec_preferences` changes them (W3C webrtc-pc). An answer has
+  those of them that were offered, with the offer's payload types, and rejects a section that offers
+  none, which includes another H.264 packetization mode or profile (RFC 9429 section 5.3.1, RFC 6184
+  section 8.2.2). Every later offer has all of them again, also those an answer left out (RFC 9429
+  section 5.2.2), and codecs that were not negotiated so far can be preferred. An answer does not
+  raise the level of H.264 or H.265 beyond what the offer allows (RFC 6184 section 8.2.2, RFC 7798
+  section 7.2.2), and an offer moves a codec to another payload type where a different section
+  describes that one differently (RFC 9143 section 9.1.1, RFC 8859 section 4.7). An answer keeps the
+  offer's payload types, so sections that share one agree on a description there, with the lowest
+  limits any of their preferences has.
+- Each media section keeps the payload types that the remote side has for it, also without codec
+  preferences ([#328](https://github.com/webrtc-rs/rtc/issues/328)). Every section had those of the
+  first one with that codec, so an answer to a section with others was wrong and media was sent with
+  a payload type the remote side had not offered there (RFC 9429 section 5.11). A section can also
+  have codecs that the first one does not, and one that offers no supported codec is rejected (RFC
+  9429 section 5.3.1), where `create_answer` failed with `ErrSenderWithNoCodecs` or the answer had
+  codecs that were not offered. A rollback brings the payload types before the offer back.
+- Retransmissions and FEC have the right payload type after a renegotiation changes it. Interceptors
+  kept the first one. `Interceptor::bind_local_stream` is now called again in that case, and the
+  sequence numbers of the RTX and FEC streams go on.
+- RTCP feedback follows a renegotiation that only changes feedback
+  ([#328](https://github.com/webrtc-rs/rtc/issues/328)). NACKs and retransmissions went on after
+  NACK was no longer negotiated, against RFC 4585 section 4.2, and did not start if it was added.
+  `Interceptor::bind_local_stream` and `bind_remote_stream` are called again for a stream whenever
+  its `StreamInfo` changes.
+- A remote media section whose `a=msid` has no track id gets a receiver track
+  ([#339](https://github.com/webrtc-rs/rtc/issues/339)). RFC 8830 makes the appdata optional and
+  RFC 9429 section 5.2.1 has senders omit it, but such sections had no track and their media was
+  dropped. The receiver now assigns the track id (RFC 8830 section 3) and keeps the one already
+  associated with the section across renegotiation, including when a later description drops the
+  appdata. Several media sections without `a=ssrc` lines no longer fail
+  `set_remote_description`: their streams are identified by the MID header extension (RFC 9143
+  section 9.2), and an RTX or FEC packet does not claim a section. When the sender of such a
+  section moves to another SSRC, that one takes over the track, and `OnOpen` fires again for the
+  track with the new SSRC. Late packets of the old SSRC do not take the track back. A stream with
+  a MID that no section has is discarded, also when there is only one section. Reapplying such a
+  description does not open the track again, nor does moving a track to another stream, and a
+  section's tracks no longer depend on whether its `a=msid` and `a=ssrc-group` lines come before
+  or after its `a=ssrc` lines. The `trackIdentifier` of inbound statistics follows a track whose
+  id changes.
+- GCC's overuse detector compares the delay trend scaled by the number of readings so far (at most
+  60) with its threshold, and skips the first reading, as Pion's `adaptive_threshold.go` does
+  (libwebrtc's "modified trend" is similar). Before, the raw per-group gradient (a fraction of a
+  millisecond on a slowly growing queue) was compared with a 12.5 ms threshold, so queues grew for
+  seconds before any backoff. GCC's rate controller also stops an increase that would cross 1.5x
+  the received rate at that bound, as the multiplicative branch of Pion's `rate_controller.go`
+  does; a target already above it keeps growing, so app-limited senders can still climb, and an
+  increase never lowers the target (Pion's additive branch can).
+- `SettingEngineBuilder::with_nat_1to1_ips` takes effect again
+  ([webrtc#985](https://github.com/webrtc-rs/webrtc/issues/985)). The IPs were stored but never
+  used, so host candidates kept their private addresses. With `RTCIceCandidateType::Host`, a host
+  candidate is advertised at the external IP mapped to its local one; with
+  `RTCIceCandidateType::Srflx`, a UDP host candidate is followed by a server reflexive candidate
+  at the external IP, related to the host. A local IP without a mapping keeps its address. Each
+  entry is `external` or `external/local`, as in v0.17. An invalid mapping, a host mapping with
+  `MulticastDnsMode::QueryAndGather`, or a mapping whose candidate type is disabled fails
+  peer connection construction. With ICE candidate types limited to srflx, the host still serves as
+  the base of the mapped candidate without being advertised.
+- `RTCRtpSender::replace_track` refuses a track whose RIDs differ from the sender's, or that sets
+  an SSRC, RTX or FEC SSRC other than the sender's, with `ErrRTPSenderNewTrackHasIncorrectEnvelope`
+  ([webrtc#1006](https://github.com/webrtc-rs/webrtc/issues/1006)). Such a track used to be
+  accepted and then sent on RTP streams that were never negotiated or bound to the interceptors.
+  An SSRC the replacement leaves unset takes the sender's, including the RTX and FEC SSRCs the
+  sender minted, so the interceptors and statistics keep following the repair streams.
+  A replacement also keeps the sender's associated media streams and `a=msid`, as in browsers, so
+  a renegotiation after it no longer presents the remote with a second track on the same RTP
+  streams. A sender always has a track: to stop sending, as W3C `replaceTrack(null)` does, use
+  `RTCPeerConnection::remove_track`.
 - `RTCTrackEvent::OnClose` is now emitted
   ([#382](https://github.com/webrtc-rs/rtc/issues/382)). A remote track that opened ends once its
   transceiver stops, through `RTCRtpTransceiver::stop`, a session description that rejects its

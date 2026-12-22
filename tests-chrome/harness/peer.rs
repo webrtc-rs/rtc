@@ -28,8 +28,8 @@ use rtc::{
     rtp_transceiver::{
         RTCRtpReceiverId, RTCRtpTransceiverDirection as Dir, RTCRtpTransceiverInit,
         rtp_sender::{
-            RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
-            RTCRtpHeaderExtensionCapability, RtpCodecKind,
+            RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters,
+            RTCRtpEncodingParameters, RTCRtpHeaderExtensionCapability, RtpCodecKind,
         },
     },
     sansio::Protocol,
@@ -45,15 +45,20 @@ use std::{
 use tokio::net::UdpSocket;
 
 fn add_track(pc: &mut RTCPeerConnection, video: bool, ssrc: u32) -> Result<()> {
+    pc.add_track(track("stream", &format!("track{ssrc}"), video, ssrc))?;
+    Ok(())
+}
+
+fn track(stream: &str, id: &str, video: bool, ssrc: u32) -> MediaStreamTrack {
     let (kind, mime, clock_rate, channels) = if video {
         (RtpCodecKind::Video, "video/VP8", 90000, 0)
     } else {
         (RtpCodecKind::Audio, "audio/opus", 48000, 2)
     };
-    pc.add_track(MediaStreamTrack::new(
-        "stream".into(),
-        format!("track{ssrc}"),
-        format!("track{ssrc}"),
+    MediaStreamTrack::new(
+        stream.into(),
+        id.into(),
+        id.into(),
         kind,
         vec![RTCRtpEncodingParameters {
             rtp_coding_parameters: RTCRtpCodingParameters {
@@ -68,7 +73,105 @@ fn add_track(pc: &mut RTCPeerConnection, video: bool, ssrc: u32) -> Result<()> {
             },
             ..Default::default()
         }],
-    ))?;
+    )
+}
+
+/// Opus with sprop-stereo=1 and without NACK, and VP8 without RTX, each on its transceiver. In
+/// `prefs_browser` under payload types that Chrome's offer does not give them, in `prefs_bundle`
+/// under the same one.
+fn set_preferences(pc: &mut RTCPeerConnection, case: &str) -> Result<()> {
+    let (opus, vp8) = match case {
+        "prefs_browser" => (100, 101),
+        "prefs_bundle" => (120, 120),
+        _ => (111, 96),
+    };
+    let feedback = RTCPFeedback {
+        typ: "transport-cc".into(),
+        parameter: String::new(),
+    };
+    let codecs = [
+        (
+            "audio/opus",
+            48000,
+            2,
+            "minptime=10;useinbandfec=1;sprop-stereo=1",
+            opus,
+        ),
+        ("video/VP8", 90000, 0, "", vp8),
+    ];
+    let ids = pc.get_transceivers().collect::<Vec<_>>();
+    for (id, (mime_type, clock_rate, channels, fmtp, payload_type)) in ids.into_iter().zip(codecs) {
+        pc.rtp_transceiver(id)
+            .context("no transceiver")?
+            .set_codec_preferences(vec![RTCRtpCodecParameters {
+                rtp_codec: RTCRtpCodec {
+                    mime_type: mime_type.into(),
+                    clock_rate,
+                    channels,
+                    sdp_fmtp_line: fmtp.into(),
+                    rtcp_feedback: vec![feedback.clone()],
+                },
+                payload_type,
+            }])?;
+    }
+    Ok(())
+}
+
+/// VP8 as payload type 96 with only some RTCP feedback, on one of the transceivers.
+fn set_feedback_preferences(
+    pc: &mut RTCPeerConnection,
+    transceiver: usize,
+    feedback: &[&str],
+) -> Result<()> {
+    let id = pc
+        .get_transceivers()
+        .nth(transceiver)
+        .context("no transceiver")?;
+    pc.rtp_transceiver(id)
+        .context("no transceiver")?
+        .set_codec_preferences(vec![RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: "video/VP8".into(),
+                clock_rate: 90000,
+                channels: 0,
+                sdp_fmtp_line: String::new(),
+                rtcp_feedback: feedback
+                    .iter()
+                    .map(|typ| RTCPFeedback {
+                        typ: (*typ).into(),
+                        parameter: String::new(),
+                    })
+                    .collect(),
+            },
+            payload_type: 96,
+        }])?;
+    Ok(())
+}
+
+/// VP8 with the payload type H.264 is registered with, and H.264 in packetization mode 1 only,
+/// each with RTX.
+fn set_format_preferences(pc: &mut RTCPeerConnection) -> Result<()> {
+    let h264 = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f";
+    let codecs = [
+        ("video/VP8", "", 102),
+        ("video/rtx", "apt=102", 103),
+        ("video/H264", h264, 0),
+        ("video/rtx", "apt=102", 0),
+    ];
+    let codecs = codecs.map(|(mime_type, fmtp, payload_type)| RTCRtpCodecParameters {
+        rtp_codec: RTCRtpCodec {
+            mime_type: mime_type.into(),
+            clock_rate: 90000,
+            channels: 0,
+            sdp_fmtp_line: fmtp.into(),
+            rtcp_feedback: vec![],
+        },
+        payload_type,
+    });
+    let id = pc.get_transceivers().next().context("no transceiver")?;
+    pc.rtp_transceiver(id)
+        .context("no transceiver")?
+        .set_codec_preferences(codecs.to_vec())?;
     Ok(())
 }
 
@@ -101,10 +204,14 @@ pub(super) struct Peer {
     receivers: HashMap<String, RTCRtpReceiverId>,
     sources: HashMap<u32, usize>,
     rids: HashMap<String, u32>,
+    /// Each track the application was told opened: [track id, stream ids].
+    opens: Vec<Value>,
     video_packets: usize,
     audio_packets: usize,
     rtcp: usize,
     sent: usize,
+    /// RTP datagrams that went out.
+    rtp: usize,
     simulcast: bool,
 }
 
@@ -128,7 +235,7 @@ impl Peer {
         } else {
             me.register_default_codecs()?;
         }
-        if case.ends_with("layers") || case == "three_tracks" {
+        if case.ends_with("layers") || case == "three_tracks" || case.starts_with("msid_") {
             for ext in ["mid", "rtp-stream-id", "repaired-rtp-stream-id"] {
                 me.register_header_extension(
                     RTCRtpHeaderExtensionCapability {
@@ -208,6 +315,34 @@ impl Peer {
             }
             "reports_custom" | "reports_default" | "sender_report" | "feedback" | "reflect_rtc"
             | "reflect_browser" | "exact_echo" => add_track(&mut pc, true, 1001)?,
+            "replace" | "replace_renegotiate" | "replace_refused" => {
+                add_track(&mut pc, true, 1001)?
+            }
+            "prefs_rtc" | "prefs_browser" | "prefs_bundle" => {
+                add_track(&mut pc, false, 1002)?;
+                add_track(&mut pc, true, 1001)?;
+                set_preferences(&mut pc, case)?;
+            }
+            "prefs_reoffer" => {
+                add_track(&mut pc, true, 1001)?;
+                add_track(&mut pc, true, 1003)?;
+                set_feedback_preferences(&mut pc, 0, &["transport-cc"])?;
+                set_feedback_preferences(&mut pc, 1, &["transport-cc"])?;
+            }
+            "prefs_answer" => {
+                add_track(&mut pc, true, 1001)?;
+                add_track(&mut pc, true, 1003)?;
+                set_feedback_preferences(&mut pc, 1, &["transport-cc"])?;
+            }
+            "offer_new_type" => {
+                add_track(&mut pc, true, 1001)?;
+                add_track(&mut pc, false, 1002)?;
+            }
+            case if case.starts_with("offer_") => add_track(&mut pc, true, 1001)?,
+            "prefs_formats" => {
+                add_track(&mut pc, true, 1001)?;
+                set_format_preferences(&mut pc)?;
+            }
             "rtcp_rtc" => {
                 pc.add_transceiver_from_kind(
                     RtpCodecKind::Video,
@@ -290,10 +425,12 @@ impl Peer {
             receivers: HashMap::new(),
             sources: HashMap::new(),
             rids: HashMap::new(),
+            opens: vec![],
             video_packets: 0,
             audio_packets: 0,
             rtcp: 0,
             sent: 0,
+            rtp: 0,
             simulcast: false,
         })
     }
@@ -318,7 +455,13 @@ impl Peer {
                 pc.set_remote_description(now, RTCSessionDescription::answer(arg)?)?
             }
             Command::Remote => {
-                pc.set_remote_description(now, RTCSessionDescription::offer(arg)?)?;
+                let result = pc.set_remote_description(now, RTCSessionDescription::offer(arg)?);
+                if let Err(err) = &result
+                    && self.case == "offer_refused"
+                {
+                    return Ok(json!({"refused": err.to_string()}));
+                }
+                result?;
                 if self.case == "disk_after" {
                     add_track(pc, true, 1001)?;
                     add_track(pc, false, 1002)?;
@@ -364,7 +507,25 @@ impl Peer {
                 } else {
                     Dir::Sendrecv
                 }),
+            Command::New if self.case == "prefs_reoffer" => set_feedback_preferences(pc, 1, &[])?,
             Command::New => add_track(pc, true, 1003)?,
+            Command::Replace => {
+                // A track in another stream, sent on the same SSRC, on another SSRC, or of
+                // another kind. The reply is the refusal, if any.
+                let (video, ssrc) = match arg.as_str() {
+                    "same" => (true, 1001),
+                    "ssrc" => (true, 1003),
+                    "audio" => (false, 1001),
+                    _ => anyhow::bail!("unknown replacement {arg}"),
+                };
+                let id = pc.get_senders().next().context("no sender to replace")?;
+                let mut sender = pc.rtp_sender(id).context("no sender to replace")?;
+                let replacement = track("other", "camera", video, ssrc);
+                return Ok(match sender.replace_track(replacement) {
+                    Ok(()) => Value::Null,
+                    Err(err) => json!(format!("{err:?}")),
+                });
+            }
             _ => unreachable!(),
         }
         Ok(Value::Null)
@@ -373,7 +534,7 @@ impl Peer {
     pub fn snapshot(&self) -> Value {
         let counts = self.reports.lock().unwrap();
         json!({"video":self.video_packets,"audio":self.audio_packets,"rtcp":self.rtcp,
-            "tracks":self.receivers.len(),"sources":self.sources,"rids":self.rids,"sent":self.sent,
+            "tracks":self.receivers.len(),"opens":self.opens,"sources":self.sources,"rids":self.rids,"sent":self.sent,"rtp":self.rtp,
             "sr":counts.sr,"rr":counts.rr,"inboundSR":counts.inbound_sr,"requests":counts.requests,
             "connected":self.connected,"opened":self.opened,"closed":self.closed,"messages":self.messages,"resolved":self.resolved})
     }
@@ -418,6 +579,7 @@ impl Peer {
                 progress = true;
                 match event {
                     RTCPeerConnectionEvent::OnTrack(RTCTrackEvent::OnOpen(init)) => {
+                        self.opens.push(json!([init.track_id, init.stream_ids]));
                         self.receivers.insert(init.track_id, init.receiver_id);
                     }
                     RTCPeerConnectionEvent::OnConnectionStateChangeEvent(state) => {
@@ -525,6 +687,12 @@ impl Peer {
                         }
                     }
                 } else if addr.ip().is_loopback() {
+                    // Version 2, and not RTCP (RFC 5761 section 4), whose headers are readable.
+                    if let [128..192, payload_type, ..] = packet.message[..]
+                        && !(64..96).contains(&(payload_type & 0x7f))
+                    {
+                        self.rtp += 1;
+                    }
                     self.socket.send_to(&packet.message, addr).await?;
                 }
             }

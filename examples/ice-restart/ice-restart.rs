@@ -223,6 +223,10 @@ async fn main() -> Result<()> {
 
     let mut buf = vec![0; 2000];
 
+    // One listener for the whole loop: a SIGINT that arrives while the loop is busy outside
+    // `select!` is lost by a listener created anew in each `select!`.
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
     'EventLoop: loop {
         // Process peer connection if it exists
         if let Some(pc) = peer_connection.as_mut() {
@@ -347,7 +351,7 @@ async fn main() -> Result<()> {
                         }
                     }
                 }
-                _ = tokio::signal::ctrl_c() => {
+                _ = &mut ctrl_c => {
                     println!();
                     break 'EventLoop;
                 }
@@ -413,7 +417,7 @@ async fn main() -> Result<()> {
                         }
                     }
                 }
-                _ = tokio::signal::ctrl_c() => {
+                _ = &mut ctrl_c => {
                     println!();
                     break 'EventLoop;
                 }

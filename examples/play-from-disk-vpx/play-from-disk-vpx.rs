@@ -583,7 +583,14 @@ async fn stream_video(
         let samples = (sample_duration.as_secs_f64() * codec.rtp_codec.clock_rate as f64) as u32;
         let packets = packetizer.packetize(Instant::now(), &frame.freeze(), samples)?;
         for packet in packets {
-            video_message_tx.send((video_sender_id, packet)).await?;
+            if video_message_tx
+                .send((video_sender_id, packet))
+                .await
+                .is_err()
+            {
+                // The event loop has exited, as on Ctrl-C: there is nothing left to send to.
+                return Ok(());
+            }
         }
 
         let _ = ticker.tick().await;
@@ -643,7 +650,14 @@ async fn stream_audio(
         let samples = (sample_duration.as_secs_f64() * codec.rtp_codec.clock_rate as f64) as u32;
         let packets = packetizer.packetize(Instant::now(), &page_data.freeze(), samples)?;
         for packet in packets {
-            audio_message_tx.send((audio_sender_id, packet)).await?;
+            if audio_message_tx
+                .send((audio_sender_id, packet))
+                .await
+                .is_err()
+            {
+                // The event loop has exited, as on Ctrl-C: there is nothing left to send to.
+                return Ok(());
+            }
         }
 
         let _ = ticker.tick().await;
