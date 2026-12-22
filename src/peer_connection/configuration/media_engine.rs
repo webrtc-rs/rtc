@@ -83,11 +83,12 @@
 use crate::peer_connection::sdp::{
     MediaDescriptionExt, codecs_from_media_description, rtp_extensions_from_media_description,
 };
+use crate::rtp_transceiver::codec_preferences::{is_rtx, is_same_format};
 use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
 use crate::rtp_transceiver::fmtp;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
-    CodecMatch, RTCRtpCodec, RtpCodecKind, codec_parameters_fuzzy_search,
-    rtcp_feedback_intersection,
+    CodecMatch, RTCRtpCodec, RtpCodecKind, codec_parameters_fuzzy_search, find_rtx_payload_type,
+    parse_rtx_apt, rtcp_feedback_intersection,
 };
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
 use crate::rtp_transceiver::rtp_sender::rtp_header_extension_capability::RTCRtpHeaderExtensionCapability;
@@ -963,6 +964,56 @@ impl MediaEngine {
         }
     }
 
+    /// The codecs of a remote media section that are registered, as the remote side describes them
+    /// but with only the RTCP feedback that is registered too.
+    ///
+    /// Those that match a registered codec exactly, or else, if none does, those that match one
+    /// partially.
+    pub(crate) fn match_remote_codecs(
+        &self,
+        mut codecs: Vec<RTCRtpCodecParameters>,
+        typ: RtpCodecKind,
+    ) -> Result<Vec<RTCRtpCodecParameters>> {
+        let add_if_new = |existing_codecs: &mut Vec<RTCRtpCodecParameters>,
+                          codec: &RTCRtpCodecParameters| {
+            if !existing_codecs
+                .iter()
+                .any(|existing_codec| existing_codec.payload_type == codec.payload_type)
+            {
+                existing_codecs.push(codec.clone());
+            }
+        };
+
+        let mut exact_matches = vec![];
+        let mut partial_matches = vec![];
+
+        // second pass in case there were missed RTX codecs
+        for _ in 0..2 {
+            for remote_codec in &mut codecs {
+                let (local_codec, match_type) =
+                    self.match_remote_codec(remote_codec, typ, &exact_matches, &partial_matches)?;
+
+                remote_codec.rtp_codec.rtcp_feedback = rtcp_feedback_intersection(
+                    &local_codec.rtp_codec.rtcp_feedback,
+                    &remote_codec.rtp_codec.rtcp_feedback,
+                );
+
+                if match_type == CodecMatch::Exact {
+                    add_if_new(&mut exact_matches, remote_codec);
+                } else if match_type == CodecMatch::Partial {
+                    add_if_new(&mut partial_matches, remote_codec);
+                }
+            }
+        }
+
+        // use exact matches when they exist, otherwise fall back to partial
+        if exact_matches.is_empty() {
+            Ok(partial_matches)
+        } else {
+            Ok(exact_matches)
+        }
+    }
+
     /// Update the MediaEngine from a remote description
     pub(crate) fn update_from_remote_description(
         &mut self,
@@ -1001,72 +1052,118 @@ impl MediaEngine {
                 }
             }
 
-            let mut codecs = codecs_from_media_description(media)?;
-
-            let add_if_new = |existing_codecs: &mut Vec<RTCRtpCodecParameters>,
-                              codec: &RTCRtpCodecParameters| {
-                let mut found = false;
-                for existing_codec in existing_codecs.iter() {
-                    if existing_codec.payload_type == codec.payload_type {
-                        found = true;
-                        break;
-                    }
-                }
-
-                if !found {
-                    existing_codecs.push(codec.clone());
-                }
-            };
-
-            let mut exact_matches = vec![];
-            let mut partial_matches = vec![];
-
-            for remote_codec in &mut codecs {
-                let (local_codec, match_type) =
-                    self.match_remote_codec(remote_codec, typ, &exact_matches, &partial_matches)?;
-
-                remote_codec.rtp_codec.rtcp_feedback = rtcp_feedback_intersection(
-                    &local_codec.rtp_codec.rtcp_feedback,
-                    &remote_codec.rtp_codec.rtcp_feedback,
-                );
-
-                if match_type == CodecMatch::Exact {
-                    add_if_new(&mut exact_matches, remote_codec);
-                } else if match_type == CodecMatch::Partial {
-                    add_if_new(&mut partial_matches, remote_codec);
-                }
-            }
-            // second pass in case there were missed RTX codecs
-            for remote_codec in &mut codecs {
-                let (local_codec, match_type) =
-                    self.match_remote_codec(remote_codec, typ, &exact_matches, &partial_matches)?;
-
-                remote_codec.rtp_codec.rtcp_feedback = rtcp_feedback_intersection(
-                    &local_codec.rtp_codec.rtcp_feedback,
-                    &remote_codec.rtp_codec.rtcp_feedback,
-                );
-
-                if match_type == CodecMatch::Exact {
-                    add_if_new(&mut exact_matches, remote_codec);
-                } else if match_type == CodecMatch::Partial {
-                    add_if_new(&mut partial_matches, remote_codec);
-                }
-            }
-
-            // use exact matches when they exist, otherwise fall back to partial
-            if !exact_matches.is_empty() {
-                self.push_codecs(exact_matches, typ);
-            } else if !partial_matches.is_empty() {
-                self.push_codecs(partial_matches, typ);
-            } else {
+            let codecs = self.match_remote_codecs(codecs_from_media_description(media)?, typ)?;
+            if codecs.is_empty() {
                 // no match, not negotiated
                 continue;
             }
+            self.push_codecs(codecs, typ);
 
             self.update_header_extension_from_media_section(media)?;
         }
 
         Ok(())
+    }
+
+    /// The registered codecs, whatever was negotiated.
+    pub(crate) fn registered_codecs_by_kind(&self, kind: RtpCodecKind) -> &[RTCRtpCodecParameters] {
+        match kind {
+            RtpCodecKind::Audio => &self.audio_codecs,
+            RtpCodecKind::Video => &self.video_codecs,
+            RtpCodecKind::Application => &self.application_codecs,
+            RtpCodecKind::Unspecified => &[],
+        }
+    }
+
+    /// The payload types of all codecs, registered or negotiated.
+    pub(crate) fn payload_types(&self) -> Vec<PayloadType> {
+        [
+            &self.audio_codecs,
+            &self.video_codecs,
+            &self.application_codecs,
+            &self.negotiated_audio_codecs,
+            &self.negotiated_video_codecs,
+            &self.negotiated_application_codecs,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|codec| codec.payload_type)
+        .collect()
+    }
+
+    /// The payload types of the codecs of other kinds, registered or negotiated.
+    pub(crate) fn payload_types_of_other_kinds(&self, kind: RtpCodecKind) -> Vec<PayloadType> {
+        [
+            RtpCodecKind::Audio,
+            RtpCodecKind::Video,
+            RtpCodecKind::Application,
+        ]
+        .into_iter()
+        .filter(|other| *other != kind)
+        .flat_map(|other| {
+            self.registered_codecs_by_kind(other)
+                .iter()
+                .chain(self.negotiated_codecs_by_kind(other))
+        })
+        .map(|codec| codec.payload_type)
+        .collect()
+    }
+
+    /// The codecs that remote descriptions gave their payload types.
+    pub(crate) fn negotiated_codecs_by_kind(&self, kind: RtpCodecKind) -> &[RTCRtpCodecParameters] {
+        match kind {
+            RtpCodecKind::Audio => &self.negotiated_audio_codecs,
+            RtpCodecKind::Video => &self.negotiated_video_codecs,
+            RtpCodecKind::Application => &self.negotiated_application_codecs,
+            RtpCodecKind::Unspecified => &[],
+        }
+    }
+
+    /// Adds the codecs of a remote media section, already limited to supported ones, that were not
+    /// negotiated before. For sections with codec preferences: others stay with the codecs of the
+    /// first section, see `update_from_remote_description`.
+    pub(crate) fn add_negotiated_codecs(
+        &mut self,
+        section: &[RTCRtpCodecParameters],
+        kind: RtpCodecKind,
+    ) {
+        let (is_negotiated, negotiated) = match kind {
+            RtpCodecKind::Audio => (self.negotiated_audio, &mut self.negotiated_audio_codecs),
+            RtpCodecKind::Video => (self.negotiated_video, &mut self.negotiated_video_codecs),
+            _ => return,
+        };
+        if !is_negotiated {
+            return;
+        }
+        for codec in section.iter().filter(|codec| !is_rtx(codec)) {
+            let is_known = negotiated.iter().any(|known| {
+                known.payload_type == codec.payload_type
+                    || is_same_format(&known.rtp_codec, &codec.rtp_codec)
+            });
+            if !is_known {
+                negotiated.push(codec.clone());
+            }
+        }
+        for rtx in section.iter().filter(|codec| is_rtx(codec)) {
+            let Some(apt) = parse_rtx_apt(&rtx.rtp_codec.sdp_fmtp_line) else {
+                continue;
+            };
+            // Only if the primary codec has the same payload type here.
+            let has_primary = negotiated.iter().any(|known| {
+                known.payload_type == apt
+                    && section.iter().any(|codec| {
+                        codec.payload_type == apt
+                            && is_same_format(&known.rtp_codec, &codec.rtp_codec)
+                    })
+            });
+            let is_known = find_rtx_payload_type(apt, negotiated).is_some()
+                || negotiated
+                    .iter()
+                    .any(|known| known.payload_type == rtx.payload_type);
+            if has_primary && !is_known {
+                negotiated.push(rtx.clone());
+            }
+        }
     }
 
     pub(crate) fn get_codecs_by_kind(&self, typ: RtpCodecKind) -> Vec<RTCRtpCodecParameters> {

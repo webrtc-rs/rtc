@@ -28,8 +28,8 @@ use rtc::{
     rtp_transceiver::{
         RTCRtpReceiverId, RTCRtpTransceiverDirection as Dir, RTCRtpTransceiverInit,
         rtp_sender::{
-            RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
-            RTCRtpHeaderExtensionCapability, RtpCodecKind,
+            RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters,
+            RTCRtpEncodingParameters, RTCRtpHeaderExtensionCapability, RtpCodecKind,
         },
     },
     sansio::Protocol,
@@ -74,6 +74,105 @@ fn track(stream: &str, id: &str, video: bool, ssrc: u32) -> MediaStreamTrack {
             ..Default::default()
         }],
     )
+}
+
+/// Opus with sprop-stereo=1 and without NACK, and VP8 without RTX, each on its transceiver. In
+/// `prefs_browser` under payload types that Chrome's offer does not give them, in `prefs_bundle`
+/// under the same one.
+fn set_preferences(pc: &mut RTCPeerConnection, case: &str) -> Result<()> {
+    let (opus, vp8) = match case {
+        "prefs_browser" => (100, 101),
+        "prefs_bundle" => (120, 120),
+        _ => (111, 96),
+    };
+    let feedback = RTCPFeedback {
+        typ: "transport-cc".into(),
+        parameter: String::new(),
+    };
+    let codecs = [
+        (
+            "audio/opus",
+            48000,
+            2,
+            "minptime=10;useinbandfec=1;sprop-stereo=1",
+            opus,
+        ),
+        ("video/VP8", 90000, 0, "", vp8),
+    ];
+    let ids = pc.get_transceivers().collect::<Vec<_>>();
+    for (id, (mime_type, clock_rate, channels, fmtp, payload_type)) in ids.into_iter().zip(codecs) {
+        pc.rtp_transceiver(id)
+            .context("no transceiver")?
+            .set_codec_preferences(vec![RTCRtpCodecParameters {
+                rtp_codec: RTCRtpCodec {
+                    mime_type: mime_type.into(),
+                    clock_rate,
+                    channels,
+                    sdp_fmtp_line: fmtp.into(),
+                    rtcp_feedback: vec![feedback.clone()],
+                },
+                payload_type,
+            }])?;
+    }
+    Ok(())
+}
+
+/// VP8 as payload type 96 with only some RTCP feedback, on one of the transceivers.
+fn set_feedback_preferences(
+    pc: &mut RTCPeerConnection,
+    transceiver: usize,
+    feedback: &[&str],
+) -> Result<()> {
+    let id = pc
+        .get_transceivers()
+        .nth(transceiver)
+        .context("no transceiver")?;
+    pc.rtp_transceiver(id)
+        .context("no transceiver")?
+        .set_codec_preferences(vec![RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: "video/VP8".into(),
+                clock_rate: 90000,
+                channels: 0,
+                sdp_fmtp_line: String::new(),
+                rtcp_feedback: feedback
+                    .iter()
+                    .map(|typ| RTCPFeedback {
+                        typ: (*typ).into(),
+                        parameter: String::new(),
+                    })
+                    .collect(),
+            },
+            payload_type: 96,
+        }])?;
+    Ok(())
+}
+
+/// VP8 with the payload type H.264 is registered with, and H.264 in packetization mode 1 only,
+/// each with RTX.
+fn set_format_preferences(pc: &mut RTCPeerConnection) -> Result<()> {
+    let h264 = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f";
+    let codecs = [
+        ("video/VP8", "", 102),
+        ("video/rtx", "apt=102", 103),
+        ("video/H264", h264, 0),
+        ("video/rtx", "apt=102", 0),
+    ];
+    let codecs = codecs.map(|(mime_type, fmtp, payload_type)| RTCRtpCodecParameters {
+        rtp_codec: RTCRtpCodec {
+            mime_type: mime_type.into(),
+            clock_rate: 90000,
+            channels: 0,
+            sdp_fmtp_line: fmtp.into(),
+            rtcp_feedback: vec![],
+        },
+        payload_type,
+    });
+    let id = pc.get_transceivers().next().context("no transceiver")?;
+    pc.rtp_transceiver(id)
+        .context("no transceiver")?
+        .set_codec_preferences(codecs.to_vec())?;
+    Ok(())
 }
 
 // A single red 64x48 VP8 keyframe with the RTP payload descriptor.
@@ -216,6 +315,26 @@ impl Peer {
             | "reflect_browser" | "exact_echo" => add_track(&mut pc, true, 1001)?,
             "replace" | "replace_renegotiate" | "replace_refused" => {
                 add_track(&mut pc, true, 1001)?
+            }
+            "prefs_rtc" | "prefs_browser" | "prefs_bundle" => {
+                add_track(&mut pc, false, 1002)?;
+                add_track(&mut pc, true, 1001)?;
+                set_preferences(&mut pc, case)?;
+            }
+            "prefs_reoffer" => {
+                add_track(&mut pc, true, 1001)?;
+                add_track(&mut pc, true, 1003)?;
+                set_feedback_preferences(&mut pc, 0, &["transport-cc"])?;
+                set_feedback_preferences(&mut pc, 1, &["transport-cc"])?;
+            }
+            "prefs_answer" => {
+                add_track(&mut pc, true, 1001)?;
+                add_track(&mut pc, true, 1003)?;
+                set_feedback_preferences(&mut pc, 1, &["transport-cc"])?;
+            }
+            "prefs_formats" => {
+                add_track(&mut pc, true, 1001)?;
+                set_format_preferences(&mut pc)?;
             }
             "rtcp_rtc" => {
                 pc.add_transceiver_from_kind(
@@ -374,6 +493,7 @@ impl Peer {
                 } else {
                     Dir::Sendrecv
                 }),
+            Command::New if self.case == "prefs_reoffer" => set_feedback_preferences(pc, 1, &[])?,
             Command::New => add_track(pc, true, 1003)?,
             Command::Replace => {
                 // A track in another stream, sent on the same SSRC, on another SSRC, or of

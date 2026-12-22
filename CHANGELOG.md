@@ -116,6 +116,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `RTCRtpTransceiver::set_codec_preferences` no longer adds RTX, RED and FEC codecs that the
+  preferences leave out ([#328](https://github.com/webrtc-rs/rtc/issues/328)). The W3C text has the
+  method "disable the negotiation of specific codecs (including RTX/RED/FEC)". **An application that
+  prefers only, say, VP8 loses retransmission unless it lists VP8's RTX codec too.** Preferences of
+  only such codecs, with one payload type for different codecs, or with a payload type that is not 0
+  to 63 or 96 to 127 (RFC 5761 section 4) are refused with `InvalidModificationError`. Without
+  preferences nothing changes: a track's codec still brings its repair codecs along.
+- `get_capabilities` of `RTCRtpSender` and `RTCRtpReceiver` returns the media engine's codecs of the
+  kind ([#328](https://github.com/webrtc-rs/rtc/issues/328)), not the codecs in use, of which there
+  were none before negotiation.
 - The ICE agent replaces each reflexive local candidate with its base when it forms the checklist,
   and drops the pairs that become redundant (RFC 8445 §6.1.2.4)
   ([webrtc#985](https://github.com/webrtc-rs/webrtc/issues/985)). A server reflexive candidate,
@@ -228,6 +238,34 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- Codec preferences reach the SDP as the application gave them and stay in effect
+  ([#328](https://github.com/webrtc-rs/rtc/issues/328)). Format parameters such as `sprop-stereo=1`
+  and the RTCP feedback were replaced with the media engine's, and every remote description replaced
+  the preferences. Now only `set_codec_preferences` changes them (W3C webrtc-pc). An answer has
+  those of them that were offered, with the offer's payload types, and rejects a section that offers
+  none, which includes another H.264 packetization mode or profile (RFC 9429 section 5.3.1, RFC 6184
+  section 8.2.2). Every later offer has all of them again, also those an answer left out (RFC 9429
+  section 5.2.2), and codecs that were not negotiated so far can be preferred. An answer does not
+  raise the level of H.264 or H.265 beyond what the offer allows (RFC 6184 section 8.2.2, RFC 7798
+  section 7.2.2), and an offer moves a codec to another payload type where a different section
+  describes that one differently (RFC 9143 section 9.1.1, RFC 8859 section 4.7). An answer keeps the
+  offer's payload types, so sections that share one agree on a description there, with the lowest
+  limits any of their preferences has.
+- Each media section keeps the payload types that the remote side has for it, also without codec
+  preferences ([#328](https://github.com/webrtc-rs/rtc/issues/328)). Every section had those of the
+  first one with that codec, so an answer to a section with others was wrong and media was sent with
+  a payload type the remote side had not offered there (RFC 9429 section 5.11). A section can also
+  have codecs that the first one does not, and one that offers no supported codec is rejected (RFC
+  9429 section 5.3.1), where `create_answer` failed with `ErrSenderWithNoCodecs` or the answer had
+  codecs that were not offered. A rollback brings the payload types before the offer back.
+- Retransmissions and FEC have the right payload type after a renegotiation changes it. Interceptors
+  kept the first one. `Interceptor::bind_local_stream` is now called again in that case, and the
+  sequence numbers of the RTX and FEC streams go on.
+- RTCP feedback follows a renegotiation that only changes feedback
+  ([#328](https://github.com/webrtc-rs/rtc/issues/328)). NACKs and retransmissions went on after
+  NACK was no longer negotiated, against RFC 4585 section 4.2, and did not start if it was added.
+  `Interceptor::bind_local_stream` and `bind_remote_stream` are called again for a stream whenever
+  its `StreamInfo` changes.
 - A remote media section whose `a=msid` has no track id gets a receiver track
   ([#339](https://github.com/webrtc-rs/rtc/issues/339)). RFC 8830 makes the appdata optional and
   RFC 9429 section 5.2.1 has senders omit it, but such sections had no track and their media was

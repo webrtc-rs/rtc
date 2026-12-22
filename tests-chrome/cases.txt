@@ -1,3 +1,9 @@
+chrome_codec_preferences::prefs_answer
+chrome_codec_preferences::prefs_browser
+chrome_codec_preferences::prefs_bundle
+chrome_codec_preferences::prefs_formats
+chrome_codec_preferences::prefs_reoffer
+chrome_codec_preferences::prefs_rtc
 chrome_data_channels::channel_browser
 chrome_data_channels_close_by_browser::close_browser
 chrome_data_channels_close_by_rtc::close_rtc

@@ -17,7 +17,7 @@ use crate::rtp_transceiver::rtp_sender::rtp_header_extension_capability::RTCRtpH
 use crate::rtp_transceiver::rtp_sender::rtp_receiver_parameters::RTCRtpReceiveParameters;
 use crate::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpHeaderExtensionParameters};
 use crate::rtp_transceiver::{PayloadType, SSRC};
-use interceptor::Interceptor;
+use interceptor::{Interceptor, StreamInfo};
 use shared::error::Result;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -41,12 +41,17 @@ pub(crate) struct RTCRtpReceiverInternal {
 
     receive_codings: Vec<RTCRtpCodingParameters>,
     receive_codecs: Vec<RTCRtpCodecParameters>,
+    /// Whether `receive_codecs` came from the application's preferences, which nothing is added to.
+    codecs_as_given: bool,
 
     last_returned_parameters: Option<RTCRtpReceiveParameters>,
 
     remote_track: RemoteTrackState,
 
     learned_stream: LearnedStream,
+
+    /// The streams as the interceptors know them.
+    bound_streams: Vec<StreamInfo>,
 }
 
 /// The stream of a media section that declares neither SSRC nor RID, learned from RTP.
@@ -110,9 +115,11 @@ impl RTCRtpReceiverInternal {
             receive_codings,
 
             receive_codecs: vec![],
+            codecs_as_given: false,
             last_returned_parameters: None,
             remote_track: RemoteTrackState::default(),
             learned_stream: LearnedStream::default(),
+            bound_streams: vec![],
         }
     }
 
@@ -177,19 +184,13 @@ impl RTCRtpReceiverInternal {
             return None;
         }
 
-        let rtp_parameters = media_engine
-            .get_rtp_parameters_by_kind(self.kind(), RTCRtpTransceiverDirection::Recvonly);
+        let rtp_parameters =
+            media_engine.get_rtp_parameters_by_kind(kind, RTCRtpTransceiverDirection::Recvonly);
 
         Some(RTCRtpCapabilities {
-            codecs: self
-                .receive_codecs
+            codecs: media_engine
+                .registered_codecs_by_kind(kind)
                 .iter()
-                .filter(|codec| {
-                    codec
-                        .rtp_codec
-                        .mime_type
-                        .contains(kind.to_string().as_str())
-                })
                 .map(|codec| codec.rtp_codec.clone())
                 .collect(),
             header_extensions: rtp_parameters
@@ -208,8 +209,11 @@ impl RTCRtpReceiverInternal {
             let mut rtp_parameters = media_engine
                 .get_rtp_parameters_by_kind(self.kind(), RTCRtpTransceiverDirection::Recvonly);
 
-            rtp_parameters.codecs =
-                RTCRtpReceiverInternal::get_codecs(&self.receive_codecs, self.kind(), media_engine);
+            rtp_parameters.codecs = if self.codecs_as_given {
+                self.receive_codecs.clone()
+            } else {
+                RTCRtpReceiverInternal::get_codecs(&self.receive_codecs, self.kind(), media_engine)
+            };
 
             self.last_returned_parameters = Some(RTCRtpReceiveParameters { rtp_parameters });
         }
@@ -247,9 +251,12 @@ impl RTCRtpReceiverInternal {
             }
         }
 
+        // `codecs` were derived from a track's encodings or from a remote description, not set by
+        // the application: `codec_preferences` applies those as they are given.
+        //
         // Repair codecs survive the filter. They are not alternative media formats to choose
-        // between — they accompany whichever primary was chosen — so W3C `setCodecPreferences`
-        // leaves them in place, and dropping them here would produce an offer no peer can act on:
+        // between — they accompany whichever primary was chosen — and a track's encodings do not
+        // name them, so dropping them here would produce an offer no peer can act on:
         // an `a=ssrc-group:FEC-FR` naming a repair SSRC with no `a=rtpmap:<pt> flexfec-03/90000`
         // to give it a format, and likewise `a=ssrc-group:FID` with no `rtx` codec.
         for codec in &media_engine_codecs {
@@ -300,8 +307,11 @@ impl RTCRtpReceiverInternal {
         &self.receive_codecs
     }
 
-    pub(crate) fn set_codec_preferences(&mut self, codecs: Vec<RTCRtpCodecParameters>) {
+    /// Sets the codecs to receive. `as_given` is whether they came from the application's
+    /// preferences, so that its parameters list them without the media engine's repair codecs.
+    pub(crate) fn set_codecs(&mut self, codecs: Vec<RTCRtpCodecParameters>, as_given: bool) {
         self.receive_codecs = codecs;
+        self.codecs_as_given = as_given;
         self.last_returned_parameters = None;
     }
 
@@ -461,74 +471,108 @@ impl RTCRtpReceiverInternal {
         interceptor: &mut dyn Interceptor,
         is_binding: bool,
     ) {
-        let parameters = self.get_parameters(media_engine).clone();
-
-        for coding in self.track().codings() {
-            let (codec, match_type) =
-                codec_parameters_fuzzy_search(&coding.codec, &parameters.rtp_parameters.codecs);
-            if let Some(&ssrc) = coding.rtp_coding_parameters.ssrc.as_ref()
-                && match_type != CodecMatch::None
-            {
-                // Both halves or neither, for each repair flow: a repair SSRC whose payload type
-                // was never negotiated is not a usable association, and a half-filled one would
-                // open an interceptor's bind gate on a flow it cannot actually demultiplex.
-                let rtx = coding.rtp_coding_parameters.rtx.as_ref().and_then(|rtx| {
-                    find_rtx_payload_type(codec.payload_type, &parameters.rtp_parameters.codecs)
-                        .map(|payload_type| (rtx.ssrc, payload_type))
-                });
-                let fec = coding.rtp_coding_parameters.fec.as_ref().and_then(|fec| {
-                    find_fec_payload_type(&parameters.rtp_parameters.codecs)
-                        .map(|payload_type| (fec.ssrc, payload_type))
-                });
-
-                RTCRtpReceiverInternal::interceptor_remote_stream_op(
-                    interceptor,
-                    is_binding,
-                    ssrc,
-                    rtx.map(|(ssrc_rtx, _)| ssrc_rtx),
-                    fec.map(|(ssrc_fec, _)| ssrc_fec),
-                    codec.payload_type,
-                    rtx.map(|(_, payload_type_rtx)| payload_type_rtx),
-                    fec.map(|(_, payload_type_fec)| payload_type_fec),
-                    &codec.rtp_codec,
-                    &parameters.rtp_parameters.header_extensions,
-                );
-
-                // Each repair flow is also bound in its own right, as it has been: it is a real
-                // RTP stream with its own SSRC and sequence-number space, and an interceptor that
-                // tracks arrival needs to know it exists. RTX and FEC are treated identically
-                // here — they are the same shape of thing.
-                if let Some((ssrc_rtx, payload_type_rtx)) = rtx {
-                    RTCRtpReceiverInternal::interceptor_remote_stream_op(
-                        interceptor,
-                        is_binding,
-                        ssrc_rtx,
-                        None,
-                        None,
-                        payload_type_rtx,
-                        None,
-                        None,
-                        &codec.rtp_codec,
-                        &parameters.rtp_parameters.header_extensions,
-                    );
-                }
-
-                if let Some((ssrc_fec, payload_type_fec)) = fec {
-                    RTCRtpReceiverInternal::interceptor_remote_stream_op(
-                        interceptor,
-                        is_binding,
-                        ssrc_fec,
-                        None,
-                        None,
-                        payload_type_fec,
-                        None,
-                        None,
-                        &codec.rtp_codec,
-                        &parameters.rtp_parameters.header_extensions,
-                    );
-                }
+        let streams = self.remote_streams(media_engine);
+        for stream in &streams {
+            if is_binding {
+                interceptor.bind_remote_stream(stream);
+            } else {
+                interceptor.unbind_remote_stream(stream);
             }
         }
+        self.bound_streams = if is_binding { streams } else { vec![] };
+    }
+
+    /// Records that the streams found so far are bound as the parameters describe them.
+    pub(crate) fn set_remote_streams_bound(&mut self, media_engine: &MediaEngine) {
+        self.bound_streams = self.remote_streams(media_engine);
+    }
+
+    /// Binds the streams again that a negotiation changed, such as their RTCP feedback, and unbinds
+    /// repair streams that it left out.
+    pub(crate) fn rebind_remote_streams(
+        &mut self,
+        media_engine: &MediaEngine,
+        interceptor: &mut dyn Interceptor,
+    ) {
+        let streams = self.remote_streams(media_engine);
+        for bound in &self.bound_streams {
+            if !streams.iter().any(|stream| stream.ssrc == bound.ssrc) {
+                interceptor.unbind_remote_stream(bound);
+            }
+        }
+        for stream in &streams {
+            if !self.bound_streams.contains(stream) {
+                interceptor.bind_remote_stream(stream);
+            }
+        }
+        self.bound_streams = streams;
+    }
+
+    /// The streams found so far. A stream whose codec is no longer negotiated is taken to go on with
+    /// the first one that is.
+    fn remote_streams(&mut self, media_engine: &MediaEngine) -> Vec<StreamInfo> {
+        let parameters = self.get_parameters(media_engine).clone();
+        let codecs = &parameters.rtp_parameters.codecs;
+        let header_extensions = &parameters.rtp_parameters.header_extensions;
+        let mut streams = vec![];
+
+        for coding in self.track().codings() {
+            let Some(ssrc) = coding.rtp_coding_parameters.ssrc else {
+                continue;
+            };
+            // Not found yet: the first RTP packet names the codec.
+            if coding.codec.mime_type.is_empty() {
+                continue;
+            }
+            let (codec, match_type) = codec_parameters_fuzzy_search(&coding.codec, codecs);
+            let codec = if match_type != CodecMatch::None {
+                codec
+            } else if let Some(codec) = codecs.iter().find(|c| !is_repair_codec(&c.rtp_codec)) {
+                codec.clone()
+            } else {
+                continue;
+            };
+
+            // Both halves or neither, for each repair flow: a repair SSRC whose payload type
+            // was never negotiated is not a usable association, and a half-filled one would
+            // open an interceptor's bind gate on a flow it cannot actually demultiplex.
+            let rtx = coding.rtp_coding_parameters.rtx.as_ref().and_then(|rtx| {
+                find_rtx_payload_type(codec.payload_type, codecs)
+                    .map(|payload_type| (rtx.ssrc, payload_type))
+            });
+            let fec = coding.rtp_coding_parameters.fec.as_ref().and_then(|fec| {
+                find_fec_payload_type(codecs).map(|payload_type| (fec.ssrc, payload_type))
+            });
+
+            streams.push(create_stream_info(
+                ssrc,
+                rtx.map(|(ssrc_rtx, _)| ssrc_rtx),
+                fec.map(|(ssrc_fec, _)| ssrc_fec),
+                codec.payload_type,
+                rtx.map(|(_, payload_type_rtx)| payload_type_rtx),
+                fec.map(|(_, payload_type_fec)| payload_type_fec),
+                &codec.rtp_codec,
+                header_extensions,
+            ));
+
+            // Each repair flow is also bound in its own right, as it has been: it is a real
+            // RTP stream with its own SSRC and sequence-number space, and an interceptor that
+            // tracks arrival needs to know it exists. RTX and FEC are treated identically
+            // here — they are the same shape of thing.
+            for (ssrc, payload_type) in [rtx, fec].into_iter().flatten() {
+                streams.push(create_stream_info(
+                    ssrc,
+                    None,
+                    None,
+                    payload_type,
+                    None,
+                    None,
+                    &codec.rtp_codec,
+                    header_extensions,
+                ));
+            }
+        }
+        streams
     }
 }
 

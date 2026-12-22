@@ -669,10 +669,13 @@ mod rtx_test {
 
         let receiver = transceiver.receiver_mut().as_mut().unwrap();
         receiver.set_coding_parameters(vec![coding(primary_ssrc, Some(rtx_ssrc))]);
-        receiver.set_codec_preferences(vec![
-            codec(primary_pt, "video/VP8", ""),
-            codec(rtx_pt, "video/rtx", &format!("apt={primary_pt}")),
-        ]);
+        receiver.set_codecs(
+            vec![
+                codec(primary_pt, "video/VP8", ""),
+                codec(rtx_pt, "video/rtx", &format!("apt={primary_pt}")),
+            ],
+            false,
+        );
         receiver.set_track(MediaStreamTrack::new(
             "stream".to_string(),
             format!("track-{primary_ssrc}"),

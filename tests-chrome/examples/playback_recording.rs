@@ -269,9 +269,9 @@ async fn play_h26x(case: &str, play: Play, extra: &[&str]) -> Result<()> {
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if hevc && !chrome_hevc().await? {
-        // Without HEVC in the offer the example must refuse rather than fall
-        // back to H.264.
-        let err = match local_offer(
+        // Without HEVC in the offer the example must reject the video rather
+        // than fall back to H.264.
+        let s = local_offer(
             case,
             "play-from-disk-h26x",
             &args,
@@ -279,17 +279,14 @@ async fn play_h26x(case: &str, play: Play, extra: &[&str]) -> Result<()> {
             RECV_AV,
             &[],
         )
-        .await
-        {
-            Ok(s) => anyhow::bail!("answered without HEVC: {}", s.answer),
-            Err(e) => format!("{e:#}"),
-        };
+        .await?;
+        let answer = s.answer.to_string();
         ensure!(
-            err.contains("RTPSender created with no codecs"),
-            "unexpected failure: {err}"
+            answer.contains("m=video 0 ") && !answer.contains("H264"),
+            "answered without HEVC: {answer}"
         );
         eprintln!(
-            "{case}: CHROME_UNSUPPORTED this Chrome cannot receive HEVC; the example refused"
+            "{case}: CHROME_UNSUPPORTED this Chrome cannot receive HEVC; the example rejected the video"
         );
         return Ok(());
     }

@@ -246,8 +246,13 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for SenderReportInterceptor {
 
 impl Interceptor for SenderReportInterceptor {
     fn bind_local_stream(&mut self, info: &StreamInfo) {
-        let stream = SenderStream::new(info.ssrc, info.clock_rate, self.use_latest_packet);
-        self.streams.insert(info.ssrc, stream);
+        // If it is bound again, its counts go on.
+        self.streams
+            .entry(info.ssrc)
+            .or_insert_with(|| {
+                SenderStream::new(info.ssrc, info.clock_rate, self.use_latest_packet)
+            })
+            .set_clock_rate(info.clock_rate);
     }
 
     fn unbind_local_stream(&mut self, info: &StreamInfo) {

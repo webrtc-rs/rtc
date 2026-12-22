@@ -451,6 +451,7 @@ impl<'a> InterceptorHandler<'a> {
         let stream_id = receiver.track().stream_id().to_owned();
         let new_entry = receiver.track_mut().set_codec_by_ssrc(codec, ssrc);
         assert!(!new_entry);
+        receiver.set_remote_streams_bound(self.media_engine);
 
         // Create inbound stream accumulator before firing OnOpen event
         self.stats
@@ -602,6 +603,7 @@ impl<'a> InterceptorHandler<'a> {
             .track_mut()
             .set_codec_by_ssrc(codec.rtp_codec, ssrc);
         assert!(new_entry);
+        receiver.set_remote_streams_bound(self.media_engine);
 
         // Create inbound stream accumulator before firing OnOpen event
         // Note: undeclared SSRC case doesn't have RTX/FEC info
@@ -753,6 +755,7 @@ impl<'a> InterceptorHandler<'a> {
             .track_mut()
             .set_codec_ssrc_by_rid(codec.rtp_codec, ssrc, &rid);
         assert!(!new_entry);
+        receiver.set_remote_streams_bound(self.media_engine);
 
         // Create inbound stream accumulator before firing OnOpen event
         self.stats
@@ -1564,7 +1567,7 @@ mod stream_binding_tests {
 
         let receiver = transceiver.receiver_mut().as_mut().unwrap();
         receiver.set_coding_parameters(vec![coding(ssrc, rtx.map(|(rtx_ssrc, _)| rtx_ssrc))]);
-        receiver.set_codec_preferences(preferences);
+        receiver.set_codecs(preferences, false);
         receiver.set_track(MediaStreamTrack::new(
             "stream".to_string(),
             "track".to_string(),
@@ -1802,14 +1805,17 @@ mod stream_binding_tests {
                 rtx: Some(RTCRtpRtxParameters { ssrc: rtx_ssrc }),
                 fec: None,
             }]);
-            receiver.set_codec_preferences(vec![
-                codec(payload_type, "video/VP8", ""),
-                codec(
-                    rtx_payload_type,
-                    MIME_TYPE_RTX,
-                    &format!("apt={payload_type}"),
-                ),
-            ]);
+            receiver.set_codecs(
+                vec![
+                    codec(payload_type, "video/VP8", ""),
+                    codec(
+                        rtx_payload_type,
+                        MIME_TYPE_RTX,
+                        &format!("apt={payload_type}"),
+                    ),
+                ],
+                false,
+            );
             receiver.set_track(MediaStreamTrack::new(
                 "stream".to_string(),
                 "track".to_string(),
@@ -1902,10 +1908,13 @@ mod stream_binding_tests {
         );
         transceiver.set_mid(mid.to_owned()).expect("mid");
         let receiver = transceiver.receiver_mut().as_mut().unwrap();
-        receiver.set_codec_preferences(vec![
-            codec(96, "video/VP8", ""),
-            codec(97, MIME_TYPE_RTX, "apt=96"),
-        ]);
+        receiver.set_codecs(
+            vec![
+                codec(96, "video/VP8", ""),
+                codec(97, MIME_TYPE_RTX, "apt=96"),
+            ],
+            false,
+        );
         if !track_id.is_empty() {
             receiver.set_track(MediaStreamTrack::new(
                 "stream".to_string(),
