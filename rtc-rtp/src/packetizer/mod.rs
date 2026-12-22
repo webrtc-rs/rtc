@@ -4,11 +4,11 @@ mod packetizer_test;
 use crate::{extension::abs_send_time_extension::*, header::*, packet::*, sequence::*};
 use shared::{
     error::{Error, Result},
-    marshal::{Marshal, MarshalSize},
+    marshal::Marshal,
     time::SystemInstant,
 };
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use std::fmt;
 use std::time::Instant;
 
@@ -213,9 +213,12 @@ impl Packetizer for PacketizerImpl {
         let mut rest = frames;
         while !rest.is_empty() {
             let (count, payloads) = self.payloader.payload_frames(self.mtu - 12, rest)?;
-            if count == 0 || count > rest.len() {
+            // Payloads with one timestamp can only be the fragments of one frame.
+            let several = count > 1 && payloads.len() > 1;
+            if count == 0 || count > rest.len() || several {
                 return Err(Error::Other(format!(
-                    "payloader took {count} of {} frames",
+                    "payloader made {} payloads from {count} of {} frames",
+                    payloads.len(),
                     rest.len()
                 )));
             }
@@ -224,6 +227,13 @@ impl Packetizer for PacketizerImpl {
             groups.push((payloads, samples));
             rest = left;
         }
+
+        let send_time = if self.abs_send_time_ext_id != 0 {
+            let send_time = AbsSendTimeExtension::new(self.time_baseline.ntp(now));
+            Some(send_time.marshal()?.freeze())
+        } else {
+            None
+        };
 
         let mut packets = Vec::with_capacity(groups.iter().map(|(p, _)| p.len()).sum());
         for (payloads, samples) in groups {
@@ -248,16 +258,12 @@ impl Packetizer for PacketizerImpl {
             self.timestamp = self.timestamp.wrapping_add(samples);
 
             if payloads_len != 0
-                && self.abs_send_time_ext_id != 0
+                && let Some(send_time) = &send_time
                 && let Some(last) = packets.last_mut()
             {
-                let send_time = AbsSendTimeExtension::new(self.time_baseline.ntp(now));
                 //apply http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time
-                let mut raw = BytesMut::with_capacity(send_time.marshal_size());
-                raw.resize(send_time.marshal_size(), 0);
-                let _ = send_time.marshal_to(&mut raw)?;
                 last.header
-                    .set_extension(self.abs_send_time_ext_id, raw.freeze())?;
+                    .set_extension(self.abs_send_time_ext_id, send_time.clone())?;
             }
         }
 

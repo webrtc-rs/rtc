@@ -323,7 +323,8 @@ fn other_codecs_get_a_packet_per_frame() -> Result<()> {
     Ok(())
 }
 
-/// Fails, or says that it took no frames or too many, depending on the first byte.
+/// Fails, says that it took no frames or too many, or gives several payloads for several frames,
+/// depending on the first byte.
 #[derive(Debug, Clone, Copy)]
 struct Broken;
 
@@ -335,6 +336,7 @@ impl Payloader for Broken {
     fn payload_frames(&mut self, _: usize, frames: &[Frame]) -> Result<(usize, Vec<Bytes>)> {
         match frames[0].data[0] {
             0 => Ok((0, vec![])),
+            7 => Ok((2, vec![frames[0].data.clone(), frames[1].data.clone()])),
             8 => Ok((frames.len() + 1, vec![])),
             9 => Err(Error::ErrShortPacket),
             _ => Ok((1, vec![frames[0].data.clone()])),
@@ -353,8 +355,8 @@ fn a_failed_payloader_leaves_no_gap() -> Result<()> {
     let mut packetizer = packetizer(Broken);
     let good = frame(1, 1, SAMPLES);
     let before = packetizer.packetize_frames(now, std::slice::from_ref(&good))?;
-    for byte in [0, 8, 9] {
-        let frames = [good.clone(), frame(byte, 1, SAMPLES)];
+    for byte in [0, 7, 8, 9] {
+        let frames = [good.clone(), frame(byte, 1, SAMPLES), good.clone()];
         assert!(packetizer.packetize_frames(now, &frames).is_err());
     }
     let after = packetizer.packetize_frames(now, &[good])?;
