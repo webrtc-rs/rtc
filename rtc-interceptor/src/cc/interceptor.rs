@@ -63,6 +63,7 @@ impl<E: BandwidthEstimator> CongestionControlBuilder<E> {
         CongestionControlInterceptor {
             last_target: self.estimator.target_bitrate(),
             estimator: self.estimator,
+            last_loss: None,
             prune_horizon: self.prune_horizon,
             history: History::new(),
             streams: HashMap::new(),
@@ -103,6 +104,8 @@ pub struct CongestionControlInterceptor<E: BandwidthEstimator> {
     prune_horizon: Duration,
     /// The last target handed onward, so an unchanged estimate does not re-announce itself.
     last_target: f64,
+    /// The last loss handed onward.
+    last_loss: Option<f64>,
     read_queue: VecDeque<TaggedPacket>,
     write_queue: VecDeque<TaggedPacket>,
 }
@@ -196,6 +199,14 @@ impl<E: BandwidthEstimator> Protocol<TaggedPacket, TaggedPacket, ()>
                 msg.message.add(Attribute::TargetBitrateChanged {
                     bits_per_second: target,
                 });
+            }
+
+            let loss = self.estimator.stats().packet_loss;
+            if let Some(fraction) = loss
+                && loss != self.last_loss
+            {
+                self.last_loss = loss;
+                msg.message.add(Attribute::PacketLoss { fraction });
             }
         }
 

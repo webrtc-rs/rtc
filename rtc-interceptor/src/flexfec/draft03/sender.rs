@@ -3,7 +3,7 @@
 use super::encoder::FlexFec03Encoder;
 use crate::Interceptor;
 use crate::stream_info::StreamInfo;
-use crate::{AttributedPacket, Packet, TaggedPacket};
+use crate::{Attribute, AttributedPacket, Packet, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::{HashMap, VecDeque};
@@ -29,6 +29,7 @@ pub const DEFAULT_NUM_FEC_PACKETS: u32 = 2;
 pub struct FlexFec03SendBuilder {
     num_media_packets: u32,
     num_fec_packets: u32,
+    adapts_to_loss: bool,
 }
 
 impl Default for FlexFec03SendBuilder {
@@ -36,6 +37,7 @@ impl Default for FlexFec03SendBuilder {
         Self {
             num_media_packets: DEFAULT_NUM_MEDIA_PACKETS,
             num_fec_packets: DEFAULT_NUM_FEC_PACKETS,
+            adapts_to_loss: false,
         }
     }
 }
@@ -64,17 +66,44 @@ impl FlexFec03SendBuilder {
         self
     }
 
+    /// Produce as many repair packets as the loss on the path calls for.
+    ///
+    /// The number per block is about twice the media packets that are lost, and at most
+    /// [`with_num_fec_packets`](Self::with_num_fec_packets). There are none until 1 % of the packets
+    /// are lost, and again when it is less than 0.5 %.
+    ///
+    /// The loss comes from a [`CongestionControlInterceptor`](crate::CongestionControlInterceptor)
+    /// whose estimator measures it, such as [`Gcc`](crate::Gcc). That is an average, so protection
+    /// goes on for some seconds after the loss has ended. Until it is known, blocks are protected as
+    /// configured.
+    pub fn with_loss_adaptation(mut self) -> Self {
+        self.adapts_to_loss = true;
+        self
+    }
+
     /// Build the interceptor.
     pub fn build(self) -> FlexFec03SendInterceptor {
-        FlexFec03SendInterceptor::new(self.num_media_packets, self.num_fec_packets)
+        FlexFec03SendInterceptor::new(
+            self.num_media_packets,
+            self.num_fec_packets,
+            self.adapts_to_loss,
+        )
     }
 }
+
+/// From this loss on, repair packets are produced.
+const START_LOSS: f64 = 0.01;
+
+/// Below this loss, no more repair packets are produced.
+const STOP_LOSS: f64 = 0.005;
 
 /// One protected media stream.
 struct ProtectedStream {
     encoder: FlexFec03Encoder,
     /// Media packets awaiting a full block.
     block: Vec<rtp::Packet>,
+    /// The number of media and of repair packets of the block, set when it starts.
+    block_size: (u32, u32),
     /// False while a renegotiation has given up FEC: the stream is kept for the sequence numbers of
     /// its repair stream, which SRTP allows to be used only once.
     is_protected: bool,
@@ -88,6 +117,10 @@ struct ProtectedStream {
 pub struct FlexFec03SendInterceptor {
     num_media_packets: u32,
     num_fec_packets: u32,
+    adapts_to_loss: bool,
+    /// The loss on the path, if it is known and there is adaptation to it. It is 0 while it does not
+    /// call for protection.
+    loss: Option<f64>,
     /// Keyed by the **media** SSRC being protected.
     streams: HashMap<u32, ProtectedStream>,
     /// Repair packets the encoder produced, waiting to join the belt.
@@ -99,14 +132,49 @@ pub struct FlexFec03SendInterceptor {
 }
 
 impl FlexFec03SendInterceptor {
-    fn new(num_media_packets: u32, num_fec_packets: u32) -> Self {
+    fn new(num_media_packets: u32, num_fec_packets: u32, adapts_to_loss: bool) -> Self {
         Self {
             read_queue: VecDeque::new(),
             write_queue: VecDeque::new(),
             num_media_packets: num_media_packets.max(1),
             num_fec_packets,
+            adapts_to_loss,
+            loss: None,
             streams: HashMap::new(),
         }
+    }
+
+    /// Follow what other interceptors have attached to a packet.
+    fn follow(&mut self, message: &AttributedPacket) {
+        for attribute in &message.attributes {
+            match *attribute {
+                Attribute::PacketLoss { fraction } if self.adapts_to_loss => {
+                    let is_protecting = self.loss.is_none_or(|loss| loss > 0.0);
+                    let least = if is_protecting { STOP_LOSS } else { START_LOSS };
+                    self.loss = Some(if fraction >= least { fraction } else { 0.0 });
+                }
+                Attribute::FecProtection {
+                    num_media_packets,
+                    num_fec_packets,
+                } => {
+                    self.num_media_packets = num_media_packets.max(1);
+                    self.num_fec_packets = num_fec_packets;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The number of media and of repair packets of a block that starts now.
+    fn block_size(&self) -> (u32, u32) {
+        let num_fec_packets = match self.loss {
+            Some(loss) => {
+                let wanted = f64::from(self.num_media_packets) * 2.0 * loss;
+                self.num_fec_packets.min(wanted.ceil() as u32)
+            }
+            None => self.num_fec_packets,
+        };
+        (self.num_media_packets, num_fec_packets)
     }
 
     /// The media SSRCs currently being protected.
@@ -126,6 +194,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03SendInterceptor {
     type Time = Instant;
 
     fn handle_read(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
+        self.follow(&msg.message);
         self.read_queue.push_back(msg);
         Ok(())
     }
@@ -135,6 +204,8 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03SendInterceptor {
     }
 
     fn handle_write(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
+        self.follow(&msg.message);
+        let block_size = self.block_size();
         let Packet::Rtp(rtp_packet) = &msg.message.packet else {
             self.write_queue.push_back(msg);
             return Ok(());
@@ -149,9 +220,18 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03SendInterceptor {
             return Ok(());
         };
 
+        if stream.block.is_empty() {
+            stream.block_size = block_size;
+        }
+        let (num_media_packets, num_fec_packets) = stream.block_size;
+        if num_fec_packets == 0 {
+            self.write_queue.push_back(msg);
+            return Ok(());
+        }
+
         stream.block.push(rtp_packet.clone());
-        let repair_packets = if stream.block.len() as u32 >= self.num_media_packets {
-            let repair = stream.encoder.encode(&stream.block, self.num_fec_packets);
+        let repair_packets = if stream.block.len() as u32 >= num_media_packets {
+            let repair = stream.encoder.encode(&stream.block, num_fec_packets);
             // Cleared either way: a block the encoder refused — a gap, or one longer than the
             // masks describe — must not be retried packet by packet as more arrive.
             stream.block.clear();
@@ -208,6 +288,7 @@ impl Interceptor for FlexFec03SendInterceptor {
                 ProtectedStream {
                     encoder: FlexFec03Encoder::new(payload_type_fec, ssrc_fec),
                     block: Vec::new(),
+                    block_size: (0, 0),
                     is_protected: true,
                 },
             );

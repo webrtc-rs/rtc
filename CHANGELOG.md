@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `FlexFec03SendBuilder::with_loss_adaptation` lets the number of FlexFEC repair packets follow the
+  loss that the congestion controller measures, down to none on a path without loss
+  ([#442](https://github.com/webrtc-rs/rtc/issues/442)). An interceptor can read the loss from the
+  new `Attribute::PacketLoss`, and set the protection at runtime with `Attribute::FecProtection`.
 - `PacerBuilder::with_headroom` lets the pacer empty its queue faster than the target rate, and
   `PacerBuilder::with_max_queue_time` limits how long it holds a packet
   ([#440](https://github.com/webrtc-rs/rtc/issues/440)). `configure_congestion_control` sets them
@@ -284,6 +288,8 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- An empty RTCP packet that carries an attribute from one interceptor to another towards the wire is
+  dropped, as documented. It led to an error in SRTP.
 - `PacerInterceptor` no longer queues audio behind video. Audio leaves at once and counts against the
   budget ([#440](https://github.com/webrtc-rs/rtc/issues/440)). The deadline it gives for a packet is
   no longer rounded to an instant just before the packet can leave.

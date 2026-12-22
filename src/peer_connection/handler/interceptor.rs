@@ -1034,6 +1034,12 @@ impl<'a>
     fn poll_write(&mut self) -> Option<Self::Wout> {
         if self.ctx.is_dtls_handshake_complete {
             while let Some(packet) = self.interceptor.poll_write() {
+                // As in `poll_read`: it carried attributes between interceptors, and is not to be
+                // sent.
+                if matches!(&packet.message.packet, Packet::Rtcp(packets) if packets.is_empty()) {
+                    continue;
+                }
+
                 // Process outgoing packets for stats
                 match &packet.message.packet {
                     Packet::Rtcp(rtcp_packets) => {
@@ -1232,6 +1238,40 @@ mod boundary_tests {
             750_000.0, stats.outbound_rtp_streams[&7].target_bitrate,
             "the estimate must reach the stats, or nothing outside the chain ever learns it"
         );
+    }
+
+    /// An interceptor can send an attribute towards the wire, too. The packet that carries it stays
+    /// here: SRTP returns an error for an RTCP packet without content.
+    #[test]
+    fn a_carrier_is_not_sent() {
+        let mut ctx = connected();
+        let mut chain = FakeChain::default();
+        let mut stats = RTCStatsAccumulator::default();
+        chain
+            .handle_write(carrier(Attribute::FecProtection {
+                num_media_packets: 5,
+                num_fec_packets: 1,
+            }))
+            .expect("seed");
+        let mut packet = carrier(Attribute::Retransmission);
+        packet.message.packet = Packet::Rtp(rtp::Packet::default());
+        chain.handle_write(packet).expect("seed");
+
+        let mut transceivers = vec![];
+        let media_engine = MediaEngine::default();
+        let mut handler = InterceptorHandler::new(
+            &mut ctx,
+            &mut transceivers,
+            &media_engine,
+            &mut chain,
+            &mut stats,
+        );
+        let sent: Vec<_> = std::iter::from_fn(|| handler.poll_write()).collect();
+        assert_eq!(1, sent.len());
+        assert!(matches!(
+            &sent[0].message,
+            RTCMessageInternal::Rtp(RTPMessage::Packet(Packet::Rtp(_)))
+        ));
     }
 
     /// A per-packet attribute is chain business. `RecoveredByFec` tells the NACK generator not to

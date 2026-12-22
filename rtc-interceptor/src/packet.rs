@@ -96,6 +96,31 @@ pub enum Attribute {
         bits_per_second: f64,
     },
 
+    /// The fraction of packets that the remote reported lost, from 0 to 1, as the congestion
+    /// controller's estimator measures it.
+    ///
+    /// Attached like [`Attribute::TargetBitrateChanged`], when it has changed. An FEC encoder with
+    /// [`with_loss_adaptation`](crate::FlexFec03SendBuilder::with_loss_adaptation) follows it.
+    PacketLoss {
+        /// Lost packets, of all that were sent.
+        fraction: f64,
+    },
+
+    /// How much the FEC encoder is to protect from its next block on, for all streams.
+    ///
+    /// For an interceptor of the application to attach, to any packet it handles or to an empty RTCP
+    /// packet, on either leg. The encoder has to be further along on that leg: at
+    /// [`Slot::FecEncoder`](crate::Slot::FecEncoder), inbound packets reach it from smaller slots
+    /// and outbound ones from larger slots.
+    FecProtection {
+        /// Media packets gathered before a repair block is produced.
+        num_media_packets: u32,
+        /// Repair packets produced per block. With 0 there is no protection. With
+        /// [`with_loss_adaptation`](crate::FlexFec03SendBuilder::with_loss_adaptation), this is the
+        /// maximum.
+        num_fec_packets: u32,
+    },
+
     /// Anything an application defines, so this enum is never a bottleneck on it.
     ///
     /// `Arc` rather than `Box` so an attributed packet stays cheap to clone — the NACK responder
@@ -113,6 +138,18 @@ impl std::fmt::Debug for Attribute {
             Self::TargetBitrateChanged { bits_per_second } => f
                 .debug_struct("TargetBitrateChanged")
                 .field("bits_per_second", bits_per_second)
+                .finish(),
+            Self::PacketLoss { fraction } => f
+                .debug_struct("PacketLoss")
+                .field("fraction", fraction)
+                .finish(),
+            Self::FecProtection {
+                num_media_packets,
+                num_fec_packets,
+            } => f
+                .debug_struct("FecProtection")
+                .field("num_media_packets", num_media_packets)
+                .field("num_fec_packets", num_fec_packets)
                 .finish(),
             // The payload is `dyn Any`, which is not `Debug`.
             Self::Custom(_) => f.write_str("Custom(..)"),
