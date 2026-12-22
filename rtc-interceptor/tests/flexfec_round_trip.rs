@@ -409,3 +409,151 @@ fn a_repair_packet_arriving_first_still_recovers() {
     assert_eq!(1, recovered.len());
     assert_eq!(bytes_of(&media[2]), bytes_of(&recovered[0]));
 }
+
+/// A packet is rebuilt as it was sent, whatever is added to it after FEC has protected it
+/// (webrtc-rs/rtc#438).
+#[test]
+fn a_packet_is_recovered_as_it_was_sent() {
+    use rtc_interceptor::{
+        AttributedPacket, FlexFec03ReceiveBuilder, FlexFec03SendBuilder, Interceptor, Packet,
+        RTPHeaderExtension, Registry, Slot, StreamInfo, TaggedPacket, TwccReceiverBuilder,
+        TwccSenderBuilder,
+    };
+    use sansio::Protocol;
+    use std::time::Instant;
+
+    const TWCC: u8 = 1;
+    const ABS_SEND_TIME: u8 = 2;
+    const MID: u8 = 3;
+    const VIDEO_TIMING: u8 = 4;
+
+    let info = StreamInfo::default()
+        .with_ssrc(MEDIA_SSRC)
+        .with_ssrc_fec(REPAIR_SSRC)
+        .with_payload_type(96)
+        .with_payload_type_fec(REPAIR_PT)
+        .with_clock_rate(90_000)
+        .with_rtp_header_extensions(
+            [
+                (
+                    TWCC,
+                    "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+                ),
+                (
+                    ABS_SEND_TIME,
+                    "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time",
+                ),
+                (MID, "urn:ietf:params:rtp-hdrext:sdes:mid"),
+                (
+                    VIDEO_TIMING,
+                    "http://www.webrtc.org/experiments/rtp-hdrext/video-timing",
+                ),
+            ]
+            .map(|(id, uri)| {
+                RTPHeaderExtension::default()
+                    .with_uri(uri.to_owned())
+                    .with_id(id.into())
+            })
+            .to_vec(),
+        );
+    let tagged = |packet| {
+        TaggedPacket::new(
+            Instant::now(),
+            Default::default(),
+            AttributedPacket::new(Packet::Rtp(packet)),
+        )
+    };
+    let rtp = |packet: TaggedPacket| match packet.message.packet {
+        Packet::Rtp(packet) => packet,
+        other => panic!("{other:?}"),
+    };
+
+    for (has_twcc_sender, has_extensions) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let context = format!("TWCC sender: {has_twcc_sender}, extensions: {has_extensions}");
+        let mut registry = Registry::new().with(
+            Slot::FecEncoder,
+            FlexFec03SendBuilder::new()
+                .with_num_media_packets(5)
+                .with_num_fec_packets(1)
+                .build(),
+        );
+        if has_twcc_sender {
+            registry = registry.with(Slot::TwccSender, TwccSenderBuilder::new().build());
+        }
+        let mut sender = registry.build().unwrap();
+        sender.bind_local_stream(&info);
+        // The first block moves the transport-wide numbers away from zero.
+        for (i, mut packet) in block(995, 10).into_iter().enumerate() {
+            if has_extensions {
+                let mut set = |id, value: Vec<u8>| {
+                    packet.header.set_extension(id, value.into()).unwrap();
+                };
+                set(ABS_SEND_TIME, vec![1, 2, i as u8]);
+                set(MID, vec![b'0' + i as u8]);
+                set(VIDEO_TIMING, (1..=13).collect());
+            }
+            sender.handle_write(tagged(packet)).unwrap();
+        }
+        let sent: Vec<_> = std::iter::from_fn(|| sender.poll_write())
+            .map(rtp)
+            .collect();
+        assert_eq!(12, sent.len(), "{context}");
+        let lost = sent
+            .iter()
+            .find(|packet| packet.header.sequence_number == 1002)
+            .unwrap();
+        assert_eq!(
+            has_twcc_sender,
+            lost.header.get_extension(TWCC).is_some(),
+            "{context}"
+        );
+        let arrived = || sent.iter().filter(|packet| *packet != lost).cloned();
+
+        // A receiver of ours, and one that takes the extensions as they come.
+        let mut receiver = Registry::new()
+            .with(Slot::FecDecoder, FlexFec03ReceiveBuilder::new().build())
+            .with(Slot::TwccReceiver, TwccReceiverBuilder::new().build())
+            .build()
+            .unwrap();
+        receiver.bind_remote_stream(&info);
+        for packet in arrived() {
+            receiver.handle_read(tagged(packet)).unwrap();
+        }
+        let received: Vec<_> = std::iter::from_fn(|| receiver.poll_read())
+            .map(rtp)
+            .collect();
+        assert_eq!(10, received.len(), "{context}");
+        let recovered = received
+            .iter()
+            .find(|packet| packet.header.sequence_number == 1002)
+            .unwrap();
+
+        let mut decoder = FlexFec03Decoder::new(REPAIR_SSRC, MEDIA_SSRC);
+        let recovered_by_other: Vec<_> = arrived().flat_map(|p| decoder.decode(p)).collect();
+        assert_eq!(1, recovered_by_other.len(), "{context}");
+
+        // The same bytes but for what is written late, which our receiver has as zero.
+        let mut expected = lost.clone();
+        for extension in &mut expected.header.extensions {
+            let mut payload = extension.payload.to_vec();
+            match extension.id {
+                TWCC | ABS_SEND_TIME => payload.fill(0),
+                VIDEO_TIMING => payload[7..].fill(0),
+                _ => {}
+            }
+            extension.payload = payload.into();
+        }
+        assert_eq!(bytes_of(&expected), bytes_of(recovered), "{context}");
+        let mut other = recovered_by_other[0].clone();
+        assert_eq!(lost.payload, other.payload, "{context}");
+        assert_eq!(
+            lost.header.get_extension(MID),
+            other.header.get_extension(MID),
+            "{context}"
+        );
+        other.header.extensions = expected.header.extensions.clone();
+        assert_eq!(expected, other, "{context}");
+    }
+}

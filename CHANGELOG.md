@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Interceptor::reserve_header`: an interceptor that writes a header extension adds it to a packet
+  before the other interceptors get it, so that the size of the header does not change any more.
 - `Interceptor::roles`: an interceptor can say what it does, such as `Role::RecordsArrivals`. The order
   of a chain is checked for that when it is built.
 - `FlexFec03SendBuilder::with_loss_adaptation` lets the number of FlexFEC repair packets follow the
@@ -298,6 +300,10 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- FlexFEC rebuilds a packet with the right payload when `TwccSenderInterceptor` numbers the packets
+  after they are protected ([#438](https://github.com/webrtc-rs/rtc/issues/438)). Repair packets
+  cover the header extensions that are written as a packet is sent as zero, and
+  `FlexFec03ReceiveInterceptor` takes them as zero, as libwebrtc does.
 - `TwccReceiverInterceptor`, `Rfc8888Interceptor` and `ReceiverReportInterceptor` report FlexFEC repair
   packets as received, and no longer report packets as received that were lost and rebuilt by FEC
   ([#437](https://github.com/webrtc-rs/rtc/issues/437)). Their slots are now before

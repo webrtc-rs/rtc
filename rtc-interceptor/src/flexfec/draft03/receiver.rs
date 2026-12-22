@@ -15,6 +15,7 @@
 //!   packet it has ever seen in case a repair packet turns up later is a leak.
 
 use super::decoder::FlexFec03Decoder;
+use super::send_time::SendTimeExtensions;
 use crate::stream_info::StreamInfo;
 use crate::{Attribute, AttributedPacket, Packet, TaggedPacket};
 use crate::{Interceptor, Role};
@@ -50,6 +51,12 @@ impl FlexFec03ReceiveBuilder {
     }
 }
 
+/// One protected media stream.
+struct ProtectedStream {
+    decoder: FlexFec03Decoder,
+    send_time_extensions: SendTimeExtensions,
+}
+
 /// Recovers media lost from streams protected by FlexFEC draft-03.
 ///
 /// Belongs **early on the read path**, close to the wire: a recovered packet must be
@@ -58,7 +65,7 @@ impl FlexFec03ReceiveBuilder {
 /// rebuild, and the jitter buffer should order the recovered packet along with the rest.
 pub struct FlexFec03ReceiveInterceptor {
     /// Decoders keyed by the media SSRC they protect.
-    decoders: HashMap<u32, FlexFec03Decoder>,
+    decoders: HashMap<u32, ProtectedStream>,
     /// Repair SSRC to the media SSRC it repairs, so a repair packet finds its decoder.
     repair_to_media: HashMap<u32, u32>,
     /// Inbound packets ready for the next interceptor: what passed through, plus anything the
@@ -106,7 +113,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03ReceiveInterceptor {
         // non-media stream in front of every interceptor ahead.
         if let Some(&media_ssrc) = self.repair_to_media.get(&ssrc) {
             let recovered = match self.decoders.get_mut(&media_ssrc) {
-                Some(decoder) => decoder.decode(rtp_packet.clone()),
+                Some(stream) => stream.decoder.decode(rtp_packet.clone()),
                 None => Vec::new(),
             };
             self.queue_recovered(now, transport, recovered);
@@ -116,7 +123,11 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03ReceiveInterceptor {
         // A protected media packet: the decoder needs it in order to recover its neighbours, and
         // it carries on as usual.
         let recovered = match self.decoders.get_mut(&ssrc) {
-            Some(decoder) => decoder.decode(rtp_packet.clone()),
+            Some(stream) => {
+                let mut protected = rtp_packet.clone();
+                stream.send_time_extensions.clear(&mut protected.header);
+                stream.decoder.decode(protected)
+            }
             None => {
                 self.read_queue.push_back(msg);
                 return Ok(());
@@ -161,13 +172,22 @@ impl Interceptor for FlexFec03ReceiveInterceptor {
         // Both halves, as everywhere else: without the repair SSRC there is nothing to route, and
         // without the payload type the association was never negotiated.
         if let (Some(ssrc_fec), Some(_)) = (info.ssrc_fec, info.payload_type_fec) {
+            let send_time_extensions = SendTimeExtensions::new(info);
             // If it is bound again, the decoder goes on.
-            if self.repair_to_media.get(&ssrc_fec) == Some(&info.ssrc) {
+            if self.repair_to_media.get(&ssrc_fec) == Some(&info.ssrc)
+                && let Some(stream) = self.decoders.get_mut(&info.ssrc)
+            {
+                stream.send_time_extensions = send_time_extensions;
                 return;
             }
             self.unbind_remote_stream(info);
-            self.decoders
-                .insert(info.ssrc, FlexFec03Decoder::new(ssrc_fec, info.ssrc));
+            self.decoders.insert(
+                info.ssrc,
+                ProtectedStream {
+                    decoder: FlexFec03Decoder::new(ssrc_fec, info.ssrc),
+                    send_time_extensions,
+                },
+            );
             self.repair_to_media.insert(ssrc_fec, info.ssrc);
         } else {
             self.unbind_remote_stream(info);

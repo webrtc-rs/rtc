@@ -48,8 +48,8 @@
 //! variation.
 
 use crate::Interceptor;
-use crate::TaggedPacket;
 use crate::stream_info::StreamInfo;
+use crate::{Packet, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::VecDeque;
@@ -167,7 +167,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Chain {
         self.read_outs.pop_front()
     }
 
-    fn handle_write(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
+    fn handle_write(&mut self, mut msg: TaggedPacket) -> Result<(), Self::Error> {
+        if let Packet::Rtp(packet) = &mut msg.message.packet {
+            self.reserve_header(&mut packet.header);
+        }
         let belt = Self::walk(
             self.interceptors.iter_mut().rev(),
             VecDeque::from([msg]),
@@ -212,6 +215,12 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Chain {
 /// A chain is itself an interceptor: it implements the same `Protocol`, and binding a stream
 /// on it binds that stream on every interceptor inside it.
 impl Interceptor for Chain {
+    fn reserve_header(&self, header: &mut rtp::Header) {
+        for interceptor in &self.interceptors {
+            interceptor.reserve_header(header);
+        }
+    }
+
     /// A local stream this endpoint is now sending.
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         for interceptor in self.interceptors.iter_mut() {

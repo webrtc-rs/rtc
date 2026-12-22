@@ -192,9 +192,10 @@ mod tests {
     use crate::{Slot, StreamInfo};
     use sansio::Protocol;
     use shared::TransportContext;
+    use shared::marshal::MarshalSize;
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     #[derive(Clone, Default)]
     struct Log(Arc<Mutex<Vec<&'static str>>>);
@@ -516,6 +517,49 @@ mod tests {
             registry = registry.with(slot, interceptor);
         }
         registry.build().unwrap();
+    }
+
+    /// What led to #438: a header that grows after another interceptor has relied on its size.
+    #[test]
+    fn a_header_keeps_the_size_that_was_reserved() {
+        let info = StreamInfo {
+            ssrc: 1,
+            ssrc_fec: Some(2),
+            payload_type_fec: Some(49),
+            clock_rate: 90_000,
+            rtp_header_extensions: vec![crate::RTPHeaderExtension {
+                uri: crate::twcc::TRANSPORT_CC_URI.to_owned(),
+                id: 1,
+            }],
+            ..Default::default()
+        };
+        let mut chain = slots()
+            .fold(Registry::new(), |registry, slot| {
+                registry.with(slot, built_in(slot))
+            })
+            .build()
+            .unwrap();
+        chain.bind_local_stream(&info);
+
+        let mut packet = packet();
+        let now = packet.now;
+        let Packet::Rtp(rtp_packet) = &mut packet.message.packet else {
+            unreachable!()
+        };
+        rtp_packet.header.ssrc = info.ssrc;
+        let mut reserved = rtp_packet.header.clone();
+        chain.reserve_header(&mut reserved);
+        assert_ne!(rtp_packet.header.marshal_size(), reserved.marshal_size());
+
+        chain.handle_write(packet).unwrap();
+        chain.handle_timeout(now + Duration::from_secs(1)).unwrap();
+        let sent = std::iter::from_fn(|| chain.poll_write())
+            .find_map(|packet| match packet.message.packet {
+                Packet::Rtp(packet) => Some(packet.header),
+                _ => None,
+            })
+            .expect("the packet leaves the chain");
+        assert_eq!(reserved.marshal_size(), sent.marshal_size());
     }
 
     /// The order that led to #437.

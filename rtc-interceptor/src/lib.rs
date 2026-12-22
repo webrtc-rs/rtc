@@ -368,6 +368,15 @@ pub trait Interceptor:
         &[]
     }
 
+    /// Add the header extensions that this interceptor writes later, with their final size.
+    ///
+    /// The chain calls this on every interceptor for each RTP packet from the application, before the
+    /// first one handles it. What the FEC encoder protects then has the size of what is sent. An
+    /// interceptor that adds or resizes a header extension has to implement this.
+    ///
+    /// An interceptor that generates RTP packets of its own gives them their final size itself.
+    fn reserve_header(&self, _header: &mut rtp::Header) {}
+
     /// bind_local_stream lets you modify any outgoing RTP packets. It is called once for per LocalStream. The returned method
     /// will be called once per rtp packet.
     ///
@@ -403,6 +412,10 @@ impl<P: Interceptor + ?Sized> Interceptor for Box<P> {
         (**self).roles()
     }
 
+    fn reserve_header(&self, header: &mut rtp::Header) {
+        (**self).reserve_header(header)
+    }
+
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         (**self).bind_local_stream(info)
     }
@@ -433,6 +446,10 @@ impl<P: Interceptor + ?Sized> Interceptor for Box<P> {
 impl<P: Interceptor + ?Sized> Interceptor for &mut P {
     fn roles(&self) -> &'static [Role] {
         (**self).roles()
+    }
+
+    fn reserve_header(&self, header: &mut rtp::Header) {
+        (**self).reserve_header(header)
     }
 
     fn bind_local_stream(&mut self, info: &StreamInfo) {

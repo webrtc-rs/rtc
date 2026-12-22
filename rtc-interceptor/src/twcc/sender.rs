@@ -145,6 +145,13 @@ impl Interceptor for TwccSenderInterceptor {
         &[Role::NumbersPackets]
     }
 
+    fn reserve_header(&self, header: &mut rtp::Header) {
+        if let Some(stream) = self.streams.get(&header.ssrc) {
+            // As in `handle_write`, a failure leaves the packet as it is.
+            let _ = header.set_extension(stream.hdr_ext_id, vec![0; 2].into());
+        }
+    }
+
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         if let Some(hdr_ext_id) = stream_supports_twcc(info)
             && hdr_ext_id != 0

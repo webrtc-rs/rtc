@@ -1,6 +1,7 @@
 //! Send-side FlexFEC draft-03: protects outgoing media with repair packets.
 
 use super::encoder::FlexFec03Encoder;
+use super::send_time::SendTimeExtensions;
 use crate::stream_info::StreamInfo;
 use crate::{Attribute, AttributedPacket, Packet, TaggedPacket};
 use crate::{Interceptor, Role};
@@ -100,10 +101,11 @@ const STOP_LOSS: f64 = 0.005;
 /// One protected media stream.
 struct ProtectedStream {
     encoder: FlexFec03Encoder,
-    /// Media packets awaiting a full block.
+    /// Media packets awaiting a full block, as they are protected.
     block: Vec<rtp::Packet>,
     /// The number of media and of repair packets of the block, set when it starts.
     block_size: (u32, u32),
+    send_time_extensions: SendTimeExtensions,
     /// False while a renegotiation has given up FEC: the stream is kept for the sequence numbers of
     /// its repair stream, which SRTP allows to be used only once.
     is_protected: bool,
@@ -114,6 +116,11 @@ struct ProtectedStream {
 /// Binds only when the stream carries both a FEC SSRC and a FEC payload type: a repair stream
 /// needs its own SSRC to send on and its own payload type to be recognised by, and half an
 /// association is not usable. Those come from the negotiated `a=ssrc-group:FEC-FR`.
+///
+/// It protects a packet with zero in the header extensions that are written as it is sent, such as
+/// the transport-wide sequence number. An interceptor on the wire side that adds an extension has to
+/// reserve its space with [`Interceptor::reserve_header`]. Otherwise the packet that is sent is
+/// longer than the one that was protected, and a receiver rebuilds it with a wrong payload.
 pub struct FlexFec03SendInterceptor {
     num_media_packets: u32,
     num_fec_packets: u32,
@@ -229,7 +236,9 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03SendInterceptor {
             return Ok(());
         }
 
-        stream.block.push(rtp_packet.clone());
+        let mut protected = rtp_packet.clone();
+        stream.send_time_extensions.clear(&mut protected.header);
+        stream.block.push(protected);
         let repair_packets = if stream.block.len() as u32 >= num_media_packets {
             let repair = stream.encoder.encode(&stream.block, num_fec_packets);
             // Cleared either way: a block the encoder refused — a gap, or one longer than the
@@ -279,11 +288,13 @@ impl Interceptor for FlexFec03SendInterceptor {
         // type has nothing to mark its packets with, and a payload type with no SSRC has nowhere
         // to send them.
         if let (Some(ssrc_fec), Some(payload_type_fec)) = (info.ssrc_fec, info.payload_type_fec) {
+            let send_time_extensions = SendTimeExtensions::new(info);
             // If it is bound again, the repair stream's sequence numbers go on.
             if let Some(stream) = self.streams.get_mut(&info.ssrc)
                 && stream.encoder.ssrc() == ssrc_fec
             {
                 stream.encoder.set_payload_type(payload_type_fec);
+                stream.send_time_extensions = send_time_extensions;
                 stream.is_protected = true;
                 return;
             }
@@ -293,6 +304,7 @@ impl Interceptor for FlexFec03SendInterceptor {
                     encoder: FlexFec03Encoder::new(payload_type_fec, ssrc_fec),
                     block: Vec::new(),
                     block_size: (0, 0),
+                    send_time_extensions,
                     is_protected: true,
                 },
             );
