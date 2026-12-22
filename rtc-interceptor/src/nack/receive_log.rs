@@ -51,6 +51,21 @@ impl ReceiveLog {
         self.started
     }
 
+    /// The highest sequence number received.
+    pub(crate) fn end(&self) -> u16 {
+        self.end
+    }
+
+    /// The number of packets the log covers.
+    pub(crate) fn size(&self) -> u16 {
+        self.size
+    }
+
+    /// Whether the log still covers `seq`.
+    pub(crate) fn is_in_window(&self, seq: u16) -> bool {
+        self.end.wrapping_sub(seq) < self.size
+    }
+
     /// Add a received sequence number to the log.
     pub(crate) fn add(&mut self, seq: u16) {
         if !self.started {
@@ -86,7 +101,7 @@ impl ReceiveLog {
             }
             _ => {
                 // Negative diff: seq < end (out of order packet)
-                if self.end.wrapping_sub(seq) >= self.size {
+                if !self.is_in_window(seq) {
                     // Its place in the window is that of a later packet by now.
                     return;
                 }

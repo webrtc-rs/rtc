@@ -1862,3 +1862,109 @@ fn test_rtx_padding_does_not_make_gaps() {
     receiver.run(1, 1000);
     assert!(receiver.nacks.is_empty(), "{:?}", receiver.nacks);
 }
+
+/// A packet is requested when a later one shows that it is missing (webrtc-rs/rtc#444).
+#[test]
+fn test_first_nack_follows_the_gap() {
+    for (skip_last_n, requested_at) in [(0, 40), (2, 50)] {
+        let mut receiver =
+            NackReceiver::new(NackGeneratorBuilder::new().with_skip_last_n(skip_last_n));
+        for (millis, sequence_number) in
+            [(0, 65534), (10, 65535), (20, 0), (40, 2), (50, 3), (60, 4)]
+        {
+            receiver.media(millis, sequence_number);
+        }
+        assert_eq!(vec![(requested_at, 1, vec![1])], receiver.nacks);
+    }
+}
+
+/// Without a request to repeat, there is no wake-up.
+#[test]
+fn test_no_nack_timer_while_nothing_is_missing() {
+    let mut receiver = NackReceiver::new(NackGeneratorBuilder::new());
+    receiver.media(0, 1);
+    receiver.media(1, 2);
+    assert_eq!(None, receiver.chain.poll_timeout());
+
+    receiver.media(2, 4);
+    assert!(receiver.chain.poll_timeout().is_some());
+    receiver.media(3, 3);
+    assert_eq!(None, receiver.chain.poll_timeout());
+
+    receiver.media(4, 6);
+    receiver
+        .chain
+        .unbind_remote_stream(&nack_rtx_stream_info(1, 2, 97));
+    assert_eq!(None, receiver.chain.poll_timeout());
+}
+
+/// Once the round-trip time is known, a request is repeated only if its answer is overdue
+/// (RFC 4588 section 6.3).
+#[test]
+fn test_nack_retries_follow_the_round_trip_time() {
+    for rtt in [30, 300] {
+        let mut receiver = NackReceiver::new(NackGeneratorBuilder::new());
+        receiver.media(0, 0);
+        // Every second packet is lost, and arrives as RTX one round trip after its request.
+        let mut now = 0;
+        for i in 0..30u16 {
+            let lost = 2 * i + 1;
+            receiver.nacks.clear();
+            receiver.media(now, lost + 1);
+            receiver.run(now, now + rtt - 1);
+            now += rtt;
+            receiver.rtx(now, i, &[(lost >> 8) as u8, lost as u8, 0]);
+        }
+        assert_eq!(1, receiver.nacks.len(), "{rtt}: {:?}", receiver.nacks);
+
+        // The answer does not come.
+        receiver.nacks.clear();
+        receiver.media(now, 100);
+        receiver.run(now, now + 2 * rtt + 80);
+        let times: Vec<_> = receiver.nacks.iter().map(|nack| nack.0 - now).collect();
+        assert_eq!(0, times[0]);
+        assert!((rtt + 5..rtt + 40).contains(&times[1]), "{rtt}: {times:?}");
+    }
+}
+
+/// A packet that never comes is given up after 100 requests, or as many as are configured.
+#[test]
+fn test_nack_limit() {
+    let fixed = Duration::from_millis(100);
+    for (builder, expected) in [
+        (NackGeneratorBuilder::new(), 100),
+        (NackGeneratorBuilder::new().with_interval(fixed), 100),
+        (NackGeneratorBuilder::new().with_max_nacks_per_packet(1), 1),
+        (NackGeneratorBuilder::new().with_max_nacks_per_packet(3), 3),
+        (
+            NackGeneratorBuilder::new().with_max_nacks_per_packet(0),
+            151,
+        ),
+    ] {
+        let mut receiver = NackReceiver::new(builder);
+        receiver.media(0, 1);
+        receiver.media(0, 3);
+        receiver.run(0, 15_000);
+        assert_eq!(expected, receiver.nacks.len());
+    }
+}
+
+/// A packet that is too old for the receive log is given up.
+#[test]
+fn test_nack_ends_with_the_window() {
+    let mut receiver = NackReceiver::new(NackGeneratorBuilder::new().with_size(64));
+    receiver.media(0, 1);
+    receiver.media(0, 3);
+    for sequence_number in 4..=66 {
+        receiver.media(1, sequence_number);
+    }
+    receiver.nacks.clear();
+    receiver.run(1, 1000);
+    assert!(receiver.nacks.is_empty(), "{:?}", receiver.nacks);
+    assert_eq!(None, receiver.chain.poll_timeout());
+
+    // Nor is more requested than the log covers after a jump.
+    receiver.media(1001, 1000);
+    let requested: usize = receiver.nacks.iter().map(|nack| nack.2.len()).sum();
+    assert_eq!(63, requested);
+}

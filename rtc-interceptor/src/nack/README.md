@@ -12,12 +12,10 @@ from [pion/interceptor](https://github.com/pion/interceptor/tree/master/pkg/nack
 
 ```rust
 use rtc_interceptor::{Registry, NackGeneratorBuilder, NackResponderBuilder};
-use std::time::Duration;
 
 let chain = Registry::new()
 .with(NackGeneratorBuilder::new()
 .with_size(512)
-.with_interval(Duration::from_millis(100))
 .with_skip_last_n(2)
 .build())
 .with(NackResponderBuilder::new()
@@ -46,8 +44,9 @@ let chain = Registry::new()
 | **Generator**                 |      |     |                                                   |
 | Configurable size             | ✅    | ✅   | 64-32768, power of 2                              |
 | Configurable interval         | ✅    | ✅   | Duration between NACK cycles                      |
+| Retries after the RTT         | ➖    | ✅   | Default, unless an interval is configured         |
 | skip_last_n                   | ✅    | ✅   | Skip recent packets                               |
-| max_nacks_per_packet          | ✅    | ✅   | Limit retransmission requests                     |
+| max_nacks_per_packet          | ✅    | ✅   | Limit retransmission requests (100 by default)    |
 | Stream filter                 | ✅    | ✅   | Via `stream_supports_nack()`                      |
 | Custom logger                 | ✅    | ➖   | Skipped                                           |
 | Custom ticker                 | ✅    | ➖   | Sans-I/O uses `handle_timeout()`                  |

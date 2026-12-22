@@ -143,6 +143,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `NackGeneratorInterceptor` requests a packet as soon as it is missed, and again after about one
+  round-trip time, measured from the answers over RTX, instead of every 100 ms (RFC 4588 §6.3;
+  [#444](https://github.com/webrtc-rs/rtc/issues/444)). It gives up after 100 requests, where it had
+  no limit, and sets no timer while nothing is missing. `NackGeneratorBuilder::with_interval` still
+  gives a fixed cycle, and `with_max_nacks_per_packet(0)` no limit.
 - **BREAKING:** `Registry::build` returns a `Result`. It is an error if two interceptors are the wrong
   way round for their roles. `RTCPeerConnectionBuilder::build` passes it on.
 - **BREAKING:** an interceptor of an application is placed next to a named `Slot`, with
