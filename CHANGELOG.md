@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SettingEngineBuilder::with_ice_restart_credentials` takes a function that provides the ICE
+  credentials for each ICE restart ([webrtc#1001](https://github.com/webrtc-rs/webrtc/issues/1001)).
 - **`RTCTrackEvent::OnMute` and `RTCTrackEvent::OnUnmute`**
   ([#382](https://github.com/webrtc-rs/rtc/issues/382)). A remote track is muted when a session
   description stops this side receiving on its transceiver, as when the remote peer sets the
@@ -238,6 +240,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- An ICE restart also replaces credentials set with `SettingEngineBuilder::with_ice_credentials`
+  (RFC 8445 §9). It kept them, so the peer could not see the restart. The `ice_restart` option has no
+  effect on an initial offer (RFC 9429 §5.2.3.1).
 - **Offers as endpoints other than browsers make them.**
   - A session-level `a=fingerprint` that differs from the media-level one is no longer a conflict:
     it is only for the sections without their own (RFC 8122 §5; [webrtc#994](https://github.com/webrtc-rs/webrtc/issues/994)).
@@ -259,6 +264,8 @@ see `docs/crypto-provider-migration.md` for before/after examples.
     (RFC 8122 §5; [webrtc#994](https://github.com/webrtc-rs/webrtc/issues/994), [webrtc#1000](https://github.com/webrtc-rs/webrtc/issues/1000)).
   - The ICE credentials of a section go before those of the session (RFC 8839 §5.4), and in a BUNDLE
     group those of the tagged section count, which can differ from the others (RFC 9143 §7.1.3).
+    A group without a section that can be tagged is none, and its `a=bundle-only` sections are
+    rejected (RFC 9143 §7.3.1).
   - A remote description that is refused leaves the signaling state, the transceivers and the media
     as they were (RFC 9429 §5.10; [webrtc#1001](https://github.com/webrtc-rs/webrtc/issues/1001)).
 - Codec preferences reach the SDP as the application gave them and stay in effect
