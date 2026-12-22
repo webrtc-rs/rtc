@@ -9,8 +9,8 @@ use crate::peer_connection::handler::interceptor::InterceptorHandlerContext;
 use crate::peer_connection::handler::srtp::SrtpHandlerContext;
 use crate::peer_connection::sdp::{
     DescriptionRole, MediaSection, PopulateSdpParams, add_candidates_to_media_descriptions,
-    get_by_mid, get_peer_direction, get_rids, have_data_channel, is_ext_map_allow_mixed_set,
-    rtp_extensions_from_media_description, track_details_from_sdp,
+    get_bundle_group, get_by_mid, get_peer_direction, get_rids, have_data_channel,
+    is_ext_map_allow_mixed_set, rtp_extensions_from_media_description, track_details_from_sdp,
 };
 use crate::peer_connection::state::signaling_state::check_next_signaling_state;
 use crate::peer_connection::transport::dtls::client_start::DtlsClientStart;
@@ -368,6 +368,7 @@ impl RTCPeerConnection {
                     {
                         media_sections.push(MediaSection {
                             mid: mid_value.to_owned(),
+                            offered: Some(media.media_name.clone()),
                             transceiver_index: usize::MAX,
                             data: true,
                             ..Default::default()
@@ -407,6 +408,7 @@ impl RTCPeerConnection {
                         let extensions = rtp_extensions_from_media_description(media)?;
                         media_sections.push(MediaSection {
                             mid: mid_value.to_owned(),
+                            offered: Some(media.media_name.clone()),
                             transceiver_index: i,
                             offered_direction: get_peer_direction(&remote, media),
                             match_extensions: extensions,
@@ -461,7 +463,7 @@ impl RTCPeerConnection {
             self.remote_description()
                 .as_ref()
                 .and_then(|d| d.parsed.as_ref())
-                .and_then(|d| d.attribute(ATTR_KEY_GROUP))
+                .and_then(get_bundle_group)
                 .map(ToOwned::to_owned)
                 .or(Some(String::new()))
         };

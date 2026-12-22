@@ -1027,6 +1027,8 @@ fn bundle_match(bundle: Option<&String>, id: &str) -> bool {
 pub(crate) struct MediaSection {
     /// Preserve the original media type, transport and formats in a rejected slot.
     pub(crate) rejected: Option<MediaName>,
+    /// How the remote offer that is being answered describes the section.
+    pub(crate) offered: Option<MediaName>,
     pub(crate) mid: String,
     pub(crate) transceiver_index: usize,
     pub(crate) data: bool,
@@ -1236,8 +1238,22 @@ impl RTCPeerConnection {
         let mut section_codecs =
             RTCPeerConnection::section_codecs(media_engine, transceivers, media_sections, &params);
 
+        // The one transport is for the sections of the BUNDLE group. If the offer has no group, the
+        // first section that is accepted gets it.
+        let mut has_transport = false;
+        let is_bundled = params
+            .match_bundle_group
+            .as_ref()
+            .is_none_or(|g| !g.is_empty());
+
         for (i, m) in media_sections.iter().enumerate() {
-            if let Some(name) = &m.rejected {
+            let without_transport = if is_bundled {
+                !bundle_match(params.match_bundle_group.as_ref(), &m.mid)
+            } else {
+                has_transport
+            };
+            let offered = m.offered.as_ref().filter(|_| without_transport);
+            if let Some(name) = m.rejected.as_ref().or(offered) {
                 // RFC 9429 §5.2.2 and RFC 9143 §7.5.3. Keep the MID for correlation,
                 // without advertising a track, transport or BUNDLE membership.
                 let mut media =
@@ -1257,7 +1273,7 @@ impl RTCPeerConnection {
                 return Err(Error::ErrSDPMediaSectionTrackInvalid);
             }
 
-            let should_add_candidates = bundle_count == 0;
+            let should_add_candidates = !has_transport;
 
             let should_add_id = if m.data {
                 let params = AddDataMediaSectionParams {
@@ -1297,13 +1313,9 @@ impl RTCPeerConnection {
             };
 
             if should_add_id {
-                if bundle_match(params.match_bundle_group.as_ref(), &m.mid) {
+                has_transport = true;
+                if is_bundled {
                     append_bundle(&m.mid, &mut bundle_value, &mut bundle_count);
-                } else if let Some(desc) = d.media_descriptions.last_mut() {
-                    desc.media_name.port = RangedPort {
-                        value: 0,
-                        range: None,
-                    }
                 }
             }
         }
@@ -1612,10 +1624,10 @@ pub(crate) fn get_by_mid<'a>(
 pub(crate) fn get_application_media(desc: &SessionDescription) -> Option<&MediaDescription> {
     desc.media_descriptions
         .iter()
-        .find(|media_description| media_description.is_webrtc_datachannel())
+        .find(|media| media.is_webrtc_datachannel() && !media.is_rejected())
 }
 
-/// have_data_channel return MediaDescription with MediaName equal application
+/// have_data_channel return MediaDescription with MediaName equal application, if not rejected
 pub(crate) fn have_data_channel(
     desc: &session_description::RTCSessionDescription,
 ) -> Option<&MediaDescription> {
