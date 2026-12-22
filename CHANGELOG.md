@@ -245,6 +245,8 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- The `a=extmap` lines of a media section are in the order of their ids, instead of one that
+  changed from run to run and from section to section.
 - Rolling back a remote offer no longer changes the ids of the transceivers added after those the
   offer created. `RTCPeerConnection::get_senders` and `get_receivers` no longer list transceivers
   that a rejected section or a rollback removed.
