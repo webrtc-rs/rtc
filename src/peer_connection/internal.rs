@@ -1883,12 +1883,17 @@ impl RTCPeerConnection {
             return Ok(Default::default());
         };
         let (ufrag, pwd) = provide();
-        // RFC 8445 section 5.3.
-        if !ufrag.is_empty() && ufrag.len() * 8 < 24 {
+        // RFC 8839 section 5.4: 4 to 32 and 22 to 256 characters, which have 6 bits each.
+        if !ufrag.is_empty() && ufrag.len() < 4 {
             return Err(Error::ErrLocalUfragInsufficientBits);
         }
-        if !pwd.is_empty() && pwd.len() * 8 < 128 {
+        if !pwd.is_empty() && pwd.len() < 22 {
             return Err(Error::ErrLocalPwdInsufficientBits);
+        }
+        let is_ice_char = |b: u8| b.is_ascii_alphanumeric() || b == b'+' || b == b'/';
+        if ufrag.len() > 32 || pwd.len() > 256 || !ufrag.bytes().chain(pwd.bytes()).all(is_ice_char)
+        {
+            return Err(Error::ErrInvalidIceCredentials);
         }
         // RFC 8445 section 9.
         let (current_ufrag, current_pwd) = self.ice_transport().get_local_user_credentials();

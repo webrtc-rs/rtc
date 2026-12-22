@@ -134,12 +134,19 @@ fn unusable_credentials_are_refused() -> Result<()> {
             Error::ErrIceRestartCredentialsUnchanged,
         ),
         ("another", PWD, Error::ErrIceRestartCredentialsUnchanged),
+        // RFC 8839 section 5.4: 4 to 32 and 22 to 256 characters, of 6 bits each.
+        (&*"u".repeat(3), "", Error::ErrLocalUfragInsufficientBits),
+        (&*"u".repeat(33), "", Error::ErrInvalidIceCredentials),
+        ("", &*"p".repeat(21), Error::ErrLocalPwdInsufficientBits),
+        ("", &*"p".repeat(257), Error::ErrInvalidIceCredentials),
+        ("another:", "", Error::ErrInvalidIceCredentials),
+        ("another\r\n", "", Error::ErrInvalidIceCredentials),
+        ("anöther", "", Error::ErrInvalidIceCredentials),
         (
-            "no",
-            "anotherPasswordForTesting",
-            Error::ErrLocalUfragInsufficientBits,
+            "",
+            "another_password_for_testing",
+            Error::ErrInvalidIceCredentials,
         ),
-        ("another", "short", Error::ErrLocalPwdInsufficientBits),
     ] {
         for offers in [true, false] {
             let next = Arc::new(Mutex::new((ufrag.to_owned(), pwd.to_owned())));
@@ -176,6 +183,27 @@ fn unusable_credentials_are_refused() -> Result<()> {
                 credentials(&pc.create_answer(None)?)
             };
             assert_eq!(after, ["good", "goodPasswordForTesting"]);
+        }
+    }
+    Ok(())
+}
+
+/// The shortest and the longest credentials, with every kind of character (RFC 8839 section 5.4).
+#[test]
+fn credentials_of_any_allowed_length_are_used() -> Result<()> {
+    for (ufrag, pwd) in [
+        ("aZ+/".to_owned(), "aZ09+/".repeat(4)[..22].to_owned()),
+        ("aZ+/".repeat(8), "aZ+/".repeat(64)),
+    ] {
+        for offers in [true, false] {
+            let provided = (ufrag.clone(), pwd.clone());
+            let settings =
+                SettingEngineBuilder::new().with_ice_restart_credentials(move || provided.clone());
+            let mut pc = peer(settings)?;
+            let mut other = peer(SettingEngineBuilder::new())?;
+            round(&mut pc, &mut other, offers, false)?;
+            let after = round(&mut pc, &mut other, offers, true)?;
+            assert_eq!(after, [ufrag.as_str(), pwd.as_str()]);
         }
     }
     Ok(())

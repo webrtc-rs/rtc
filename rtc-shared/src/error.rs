@@ -821,6 +821,12 @@ pub enum Error {
     #[error("local password is less than 128 bits long")]
     ErrLocalPwdInsufficientBits,
 
+    /// Indicates local ICE credentials that are too long or have a character that is not allowed.
+    #[error(
+        "local ICE credentials are too long or have a character other than letters, digits, + and /"
+    )]
+    ErrInvalidIceCredentials,
+
     /// Indicates that an ICE restart would keep the username fragment or the password.
     #[error("an ICE restart must change both the username fragment and the password")]
     ErrIceRestartCredentialsUnchanged,

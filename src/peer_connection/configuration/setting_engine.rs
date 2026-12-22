@@ -1152,8 +1152,9 @@ impl SettingEngineBuilder {
     ///
     /// It is called when `create_offer` makes an offer that restarts ICE, and when
     /// `set_remote_description` gets one. Both must differ from the current ones
-    /// (RFC 8445 section 9), and have at least 24 and 128 bits. Otherwise that call fails, and the
-    /// connection stays as it is.
+    /// (RFC 8445 section 9). The username fragment has 4 to 32 characters and the password 22 to
+    /// 256, all of them letters, digits, `+` or `/` (RFC 8839 section 5.4). Otherwise that call
+    /// fails, and the connection stays as it is.
     ///
     /// # Examples
     ///
@@ -1161,15 +1162,22 @@ impl SettingEngineBuilder {
     /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
     /// use std::sync::atomic::{AtomicUsize, Ordering};
     ///
+    /// // Reproducible, for testing only.
     /// let restarts = AtomicUsize::new(0);
     /// let setting_engine = SettingEngineBuilder::new()
-    ///     .with_ice_credentials("ufrag0".to_string(), "test_password_of_0".to_string())
+    ///     .with_ice_credentials("ufrag0".to_string(), "passwordForTestingOnly0".to_string())
     ///     .with_ice_restart_credentials(move || {
     ///         let n = restarts.fetch_add(1, Ordering::Relaxed) + 1;
-    ///         (format!("ufrag{n}"), format!("test_password_of_{n}"))
+    ///         (format!("ufrag{n}"), format!("passwordForTestingOnly{n}"))
     ///     })
     ///     .build();
     /// ```
+    ///
+    /// # Security Note
+    ///
+    /// Only the form is checked. Outside of tests the credentials must be chosen randomly for each
+    /// restart, the username fragment with at least 24 bits of randomness and the password with at
+    /// least 128 (RFC 8445 section 5.3).
     ///
     /// # Note
     ///
