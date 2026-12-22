@@ -463,6 +463,15 @@ impl RTCStatsAccumulator {
         let transport_id = self.transport.transport_id.clone();
         self.inbound_rtp_streams
             .entry(ssrc)
+            .and_modify(|stream| {
+                // The stream may have been given to another track. Its counters go on.
+                stream.kind = kind;
+                stream.track_identifier = track_identifier.to_string();
+                stream.mid = mid.to_string();
+                stream.rtx_ssrc = rtx_ssrc;
+                stream.fec_ssrc = fec_ssrc;
+                stream.transceiver_id = transceiver_id;
+            })
             .or_insert_with(|| InboundRtpStreamAccumulator {
                 ssrc,
                 kind,
@@ -474,6 +483,22 @@ impl RTCStatsAccumulator {
                 transceiver_id,
                 ..Default::default()
             })
+    }
+
+    /// Names the track an inbound stream now belongs to, if the stream has an accumulator.
+    pub(crate) fn set_inbound_track_identifier(&mut self, ssrc: SSRC, track_identifier: &str) {
+        if let Some(stream) = self.inbound_rtp_streams.get_mut(&ssrc) {
+            stream.track_identifier = track_identifier.to_string();
+        }
+    }
+
+    /// Removes the accumulator of an inbound stream whose SSRC another one replaced.
+    pub(crate) fn remove_inbound_rtp_stream(&mut self, ssrc: SSRC) {
+        self.inbound_rtp_streams.remove(&ssrc);
+        self.rtx_ssrc_to_primary
+            .retain(|_, primary| *primary != ssrc);
+        self.fec_ssrc_to_primary
+            .retain(|_, primary| *primary != ssrc);
     }
 
     /// Gets or creates an outbound stream accumulator for the given SSRC.

@@ -218,6 +218,7 @@ ws.onopen = async () => {
         else if (["before","single","hold","recycle","reverse","tag","tag_reverse"].includes(scenario))
             await stopTest(scenario);
         else if (scenario.startsWith("replace")) await replaceTest(scenario);
+        else if (scenario.startsWith("msid_")) await msidTest(scenario);
         else await mediaTest(scenario);
         if (failure) throw failure;
         await call("done");

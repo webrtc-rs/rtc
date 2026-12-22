@@ -105,6 +105,8 @@ pub(super) struct Peer {
     receivers: HashMap<String, RTCRtpReceiverId>,
     sources: HashMap<u32, usize>,
     rids: HashMap<String, u32>,
+    /// Each track the application was told opened: [track id, stream ids].
+    opens: Vec<Value>,
     video_packets: usize,
     audio_packets: usize,
     rtcp: usize,
@@ -132,7 +134,7 @@ impl Peer {
         } else {
             me.register_default_codecs()?;
         }
-        if case.ends_with("layers") || case == "three_tracks" {
+        if case.ends_with("layers") || case == "three_tracks" || case.starts_with("msid_") {
             for ext in ["mid", "rtp-stream-id", "repaired-rtp-stream-id"] {
                 me.register_header_extension(
                     RTCRtpHeaderExtensionCapability {
@@ -297,6 +299,7 @@ impl Peer {
             receivers: HashMap::new(),
             sources: HashMap::new(),
             rids: HashMap::new(),
+            opens: vec![],
             video_packets: 0,
             audio_packets: 0,
             rtcp: 0,
@@ -397,7 +400,7 @@ impl Peer {
     pub fn snapshot(&self) -> Value {
         let counts = self.reports.lock().unwrap();
         json!({"video":self.video_packets,"audio":self.audio_packets,"rtcp":self.rtcp,
-            "tracks":self.receivers.len(),"sources":self.sources,"rids":self.rids,"sent":self.sent,
+            "tracks":self.receivers.len(),"opens":self.opens,"sources":self.sources,"rids":self.rids,"sent":self.sent,
             "sr":counts.sr,"rr":counts.rr,"inboundSR":counts.inbound_sr,"requests":counts.requests,
             "connected":self.connected,"opened":self.opened,"closed":self.closed,"messages":self.messages,"resolved":self.resolved})
     }
@@ -442,6 +445,7 @@ impl Peer {
                 progress = true;
                 match event {
                     RTCPeerConnectionEvent::OnTrack(RTCTrackEvent::OnOpen(init)) => {
+                        self.opens.push(json!([init.track_id, init.stream_ids]));
                         self.receivers.insert(init.track_id, init.receiver_id);
                     }
                     RTCPeerConnectionEvent::OnConnectionStateChangeEvent(state) => {
