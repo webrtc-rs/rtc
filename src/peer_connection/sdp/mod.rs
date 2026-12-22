@@ -702,11 +702,9 @@ impl RTCPeerConnection {
             }
         }
         if codecs.is_empty() {
-            // If we are sender and have no codecs throw an error early. Not if none of the codecs
-            // the application prefers was offered: then the section is rejected.
-            let rejects_offer =
-                params.role == DescriptionRole::Answer && transceiver.preferred_by_application();
-            if transceiver.sender().is_some() && !rejects_offer {
+            // If we are sender and have no codecs throw an error early. Not in an answer: a section
+            // that offers no supported or preferred codec is rejected (RFC 9429 section 5.3.1).
+            if transceiver.sender().is_some() && params.role == DescriptionRole::Offer {
                 return Err(Error::ErrSenderWithNoCodecs);
             }
 
@@ -1152,8 +1150,7 @@ impl RTCPeerConnection {
             return codecs;
         }
 
-        let preferred =
-            |transceiver: &&RTCRtpTransceiverInternal| transceiver.preferred_by_application();
+        let preferred = |transceiver: &&RTCRtpTransceiverInternal| transceiver.chooses_codecs();
         let reserved: Vec<PayloadType> = sections
             .iter()
             .flatten()

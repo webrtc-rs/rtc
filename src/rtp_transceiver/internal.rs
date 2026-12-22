@@ -1,22 +1,19 @@
 use crate::media_stream::MediaStreamTrack;
-use crate::peer_connection::configuration::media_engine::{MIME_TYPE_RTX, MediaEngine};
+use crate::peer_connection::configuration::media_engine::MediaEngine;
 use crate::peer_connection::sdp::{DescriptionRole, codecs_from_media_description};
-use crate::rtp_transceiver::codec_preferences::{self, OfferContext};
+use crate::rtp_transceiver::codec_preferences::{self, OfferContext, is_rtx};
 use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
 use crate::rtp_transceiver::rtp_sender::internal::RTCRtpSenderInternal;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     CodecMatch, codec_parameters_fuzzy_search, find_rtx_payload_type, is_repair_codec,
 };
 use crate::rtp_transceiver::rtp_sender::{RTCRtpCodecParameters, RtpCodecKind};
-use crate::rtp_transceiver::{
-    PayloadType, RTCRtpTransceiverDirection, RTCRtpTransceiverInit, fmtp,
-};
+use crate::rtp_transceiver::{PayloadType, RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
 use interceptor::Interceptor;
 use log::trace;
 use sdp::MediaDescription;
 use shared::error::{Error, Result};
 use std::fmt;
-use unicase::UniCase;
 
 /// A local stop immediately ends media and changes subsequent offers.
 /// Answers retain the previous preference until the peer rejects the section.
@@ -58,6 +55,13 @@ pub(crate) struct RTCRtpTransceiverInternal {
     offered_codecs: Vec<RTCRtpCodecParameters>,
     /// The codecs the sender and the receiver use: as negotiated, or as preferred before that.
     current_codecs: Vec<RTCRtpCodecParameters>,
+
+    /// Whether `preferred_codecs` are what the remote side described in this section, with its
+    /// payload types.
+    codecs_from_remote: bool,
+
+    /// What a remote offer that has no answer yet replaced, to go back to.
+    codecs_before_offer: Option<CodecsBeforeOffer>,
     stop_state: StopState,
     /// Whether this transceiver was implicitly created while applying a remote offer
     /// (as opposed to being created by the application via `add_track`/`add_transceiver_*`).
@@ -119,6 +123,8 @@ impl RTCRtpTransceiverInternal {
             remote_codecs: None,
             offered_codecs: vec![],
             current_codecs: vec![],
+            codecs_from_remote: false,
+            codecs_before_offer: None,
             stop_state: StopState::Active,
             created_by_remote_description: false,
             receptive: false,
@@ -312,6 +318,7 @@ impl RTCRtpTransceiverInternal {
         self.preferred_codecs =
             codec_preferences::resolve(&codecs, registered, &media_engine.payload_types())?;
         self.preferred_by_application = !codecs.is_empty();
+        self.codecs_from_remote = false;
 
         if self.remote_codecs.is_none() {
             let codecs = if self.preferred_by_application {
@@ -321,21 +328,22 @@ impl RTCRtpTransceiverInternal {
             };
             self.set_current_codecs(codecs);
         } else if answering {
-            self.apply_remote_codecs(media_engine, DescriptionRole::Offer);
+            self.apply_remote_codecs(media_engine, DescriptionRole::Offer)?;
         }
 
         Ok(())
     }
 
-    /// Sets the codecs that a track's encodings or a remote description call for, on a transceiver
-    /// without preferences of the application's.
+    /// Sets the codecs that a track's encodings call for, on a transceiver without preferences of
+    /// the application's.
     pub(crate) fn set_derived_codecs(&mut self, codecs: Vec<RTCRtpCodecParameters>) {
+        self.codecs_from_remote = false;
         self.preferred_codecs.clone_from(&codecs);
         self.set_current_codecs(codecs);
     }
 
     fn set_current_codecs(&mut self, codecs: Vec<RTCRtpCodecParameters>) {
-        let as_given = self.preferred_by_application;
+        let as_given = self.preferred_by_application || self.codecs_from_remote;
         if let Some(sender) = self.sender_mut() {
             sender.set_codec_preferences(codecs.clone());
         }
@@ -358,6 +366,7 @@ impl RTCRtpTransceiverInternal {
     ///
     /// With preferences of the application's, an answer has those that the section was offered, and
     /// an offer has all of them, whatever was negotiated before (RFC 9429 section 5.2.2).
+    /// Without, both have what the remote side last described in this section, if it did.
     /// `other_sections` are the codecs of the offer's other sections and `reserved` payload types
     /// that those have yet to get, see [`codec_preferences::offer`].
     pub(crate) fn get_codecs(
@@ -367,20 +376,17 @@ impl RTCRtpTransceiverInternal {
         other_sections: &[RTCRtpCodecParameters],
         reserved: &[PayloadType],
     ) -> Vec<RTCRtpCodecParameters> {
-        if !self.preferred_by_application {
-            return RTCRtpReceiverInternal::get_codecs(
-                &self.preferred_codecs,
-                self.kind(),
-                media_engine,
-            );
+        let wanted = self.wanted_codecs(media_engine);
+        if !self.chooses_codecs() {
+            return wanted;
         }
         let section = self.supported_remote_codecs(media_engine);
         match (role, section) {
             (DescriptionRole::Answer, Some(offered)) => {
-                codec_preferences::answer(&self.preferred_codecs, &offered)
+                codec_preferences::answer(&wanted, &offered)
             }
             (_, section) => codec_preferences::offer(
-                &self.preferred_codecs,
+                &wanted,
                 &OfferContext {
                     section: &section.unwrap_or_default(),
                     offered: &self.earlier_offered_codecs(),
@@ -393,22 +399,40 @@ impl RTCRtpTransceiverInternal {
         }
     }
 
+    /// The codecs for this section, but not yet with the payload types that it has for them if
+    /// [`chooses_codecs`](Self::chooses_codecs).
+    fn wanted_codecs(&self, media_engine: &MediaEngine) -> Vec<RTCRtpCodecParameters> {
+        if self.preferred_by_application || self.codecs_from_remote {
+            self.preferred_codecs.clone()
+        } else {
+            RTCRtpReceiverInternal::get_codecs(&self.preferred_codecs, self.kind(), media_engine)
+        }
+    }
+
+    /// Whether the codecs have to be matched with what the remote side described in this section,
+    /// and can have other payload types if it did not describe them: the application's preferences,
+    /// or, after it reset those, the media engine's codecs.
+    pub(crate) fn chooses_codecs(&self) -> bool {
+        self.preferred_by_application || (!self.codecs_from_remote && self.remote_codecs.is_some())
+    }
+
     /// The codecs that keep their payload types in an offer, so that other sections have to go
-    /// around them: all if the application did not set preferences, or else those that this section
-    /// had before exactly as they are preferred.
+    /// around them: all if this one does not choose, or else those that it had before exactly as
+    /// they are preferred.
     pub(crate) fn get_fixed_codecs(
         &self,
         media_engine: &MediaEngine,
     ) -> Vec<RTCRtpCodecParameters> {
-        if !self.preferred_by_application {
-            return self.get_codecs(media_engine, DescriptionRole::Offer, &[], &[]);
+        let wanted = self.wanted_codecs(media_engine);
+        if !self.chooses_codecs() {
+            return wanted;
         }
-        let mut fixed = codec_preferences::unchanged(&self.preferred_codecs, &self.offered_codecs);
+        let mut fixed = codec_preferences::unchanged(&wanted, &self.offered_codecs);
         if fixed.is_empty() {
             let section = self
                 .supported_remote_codecs(media_engine)
                 .unwrap_or_default();
-            fixed = codec_preferences::unchanged(&self.preferred_codecs, &section);
+            fixed = codec_preferences::unchanged(&wanted, &section);
         }
         fixed
     }
@@ -475,6 +499,8 @@ impl RTCRtpTransceiverInternal {
         self.remote_codecs = None;
         self.offered_codecs.clear();
         self.current_codecs.clear();
+        self.codecs_from_remote = false;
+        self.codecs_before_offer = None;
     }
 
     pub(crate) fn retired(&self) -> bool {
@@ -504,7 +530,9 @@ impl RTCRtpTransceiverInternal {
         self.current_direction = RTCRtpTransceiverDirection::Unspecified;
         self.remote_codecs = None;
         self.offered_codecs.clear();
-        if self.preferred_by_application {
+        self.codecs_before_offer = None;
+        if self.preferred_by_application || self.codecs_from_remote {
+            self.codecs_from_remote = false;
             self.set_current_codecs(self.preferred_codecs.clone());
         }
     }
@@ -530,17 +558,49 @@ impl RTCRtpTransceiverInternal {
         media_engine: &mut MediaEngine,
         role: DescriptionRole,
     ) -> Result<()> {
-        self.remote_codecs = Some(codecs_from_media_description(media)?);
-        self.apply_remote_codecs(media_engine, role);
-        Ok(())
+        let remote_codecs = codecs_from_media_description(media)?;
+        if role == DescriptionRole::Offer && self.codecs_before_offer.is_none() {
+            self.codecs_before_offer = Some(CodecsBeforeOffer {
+                remote: self.remote_codecs.clone(),
+                derived: match self.preferred_by_application {
+                    true => vec![],
+                    false => self.preferred_codecs.clone(),
+                },
+                from_remote: self.codecs_from_remote,
+                current: self.current_codecs.clone(),
+            });
+        }
+        self.remote_codecs = Some(remote_codecs);
+        self.apply_remote_codecs(media_engine, role)
+    }
+
+    /// Ends a remote offer: once answered its codecs stay, and a rollback brings those before it
+    /// back (RFC 9429 section 4.1.10.2), except for preferences set since.
+    pub(crate) fn finish_remote_offer(&mut self, is_rollback: bool) {
+        let Some(before) = self.codecs_before_offer.take().filter(|_| is_rollback) else {
+            return;
+        };
+        self.remote_codecs = before.remote;
+        if self.codecs_from_remote {
+            self.preferred_codecs = before.derived;
+            self.codecs_from_remote = before.from_remote;
+        }
+        self.set_current_codecs(before.current);
     }
 
     /// Sets what the sender and the receiver use from the last remote description.
-    fn apply_remote_codecs(&mut self, media_engine: &mut MediaEngine, role: DescriptionRole) {
+    fn apply_remote_codecs(
+        &mut self,
+        media_engine: &mut MediaEngine,
+        role: DescriptionRole,
+    ) -> Result<()> {
         if !self.preferred_by_application {
             let remote_codecs = self.remote_codecs.clone().unwrap_or_default();
-            self.set_derived_codecs(self.match_remote_codecs(remote_codecs, media_engine));
-            return;
+            let codecs = media_engine.match_remote_codecs(remote_codecs, self.kind)?;
+            self.preferred_codecs = rtx_last(codecs);
+            self.codecs_from_remote = true;
+            self.set_current_codecs(self.preferred_codecs.clone());
+            return Ok(());
         }
 
         let remote_codecs = self
@@ -556,103 +616,30 @@ impl RTCRtpTransceiverInternal {
             DescriptionRole::Answer => remote_codecs,
         };
         self.set_current_codecs(current);
+        Ok(())
     }
+}
 
-    /// The remote codecs that the media engine has, with its payload types, in the order of the
-    /// remote description but with RTX last.
-    fn match_remote_codecs(
-        &self,
-        mut remote_codecs: Vec<RTCRtpCodecParameters>,
-        media_engine: &MediaEngine,
-    ) -> Vec<RTCRtpCodecParameters> {
-        // make a copy as this slice is modified
-        let mut left_codecs = media_engine.get_codecs_by_kind(self.kind);
+/// See [`RTCRtpTransceiverInternal::finish_remote_offer`].
+#[derive(Clone)]
+struct CodecsBeforeOffer {
+    remote: Option<Vec<RTCRtpCodecParameters>>,
+    /// The preferred codecs if they were not the application's.
+    derived: Vec<RTCRtpCodecParameters>,
+    from_remote: bool,
+    current: Vec<RTCRtpCodecParameters>,
+}
 
-        // find codec matches between what is in remote description and
-        // the transceivers codecs and use payload type registered to
-        // media engine.
-        // For RTX re-mapping later. Ordered, not a map: the RTX pass below walks these in turn
-        // and appends a codec per entry, so a `HashMap` would place the answer's rtx formats in
-        // a different order on every run. Each pass fills its own list and hands it over, so the
-        // whole stays in step with `filtered_codecs`: exact matches first, then partial, each in
-        // the offer's order.
-        let mut payload_mapping: Vec<(PayloadType, PayloadType)> = vec![];
-        let mut filter_by_match = |match_filter: CodecMatch| -> Vec<RTCRtpCodecParameters> {
-            let mut filtered_codecs = vec![];
-            let mut pass_mapping = vec![];
-            for remote_codec_idx in (0..remote_codecs.len()).rev() {
-                let remote_codec = &mut remote_codecs[remote_codec_idx];
-                if UniCase::new(remote_codec.rtp_codec.mime_type.as_str())
-                    == UniCase::new(MIME_TYPE_RTX)
-                {
-                    continue;
-                }
-
-                let (match_codec, match_type) =
-                    codec_parameters_fuzzy_search(&remote_codec.rtp_codec, &left_codecs);
-                if match_type == match_filter {
-                    pass_mapping.insert(0, (remote_codec.payload_type, match_codec.payload_type));
-
-                    remote_codec.payload_type = match_codec.payload_type;
-                    // The scan runs backwards so that matched entries can be removed by index,
-                    // so prepend to undo it: an answer must keep the offer's codec order (the
-                    // offerer reads it back as our preference). Appending here would make the
-                    // answer lead with the offer's *last* codec.
-                    filtered_codecs.insert(0, remote_codec.clone());
-
-                    // removed matched codec for next round
-                    remote_codecs.remove(remote_codec_idx);
-
-                    let needle_fmtp = fmtp::parse(
-                        match_codec.rtp_codec.mime_type.as_str(),
-                        //match_codec.RTPCodecCapability.ClockRate,
-                        //match_codec.RTPCodecCapability.Channels,
-                        match_codec.rtp_codec.sdp_fmtp_line.as_str(),
-                    );
-
-                    for left_codec_idx in (0..left_codecs.len()).rev() {
-                        let left_codec = &left_codecs[left_codec_idx];
-                        let left_codec_fmtp = fmtp::parse(
-                            left_codec.rtp_codec.mime_type.as_str(),
-                            //left_codec.RTPCodecCapability.ClockRate,
-                            //left_codec.RTPCodecCapability.Channels,
-                            left_codec.rtp_codec.sdp_fmtp_line.as_str(),
-                        );
-
-                        if needle_fmtp.match_fmtp(&*left_codec_fmtp) {
-                            left_codecs.remove(left_codec_idx);
-                            break;
-                        }
-                    }
-                }
-            }
-
-            payload_mapping.extend(pass_mapping);
-            filtered_codecs
-        };
-
-        let mut filtered_codecs = filter_by_match(CodecMatch::Exact);
-        filtered_codecs.append(&mut filter_by_match(CodecMatch::Partial));
-
-        // find RTX associations and add those
-        for (remote_payload_type, media_engine_payload_type) in payload_mapping {
-            let remote_rtx = find_rtx_payload_type(remote_payload_type, &remote_codecs);
-            if remote_rtx.is_none() {
-                continue;
-            }
-
-            if let Some(media_engine_rtx) =
-                find_rtx_payload_type(media_engine_payload_type, &left_codecs)
-            {
-                for rtx_codec in &left_codecs {
-                    if rtx_codec.payload_type == media_engine_rtx {
-                        filtered_codecs.push(rtx_codec.clone());
-                        break;
-                    }
-                }
-            }
-        }
-
-        filtered_codecs
-    }
+/// The codecs in the same order, but with RTX after the others: one for each codec that has it, in
+/// the order of those.
+fn rtx_last(codecs: Vec<RTCRtpCodecParameters>) -> Vec<RTCRtpCodecParameters> {
+    let (rtx, mut codecs): (Vec<_>, Vec<_>) = codecs.into_iter().partition(is_rtx);
+    let associated: Vec<_> = codecs
+        .iter()
+        .filter_map(|codec| find_rtx_payload_type(codec.payload_type, &rtx))
+        .filter_map(|payload_type| rtx.iter().find(|rtx| rtx.payload_type == payload_type))
+        .cloned()
+        .collect();
+    codecs.extend(associated);
+    codecs
 }

@@ -334,31 +334,38 @@ fn a_changed_codec_moves_if_other_sections_still_have_its_payload_type() {
     let mut low = h264(102);
     low.rtp_codec.sdp_fmtp_line = H264_FMTP.replace("42e01f", "42e00d");
     // Whichever section changes, the other keeps the payload type.
-    for changed in 0..2 {
+    for (changed, with_preferences) in [(0, false), (0, true), (1, false), (1, true)] {
         let (mut pc, mut other) = (peer(), peer());
         let ids = [0, 1].map(|_| {
-            // With preferences, the other side answers with the offer's payload types.
-            [&mut pc, &mut other].map(|pc| {
-                let video = add(pc, RtpCodecKind::Video);
-                prefer(pc, video, &[h264(102), rtx(103, 102)]);
-                video
-            })[0]
+            let [video, theirs] = [&mut pc, &mut other].map(|pc| add(pc, RtpCodecKind::Video));
+            prefer(&mut pc, video, &[h264(102), rtx(103, 102)]);
+            // With or without preferences, the other side answers with the offer's payload types.
+            if with_preferences {
+                prefer(&mut other, theirs, &[h264(102), rtx(103, 102)]);
+            }
+            (video, theirs)
         });
         let [offer, _] = negotiate(&mut pc, &mut other);
         assert_eq!(bundled(&offer), ["102 103", "102 103"]);
 
-        prefer(&mut pc, ids[changed], &[low.clone(), rtx(103, 102)]);
+        let (video, theirs) = ids[changed];
+        prefer(&mut pc, video, &[low.clone(), rtx(103, 102)]);
         let mut expected = ["102 103", "102 103"];
         expected[changed] = "98 99";
         for _ in 0..2 {
             let [offer, answer] = negotiate(&mut pc, &mut other);
             assert_eq!(bundled(&offer), expected);
-            // The other side takes them.
-            assert!(answer.contains("a=rtpmap:98 H264/90000"), "{answer}");
-            assert_eq!(in_use(&mut pc, ids[changed])[0], [98, 99]);
+            // The other side takes them, and both use them.
+            assert_eq!(bundled(&answer), expected);
+            assert_eq!(in_use(&mut pc, video), [[98, 99], [98, 99]]);
+            assert_eq!(in_use(&mut other, theirs), [[98, 99], [98, 99]]);
         }
+        // Also if the other side offers.
+        let [offer, answer] = negotiate(&mut other, &mut pc);
+        assert_eq!([bundled(&offer), bundled(&answer)], [expected; 2]);
+
         // Both changed, they can have one again.
-        prefer(&mut pc, ids[1 - changed], &[low.clone(), rtx(103, 102)]);
+        prefer(&mut pc, ids[1 - changed].0, &[low.clone(), rtx(103, 102)]);
         let [offer, _] = negotiate(&mut pc, &mut other);
         bundled(&offer);
     }
@@ -377,6 +384,65 @@ fn a_changed_codec_moves_if_other_sections_still_have_its_payload_type() {
         lines.contains(&format!("fmtp:98 {STEREO_FMTP}")),
         "{lines:?}"
     );
+}
+
+#[test]
+fn without_preferences_a_section_has_the_codecs_it_was_offered() {
+    // The second section has other codecs than the first, and none that the last one offers is
+    // supported, which rejects that one.
+    let (mut pc, mut other) = (peer(), peer_with(&[opus(109)], &[h264(126), vp8(120)]));
+    let videos = [0, 1, 2].map(|_| add(&mut pc, RtpCodecKind::Video));
+    let theirs = [0, 1, 2].map(|_| add(&mut other, RtpCodecKind::Video));
+    prefer(&mut pc, videos[0], &[h264(102)]);
+    prefer(&mut pc, videos[1], &[vp8(96)]);
+    let offer = pc.create_offer(None).unwrap();
+    let last = offer.sdp.rfind("a=rtpmap:").unwrap();
+    let (before, after) = offer.sdp.split_at(last);
+    let unsupported = |sdp: &str| sdp.replace("VP8/", "unknown/").replace("H264/", "unknown/");
+    let third = before.rfind("m=video").unwrap();
+    let sdp = before[..third].to_owned() + &unsupported(&before[third..]) + &unsupported(after);
+    let offer = RTCSessionDescription::offer(sdp).unwrap();
+    let now = Instant::now();
+    other.set_remote_description(now, offer).unwrap();
+    let answer = other.create_answer(None).unwrap();
+    assert_eq!(bundled(&answer.sdp)[..2], ["102", "96"]);
+    assert!(answer.sdp.contains("m=video 0 "), "{}", answer.sdp);
+    other.set_local_description(now, answer).unwrap();
+    assert_eq!(in_use(&mut other, theirs[0]), [[102], [102]]);
+    assert_eq!(in_use(&mut other, theirs[1]), [[96], [96]]);
+}
+
+#[test]
+fn a_rollback_brings_the_payload_types_before_the_offer_back() {
+    for with_preferences in [false, true] {
+        let (mut pc, mut other) = (peer(), peer());
+        let ids = [0, 1].map(|_| {
+            let video = add(&mut pc, RtpCodecKind::Video);
+            prefer(&mut pc, video, &[h264(102)]);
+            video
+        });
+        let theirs = [0, 1].map(|_| add(&mut other, RtpCodecKind::Video));
+        if with_preferences {
+            prefer(&mut other, theirs[1], &[h264(102)]);
+        }
+        negotiate(&mut pc, &mut other);
+
+        prefer(&mut pc, ids[1], &[h264(126)]);
+        let offer = pc.create_offer(None).unwrap();
+        // The payload type moves, as a peer that has no preferences could do it as well.
+        let (first, second) = offer.sdp.split_at(offer.sdp.rfind("m=video").unwrap());
+        let moved = first.to_owned() + &second.replace("102", "98");
+        let offer = RTCSessionDescription::offer(moved).unwrap();
+        for _ in 0..2 {
+            let now = Instant::now();
+            other.set_remote_description(now, offer.clone()).unwrap();
+            assert_eq!(in_use(&mut other, theirs[1]), [[98], [98]]);
+            let rollback = RTCSessionDescription::rollback(None).unwrap();
+            other.set_remote_description(now, rollback).unwrap();
+            assert_eq!(in_use(&mut other, theirs[1]), [[102], [102]]);
+            assert_eq!(bundled(&other.create_offer(None).unwrap().sdp), ["102"; 2]);
+        }
+    }
 }
 
 #[test]
