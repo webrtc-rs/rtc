@@ -685,6 +685,47 @@ async fn sections_with_a_transport_of_their_own_are_rejected() -> Result<()> {
     Ok(())
 }
 
+/// ICE credentials at session level are only for the sections without their own (RFC 8839 section
+/// 5.4).
+#[tokio::test]
+async fn the_ice_credentials_of_the_section_are_used() -> Result<()> {
+    let mut sides = sides().await?;
+    negotiate(&mut sides, |offer| {
+        let (session, sections) = split(offer);
+        let other = "a=ice-ufrag:other\r\na=ice-pwd:oooooooooooooooooooooooo\r\n";
+        format!("{session}{other}{}", sections[0])
+    })?;
+    media(&mut sides, [true, true]).await
+}
+
+/// In an offer that bundles for the first time each section has its own ICE credentials (RFC 9429
+/// section 5.2.1), and those of the tagged one are used (RFC 9143 section 7.1.3), which need not be
+/// the first section. It is tagged in the answer too (RFC 9143 section 7.3.1).
+#[tokio::test]
+async fn a_bundle_group_has_the_transport_of_the_tagged_section() -> Result<()> {
+    for tag in 0..2 {
+        let mut sides = sides().await?;
+        sides[0]
+            .pc
+            .add_transceiver_from_kind(RtpCodecKind::Video, None)?;
+        let group = format!("a=group:BUNDLE {tag} {}", 1 - tag);
+        let answer = negotiate(&mut sides, |offer| {
+            let (session, mut sections) = split(offer);
+            let own = ["a=fingerprint:"];
+            sections[1 - tag] = without(&with_other_transport(&sections[1 - tag]), &own);
+            session.replace(line(offer, "a=group:"), &group) + &sections.concat()
+        })?;
+        assert_eq!(line(&answer, "a=group:"), group, "{answer}");
+        for (i, section) in split(&answer).1.iter().enumerate() {
+            assert!(m_lines(&answer)[i].contains(" 9 "), "{answer}");
+            let has_candidates = !line(section, "a=candidate:").is_empty();
+            assert_eq!(has_candidates, i == tag, "{answer}");
+        }
+        media(&mut sides, [true, true]).await?;
+    }
+    Ok(())
+}
+
 /// The sections of a group share the DTLS association, so they cannot have different certificates.
 #[tokio::test]
 async fn a_bundle_group_with_two_certificates_is_refused() -> Result<()> {

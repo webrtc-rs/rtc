@@ -1525,72 +1525,53 @@ fn parse_fingerprints(attributes: &[Attribute]) -> Result<Vec<RTCDtlsFingerprint
     Ok(fingerprints)
 }
 
+/// The ICE credentials and candidates of the transport.
+///
+/// Those at session level are only for the sections without their own (RFC 8839 section 5.4), and in
+/// a BUNDLE group those of the tagged section count (RFC 9143 section 7.1.3): the others can have
+/// different ones (RFC 9429 section 5.2.1), with candidates of transports that are not used.
 pub(crate) fn extract_ice_details(
     desc: &SessionDescription,
 ) -> Result<(String, String, Vec<Candidate>)> {
+    fn own<'a>(media: &'a MediaDescription, key: &str) -> Option<&'a str> {
+        media.attribute(key).flatten()
+    }
+    let sections = || desc.media_descriptions.iter().filter(|m| !m.is_rejected());
+    let transport = get_transport_section(desc);
+    let of_transport = |key: &str| {
+        transport
+            .and_then(|media| own(media, key))
+            .or_else(|| desc.attribute(key).map(String::as_str))
+            .or_else(|| sections().find_map(|media| own(media, key)))
+    };
+    let ufrag = of_transport("ice-ufrag").ok_or(Error::ErrSessionDescriptionMissingIceUfrag)?;
+    let pwd = of_transport("ice-pwd").ok_or(Error::ErrSessionDescriptionMissingIcePwd)?;
+
+    let bundled: Vec<&str> = get_bundle_groups(desc).next().unwrap_or_default();
     let mut candidates = vec![];
-
-    // Backup ufrag/pwd is the first inactive credentials found.
-    // We will return the backup credentials to solve the corner case where
-    // all media lines/transceivers are set to inactive.
-    //
-    // This should probably be handled in a better way by the caller.
-    let mut backup_ufrag = None;
-    let mut backup_pwd = None;
-
-    let mut remote_ufrag = desc.attribute("ice-ufrag").map(|s| s.as_str());
-    let mut remote_pwd = desc.attribute("ice-pwd").map(|s| s.as_str());
-
-    for m in &desc.media_descriptions {
-        if m.is_rejected() {
-            continue;
-        }
-        let ufrag = m.attribute("ice-ufrag").and_then(|o| o);
-        let pwd = m.attribute("ice-pwd").and_then(|o| o);
-
-        if m.attribute(ATTR_KEY_INACTIVE).is_some() {
-            if backup_ufrag.is_none() {
-                backup_ufrag = ufrag;
+    for media in sections() {
+        let has_other_ufrag = own(media, "ice-ufrag").is_some_and(|own| own != ufrag);
+        let has_other_pwd = own(media, "ice-pwd").is_some_and(|own| own != pwd);
+        if has_other_ufrag || has_other_pwd {
+            // Only an answer has such a section, and there is no transport for its media.
+            let is_bundled =
+                get_mid_value(media).is_some_and(|mid| bundled.contains(&mid.as_str()));
+            if is_bundled || is_inactive(desc, media) {
+                continue;
             }
-            if backup_pwd.is_none() {
-                backup_pwd = pwd;
-            }
-            continue;
+            return Err(if has_other_ufrag {
+                Error::ErrSessionDescriptionConflictingIceUfrag
+            } else {
+                Error::ErrSessionDescriptionConflictingIcePwd
+            });
         }
-
-        if remote_ufrag.is_none() {
-            remote_ufrag = ufrag;
-        }
-        if remote_pwd.is_none() {
-            remote_pwd = pwd;
-        }
-
-        if ufrag.is_some() && ufrag != remote_ufrag {
-            return Err(Error::ErrSessionDescriptionConflictingIceUfrag);
-        }
-        if pwd.is_some() && pwd != remote_pwd {
-            return Err(Error::ErrSessionDescriptionConflictingIcePwd);
-        }
-
-        for a in &m.attributes {
-            if a.is_ice_candidate()
-                && let Some(value) = &a.value
-            {
-                let c: Candidate = unmarshal_candidate(value)?;
-                //let candidate = RTCIceCandidate::from(&c);
-                candidates.push(c);
+        for a in media.attributes.iter().filter(|a| a.is_ice_candidate()) {
+            if let Some(value) = &a.value {
+                candidates.push(unmarshal_candidate(value)?);
             }
         }
     }
-
-    let remote_ufrag = remote_ufrag
-        .or(backup_ufrag)
-        .ok_or(Error::ErrSessionDescriptionMissingIceUfrag)?;
-    let remote_pwd = remote_pwd
-        .or(backup_pwd)
-        .ok_or(Error::ErrSessionDescriptionMissingIcePwd)?;
-
-    Ok((remote_ufrag.to_owned(), remote_pwd.to_owned(), candidates))
+    Ok((ufrag.to_owned(), pwd.to_owned(), candidates))
 }
 
 pub(crate) fn is_lite_set(desc: &SessionDescription) -> bool {
