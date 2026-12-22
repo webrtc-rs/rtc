@@ -82,7 +82,10 @@ async fn session(case: &str) -> Result<()> {
         .context("Chrome WebSocket handshake")
     })
     .await
-    .context("Chrome did not connect within 15 seconds")??;
+    .with_context(|| {
+        let output = chrome_bin::last_output(&browser.dir);
+        format!("Chrome did not connect within 15 seconds. Its error output:\n{output}")
+    })??;
     drop(listener);
     let mut peer = peer::Peer::new(case, &browser.dir).await?;
     let mut tick = interval(Duration::from_millis(20));
