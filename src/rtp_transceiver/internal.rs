@@ -1,7 +1,7 @@
 use crate::media_stream::MediaStreamTrack;
 use crate::peer_connection::configuration::media_engine::MediaEngine;
 use crate::peer_connection::sdp::{DescriptionRole, codecs_from_media_description};
-use crate::rtp_transceiver::codec_preferences::{self, OfferContext, is_rtx};
+use crate::rtp_transceiver::codec_preferences::{self, OfferContext, is_rtx, is_same_format};
 use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
 use crate::rtp_transceiver::rtp_sender::internal::RTCRtpSenderInternal;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
@@ -445,6 +445,32 @@ impl RTCRtpTransceiverInternal {
             self.offered_codecs
                 .retain(|offered| offered.payload_type != payload_type);
             self.offered_codecs.push(codec);
+        }
+    }
+
+    /// Takes over how a local answer describes the codecs in use, on which the sections of a BUNDLE
+    /// group had to agree.
+    pub(crate) fn apply_answered_codecs(&mut self, media: &MediaDescription) {
+        let answered = codecs_from_media_description(media).unwrap_or_default();
+        let mut current = self.current_codecs.clone();
+        for codec in &mut current {
+            if let Some(answered) = answered.iter().find(|answered| {
+                answered.payload_type == codec.payload_type
+                    && is_same_format(&answered.rtp_codec, &codec.rtp_codec)
+            }) {
+                let answered = &answered.rtp_codec;
+                codec
+                    .rtp_codec
+                    .sdp_fmtp_line
+                    .clone_from(&answered.sdp_fmtp_line);
+                codec
+                    .rtp_codec
+                    .rtcp_feedback
+                    .clone_from(&answered.rtcp_feedback);
+            }
+        }
+        if current != self.current_codecs {
+            self.set_current_codecs(current);
         }
     }
 

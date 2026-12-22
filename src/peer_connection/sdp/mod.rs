@@ -165,6 +165,7 @@ use crate::peer_connection::transport::dtls::fingerprint::RTCDtlsFingerprint;
 use crate::peer_connection::transport::ice::candidate::RTCIceCandidate;
 use crate::peer_connection::transport::ice::parameters::RTCIceParameters;
 use crate::peer_connection::transport::sctp::snap::{ATTR_KEY_SCTP_INIT, SctpInitAttribute};
+use crate::rtp_transceiver::codec_preferences;
 use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     RTCRtpCodec, RtpCodecKind, find_fec_payload_type,
@@ -1117,19 +1118,20 @@ impl RTCPeerConnection {
         None
     }
 
-    /// populate_sdp serializes a PeerConnections state into an SDP
     /// The codecs of each media section, none for rejected and data sections.
     ///
-    /// All sections of an offer are in one BUNDLE group, where every section has to describe a
-    /// payload type identically (RFC 9143 section 9.1.1, RFC 8859 section 4.7). So those that are free to choose, by an
-    /// application's codec preferences, go around the ones that are not, and around those of the
-    /// sections before. The payload types of an answer are the offer's.
+    /// All sections are in one BUNDLE group, where every section has to describe a payload type
+    /// identically (RFC 9143 section 9.1.1, RFC 8859 section 4.7). So in an offer, those that are
+    /// free to choose, by an application's codec preferences, go around the ones that are not, and
+    /// around those of the sections before. The payload types of an answer are the offer's: there,
+    /// the sections agree on a description, which is one with preferences if any has them.
     fn section_codecs(
         media_engine: &MediaEngine,
         transceivers: &[RTCRtpTransceiverInternal],
         media_sections: &[MediaSection],
-        role: DescriptionRole,
+        params: &PopulateSdpParams,
     ) -> Vec<Vec<RTCRtpCodecParameters>> {
+        let role = params.role;
         let sections: Vec<Option<&RTCRtpTransceiverInternal>> = media_sections
             .iter()
             .map(|m| {
@@ -1146,20 +1148,32 @@ impl RTCPeerConnection {
                 None => vec![],
             })
             .collect();
+
+        let chooses = |transceiver: &&RTCRtpTransceiverInternal| transceiver.chooses_codecs();
+        // The sections that cannot choose another payload type for a codec.
+        let mut bound: Vec<(bool, &mut Vec<RTCRtpCodecParameters>)> = codecs
+            .iter_mut()
+            .zip(sections.iter().zip(media_sections))
+            .filter(|(_, (_, m))| bundle_match(params.match_bundle_group.as_ref(), &m.mid))
+            .filter_map(|(codecs, (section, _))| Some((codecs, section.as_ref()?)))
+            .filter(|(_, section)| !is_offer || !chooses(section))
+            .map(|(codecs, section)| (section.preferred_by_application(), codecs))
+            .collect();
+        bound.sort_by_key(|(is_preferred, _)| !is_preferred);
+        codec_preferences::unify(&mut bound);
         if !is_offer {
             return codecs;
         }
 
-        let preferred = |transceiver: &&RTCRtpTransceiverInternal| transceiver.chooses_codecs();
         let reserved: Vec<PayloadType> = sections
             .iter()
             .flatten()
-            .filter(|transceiver| preferred(transceiver))
+            .filter(|transceiver| chooses(transceiver))
             .flat_map(|transceiver| transceiver.get_codec_preferences())
             .map(|codec| codec.payload_type)
             .collect();
         for (i, section) in sections.iter().enumerate() {
-            let Some(transceiver) = section.filter(preferred) else {
+            let Some(transceiver) = section.filter(chooses) else {
                 continue;
             };
             codecs[i].clear();
@@ -1169,6 +1183,7 @@ impl RTCPeerConnection {
         codecs
     }
 
+    /// populate_sdp serializes a PeerConnections state into an SDP
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn populate_sdp(
         mut d: SessionDescription,
@@ -1193,12 +1208,8 @@ impl RTCPeerConnection {
             *count += 1;
         };
 
-        let mut section_codecs = RTCPeerConnection::section_codecs(
-            media_engine,
-            transceivers,
-            media_sections,
-            params.role,
-        );
+        let mut section_codecs =
+            RTCPeerConnection::section_codecs(media_engine, transceivers, media_sections, &params);
 
         for (i, m) in media_sections.iter().enumerate() {
             if let Some(name) = &m.rejected {

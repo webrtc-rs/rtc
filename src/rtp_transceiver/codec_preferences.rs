@@ -530,25 +530,31 @@ fn is_same_description(a: &RTCRtpCodecParameters, b: &RTCRtpCodecParameters) -> 
 /// H.264 allows a higher one if both sides have `level-asymmetry-allowed=1` (RFC 6184 section
 /// 8.2.2), H.265 never does (RFC 7798 section 7.2.2).
 fn limit_level(answer: &mut RTCRtpCodec, offer: &RTCRtpCodec) {
-    let ours = fmtp::parse(&answer.mime_type, &answer.sdp_fmtp_line);
-    let theirs = fmtp::parse(&offer.mime_type, &offer.sdp_fmtp_line);
-    if answer.mime_type.eq_ignore_ascii_case("video/h264") {
-        let is_asymmetric = [&ours, &theirs].iter().all(|fmtp| {
-            fmtp.parameter("level-asymmetry-allowed")
+    let is_asymmetric = answer.mime_type.eq_ignore_ascii_case("video/h264")
+        && [&*answer, offer].iter().all(|codec| {
+            fmtp::parse(&codec.mime_type, &codec.sdp_fmtp_line)
+                .parameter("level-asymmetry-allowed")
                 .is_some_and(|allowed| allowed.trim() == "1")
         });
-        if is_asymmetric {
-            return;
-        }
+    if !is_asymmetric {
+        lower_level(answer, offer);
+    }
+}
+
+/// Lowers the level of H.264 or H.265 to the other's if that is lower.
+fn lower_level(codec: &mut RTCRtpCodec, other: &RTCRtpCodec) {
+    let ours = fmtp::parse(&codec.mime_type, &codec.sdp_fmtp_line);
+    let theirs = fmtp::parse(&other.mime_type, &other.sdp_fmtp_line);
+    if codec.mime_type.eq_ignore_ascii_case("video/h264") {
         let [ours, theirs] = [&ours, &theirs].map(|fmtp| {
             fmtp.parameter("profile-level-id")
                 .map_or(H264_DEFAULT_PROFILE_LEVEL_ID, |value| value.trim())
         });
-        // The offer's stands for the same profile.
+        // The other's stands for the same profile.
         if h264_level(ours) > h264_level(theirs) {
-            set_parameter(&mut answer.sdp_fmtp_line, "profile-level-id", Some(theirs));
+            set_parameter(&mut codec.sdp_fmtp_line, "profile-level-id", Some(theirs));
         }
-    } else if answer.mime_type.eq_ignore_ascii_case("video/h265") {
+    } else if codec.mime_type.eq_ignore_ascii_case("video/h265") {
         let level = |fmtp: &dyn fmtp::Fmtp, key| {
             fmtp.parameter(key)
                 .and_then(|value| value.trim().parse::<u8>().ok())
@@ -556,7 +562,7 @@ fn limit_level(answer: &mut RTCRtpCodec, offer: &RTCRtpCodec) {
         // The highest level of a side is max-recv-level-id, or else level-id, inferred to be 93.
         let default = |fmtp| level(fmtp, "level-id").unwrap_or(93);
         let highest = level(&*theirs, "max-recv-level-id").unwrap_or(default(&*theirs));
-        let fmtp = &mut answer.sdp_fmtp_line;
+        let fmtp = &mut codec.sdp_fmtp_line;
         if default(&*ours) > highest {
             set_parameter(fmtp, "level-id", Some(&highest.to_string()));
         }
@@ -564,6 +570,108 @@ fn limit_level(answer: &mut RTCRtpCodec, offer: &RTCRtpCodec) {
             // Only present if higher than level-id.
             let limited = (highest > default(&*ours)).then(|| highest.to_string());
             set_parameter(fmtp, "max-recv-level-id", limited.as_deref());
+        }
+    }
+}
+
+/// Lowers what `codec` says a receiver can take to what the other's says, if that is less.
+fn limit(codec: &mut RTCRtpCodec, other: &RTCRtpCodec) {
+    lower_level(codec, other);
+    let ours = fmtp::parse(&codec.mime_type, &codec.sdp_fmtp_line);
+    let theirs = fmtp::parse(&other.mime_type, &other.sdp_fmtp_line);
+    let number = |fmtp: &dyn fmtp::Fmtp, key| {
+        fmtp.parameter(key)
+            .and_then(|value| value.trim().parse::<u64>().ok())
+    };
+
+    // Parameters whose absence means a value, or else (`None`) that there is no limit.
+    let limits: &[(&str, Option<u64>)] = match codec.mime_type.to_lowercase().as_str() {
+        // RFC 7587 section 6.1.
+        "audio/opus" => &[("maxaveragebitrate", None), ("maxplaybackrate", None)],
+        // RFC 7741 section 6.1 and RFC 9628 section 6.
+        "video/vp8" | "video/vp9" => &[("max-fr", None), ("max-fs", None)],
+        // AV1 RTP payload format, section 7.2.
+        "video/av1" => &[("level-idx", Some(5)), ("tier", Some(0))],
+        // RFC 7798 section 7.1.
+        "video/h265" => &[("max-fps", None)],
+        _ => &[],
+    };
+    for (key, default) in limits {
+        let Some(limit) = number(&*theirs, key).or(*default) else {
+            continue;
+        };
+        if number(&*ours, key)
+            .or(*default)
+            .is_none_or(|ours| ours > limit)
+        {
+            set_parameter(&mut codec.sdp_fmtp_line, key, Some(&limit.to_string()));
+        }
+    }
+
+    // What extends the level (RFC 6184 section 8.1, RFC 7798 section 7.1) is only there if both
+    // have the same.
+    let extensions: &[&str] = match codec.mime_type.to_lowercase().as_str() {
+        "video/h264" => &[
+            "max-mbps",
+            "max-smbps",
+            "max-fs",
+            "max-cpb",
+            "max-dpb",
+            "max-br",
+        ],
+        "video/h265" => &[
+            "max-lsr", "max-lps", "max-cpb", "max-dpb", "max-br", "max-tr", "max-tc",
+        ],
+        _ => &[],
+    };
+    for key in extensions {
+        if ours.parameter(key).is_some() && number(&*ours, key) != number(&*theirs, key) {
+            set_parameter(&mut codec.sdp_fmtp_line, key, None);
+        }
+    }
+}
+
+/// Makes the sections of a BUNDLE group describe a payload type that several of them have
+/// identically, as they have to (RFC 9143 section 9.1.1, RFC 8859 section 4.7), where it cannot be
+/// changed because the other side chose it. The sections are in the order in which they count,
+/// each with whether it has preferences of the application's.
+///
+/// The first section's description is taken, but with the lowest limits that sections of its sort
+/// have, and with the RTCP feedback that all of them have. Different codecs with one payload type,
+/// which only an offer that breaks that rule has, are left alone.
+pub(crate) fn unify(sections: &mut [(bool, &mut Vec<RTCRtpCodecParameters>)]) {
+    for i in 0..sections.len() {
+        for k in 0..sections[i].1.len() {
+            let mut codec = sections[i].1[k].clone();
+            let shared: Vec<(usize, usize)> = (i + 1..sections.len())
+                .filter_map(|j| {
+                    let position = sections[j].1.iter().position(|other| {
+                        other.payload_type == codec.payload_type
+                            && is_same_format(&codec.rtp_codec, &other.rtp_codec)
+                    });
+                    Some((j, position?))
+                })
+                .collect();
+            if shared
+                .iter()
+                .all(|(j, l)| is_same_description(&codec, &sections[*j].1[*l]))
+            {
+                continue;
+            }
+            for (j, l) in &shared {
+                let other = &sections[*j].1[*l].rtp_codec;
+                codec.rtp_codec.rtcp_feedback = rtcp_feedback_intersection(
+                    &codec.rtp_codec.rtcp_feedback,
+                    &other.rtcp_feedback,
+                );
+                if sections[*j].0 == sections[i].0 {
+                    limit(&mut codec.rtp_codec, other);
+                }
+            }
+            for (j, l) in shared {
+                sections[j].1[l].clone_from(&codec);
+            }
+            sections[i].1[k] = codec;
         }
     }
 }
@@ -1138,6 +1246,82 @@ mod codec_preferences_test {
         // Only what is described just like that is unchanged.
         assert!(unchanged(&preferences[..1], &section).is_empty());
         assert_eq!(unchanged(&section, &section), section);
+    }
+
+    #[test]
+    fn sections_with_one_payload_type_agree_on_it() {
+        let unified = |mime_type, fmtps: &[(bool, &str)]| {
+            let mut codecs: Vec<Vec<_>> = fmtps
+                .iter()
+                .map(|(_, fmtp)| vec![codec(mime_type, 110, fmtp, &["nack"])])
+                .collect();
+            let mut sections: Vec<_> = fmtps.iter().map(|f| f.0).zip(&mut codecs).collect();
+            unify(&mut sections);
+            assert!(codecs.iter().all(|codec| *codec == codecs[0]), "{codecs:?}");
+            codecs[0][0].rtp_codec.sdp_fmtp_line.clone()
+        };
+        for (mime_type, first, second, expected) in [
+            // The first counts,
+            ("audio/opus", "sprop-stereo=1", "", "sprop-stereo=1"),
+            ("audio/opus", "", "sprop-stereo=1", ""),
+            // but has the lowest limits.
+            (
+                "audio/opus",
+                "stereo=1",
+                "maxaveragebitrate=20000",
+                "stereo=1;maxaveragebitrate=20000",
+            ),
+            ("video/VP8", "max-fs=3600", "max-fs=1200", "max-fs=1200"),
+            ("video/VP8", "max-fs=1200", "", "max-fs=1200"),
+            ("video/AV1", "level-idx=8;tier=1", "", "level-idx=5;tier=0"),
+            ("video/AV1", "", "level-idx=4", "level-idx=4"),
+            (
+                "video/H264",
+                "profile-level-id=42e01f;max-fs=8192",
+                "profile-level-id=42e00d",
+                "profile-level-id=42e00d",
+            ),
+            (
+                "video/H264",
+                "profile-level-id=42e00d;max-fs=8192",
+                "profile-level-id=42e01f;max-fs=8192",
+                "profile-level-id=42e00d;max-fs=8192",
+            ),
+            ("video/H265", "level-id=120", "level-id=93", "level-id=93"),
+        ] {
+            assert_eq!(
+                unified(mime_type, &[(true, first), (true, second)]),
+                expected
+            );
+        }
+        // A section without preferences takes what others have.
+        assert_eq!(
+            unified(
+                "video/H264",
+                &[
+                    (true, "profile-level-id=42e028"),
+                    (false, "profile-level-id=42e00d")
+                ]
+            ),
+            "profile-level-id=42e028"
+        );
+
+        // Feedback is what all have.
+        let mut first = vec![codec("video/VP8", 110, "", &["nack", "ccm"])];
+        let mut second = vec![codec("video/VP8", 110, "", &["ccm", "goog-remb"])];
+        unify(&mut [(true, &mut first), (true, &mut second)]);
+        assert_eq!(first, [codec("video/VP8", 110, "", &["ccm"])]);
+        assert_eq!(first, second);
+
+        // Different codecs and payload types stay.
+        let mut first = vec![codec("video/VP8", 110, "", &["nack"])];
+        let mut second = vec![
+            codec("video/VP9", 110, "", &[]),
+            codec("video/VP8", 111, "", &[]),
+        ];
+        let before = (first.clone(), second.clone());
+        unify(&mut [(true, &mut first), (true, &mut second)]);
+        assert_eq!((first, second), before);
     }
 
     #[test]

@@ -1263,6 +1263,7 @@ impl RTCPeerConnection {
                 }
 
                 self.rtp_transceivers[i].set_current_direction(direction);
+                self.rtp_transceivers[i].apply_answered_codecs(media);
             }
 
             if let Some(remote_description) = self.remote_description().cloned()

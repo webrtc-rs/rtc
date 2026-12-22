@@ -387,6 +387,60 @@ fn a_changed_codec_moves_if_other_sections_still_have_its_payload_type() {
 }
 
 #[test]
+fn an_answers_sections_agree_on_a_shared_payload_type() {
+    let low_fmtp = H264_FMTP.replace("42e01f", "42e00d");
+    let mut low = h264(102);
+    low.rtp_codec.sdp_fmtp_line.clone_from(&low_fmtp);
+    // The lower level, whichever section prefers it, also next to one without preferences.
+    for preferences in [
+        [Some(h264(102)), Some(low.clone())],
+        [Some(low.clone()), Some(h264(102))],
+        [None, Some(low.clone())],
+        [Some(low.clone()), None],
+    ] {
+        let (mut pc, mut other) = (peer(), peer());
+        let theirs = preferences.map(|preference| {
+            let video = add(&mut pc, RtpCodecKind::Video);
+            prefer(&mut pc, video, &[h264(102), rtx(103, 102)]);
+            let theirs = add(&mut other, RtpCodecKind::Video);
+            if let Some(preference) = preference {
+                prefer(&mut other, theirs, &[preference, rtx(103, 102)]);
+            }
+            theirs
+        });
+        for _ in 0..2 {
+            let [_, answer] = negotiate(&mut pc, &mut other);
+            assert_eq!(bundled(&answer), ["102 103"; 2]);
+            assert_eq!(answer.matches(&low_fmtp).count(), 2, "{answer}");
+            // Both use what the answer says.
+            for id in theirs {
+                let sender = other.rtp_transceiver(id).unwrap().sender().unwrap();
+                let mut sender = other.rtp_sender(sender).unwrap();
+                let codecs = &sender.get_parameters().rtp_parameters.codecs;
+                assert_eq!(codecs[0].rtp_codec.sdp_fmtp_line, low_fmtp);
+            }
+        }
+        // An offer can tell them apart again.
+        let [offer, answer] = negotiate(&mut other, &mut pc);
+        bundled(&offer);
+        bundled(&answer);
+    }
+
+    // Preferences count before what a section without them has, wherever that is.
+    for stereo_section in 0..2 {
+        let (mut pc, mut other) = (peer(), peer());
+        let theirs = [0, 1].map(|_| {
+            add(&mut pc, RtpCodecKind::Audio);
+            add(&mut other, RtpCodecKind::Audio)
+        });
+        prefer(&mut other, theirs[stereo_section], &[stereo()]);
+        let [_, answer] = negotiate(&mut pc, &mut other);
+        assert_eq!(bundled(&answer), ["111"; 2]);
+        assert_eq!(section(&answer, "audio"), STEREO_SECTION);
+    }
+}
+
+#[test]
 fn without_preferences_a_section_has_the_codecs_it_was_offered() {
     // The second section has other codecs than the first, and none that the last one offers is
     // supported, which rejects that one.
