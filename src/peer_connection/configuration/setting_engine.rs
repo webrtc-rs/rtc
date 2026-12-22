@@ -216,6 +216,7 @@ impl Default for MulticastDNS {
 
 type InterfaceFilter = dyn Fn(&str) -> bool + Send + Sync;
 type IpFilter = dyn Fn(IpAddr) -> bool + Send + Sync;
+type IceRestartCredentials = dyn Fn() -> (String, String) + Send + Sync;
 
 /// Local ICE address policy shared by the peer connection and its socket owner.
 ///
@@ -457,6 +458,7 @@ pub struct SettingEngine {
     pub(crate) dtls_maximum_retransmit_number: Option<usize>,
     pub(crate) receive_mtu: usize,
     pub(crate) mid_generator: Option<Arc<dyn Fn(isize) -> String + Send + Sync>>,
+    pub(crate) ice_restart_credentials: Option<Arc<IceRestartCredentials>>,
     /// Determines the max size of any message that may be sent through an SCTP transport.
     pub(crate) sctp_max_message_size: SctpMaxMessageSize,
     /// Overrides the SCTP receive-buffer size (the a_rwnd flow-control window), in bytes.
@@ -1102,6 +1104,9 @@ impl SettingEngineBuilder {
     /// session. Setting static credentials allows for signalless WebRTC or
     /// reproducible testing environments.
     ///
+    /// They are in effect until ICE restarts, which has to change both (RFC 8445 section 9). See
+    /// [`with_ice_restart_credentials`](Self::with_ice_restart_credentials) for those after that.
+    ///
     /// # Parameters
     ///
     /// * `username_fragment` - ICE username fragment (ufrag)
@@ -1131,6 +1136,50 @@ impl SettingEngineBuilder {
     pub fn with_ice_credentials(mut self, username_fragment: String, password: String) -> Self {
         self.0.candidates.username_fragment = username_fragment;
         self.0.candidates.password = password;
+        self
+    }
+
+    /// Sets a function that provides the ICE credentials for each ICE restart.
+    ///
+    /// By default, a restart generates random credentials, also if the first ones were set with
+    /// [`with_ice_credentials`](Self::with_ice_credentials).
+    ///
+    /// # Parameters
+    ///
+    /// * `f` - Function that returns the username fragment (ufrag) and the password. One that is
+    ///   empty is generated.
+    ///
+    /// It is called when `create_offer` makes an offer that restarts ICE, and when
+    /// `set_remote_description` gets one. Both must differ from the current ones
+    /// (RFC 8445 section 9), and have at least 24 and 128 bits. Otherwise that call fails, and the
+    /// connection stays as it is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+    /// use std::sync::atomic::{AtomicUsize, Ordering};
+    ///
+    /// let restarts = AtomicUsize::new(0);
+    /// let setting_engine = SettingEngineBuilder::new()
+    ///     .with_ice_credentials("ufrag0".to_string(), "test_password_of_0".to_string())
+    ///     .with_ice_restart_credentials(move || {
+    ///         let n = restarts.fetch_add(1, Ordering::Relaxed) + 1;
+    ///         (format!("ufrag{n}"), format!("test_password_of_{n}"))
+    ///     })
+    ///     .build();
+    /// ```
+    ///
+    /// # Note
+    ///
+    /// Peer connections built from clones of one setting engine share the function. Where they also
+    /// share a socket, each needs a username fragment of its own, and one that was replaced is not
+    /// free again at once.
+    pub fn with_ice_restart_credentials(
+        mut self,
+        f: impl Fn() -> (String, String) + Send + Sync + 'static,
+    ) -> Self {
+        self.0.ice_restart_credentials = Some(Arc::new(f));
         self
     }
 

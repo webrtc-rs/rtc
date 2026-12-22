@@ -1875,6 +1875,54 @@ impl RTCPeerConnection {
         &mut self.pipeline_context.stats
     }
 
+    /// The credentials for an ICE restart: those of the application, if it provides them. An empty
+    /// one is generated when the restart is staged. They are checked here so that a remote offer
+    /// can be refused for them before it changes anything.
+    pub(super) fn ice_restart_credentials(&self) -> Result<(String, String)> {
+        let Some(provide) = &self.setting_engine.ice_restart_credentials else {
+            return Ok(Default::default());
+        };
+        let (ufrag, pwd) = provide();
+        // RFC 8445 section 5.3.
+        if !ufrag.is_empty() && ufrag.len() * 8 < 24 {
+            return Err(Error::ErrLocalUfragInsufficientBits);
+        }
+        if !pwd.is_empty() && pwd.len() * 8 < 128 {
+            return Err(Error::ErrLocalPwdInsufficientBits);
+        }
+        // RFC 8445 section 9.
+        let (current_ufrag, current_pwd) = self.ice_transport().get_local_user_credentials();
+        if ufrag == current_ufrag || pwd == current_pwd {
+            return Err(Error::ErrIceRestartCredentialsUnchanged);
+        }
+        Ok((ufrag, pwd))
+    }
+
+    /// The credentials for the ICE restart that a checked remote description makes, if it does.
+    pub(super) fn implicit_ice_restart(
+        &self,
+        sdp_type: RTCSdpType,
+        checked: Option<&SessionDescription>,
+    ) -> Result<Option<(String, String)>> {
+        // An answer only follows a restart that our offer has made. Without a session there is
+        // none to restart, nor is there if every section is rejected.
+        let Some(parsed) = checked.filter(|parsed| {
+            sdp_type != RTCSdpType::Answer
+                && self.ice_transport().state() != transport::RTCIceTransportState::New
+                && !parsed
+                    .media_descriptions
+                    .iter()
+                    .all(MediaDescriptionExt::is_rejected)
+        }) else {
+            return Ok(None);
+        };
+        let (ufrag, pwd, _) = extract_ice_details(parsed)?;
+        self.ice_transport()
+            .have_remote_credentials_change(&ufrag, &pwd)
+            .then(|| self.ice_restart_credentials())
+            .transpose()
+    }
+
     /// Stages an ICE restart so the next offer advertises fresh credentials.
     ///
     /// The live session is untouched: inbound STUN keeps validating against the current ufrag/pwd
@@ -1884,11 +1932,10 @@ impl RTCPeerConnection {
     ///
     /// The gathering state does move here, because SDP generation reads it and a restart offer
     /// must not claim end-of-candidates.
-    pub(super) fn stage_ice_restart(&mut self) -> Result<()> {
-        let (local_ufrag, local_pwd) = (
-            self.setting_engine.candidates.username_fragment.clone(),
-            self.setting_engine.candidates.password.clone(),
-        );
+    pub(super) fn stage_ice_restart(
+        &mut self,
+        (local_ufrag, local_pwd): (String, String),
+    ) -> Result<()> {
         self.ice_transport_mut()
             .generate_restart_credentials(local_ufrag, local_pwd)?;
         self.ice_transport_mut().ice_gathering_state = RTCIceGatheringState::Gathering;

@@ -801,13 +801,16 @@ impl RTCPeerConnection {
         // validated against the current ufrag/pwd. `set_local_description` applies the restart.
         let is_ice_restart_requested = self
             .ice_restart_requested
-            .take()
+            .as_ref()
             .is_some_and(|options| options.ice_restart)
             || options.take().is_some_and(|options| options.ice_restart);
 
-        if is_ice_restart_requested {
-            self.stage_ice_restart()?;
+        // On an initial offer it has no effect (RFC 9429 section 5.2.3.1).
+        if is_ice_restart_requested && self.local_description().is_some() {
+            let credentials = self.ice_restart_credentials()?;
+            self.stage_ice_restart(credentials)?;
         }
+        self.ice_restart_requested = None;
 
         // include unmatched local transceivers
         // update the greater mid if the remote description provides a greater one
@@ -1422,6 +1425,8 @@ impl RTCPeerConnection {
                 .as_ref()
                 .and_then(get_application_media),
         )?;
+        let ice_restart =
+            self.implicit_ice_restart(remote_description.sdp_type, checked.as_ref())?;
         // The description is accepted: nothing in it makes a step below fail.
         self.pipeline_context
             .interceptor_handler_context
@@ -1523,10 +1528,10 @@ impl RTCPeerConnection {
             {
                 // An ICE Restart only happens implicitly for a set_remote_description of type offer
 
-                if !we_offer {
+                if let Some(credentials) = ice_restart {
                     // The answerer restarts in one step: it has `now`, and the answer it generates
                     // next must already carry the new local credentials.
-                    self.stage_ice_restart()?;
+                    self.stage_ice_restart(credentials)?;
                     self.apply_ice_restart(now)?;
                 }
 
@@ -3031,7 +3036,7 @@ mod tests {
                     &b"old"[..],
                 ))),
             });
-        pc.stage_ice_restart().unwrap();
+        pc.stage_ice_restart(Default::default()).unwrap();
         assert_eq!(pc.pipeline_context.ice_handler_context.held_writes.len(), 1);
         pc.apply_ice_restart(now).unwrap();
         assert!(

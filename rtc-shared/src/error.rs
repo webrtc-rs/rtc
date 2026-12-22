@@ -821,6 +821,10 @@ pub enum Error {
     #[error("local password is less than 128 bits long")]
     ErrLocalPwdInsufficientBits,
 
+    /// Indicates that an ICE restart would keep the username fragment or the password.
+    #[error("an ICE restart must change both the username fragment and the password")]
+    ErrIceRestartCredentialsUnchanged,
+
     /// Indicates an unsupported transport type was provided.
     #[error("invalid transport protocol type")]
     ErrProtoType,
