@@ -280,6 +280,10 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `Gcc` no longer lowers its target to the minimum on a path with random loss below 10 %
+  ([#439](https://github.com/webrtc-rs/rtc/issues/439)). `LossController` judges the loss of at
+  least a second and 20 packets, where it judged that of each report. Loss without a growing delay
+  therefore lowers the target about a second later than before.
 - The `a=extmap` lines of a media section are in the order of their ids, instead of one that
   changed from run to run and from section to section.
 - Rolling back a remote offer no longer changes the ids of the transceivers added after those the
