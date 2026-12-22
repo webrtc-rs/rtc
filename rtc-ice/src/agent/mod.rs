@@ -1105,7 +1105,16 @@ impl Agent {
                 name,
             );
         }
+        // Once a pair is selected, only the pairs that rank above it are checked: a direct pair
+        // that answers late (its candidate trickled in after the selection, or its path opened
+        // later) can still replace a relayed one (`renominate`).
+        let floor = self
+            .selected_pair
+            .map(|selected| self.candidate_pairs[selected].priority());
         for p in &mut self.candidate_pairs {
+            if floor.is_some_and(|floor| p.priority() <= floor) {
+                continue;
+            }
             if p.state == CandidatePairState::Waiting {
                 p.state = CandidatePairState::InProgress;
             } else if p.state != CandidatePairState::InProgress {

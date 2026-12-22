@@ -120,8 +120,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   STAP-A. The depacketized access unit is then the one that was packetized. Off by default.
 - `rtc_ice::Agent::new_with_nat_1to1_ips` builds an agent with 1:1 NAT mappings
   ([webrtc#985](https://github.com/webrtc-rs/webrtc/issues/985)), leaving `AgentConfig` as it was.
+- `RTCPeerConnectionEvent::OnIceSelectedCandidatePairChangeEvent` carries the new
+  `RTCIceCandidatePair` each time the ICE transport selects a pair, as the W3C
+  `selectedcandidatepairchange` event does.
 
 ### Changed
+
+- **ICE keeps checking better candidate pairs after it selects one, and moves to a better pair
+  that succeeds (renomination).** Before, both agents stopped checking every other pair once a
+  pair was selected, so a call that started on a relay stayed there even when a direct pair
+  answered a moment later, and a candidate added after selection was never taken. Now both
+  agents go on checking the pairs that rank above the selected one and are still waiting or in
+  progress (or revived by the peer's check); the controlling agent nominates one that succeeds,
+  and the controlled agent follows a nomination only when its pair ranks above the selected one.
+  A nomination that gets no answer fails after `max_binding_requests`, and the agent stays on
+  its selected pair. Pairs at or below the selected pair are not checked again, so once the
+  better pairs have failed a link sends only the keepalives it sent before.
 
 - `RTCRtpTransceiver::set_codec_preferences` no longer adds RTX, RED and FEC codecs that the
   preferences leave out ([#328](https://github.com/webrtc-rs/rtc/issues/328)). The W3C text has the

@@ -141,6 +141,65 @@ impl Agent {
         }
     }
 
+    /// Whether pair `index` ranks above the selected pair, or no pair is selected.
+    ///
+    /// Both agents compute the same pair priority (RFC 8445 Section 6.1.2.3), so both rank a
+    /// direct pair (host or server-reflexive on both ends) above any pair through a relay.
+    fn beats_selected_pair(&self, index: usize) -> bool {
+        self.selected_pair.is_none_or(|selected| {
+            self.candidate_pairs[index].priority() > self.candidate_pairs[selected].priority()
+        })
+    }
+
+    /// Renomination by the controlling agent: once a pair is selected, the best valid pair that
+    /// ranks above it is nominated (a check with USE-CANDIDATE, sent again each tick), and its
+    /// success response selects it (`handle_success_response`). Until then data keeps to the
+    /// selected pair. A nomination left unanswered `max_binding_requests` times fails the pair,
+    /// as a failed check does, and the selected pair is kept.
+    ///
+    /// RFC 8445 Section 8.1.1 has a controlling agent nominate once. libwebrtc nominates again
+    /// whenever it moves to a better pair (draft-thatcher-ice-renomination), and this only ever
+    /// moves upward. A controlled agent that keeps its first nomination answers the check and
+    /// stays on its pair, which still works: each side accepts data from any address the peer
+    /// has authenticated itself from (`is_authenticated_remote`).
+    fn renominate(&mut self, now: Instant) {
+        let Some(selected) = self.selected_pair else {
+            return;
+        };
+        let Some(best) = self.get_best_valid_candidate_pair() else {
+            return;
+        };
+        let p = self.candidate_pairs[best];
+        if !self.beats_selected_pair(best)
+            || !self.is_nominatable(now, p.local_index, true)
+            || !self.is_nominatable(now, p.remote_index, false)
+        {
+            return;
+        }
+        if self.nominated_pair != Some(best) {
+            debug!(
+                "[{}]: renominating ({}, {}) over the selected pair",
+                self.get_name(),
+                self.local_candidates[p.local_index],
+                self.remote_candidates[p.remote_index],
+            );
+            self.nominated_pair = Some(best);
+            self.candidate_pairs[best].binding_request_count = 0;
+        }
+        if self.candidate_pairs[best].binding_request_count > self.max_binding_requests {
+            debug!(
+                "[{}]: renomination unanswered, failing {}",
+                self.get_name(),
+                self.candidate_pairs[best]
+            );
+            self.candidate_pairs[best].state = CandidatePairState::Failed;
+            self.nominated_pair = Some(selected);
+            return;
+        }
+        self.candidate_pairs[best].binding_request_count += 1;
+        self.nominate_pair(now);
+    }
+
     pub(crate) fn start(&mut self, now: Instant) {
         if self.is_controlling {
             ControllingSelector::start(self, now);
@@ -232,6 +291,13 @@ impl ControllingSelector for Agent {
         if self.get_selected_pair().is_some() {
             if self.validate_selected_pair(now) {
                 self.check_keepalive(now);
+                // Keep checking the pairs that rank above the selected one, and move to the
+                // best that answers. Validation may have failed the agent, which drops every
+                // pair.
+                if self.get_selected_pair().is_some() {
+                    self.ping_all_candidates(now);
+                    self.renominate(now);
+                }
             }
         } else if nominated_pair_is_some {
             self.nominate_pair(now);
@@ -345,6 +411,9 @@ impl ControllingSelector for Agent {
             let selected_pair_is_none = self.get_selected_pair().is_none();
 
             if let Some(pair_index) = self.find_pair(local_index, remote_index) {
+                // An answered nomination also selects its pair over a selected one that ranks
+                // below it (`renominate`).
+                let beats_selected = self.beats_selected_pair(pair_index);
                 let p = &mut self.candidate_pairs[pair_index];
                 p.state = CandidatePairState::Succeeded;
 
@@ -362,7 +431,7 @@ impl ControllingSelector for Agent {
                     selected_pair_is_none,
                     rtt.as_millis()
                 );
-                if pending_request.is_use_candidate && selected_pair_is_none {
+                if pending_request.is_use_candidate && beats_selected {
                     self.set_selected_pair(Some(now), Some(pair_index));
                 }
             } else {
@@ -461,6 +530,12 @@ impl ControlledSelector for Agent {
         } else if self.get_selected_pair().is_some() {
             if self.validate_selected_pair(now) {
                 self.check_keepalive(now);
+                // Keep checking the pairs that rank above the selected one: behind a NAT, the
+                // controlling agent's checks reach this side only once this side's own have
+                // opened the way. The controlling agent nominates the best that answers.
+                if self.get_selected_pair().is_some() {
+                    self.ping_all_candidates(now);
+                }
             }
         } else {
             self.ping_all_candidates(now);
@@ -613,7 +688,10 @@ impl ControlledSelector for Agent {
                     // The peer must select the pair before receiving a direct
                     // ClientHello that SPED held until nomination.
                     self.send_binding_success(now, m, local_index, remote_index);
-                    if self.get_selected_pair().is_none() {
+                    // A nomination of a pair that ranks above the selected one moves this
+                    // side to it too (the controlling agent's `renominate`); one that does
+                    // not is answered and changes nothing.
+                    if self.beats_selected_pair(pair_index) {
                         self.set_selected_pair(Some(now), Some(pair_index));
                     }
                 } else {

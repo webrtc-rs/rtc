@@ -4304,8 +4304,8 @@ fn test_lite_controlled_agent_follows_the_latest_nomination() -> Result<()> {
     Ok(())
 }
 
-/// A full controlled agent keeps the first nomination: RFC 8445 Section 8.1.1 lets a full
-/// controlling agent nominate only once per session.
+/// A full controlled agent keeps the first nomination over a later one that does not rank above
+/// it: it moves only to a better pair (`renomination`), and these two rank the same.
 #[test]
 fn test_full_controlled_agent_keeps_the_first_nomination() -> Result<()> {
     let now = Instant::now();
@@ -4516,8 +4516,8 @@ mod nomination_toward_a_lite_agent {
     }
 
     /// Unless told its remote is lite, the controlling agent behaves as before: keepalives carry
-    /// no USE-CANDIDATE (a full controlled agent keeps its first nomination anyway, RFC 8445
-    /// Section 8.1.1), so a lite agent does not follow the rebinding.
+    /// no USE-CANDIDATE (a full controlled agent moves only to a nomination of a pair that ranks
+    /// above its selected one), so a lite agent does not follow the rebinding.
     #[test]
     fn keepalives_do_not_nominate_unless_the_remote_is_lite() -> Result<()> {
         let mut link = Link::new(false)?;
@@ -4535,6 +4535,313 @@ mod nomination_toward_a_lite_agent {
         link.controlling.close()?;
         link.lite.close()?;
         Ok(())
+    }
+}
+
+/// Renomination between two full agents over an in-memory link. Each agent has a host and a
+/// relay candidate. A datagram between the two relay candidates always arrives, one between the
+/// two host candidates only while the direct path is open, and any other is dropped.
+mod renomination {
+    use super::*;
+
+    const CONTROLLING_HOST: &str = "10.0.0.1:1000";
+    const CONTROLLING_RELAY: &str = "203.0.113.1:3000";
+    const CONTROLLED_HOST: &str = "10.0.0.2:2000";
+    const CONTROLLED_RELAY: &str = "203.0.113.2:4000";
+
+    fn addr(s: &str) -> SocketAddr {
+        s.parse().expect("a valid address")
+    }
+
+    fn host(s: &str) -> Result<Candidate> {
+        let a = addr(s);
+        host_candidate(&a.ip().to_string(), a.port())
+    }
+
+    fn relay(s: &str) -> Result<Candidate> {
+        let a = addr(s);
+        CandidateRelayConfig {
+            base_config: CandidateConfig {
+                network: "udp".to_owned(),
+                address: a.ip().to_string(),
+                port: a.port(),
+                component: 1,
+                ..Default::default()
+            },
+            // The address the allocation was made from: no candidate of the test uses it.
+            rel_addr: "198.51.100.1".to_owned(),
+            rel_port: a.port(),
+            ..Default::default()
+        }
+        .new_candidate_relay()
+    }
+
+    fn carries(direct_open: bool, from: SocketAddr, to: SocketAddr) -> bool {
+        let relays = [addr(CONTROLLING_RELAY), addr(CONTROLLED_RELAY)];
+        let hosts = [addr(CONTROLLING_HOST), addr(CONTROLLED_HOST)];
+        (relays.contains(&from) && relays.contains(&to))
+            || (direct_open && hosts.contains(&from) && hosts.contains(&to))
+    }
+
+    struct Link {
+        now: Instant,
+        controlling: Agent,
+        controlled: Agent,
+        direct_open: bool,
+        /// Every binding request either agent sent: when, from where and to where.
+        requests: Vec<(Instant, SocketAddr, SocketAddr)>,
+    }
+
+    impl Link {
+        /// Both agents know each other's relay candidate, and their host candidates too when
+        /// `exchange_hosts`.
+        fn new(exchange_hosts: bool, direct_open: bool) -> Result<Self> {
+            let now = Instant::now();
+            let config = || {
+                Arc::new(AgentConfig {
+                    multicast_dns_mode: crate::mdns::MulticastDnsMode::Disabled,
+                    ..Default::default()
+                })
+            };
+            let mut controlling = Agent::new(now, config(), test_crypto_provider())?;
+            let mut controlled = Agent::new(now, config(), test_crypto_provider())?;
+            controlling.add_local_candidate(host(CONTROLLING_HOST)?)?;
+            controlling.add_local_candidate(relay(CONTROLLING_RELAY)?)?;
+            controlled.add_local_candidate(host(CONTROLLED_HOST)?)?;
+            controlled.add_local_candidate(relay(CONTROLLED_RELAY)?)?;
+            controlling.add_remote_candidate(relay(CONTROLLED_RELAY)?)?;
+            controlled.add_remote_candidate(relay(CONTROLLING_RELAY)?)?;
+
+            let (c, d) = (
+                controlling.get_local_credentials().clone(),
+                controlled.get_local_credentials().clone(),
+            );
+            controlling.start_connectivity_checks(now, true, d.ufrag, d.pwd)?;
+            controlled.start_connectivity_checks(now, false, c.ufrag, c.pwd)?;
+
+            let mut link = Self {
+                now,
+                controlling,
+                controlled,
+                direct_open,
+                requests: vec![],
+            };
+            if exchange_hosts {
+                link.exchange_hosts()?;
+            }
+            Ok(link)
+        }
+
+        /// Each agent learns the other's host candidate, as a trickled candidate would arrive.
+        fn exchange_hosts(&mut self) -> Result<()> {
+            self.controlling
+                .add_remote_candidate(host(CONTROLLED_HOST)?)?;
+            self.controlled
+                .add_remote_candidate(host(CONTROLLING_HOST)?)?;
+            Ok(())
+        }
+
+        /// Hands what one agent wrote to the other, as far as the link carries it. Returns how
+        /// many datagrams were written.
+        fn deliver(&mut self, from_controlling: bool) -> Result<usize> {
+            let now = self.now;
+            let (from, to) = if from_controlling {
+                (&mut self.controlling, &mut self.controlled)
+            } else {
+                (&mut self.controlled, &mut self.controlling)
+            };
+            let mut written = 0;
+            while let Some(out) = from.poll_write() {
+                written += 1;
+                let (src, dst) = (out.transport.local_addr, out.transport.peer_addr);
+                let mut m = Message::new();
+                m.unmarshal_binary(&out.message)?;
+                if m.typ.class == CLASS_REQUEST {
+                    self.requests.push((now, src, dst));
+                }
+                if !carries(self.direct_open, src, dst) {
+                    continue;
+                }
+                let _ = to.handle_read(TaggedBytesMut {
+                    now,
+                    transport: TransportContext {
+                        local_addr: dst,
+                        peer_addr: src,
+                        ecn: None,
+                        transport_protocol: TransportProtocol::UDP,
+                    },
+                    message: out.message,
+                });
+            }
+            Ok(written)
+        }
+
+        /// Delivers until neither agent has anything to send, then moves the clock to the next
+        /// timeout.
+        fn step(&mut self) -> Result<()> {
+            for _ in 0..100 {
+                if self.deliver(true)? + self.deliver(false)? == 0 {
+                    break;
+                }
+            }
+
+            let now = self.now;
+            let next = [
+                self.controlling.poll_timeout(),
+                self.controlled.poll_timeout(),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(now + DEFAULT_CHECK_INTERVAL);
+            self.now = next.max(now + Duration::from_millis(1));
+            self.controlling.handle_timeout(self.now)?;
+            self.controlled.handle_timeout(self.now)?;
+            Ok(())
+        }
+
+        /// Runs for up to `limit` of virtual time, until `done` holds.
+        fn run_until(&mut self, limit: Duration, done: impl Fn(&Self) -> bool) -> Result<bool> {
+            let deadline = self.now + limit;
+            while self.now < deadline {
+                if done(self) {
+                    return Ok(true);
+                }
+                self.step()?;
+            }
+            Ok(done(self))
+        }
+
+        fn both_selected(&self) -> bool {
+            self.controlling.get_selected_candidate_pair().is_some()
+                && self.controlled.get_selected_candidate_pair().is_some()
+        }
+
+        /// Whether each agent's selected pair runs from its candidate at `controlling` and
+        /// `controlled` (the controlling agent's end first).
+        fn on(&self, controlling: &str, controlled: &str) -> bool {
+            let ends = |agent: &Agent| {
+                agent
+                    .get_selected_candidate_pair()
+                    .map(|(local, remote)| (local.addr(), remote.addr()))
+            };
+            ends(&self.controlling) == Some((addr(controlling), addr(controlled)))
+                && ends(&self.controlled) == Some((addr(controlled), addr(controlling)))
+        }
+
+        fn close(mut self) -> Result<()> {
+            self.controlling.close()?;
+            self.controlled.close()?;
+            Ok(())
+        }
+    }
+
+    /// RFC 8838 trickle ICE: a remote candidate that arrives after a pair is selected is paired
+    /// and checked, and once its pair answers both agents move to it, as a direct pair ranks
+    /// above a relayed one. Each agent reports each selection once.
+    #[test]
+    fn a_remote_candidate_added_after_selection_is_checked_and_taken() -> Result<()> {
+        let mut link = Link::new(false, true)?;
+        assert!(
+            link.run_until(Duration::from_secs(10), Link::both_selected)?,
+            "both agents select a pair"
+        );
+        assert!(link.on(CONTROLLING_RELAY, CONTROLLED_RELAY));
+        assert_eq!(
+            vec![addr(CONTROLLED_RELAY)],
+            selection_changes(&mut link.controlling)
+        );
+        assert_eq!(
+            vec![addr(CONTROLLING_RELAY)],
+            selection_changes(&mut link.controlled)
+        );
+
+        link.exchange_hosts()?;
+        assert!(
+            link.run_until(Duration::from_secs(10), |link| {
+                link.on(CONTROLLING_HOST, CONTROLLED_HOST)
+            })?,
+            "both agents move to the direct pair"
+        );
+        assert_eq!(
+            vec![addr(CONTROLLED_HOST)],
+            selection_changes(&mut link.controlling)
+        );
+        assert_eq!(
+            vec![addr(CONTROLLING_HOST)],
+            selection_changes(&mut link.controlled)
+        );
+
+        // Nothing ranks above the direct pair: the agents stay on it.
+        link.run_until(Duration::from_secs(10), |_| false)?;
+        assert!(link.on(CONTROLLING_HOST, CONTROLLED_HOST));
+        assert!(selection_changes(&mut link.controlling).is_empty());
+        assert!(selection_changes(&mut link.controlled).is_empty());
+        assert_eq!(
+            ConnectionState::Connected,
+            link.controlling.connection_state
+        );
+        assert_eq!(ConnectionState::Connected, link.controlled.connection_state);
+
+        link.close()
+    }
+
+    /// With the direct path closed, only the relayed pair answers. It is selected as soon as
+    /// the relay acceptance wait has passed, as before: checking the pairs above it adds no wait
+    /// and moves nothing. Once those pairs have failed they are not checked again, and every
+    /// check is a keepalive of the selected pair.
+    #[test]
+    fn a_relay_only_link_selects_the_relay_without_added_wait() -> Result<()> {
+        let mut link = Link::new(true, false)?;
+        assert!(
+            link.run_until(
+                DEFAULT_RELAY_ACCEPTANCE_MIN_WAIT + 2 * DEFAULT_CHECK_INTERVAL,
+                Link::both_selected
+            )?,
+            "both agents select the relayed pair within a check interval of the relay wait"
+        );
+        assert!(link.on(CONTROLLING_RELAY, CONTROLLED_RELAY));
+
+        // Long enough for every unanswered check to run out of retransmissions.
+        link.run_until(Duration::from_secs(30), |_| false)?;
+        assert!(link.on(CONTROLLING_RELAY, CONTROLLED_RELAY));
+        assert_eq!(
+            vec![addr(CONTROLLED_RELAY)],
+            selection_changes(&mut link.controlling),
+            "the controlling agent selects once"
+        );
+        assert_eq!(
+            vec![addr(CONTROLLING_RELAY)],
+            selection_changes(&mut link.controlled),
+            "the controlled agent selects once"
+        );
+        for agent in [&link.controlling, &link.controlled] {
+            let selected = agent.selected_pair.expect("a pair is selected");
+            for (index, pair) in agent.candidate_pairs.iter().enumerate() {
+                if index != selected {
+                    assert_eq!(CandidatePairState::Failed, pair.state, "{pair}");
+                }
+            }
+        }
+
+        let since = link.now - 3 * DEFAULT_KEEPALIVE_INTERVAL;
+        let late: Vec<_> = link
+            .requests
+            .iter()
+            .filter(|(at, _, _)| *at >= since)
+            .map(|&(_, from, to)| (from, to))
+            .collect();
+        assert!(!late.is_empty(), "keepalives were sent");
+        let relayed = [
+            (addr(CONTROLLING_RELAY), addr(CONTROLLED_RELAY)),
+            (addr(CONTROLLED_RELAY), addr(CONTROLLING_RELAY)),
+        ];
+        assert!(
+            late.iter().all(|ends| relayed.contains(ends)),
+            "only the selected pair is checked: {late:?}"
+        );
+
+        link.close()
     }
 }
 

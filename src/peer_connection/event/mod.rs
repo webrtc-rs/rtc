@@ -136,6 +136,7 @@
 //! - **ICE**: [`OnIceCandidateEvent`](RTCPeerConnectionEvent::OnIceCandidateEvent) - New ICE candidate available
 //! - **ICE Error**: [`OnIceCandidateErrorEvent`](RTCPeerConnectionEvent::OnIceCandidateErrorEvent) - ICE gathering error
 //! - **State Changes**: Various state change events for signaling, ICE, and connection
+//! - **ICE Pair**: [`OnIceSelectedCandidatePairChangeEvent`](RTCPeerConnectionEvent::OnIceSelectedCandidatePairChangeEvent) - ICE selected a candidate pair
 //! - **Media**: [`OnTrack`](RTCPeerConnectionEvent::OnTrack) - Incoming media track
 //! - **Data**: [`OnDataChannel`](RTCPeerConnectionEvent::OnDataChannel) - Incoming data channel
 //!
@@ -148,6 +149,7 @@ use crate::peer_connection::state::ice_connection_state::RTCIceConnectionState;
 use crate::peer_connection::state::ice_gathering_state::RTCIceGatheringState;
 use crate::peer_connection::state::peer_connection_state::RTCPeerConnectionState;
 use crate::peer_connection::state::signaling_state::RTCSignalingState;
+use crate::peer_connection::transport::RTCIceCandidatePair;
 use srtp::context::Context;
 use std::time::Instant;
 
@@ -409,6 +411,30 @@ pub enum RTCPeerConnectionEvent {
     ///
     /// See [icegatheringstatechange](https://www.w3.org/TR/webrtc/#event-icegatheringstatechange)
     OnIceGatheringStateChangeEvent(RTCIceGatheringState),
+
+    /// Fired when ICE selects a candidate pair: the first one, and each later
+    /// one it moves the connection to. The pair is the one
+    /// [`RTCIceTransport::get_selected_candidate_pair`](crate::peer_connection::transport::RTCIceTransport::get_selected_candidate_pair)
+    /// returns from now on.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use rtc::peer_connection::event::RTCPeerConnectionEvent;
+    /// # fn handle_event(event: RTCPeerConnectionEvent) {
+    /// match event {
+    ///     RTCPeerConnectionEvent::OnIceSelectedCandidatePairChangeEvent(pair) => {
+    ///         println!("ICE selected {pair}");
+    ///     }
+    ///     _ => {}
+    /// }
+    /// # }
+    /// ```
+    ///
+    /// # Specification
+    ///
+    /// See [onselectedcandidatepairchange](https://www.w3.org/TR/webrtc/#dom-rtcicetransport-onselectedcandidatepairchange)
+    OnIceSelectedCandidatePairChangeEvent(RTCIceCandidatePair),
 
     /// Fired when the peer connection state changes.
     ///
