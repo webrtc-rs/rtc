@@ -202,6 +202,8 @@ impl<'a> EndpointHandler<'a> {
         // (OSN), while keeping the timestamp/marker/extensions "as is". RTX
         // receive statistics are tracked upstream in the interceptor handler
         // (using the RTX SSRC), so they are not touched here.
+        //
+        // `RtxReceiverInterceptor` has already done this if it is in the chain and knows the codec.
         let is_primary = self
             .ctx
             .ssrc_owners

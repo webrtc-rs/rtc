@@ -6,22 +6,26 @@ from [pion/interceptor](https://github.com/pion/interceptor/tree/master/pkg/nack
 ## Overview
 
 - **NackGeneratorInterceptor**: Monitors incoming RTP packets and generates NACK requests for missing packets.
+- **RtxReceiverInterceptor**: Turns received RTX packets back into the packets they carry, so that they are no longer
+  requested.
 - **NackResponderInterceptor**: Buffers outgoing RTP packets and retransmits them when NACK requests are received.
 
 ## Usage
 
 ```rust
-use rtc_interceptor::{Registry, NackGeneratorBuilder, NackResponderBuilder};
+use rtc_interceptor::{
+    NackGeneratorBuilder, NackResponderBuilder, Registry, RtxReceiverInterceptor, Slot,
+};
 
 let chain = Registry::new()
-.with(NackGeneratorBuilder::new()
-.with_size(512)
-.with_skip_last_n(2)
-.build())
-.with(NackResponderBuilder::new()
-.with_size(1024)
-.build())
-.build().unwrap();
+    .with(Slot::NackResponder, NackResponderBuilder::new().with_size(1024).build())
+    .with(Slot::RtxReceiver, RtxReceiverInterceptor::new())
+    .with(
+        Slot::NackGenerator,
+        NackGeneratorBuilder::new().with_size(512).with_skip_last_n(2).build(),
+    )
+    .build()
+    .unwrap();
 ```
 
 ## File Mapping (Pion to RTC)
@@ -174,8 +178,8 @@ This section compares this sans-I/O implementation with the async-based webrtc c
 | **Bit Indexing**     | `(seq % size) / 64`, `(seq % size) % 64`          | Same approach                                  |
 | **Skip Last N**      | ✅ Supported                                       | ✅ Supported                                    |
 | **Max NACKs/Packet** | ❌ Not implemented                                 | ✅ `max_nacks_per_packet` option                |
-| **Interval**         | Default 100ms (async timer)                       | Default 100ms (poll_timeout)                   |
-| **NACK Generation**  | Background `tokio::spawn` loop                    | `handle_timeout()` triggers `generate_nacks()` |
+| **Interval**         | Default 100ms (async timer)                       | Default: after the RTT (`poll_timeout`)        |
+| **NACK Generation**  | Background `tokio::spawn` loop                    | On the gap, then in `handle_timeout()`         |
 
 **Key Difference**: This sans-I/O implementation adds `max_nacks_per_packet` to limit
 retransmission attempts per missing sequence number. This prevents infinite NACK loops
