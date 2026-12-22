@@ -80,13 +80,13 @@ const FLEX_FEC_PAYLOAD_TYPE: u8 = 49;
 const NUM_MEDIA_PACKETS: u32 = 10;
 const NUM_FEC_PACKETS: u32 = 1;
 
-/// Where [`DropFilter`] sits: below `Slot::CongestionControl`, the lowest built-in slot.
+/// Where [`DropFilter`] sits: closest to the wire, below every built-in interceptor.
 ///
 /// The write walk runs from the application down to the wire, so this is the last thing a
 /// departing packet meets — which is exactly where a network loss belongs. It matches where pion's
 /// `packetDropInterceptorFactory` ends up, since pion's chain puts the first-registered interceptor
 /// closest to the wire.
-const DROP_FILTER_PLACE: Place = Slot::CongestionControl.wire_side(1);
+const DROP_FILTER_PLACE: Place = Slot::Wire.app_side(1);
 
 #[derive(Parser)]
 #[command(name = "play-from-disk-fec")]
@@ -425,9 +425,9 @@ async fn run(
     // The interceptor chain. Slots decide the order, not the sequence of these calls. On the write
     // walk, from the application down to the wire:
     //
-    //   FecEncoder                      FlexFec03Send — builds the repair block from the complete media stream
-    //   …             everything `register_default_interceptors` adds, plus congestion control
-    //   CongestionControl.wire_side(1)  DropFilter    — the "network", discarding media last of all
+    //   FecEncoder        FlexFec03Send — builds the repair block from the complete media stream
+    //   …                 everything `register_default_interceptors` adds, plus congestion control
+    //   Wire.app_side(1)  DropFilter    — the "network", discarding media last of all
     let registry = Registry::new()
         .with(
             Slot::FecEncoder,

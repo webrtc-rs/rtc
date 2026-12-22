@@ -76,7 +76,7 @@ const MEDIA_PACKETS_TO_SEND: u16 = 200;
 
 /// The drop filter stands in for the network: below every built-in slot, so the packet is gone only
 /// after everything on the sending side has already accounted for it.
-const DROP_FILTER_PLACE: Place = Slot::CongestionControl.wire_side(1);
+const DROP_FILTER_PLACE: Place = Slot::Wire.app_side(1);
 
 /// The recorder sits immediately application-ward of `Slot::FecDecoder` — the earliest
 /// point at which [`Attribute::RecoveredByFec`] exists to be read.

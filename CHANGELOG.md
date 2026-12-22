@@ -154,7 +154,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Slot::app_side(distance)` or `Slot::wire_side(distance)`, and no longer at a number. `Registry::with`
   takes a `Slot` or such a `Place`, and `Registry::slots` returns places. For example,
   `Slot::from(6_500)` is now `Slot::FecDecoder.app_side(1)`, and `Slot::from(14_000)` is
-  `Slot::JitterBuffer.app_side(1)`.
+  `Slot::App.wire_side(1)`. `Slot::Wire` and `Slot::App` are the two ends of a chain, and hold no
+  interceptor themselves.
 - **Every public struct and enum is `#[non_exhaustive]`**, in `rtc` and in all its subcrates
   ([#448](https://github.com/webrtc-rs/rtc/issues/448)), so that a field or variant can be added
   without a breaking release. Code outside these crates changes as follows:

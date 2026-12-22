@@ -107,12 +107,22 @@ impl Registry {
     ///
     /// Call order does not matter: the place decides the position. It holds one interceptor, so
     /// adding a second at the same place replaces the first and says so in the log.
+    ///
+    /// # Panics
+    ///
+    /// If `place` is [`Slot::Wire`](crate::Slot::Wire) or [`Slot::App`](crate::Slot::App), the ends
+    /// of the chain.
+    #[track_caller]
     pub fn with<T: Interceptor + 'static>(
         mut self,
         place: impl Into<Place>,
         interceptor: T,
     ) -> Self {
         let place = place.into();
+        assert!(
+            !place.is_end(),
+            "Slot::{place:?} is an end of the chain and holds no interceptor"
+        );
         let name = short_type_name::<T>();
 
         // One interceptor per place: the map key is the position. Replacing rather than stacking is
@@ -455,6 +465,7 @@ mod tests {
     /// The slots, in order. A new one does not compile until it is added here.
     fn next(slot: Slot) -> Option<Slot> {
         Some(match slot {
+            Slot::Wire => Slot::CongestionControl,
             Slot::CongestionControl => Slot::TwccSender,
             Slot::TwccSender => Slot::Pacer,
             Slot::Pacer => Slot::NackResponder,
@@ -468,12 +479,15 @@ mod tests {
             Slot::NackGenerator => Slot::SenderReport,
             Slot::SenderReport => Slot::IntervalPli,
             Slot::IntervalPli => Slot::JitterBuffer,
-            Slot::JitterBuffer => return None,
+            Slot::JitterBuffer => Slot::App,
+            Slot::App => return None,
         })
     }
 
+    /// Those that hold an interceptor.
     fn slots() -> impl Iterator<Item = Slot> {
-        std::iter::successors(Some(Slot::CongestionControl), |&slot| next(slot))
+        std::iter::successors(Some(Slot::Wire), |&slot| next(slot))
+            .filter(|slot| !matches!(slot, Slot::Wire | Slot::App))
     }
 
     /// The interceptor that a slot is meant for.
@@ -498,7 +512,24 @@ mod tests {
                 Box::new(IntervalPliInterceptor::new(INTERVAL_PLI_DEFAULT_INTERVAL))
             }
             Slot::JitterBuffer => Box::new(JitterBufferBuilder::new().build()),
+            Slot::Wire | Slot::App => unreachable!("the ends hold no interceptor"),
         }
+    }
+
+    /// The ends are the ends, and no interceptor can take their place.
+    #[test]
+    fn the_ends_of_the_chain_are_reserved() {
+        let all: Vec<_> = std::iter::successors(Some(Slot::Wire), |&slot| next(slot)).collect();
+        assert!(all.is_sorted());
+        assert_eq!(Some(&Slot::App), all.last());
+        for end in [Slot::Wire, Slot::App] {
+            let add = || Registry::new().with(end, NoopInterceptor::new());
+            assert!(std::panic::catch_unwind(add).is_err());
+        }
+        let registry = Registry::new()
+            .with(Slot::App.wire_side(1), NoopInterceptor::new())
+            .with(Slot::Wire.app_side(1), NoopInterceptor::new());
+        assert_eq!(2, registry.slots().len());
     }
 
     /// The order of the slots is right for everything this crate puts in them, all at once.
@@ -506,7 +537,6 @@ mod tests {
     fn the_slots_are_in_an_order_that_works() {
         let mut registry = Registry::new();
         for slot in slots() {
-            assert!(next(slot).is_none_or(|next| slot < next));
             let interceptor = built_in(slot);
             assert!(!interceptor.roles().is_empty(), "{slot:?} has no roles");
             for role in interceptor.roles() {

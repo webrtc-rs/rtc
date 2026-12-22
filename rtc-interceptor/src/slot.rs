@@ -7,6 +7,9 @@ use std::fmt;
 /// Read walks the list forwards and write walks it in reverse, so an earlier slot is closer to the
 /// network in both directions. The order of the variants is the order of the chain.
 ///
+/// [`Slot::Wire`] and [`Slot::App`] are its two ends. They only show the direction: nothing can be
+/// placed at them, or beyond them.
+///
 /// # An interceptor of your own
 ///
 /// It goes next to a slot, at a distance that starts at 1:
@@ -16,8 +19,8 @@ use std::fmt;
 ///
 /// # let (drop_filter, recovery_counter) = (NoopInterceptor::new(), NoopInterceptor::new());
 /// let registry = Registry::new()
-///     .with(Slot::CongestionControl.wire_side(1), drop_filter)  // closest to the wire
-///     .with(Slot::FecDecoder.app_side(1), recovery_counter);    // sees rebuilt packets
+///     .with(Slot::Wire.app_side(1), drop_filter)              // closest to the wire
+///     .with(Slot::FecDecoder.app_side(1), recovery_counter);  // sees rebuilt packets
 /// ```
 ///
 /// The slot itself may be empty. Several interceptors go at different distances, in whatever order
@@ -51,6 +54,10 @@ use std::fmt;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Slot {
+    /// The network end of the chain. Reserved: it holds no interceptor.
+    ///
+    /// `Slot::Wire.app_side(1)` is the place closest to the network.
+    Wire,
     /// `CongestionControlInterceptor` — the send history, and the ingest of returning feedback.
     ///
     /// **Both legs.** *Read:* ingests inbound TWCC or CCFB and hands the reports to the estimator.
@@ -199,6 +206,10 @@ pub enum Slot {
     /// see this endpoint's own buffering depth as network delay variation — a delay signal
     /// manufactured locally and indistinguishable, at the far end, from a congested path.
     JitterBuffer,
+    /// The application end of the chain. Reserved: it holds no interceptor.
+    ///
+    /// `Slot::App.wire_side(1)` is the place closest to the application.
+    App,
 }
 
 impl Slot {
@@ -209,9 +220,10 @@ impl Slot {
     ///
     /// # Panics
     ///
-    /// If `distance` is 0, which would be the slot itself.
+    /// If `distance` is 0, which would be the slot itself, or if this is [`Slot::App`].
     #[track_caller]
     pub const fn app_side(self, distance: u16) -> Place {
+        assert!(!matches!(self, Self::App), "nothing comes after Slot::App");
         assert!(distance > 0, "a distance of 0 is the slot itself");
         Place {
             slot: self,
@@ -226,9 +238,13 @@ impl Slot {
     ///
     /// # Panics
     ///
-    /// If `distance` is 0, which would be the slot itself.
+    /// If `distance` is 0, which would be the slot itself, or if this is [`Slot::Wire`].
     #[track_caller]
     pub const fn wire_side(self, distance: u16) -> Place {
+        assert!(
+            !matches!(self, Self::Wire),
+            "nothing comes before Slot::Wire"
+        );
         assert!(distance > 0, "a distance of 0 is the slot itself");
         Place {
             slot: self,
@@ -247,6 +263,13 @@ pub struct Place {
     slot: Slot,
     /// Negative towards the wire.
     offset: i32,
+}
+
+impl Place {
+    /// Whether this is an end of the chain itself, where nothing can be placed.
+    pub(crate) const fn is_end(self) -> bool {
+        self.offset == 0 && matches!(self.slot, Slot::Wire | Slot::App)
+    }
 }
 
 impl From<Slot> for Place {
@@ -281,6 +304,9 @@ mod tests {
     #[test]
     fn places_are_ordered_from_the_wire_to_the_application() {
         let in_order = [
+            Slot::Wire.into(),
+            Slot::Wire.app_side(1),
+            Slot::Wire.app_side(u16::MAX),
             Slot::CongestionControl.wire_side(u16::MAX),
             Slot::CongestionControl.wire_side(1),
             Slot::CongestionControl.into(),
@@ -292,9 +318,12 @@ mod tests {
             Slot::TwccSender.into(),
             Slot::JitterBuffer.into(),
             Slot::JitterBuffer.app_side(1),
+            Slot::App.wire_side(u16::MAX),
+            Slot::App.wire_side(1),
+            Slot::App.into(),
         ];
         assert!(in_order.windows(2).all(|pair| pair[0] < pair[1]));
-        assert!(in_order[2] == Slot::CongestionControl && in_order[3] != Slot::CongestionControl);
+        assert!(in_order[5] == Slot::CongestionControl && in_order[6] != Slot::CongestionControl);
     }
 
     /// It would look like a place next to the slot, and be the slot itself.
@@ -303,6 +332,12 @@ mod tests {
         for side in [Slot::app_side, Slot::wire_side] {
             assert!(std::panic::catch_unwind(|| side(Slot::Pacer, 0)).is_err());
         }
+    }
+
+    #[test]
+    fn there_is_nothing_beyond_the_ends() {
+        assert!(std::panic::catch_unwind(|| Slot::Wire.wire_side(1)).is_err());
+        assert!(std::panic::catch_unwind(|| Slot::App.app_side(1)).is_err());
     }
 
     #[test]
