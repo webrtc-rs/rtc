@@ -540,3 +540,54 @@ async function preferredFormatsTest() {
         source.stop();
     }
 }
+
+// rtc#328. rtc sends two VP8 tracks with one payload type, then prefers other RTCP feedback for the
+// second. Bundled sections must describe a payload type identically (RFC 8859 section 4.7), so the
+// second gets another one, the first keeps its own, and Chrome goes on decoding both.
+async function preferenceChangeTest() {
+    const videos = [];
+    pc.ontrack = ({track}) => {
+        const video = document.createElement("video");
+        video.autoplay = video.muted = true;
+        video.srcObject = new MediaStream([track]);
+        document.body.append(video);
+        videos.push(video);
+    };
+    const formats = sdp => [...sdp.matchAll(/^m=video 9 UDP\/TLS\/RTP\/SAVPF (.*?)\r?$/gm)].map(m => m[1]);
+    // The decoded frames and the payload type of each received stream, by its SSRC.
+    async function streams() {
+        const stats = await pc.getStats();
+        return Object.fromEntries([...stats.values()]
+            .filter(s => s.type === "inbound-rtp" && s.kind === "video")
+            .map(s => [s.ssrc, {frames: s.framesDecoded, type: String(stats.get(s.codecId)?.payloadType)}]));
+    }
+    async function decoding(types) {
+        const first = await streams();
+        await waitFor(async () => {
+            const now = await streams();
+            return [1001, 1003].every((ssrc, i) => now[ssrc]?.type === types[i]
+                && now[ssrc].frames >= (first[ssrc]?.frames || 0) + 5);
+        }, "not decoding both tracks as " + types + ": " + JSON.stringify(await streams()));
+    }
+    try {
+        let types = formats(await exchange());
+        check(types.join() === "96,96", "payload types: " + types);
+        await decoding(types);
+
+        await call("new");
+        const sdp = await exchange();
+        types = formats(sdp);
+        check(types.length === 2 && types[0] === "96" && types[1] !== "96", "payload types: " + types);
+        check(sdp.includes("a=rtcp-fb:96 transport-cc") && !sdp.includes("a=rtcp-fb:" + types[1] + " "),
+              "feedback: " + sdp);
+        check(formats(pc.localDescription.sdp).join() === types.join(),
+              "Chrome answered " + formats(pc.localDescription.sdp));
+        await decoding(types);
+
+        // It stays that way.
+        check(formats(await exchange()).join() === types.join(), "payload types changed again");
+        await decoding(types);
+    } finally {
+        videos.forEach(video => video.remove());
+    }
+}

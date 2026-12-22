@@ -117,6 +117,37 @@ fn set_preferences(pc: &mut RTCPeerConnection, case: &str) -> Result<()> {
     Ok(())
 }
 
+/// VP8 as payload type 96 with only some RTCP feedback, on one of the transceivers.
+fn set_feedback_preferences(
+    pc: &mut RTCPeerConnection,
+    transceiver: usize,
+    feedback: &[&str],
+) -> Result<()> {
+    let id = pc
+        .get_transceivers()
+        .nth(transceiver)
+        .context("no transceiver")?;
+    pc.rtp_transceiver(id)
+        .context("no transceiver")?
+        .set_codec_preferences(vec![RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: "video/VP8".into(),
+                clock_rate: 90000,
+                channels: 0,
+                sdp_fmtp_line: String::new(),
+                rtcp_feedback: feedback
+                    .iter()
+                    .map(|typ| RTCPFeedback {
+                        typ: (*typ).into(),
+                        parameter: String::new(),
+                    })
+                    .collect(),
+            },
+            payload_type: 96,
+        }])?;
+    Ok(())
+}
+
 /// VP8 with the payload type H.264 is registered with, and H.264 in packetization mode 1 only,
 /// each with RTX.
 fn set_format_preferences(pc: &mut RTCPeerConnection) -> Result<()> {
@@ -290,6 +321,12 @@ impl Peer {
                 add_track(&mut pc, true, 1001)?;
                 set_preferences(&mut pc, case)?;
             }
+            "prefs_reoffer" => {
+                add_track(&mut pc, true, 1001)?;
+                add_track(&mut pc, true, 1003)?;
+                set_feedback_preferences(&mut pc, 0, &["transport-cc"])?;
+                set_feedback_preferences(&mut pc, 1, &["transport-cc"])?;
+            }
             "prefs_formats" => {
                 add_track(&mut pc, true, 1001)?;
                 set_format_preferences(&mut pc)?;
@@ -451,6 +488,7 @@ impl Peer {
                 } else {
                     Dir::Sendrecv
                 }),
+            Command::New if self.case == "prefs_reoffer" => set_feedback_preferences(pc, 1, &[])?,
             Command::New => add_track(pc, true, 1003)?,
             Command::Replace => {
                 // A track in another stream, sent on the same SSRC, on another SSRC, or of
