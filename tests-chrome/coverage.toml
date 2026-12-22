@@ -83,6 +83,7 @@ evidence = "scenario assertions in the named integration function"
 
 [api]
 "chrome_codec_preferences::prefs_browser" = { id = "api/chrome_codec_preferences/prefs_browser", capabilities = [], risk = false }
+"chrome_codec_preferences::prefs_formats" = { id = "api/chrome_codec_preferences/prefs_formats", capabilities = [], risk = false }
 "chrome_codec_preferences::prefs_rtc" = { id = "api/chrome_codec_preferences/prefs_rtc", capabilities = [], risk = false }
 "chrome_data_channels::channel_browser" = { id = "api/chrome_data_channels/channel_browser", capabilities = [], risk = false }
 "chrome_data_channels_close_by_browser::close_browser" = { id = "api/chrome_data_channels_close_by_browser/close_browser", capabilities = [], risk = false }

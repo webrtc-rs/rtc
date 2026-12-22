@@ -453,3 +453,78 @@ async function preferencesTest(mode) {
         video.remove();
     }
 }
+
+// rtc#328. rtc prefers VP8 as payload type 102, which its media engine has for H.264, and H.264 in
+// packetization mode 1 without a payload type. Chrome's answers and offers choose between them.
+async function preferredFormatsTest() {
+    const source = pattern();
+    let transceiver;
+    pc.ontrack = event => {
+        transceiver = event.transceiver;
+        transceiver.direction = "sendrecv";
+        transceiver.sender.replaceTrack(source.track);
+    };
+    const codecs = RTCRtpReceiver.getCapabilities("video").codecs;
+    const vp8 = codecs.filter(c => c.mimeType === "video/VP8");
+    const h264 = mode => codecs.filter(c => c.mimeType === "video/H264"
+        && c.sdpFmtpLine.includes("packetization-mode=" + mode) && c.sdpFmtpLine.includes("42001f"));
+    check(h264(0).length && h264(1).length, "Chrome has no H.264 Baseline");
+    const rtx = codecs.filter(c => c.mimeType === "video/rtx");
+    const formats = sdp => sdp.match(/^m=video .*/m)[0].split(" ").slice(3);
+    async function rtcOffers(choice) {
+        const sdp = await call("offer");
+        await pc.setRemoteDescription({type: "offer", sdp});
+        transceiver.setCodecPreferences(choice);
+        await pc.setLocalDescription(await pc.createAnswer());
+        await call("answer", pc.localDescription.sdp);
+        return {offer: sdp, answer: pc.localDescription.sdp};
+    }
+    // Chrome sends with the codec, and rtc knows its payload type.
+    async function sending(mimeType) {
+        const codec = async () => {
+            const stats = await pc.getStats();
+            const sent = [...stats.values()].find(s => s.type === "outbound-rtp" && s.kind === "video");
+            return stats.get(sent?.codecId);
+        };
+        await waitFor(async () => (await codec())?.mimeType === mimeType, "Chrome does not send " + mimeType);
+        const first = (await snapshot()).video;
+        await waitFor(async () => (await snapshot()).video >= first + 25, "rtc receives no " + mimeType);
+        return String((await codec()).payloadType);
+    }
+    try {
+        const first = await rtcOffers(vp8);
+        const offered = formats(first.offer);
+        check(offered.length === 4 && new Set(offered).size === 4, "payload types: " + offered);
+        const h264Type = offered[2];
+        check(/^a=rtpmap:102 VP8\//m.test(first.offer)
+            && new RegExp(`^a=rtpmap:${h264Type} H264/`, "m").test(first.offer)
+            && new RegExp(`^a=fmtp:${offered[3]} apt=${h264Type}`, "m").test(first.offer),
+              "codecs: " + first.offer);
+        check(formats(first.answer).join() === "102", "Chrome answered " + formats(first.answer));
+        check(await sending("video/VP8") === "102", "VP8 payload type");
+
+        // H.264 was not answered, but is offered again, and now taken.
+        const second = await rtcOffers([...h264(1), ...rtx]);
+        check(formats(second.offer).join() === offered.join(), "later offer: " + formats(second.offer));
+        check(second.offer.includes("a=ssrc-group:FID 1001 "), "no RTX flow: " + second.offer);
+        check(formats(second.answer).join() === offered.slice(2).join(), "Chrome answered " + formats(second.answer));
+
+        // Chrome goes on sending the offer's first codec, whatever it answered, so it has to offer
+        // H.264 itself to send it. rtc answers with the payload types it gave.
+        await pc.setLocalDescription(await pc.createOffer());
+        const third = await call("remote", pc.localDescription.sdp);
+        check(formats(third).join() === offered.slice(2).join(), "rtc answered " + formats(third));
+        await pc.setRemoteDescription({type: "answer", sdp: third});
+        check(await sending("video/H264") === h264Type, "H.264 payload type");
+
+        // Another packetization mode is not what rtc prefers.
+        transceiver.setCodecPreferences(h264(0));
+        await pc.setLocalDescription(await pc.createOffer());
+        check(/packetization-mode=0/.test(pc.localDescription.sdp)
+            && !/packetization-mode=1/.test(pc.localDescription.sdp), "Chrome offered mode 1");
+        const answer = await call("remote", pc.localDescription.sdp);
+        check(/^m=video 0 /m.test(answer), "not rejected: " + answer);
+    } finally {
+        source.stop();
+    }
+}

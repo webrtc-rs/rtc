@@ -116,6 +116,33 @@ fn set_preferences(pc: &mut RTCPeerConnection, case: &str) -> Result<()> {
     Ok(())
 }
 
+/// VP8 with the payload type H.264 is registered with, and H.264 in packetization mode 1 only,
+/// each with RTX.
+fn set_format_preferences(pc: &mut RTCPeerConnection) -> Result<()> {
+    let h264 = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f";
+    let codecs = [
+        ("video/VP8", "", 102),
+        ("video/rtx", "apt=102", 103),
+        ("video/H264", h264, 0),
+        ("video/rtx", "apt=102", 0),
+    ];
+    let codecs = codecs.map(|(mime_type, fmtp, payload_type)| RTCRtpCodecParameters {
+        rtp_codec: RTCRtpCodec {
+            mime_type: mime_type.into(),
+            clock_rate: 90000,
+            channels: 0,
+            sdp_fmtp_line: fmtp.into(),
+            rtcp_feedback: vec![],
+        },
+        payload_type,
+    });
+    let id = pc.get_transceivers().next().context("no transceiver")?;
+    pc.rtp_transceiver(id)
+        .context("no transceiver")?
+        .set_codec_preferences(codecs.to_vec())?;
+    Ok(())
+}
+
 // A single red 64x48 VP8 keyframe with the RTP payload descriptor.
 // ffmpeg -f lavfi -i color=red:size=64x48 -frames:v 1 -c:v libvpx -f ivf sample.ivf
 // Skip the 32-byte file and 12-byte frame headers.
@@ -261,6 +288,10 @@ impl Peer {
                 add_track(&mut pc, false, 1002)?;
                 add_track(&mut pc, true, 1001)?;
                 set_preferences(&mut pc, case)?;
+            }
+            "prefs_formats" => {
+                add_track(&mut pc, true, 1001)?;
+                set_format_preferences(&mut pc)?;
             }
             "rtcp_rtc" => {
                 pc.add_transceiver_from_kind(
