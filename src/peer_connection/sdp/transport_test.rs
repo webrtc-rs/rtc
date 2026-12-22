@@ -1,0 +1,95 @@
+//! The attributes of a remote description that are about its transport.
+
+use super::*;
+
+fn fingerprint(algorithm: &str, value: &str) -> RTCDtlsFingerprint {
+    RTCDtlsFingerprint {
+        algorithm: algorithm.to_owned(),
+        value: value.to_owned(),
+    }
+}
+
+/// A description with these lines at session level and in each of its sections. A section is
+/// rejected if its first line is "rejected".
+fn description_with(session: &[&str], sections: &[&[&str]]) -> SessionDescription {
+    let attributes = |lines: &[&str]| -> Vec<Attribute> {
+        lines
+            .iter()
+            .filter(|line| **line != "rejected")
+            .map(|line| {
+                let (key, value) = line.split_once(':').unwrap_or((line, ""));
+                Attribute {
+                    key: key.to_owned(),
+                    value: (!value.is_empty()).then(|| value.to_owned()),
+                }
+            })
+            .collect()
+    };
+    SessionDescription {
+        attributes: attributes(session),
+        media_descriptions: sections
+            .iter()
+            .map(|lines| MediaDescription {
+                media_name: MediaName {
+                    media: "audio".to_owned(),
+                    port: RangedPort {
+                        value: if lines.first() == Some(&"rejected") {
+                            0
+                        } else {
+                            9
+                        },
+                        range: None,
+                    },
+                    ..Default::default()
+                },
+                attributes: attributes(lines),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// RFC 8122 section 5: a session-level fingerprint is for the sections without their own.
+#[test]
+fn a_section_fingerprint_goes_before_that_of_the_session() -> Result<()> {
+    const X: &str = "fingerprint:sha-256 AA:01";
+    const Y: &str = "fingerprint:sha-256 BB:02";
+    let (x, y) = (
+        fingerprint("sha-256", "aa:01"),
+        fingerprint("sha-256", "bb:02"),
+    );
+
+    for (session, sections, expected) in [
+        (&[X][..], &[&[Y][..]][..], &y),
+        (&[X], &[&[], &[]], &x),
+        // The other section has no transport of its own.
+        (&[X], &[&[Y], &[]], &y),
+        (&["group:BUNDLE b", X], &[&["mid:a"], &["mid:b", Y]], &y),
+        // A disabled section has no transport either.
+        (&[], &[&["rejected", X], &[Y]], &y),
+        (&[], &[&["fingerprint:SHA-256 aa:01"], &[X]], &x),
+        (&[], &[&["fingerprint:sha-512 CC:03", X], &[X]], &x),
+    ] {
+        let desc = description_with(session, sections);
+        assert_eq!(
+            extract_fingerprints(&desc)?,
+            std::slice::from_ref(expected),
+            "{session:?} {sections:?}"
+        );
+    }
+
+    // Any of several certificates will do.
+    let both = description_with(&[], &[&[X, Y]]);
+    assert_eq!(extract_fingerprints(&both)?, [x, y]);
+
+    // Sections of one transport cannot have different certificates.
+    for (session, sections) in [(&[][..], &[&[X][..], &[Y]][..]), (&[X], &[&[], &[Y]])] {
+        assert_eq!(
+            extract_fingerprints(&description_with(session, sections)),
+            Err(Error::ErrSessionDescriptionConflictingFingerprints),
+            "{session:?} {sections:?}"
+        );
+    }
+    Ok(())
+}

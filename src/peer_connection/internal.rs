@@ -1046,7 +1046,7 @@ impl RTCPeerConnection {
             return Err(Error::ErrRemotePwdEmpty);
         }
         if self.ice_transport().state() == transport::RTCIceTransportState::New {
-            extract_fingerprint(parsed)?;
+            extract_fingerprints(parsed)?;
         }
         Ok(())
     }

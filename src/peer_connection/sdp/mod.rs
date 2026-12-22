@@ -149,6 +149,8 @@
 
 #[cfg(test)]
 mod msid_test;
+#[cfg(test)]
+mod transport_test;
 
 pub(crate) mod sdp_type;
 pub(crate) mod session_description;
@@ -176,7 +178,7 @@ use crate::rtp_transceiver::{
     rtp_sender::rtcp_parameters::RTCPFeedback,
 };
 use ice::candidate::{Candidate, unmarshal_candidate};
-use sdp::description::common::{Address, ConnectionInformation};
+use sdp::description::common::{Address, Attribute, ConnectionInformation};
 use sdp::description::media::*;
 use sdp::description::session::*;
 use sdp::extmap::ExtMap;
@@ -1329,35 +1331,79 @@ pub(crate) fn get_peer_direction(media: &MediaDescription) -> RTCRtpTransceiverD
     RTCRtpTransceiverDirection::Unspecified
 }
 
-pub(crate) fn extract_fingerprint(desc: &SessionDescription) -> Result<(String, String)> {
+/// The value of the BUNDLE group of `desc`, starting with `BUNDLE`, if it has one.
+pub(crate) fn get_bundle_group(desc: &SessionDescription) -> Option<&String> {
+    desc.attributes
+        .iter()
+        .filter(|a| a.key == ATTR_KEY_GROUP)
+        .filter_map(|a| a.value.as_ref())
+        .find(|group| group.split_whitespace().next() == Some("BUNDLE"))
+}
+
+/// The section whose transport attributes are those of the one transport there is: the tagged
+/// section of the BUNDLE group (RFC 9143 section 7.1.3), or else the first that is not rejected.
+fn get_transport_section(desc: &SessionDescription) -> Option<&MediaDescription> {
+    let mut sections = desc.media_descriptions.iter().filter(|m| !m.is_rejected());
+    let tag = get_bundle_group(desc).and_then(|group| group.split_whitespace().nth(1));
+    sections
+        .clone()
+        .find(|m| tag.is_some() && get_mid_value(m).map(String::as_str) == tag)
+        .or_else(|| sections.next())
+}
+
+/// The fingerprints that the certificate of the peer has to match one of.
+///
+/// One at session level is only for the sections that have none of their own (RFC 8122 section 5).
+/// Of several, those with the preferred hash function count (RFC 8122 section 5.1).
+pub(crate) fn extract_fingerprints(desc: &SessionDescription) -> Result<Vec<RTCDtlsFingerprint>> {
+    let session = parse_fingerprints(&desc.attributes)?;
+    let mut sections = vec![];
+    for media in desc.media_descriptions.iter().filter(|m| !m.is_rejected()) {
+        sections.push(parse_fingerprints(&media.attributes)?);
+    }
+    let transport = get_transport_section(desc)
+        .map(|media| parse_fingerprints(&media.attributes))
+        .transpose()?
+        .unwrap_or_default();
+
+    let fingerprints = [transport, session]
+        .into_iter()
+        .chain(sections.iter().cloned())
+        .find(|fingerprints| !fingerprints.is_empty())
+        .ok_or(Error::ErrSessionDescriptionNoFingerprint)?;
+
+    // All sections share the transport, so none can ask for another certificate.
+    let is_same = |section: &Vec<RTCDtlsFingerprint>| {
+        section.len() == fingerprints.len() && section.iter().all(|f| fingerprints.contains(f))
+    };
+    if sections
+        .iter()
+        .any(|section| !section.is_empty() && !is_same(section))
+    {
+        return Err(Error::ErrSessionDescriptionConflictingFingerprints);
+    }
+    Ok(fingerprints)
+}
+
+/// The `a=fingerprint` lines among `attributes`, only the SHA-256 ones if there are any.
+fn parse_fingerprints(attributes: &[Attribute]) -> Result<Vec<RTCDtlsFingerprint>> {
     let mut fingerprints = vec![];
-
-    if let Some(fingerprint) = desc.attribute("fingerprint") {
-        fingerprints.push(fingerprint.clone());
+    for attribute in attributes.iter().filter(|a| a.key == "fingerprint") {
+        let value = attribute.value.as_deref().unwrap_or_default();
+        let mut parts = value.split_whitespace();
+        let (Some(algorithm), Some(value), None) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(Error::ErrSessionDescriptionInvalidFingerprint);
+        };
+        fingerprints.push(RTCDtlsFingerprint {
+            algorithm: algorithm.to_lowercase(),
+            value: value.to_lowercase(),
+        });
     }
-
-    for m in &desc.media_descriptions {
-        if let Some(fingerprint) = m.attribute("fingerprint").and_then(|o| o) {
-            fingerprints.push(fingerprint.to_owned());
-        }
+    if fingerprints.iter().any(|f| f.algorithm == "sha-256") {
+        fingerprints.retain(|f| f.algorithm == "sha-256");
     }
-
-    if fingerprints.is_empty() {
-        return Err(Error::ErrSessionDescriptionNoFingerprint);
-    }
-
-    for m in 1..fingerprints.len() {
-        if fingerprints[m] != fingerprints[0] {
-            return Err(Error::ErrSessionDescriptionConflictingFingerprints);
-        }
-    }
-
-    let parts: Vec<&str> = fingerprints[0].split(' ').collect();
-    if parts.len() != 2 {
-        return Err(Error::ErrSessionDescriptionInvalidFingerprint);
-    }
-
-    Ok((parts[1].to_owned(), parts[0].to_owned()))
+    Ok(fingerprints)
 }
 
 pub(crate) fn extract_ice_details(

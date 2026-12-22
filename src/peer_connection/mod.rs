@@ -271,7 +271,7 @@ use crate::peer_connection::handler::sctp::SctpHandlerContext;
 use crate::peer_connection::sdp::MediaDescriptionExt;
 use crate::peer_connection::sdp::session_description::RTCSessionDescription;
 use crate::peer_connection::sdp::{
-    DescriptionRole, extract_fingerprint, extract_ice_details, get_application_media,
+    DescriptionRole, extract_fingerprints, extract_ice_details, get_application_media,
     get_application_media_section_max_message_size, get_application_media_section_sctp_port,
     get_mid_value, get_peer_direction, has_ice_trickle_option, is_lite_set, sdp_type::RTCSdpType,
     update_sdp_origin,
@@ -283,7 +283,6 @@ use crate::peer_connection::state::peer_connection_state::{
 };
 use crate::peer_connection::state::signaling_state::{RTCSignalingState, StateChangeOp};
 use crate::peer_connection::transport::RTCSctpTransport;
-use crate::peer_connection::transport::dtls::fingerprint::RTCDtlsFingerprint;
 use crate::peer_connection::transport::dtls::parameters::RTCDtlsParameters;
 use crate::peer_connection::transport::dtls::role::{
     DEFAULT_DTLS_ROLE_ANSWER, DEFAULT_DTLS_ROLE_OFFER, RTCDtlsRole,
@@ -1542,8 +1541,7 @@ impl RTCPeerConnection {
             }
 
             if !is_renegotiation {
-                let (remote_fingerprint, remote_fingerprint_hash) =
-                    extract_fingerprint(parsed_remote_description)?;
+                let fingerprints = extract_fingerprints(parsed_remote_description)?;
 
                 // If one of the agents is lite and the other one is not, the full agent must be the controlling agent.
                 // If both or neither agents are lite the offering agent is controlling.
@@ -1572,10 +1570,7 @@ impl RTCPeerConnection {
                     },
                     RTCDtlsParameters {
                         role: remote_dtls_role,
-                        fingerprints: vec![RTCDtlsFingerprint {
-                            algorithm: remote_fingerprint_hash,
-                            value: remote_fingerprint,
-                        }],
+                        fingerprints,
                     },
                 )?;
             }
