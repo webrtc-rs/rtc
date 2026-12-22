@@ -18,6 +18,9 @@ crypto-ring = ["dep:ring", "dep:aes", "dep:ctr", "dep:ccm", "dep:md-5", "dep:hma
 crypto-aws-lc-rs = ["dep:aws-lc-rs", "dep:aes", "dep:ctr", "dep:ccm", "dep:md-5", "dep:hmac", "dep:sha1"]
 test-support = []
 
+[lints]
+workspace = true
+
 [dependencies]
 aes = { workspace = true, optional = true }
 ctr = { workspace = true, optional = true }

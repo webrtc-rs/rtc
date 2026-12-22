@@ -336,6 +336,9 @@ jobs:
         uses: actions-rs/cargo@v1
         with:
           command: clippy
+      # The flags also cover a crate whose manifest does not take the workspace's lints.
+      - name: Every public struct and enum is `#[non_exhaustive]`
+        run: cargo clippy --workspace --all-features -- -D clippy::exhaustive_structs -D clippy::exhaustive_enums
       - name: No new clippy warnings with TURN over TLS
         shell: bash
         run: |

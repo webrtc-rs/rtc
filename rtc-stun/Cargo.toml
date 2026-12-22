@@ -17,6 +17,9 @@ crypto-ring = ["crypto/crypto-ring"]
 crypto-aws-lc-rs = ["crypto/crypto-aws-lc-rs"]
 bench = []
 
+[lints]
+workspace = true
+
 [dependencies]
 shared = { workspace = true, default-features = false, features = [] }
 sansio.workspace = true

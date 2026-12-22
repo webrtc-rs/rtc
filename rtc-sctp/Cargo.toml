@@ -36,7 +36,5 @@ lazy_static.workspace = true
 name = "sctp_micro"
 required-features = ["bench"]
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = [
-    'cfg(fuzzing)'
-] }
+[lints]
+workspace = true
