@@ -41,6 +41,8 @@ pub(crate) struct RTCRtpTransceiverInternal {
     receiver: Option<RTCRtpReceiverInternal>,
     direction: RTCRtpTransceiverDirection,
     current_direction: RTCRtpTransceiverDirection,
+    /// Whether the last answer lets this side send. `None` before the first one.
+    may_send: Option<bool>,
     /// The codecs descriptions are written from: the application's preferences, or else ones
     /// derived from a track's encodings or from the last remote description. If empty, all the
     /// media engine has.
@@ -118,6 +120,7 @@ impl RTCRtpTransceiverInternal {
             },
             direction: init.direction,
             current_direction: RTCRtpTransceiverDirection::Unspecified,
+            may_send: None,
             preferred_codecs: vec![],
             preferred_by_application: false,
             remote_codecs: None,
@@ -235,6 +238,16 @@ impl RTCRtpTransceiverInternal {
     /// See [RTCRtpTransceiver.currentDirection](https://www.w3.org/TR/webrtc/#dom-rtcrtptransceiver-currentdirection).
     pub(crate) fn current_direction(&self) -> RTCRtpTransceiverDirection {
         self.current_direction
+    }
+
+    /// Whether the last answer lets this side send media (RFC 9429 section 5.11), or `None` if the
+    /// transceiver's section has not been answered.
+    pub(crate) fn may_send(&self) -> Option<bool> {
+        self.may_send
+    }
+
+    pub(crate) fn set_may_send(&mut self, may_send: bool) {
+        self.may_send = Some(may_send);
     }
 
     /// Irreversibly stops the transceiver.
@@ -554,6 +567,7 @@ impl RTCRtpTransceiverInternal {
     pub(crate) fn disassociate(&mut self) {
         self.mid = None;
         self.current_direction = RTCRtpTransceiverDirection::Unspecified;
+        self.may_send = None;
         self.remote_codecs = None;
         self.offered_codecs.clear();
         self.codecs_before_offer = None;

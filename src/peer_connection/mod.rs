@@ -1255,6 +1255,7 @@ impl RTCPeerConnection {
                 };
 
                 let mut direction = get_peer_direction(parsed_local_description, media);
+                self.rtp_transceivers[i].set_may_send(direction.has_send());
 
                 // If a transceiver is created by applying a remote description that has recvonly transceiver,
                 // it will have no sender. In this case, the transceiver's current direction is set to inactive so

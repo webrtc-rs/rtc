@@ -1138,6 +1138,7 @@ impl RTCPeerConnection {
             let transceiver = &mut transceivers[index];
             let direction = get_peer_direction(answer, media).reverse();
             transceiver.set_current_direction(direction);
+            transceiver.set_may_send(direction.has_send());
             transceiver.set_codecs_from_remote_description(
                 media,
                 media_engine,
@@ -1208,6 +1209,17 @@ impl RTCPeerConnection {
             }
         }
         mids
+    }
+
+    /// Whether the transceiver at `index` is negotiated to send. A provisional answer lets it.
+    pub(crate) fn may_send_media(&self, index: usize) -> bool {
+        let transceiver = &self.rtp_transceivers[index];
+        !transceiver.stopped()
+            && transceiver.mid().is_some()
+            && transceiver.may_send().unwrap_or(matches!(
+                self.signaling_state,
+                RTCSignalingState::HaveLocalPranswer | RTCSignalingState::HaveRemotePranswer
+            ))
     }
 
     fn start_rtp_senders(&mut self) -> Result<()> {
