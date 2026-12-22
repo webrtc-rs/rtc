@@ -64,13 +64,14 @@ pub fn parse_obus(payload: &Bytes) -> Result<Vec<Obu>> {
         let obu_payload = if !has_size {
             payload_without_header
         } else {
-            if payload_without_header.is_empty() {
+            let (obu_payload_size, leb128_size) = read_leb128(&payload_without_header);
+            let obu_payload_size = obu_payload_size as usize;
+            if leb128_size == 0 || obu_payload_size > payload_without_header.len() - leb128_size {
                 return Err(Error::ErrPayloadTooSmallForObuPayloadSize);
             }
-            let (obu_payload_size, leb128_size) = read_leb128(&payload_without_header);
             payload_data_remaining -= leb128_size as isize;
             payload_data_index += leb128_size;
-            payload_without_header.slice(leb128_size..leb128_size + obu_payload_size as usize)
+            payload_without_header.slice(leb128_size..leb128_size + obu_payload_size)
         };
 
         let obu_size = obu_header_size + obu_payload.len();

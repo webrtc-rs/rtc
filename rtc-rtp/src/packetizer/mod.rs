@@ -3,14 +3,32 @@ mod packetizer_test;
 
 use crate::{extension::abs_send_time_extension::*, header::*, packet::*, sequence::*};
 use shared::{
-    error::Result,
-    marshal::{Marshal, MarshalSize},
+    error::{Error, Result},
+    marshal::Marshal,
     time::SystemInstant,
 };
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use std::fmt;
 use std::time::Instant;
+
+/// One encoded frame, as [`Payloader::payload_frames`] takes it and
+/// [`Depacketizer::depacketize_frames`] returns it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Frame {
+    /// The encoded data.
+    pub data: Bytes,
+    /// The units of the RTP clock from this frame to the next one.
+    pub samples: u32,
+}
+
+impl Frame {
+    /// A frame that the next one follows after `samples` units of the RTP clock.
+    pub fn new(data: Bytes, samples: u32) -> Self {
+        Self { data, samples }
+    }
+}
 
 /// Payloader payloads a byte array for use as rtp.Packet payloads
 pub trait Payloader: Send + Sync + fmt::Debug {
@@ -20,6 +38,25 @@ pub trait Payloader: Send + Sync + fmt::Debug {
     ///
     /// Fails if the frame is malformed for this codec, or `mtu` is too small to make progress.
     fn payload(&mut self, mtu: usize, b: &Bytes) -> Result<Vec<Bytes>>;
+    /// Makes payloads no larger than `mtu` from the first of `frames`, and returns how many
+    /// frames they hold: either one payload with one or more whole frames, or the fragments of
+    /// one frame.
+    ///
+    /// All of the payloads are sent with the timestamp of the first frame, so a payloader that
+    /// puts several frames in one has to stop where the format can't carry their timing. The
+    /// caller calls this again for the frames that are left.
+    ///
+    /// By default every frame has payloads of its own, from [`payload`](Self::payload).
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`payload`](Self::payload).
+    fn payload_frames(&mut self, mtu: usize, frames: &[Frame]) -> Result<(usize, Vec<Bytes>)> {
+        match frames.first() {
+            Some(frame) => Ok((1, self.payload(mtu, &frame.data)?)),
+            None => Ok((0, vec![])),
+        }
+    }
     /// Clones this payloader behind a trait object.
     fn clone_to(&self) -> Box<dyn Payloader>;
 }
@@ -45,6 +82,23 @@ pub trait Packetizer: Send + Sync + fmt::Debug {
     ///
     /// Propagates payloader failures.
     fn packetize(&mut self, now: Instant, payload: &Bytes, samples: u32) -> Result<Vec<Packet>>;
+    /// Packetizes consecutive frames that are sent together, advancing the timestamp by the
+    /// `samples` of each.
+    ///
+    /// If the codec's payload format allows it, a packet carries as many whole frames as fit. The
+    /// packet has the timestamp of the first one. Otherwise this is the same as calling
+    /// [`packetize`](Self::packetize) for each frame, which is what it does by default.
+    ///
+    /// # Errors
+    ///
+    /// Propagates payloader failures.
+    fn packetize_frames(&mut self, now: Instant, frames: &[Frame]) -> Result<Vec<Packet>> {
+        let mut packets = vec![];
+        for frame in frames {
+            packets.extend(self.packetize(now, &frame.data, frame.samples)?);
+        }
+        Ok(packets)
+    }
     /// Advances the timestamp without sending anything, for dropped or silent frames.
     fn skip_samples(&mut self, skipped_samples: u32);
     /// Clones this packetizer behind a trait object.
@@ -65,6 +119,22 @@ pub trait Depacketizer {
     ///
     /// Fails if the payload is malformed for this codec.
     fn depacketize(&mut self, b: &Bytes) -> Result<Bytes>;
+
+    /// Returns the frames in one RTP payload, for formats that can carry several.
+    ///
+    /// The first frame has the timestamp of the packet, and each other one follows the frame
+    /// before it by that frame's `samples`. They are 0 for the last frame if the payload doesn't
+    /// tell. A payload with a fragment gives one frame, which the first frame of the next payload
+    /// with the same timestamp continues.
+    ///
+    /// By default this is the one frame that [`depacketize`](Self::depacketize) returns.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the payload is malformed for this codec.
+    fn depacketize_frames(&mut self, b: &Bytes) -> Result<Vec<Frame>> {
+        Ok(vec![Frame::new(self.depacketize(b)?, 0)])
+    }
 
     /// Checks if the packet is at the beginning of a partition.  This
     /// should return false if the result could not be determined, in
@@ -134,37 +204,67 @@ impl Packetizer for PacketizerImpl {
     }
 
     fn packetize(&mut self, now: Instant, payload: &Bytes, samples: u32) -> Result<Vec<Packet>> {
-        let payloads = self.payloader.payload(self.mtu - 12, payload)?;
-        let payloads_len = payloads.len();
-        let mut packets = Vec::with_capacity(payloads_len);
-        for (i, payload) in payloads.into_iter().enumerate() {
-            packets.push(Packet {
-                header: Header {
-                    version: 2,
-                    padding: false,
-                    extension: false,
-                    marker: i == payloads_len - 1,
-                    payload_type: self.payload_type,
-                    sequence_number: self.sequencer.next_sequence_number(),
-                    timestamp: self.timestamp, //TODO: Figure out how to do timestamps
-                    ssrc: self.ssrc,
-                    ..Default::default()
-                },
-                payload,
-            });
+        self.packetize_frames(now, &[Frame::new(payload.clone(), samples)])
+    }
+
+    fn packetize_frames(&mut self, now: Instant, frames: &[Frame]) -> Result<Vec<Packet>> {
+        // Nothing is numbered before all payloads are made, so an error leaves no gap.
+        let mut groups = vec![];
+        let mut rest = frames;
+        while !rest.is_empty() {
+            let (count, payloads) = self.payloader.payload_frames(self.mtu - 12, rest)?;
+            // Payloads with one timestamp can only be the fragments of one frame.
+            let several = count > 1 && payloads.len() > 1;
+            if count == 0 || count > rest.len() || several {
+                return Err(Error::Other(format!(
+                    "payloader made {} payloads from {count} of {} frames",
+                    payloads.len(),
+                    rest.len()
+                )));
+            }
+            let (taken, left) = rest.split_at(count);
+            let samples = taken.iter().fold(0u32, |n, f| n.wrapping_add(f.samples));
+            groups.push((payloads, samples));
+            rest = left;
         }
 
-        self.timestamp = self.timestamp.wrapping_add(samples);
-
-        if payloads_len != 0 && self.abs_send_time_ext_id != 0 {
+        let send_time = if self.abs_send_time_ext_id != 0 {
             let send_time = AbsSendTimeExtension::new(self.time_baseline.ntp(now));
-            //apply http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time
-            let mut raw = BytesMut::with_capacity(send_time.marshal_size());
-            raw.resize(send_time.marshal_size(), 0);
-            let _ = send_time.marshal_to(&mut raw)?;
-            packets[payloads_len - 1]
-                .header
-                .set_extension(self.abs_send_time_ext_id, raw.freeze())?;
+            Some(send_time.marshal()?.freeze())
+        } else {
+            None
+        };
+
+        let mut packets = Vec::with_capacity(groups.iter().map(|(p, _)| p.len()).sum());
+        for (payloads, samples) in groups {
+            let payloads_len = payloads.len();
+            for (i, payload) in payloads.into_iter().enumerate() {
+                packets.push(Packet {
+                    header: Header {
+                        version: 2,
+                        padding: false,
+                        extension: false,
+                        marker: i == payloads_len - 1,
+                        payload_type: self.payload_type,
+                        sequence_number: self.sequencer.next_sequence_number(),
+                        timestamp: self.timestamp, //TODO: Figure out how to do timestamps
+                        ssrc: self.ssrc,
+                        ..Default::default()
+                    },
+                    payload,
+                });
+            }
+
+            self.timestamp = self.timestamp.wrapping_add(samples);
+
+            if payloads_len != 0
+                && let Some(send_time) = &send_time
+                && let Some(last) = packets.last_mut()
+            {
+                //apply http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time
+                last.header
+                    .set_extension(self.abs_send_time_ext_id, send_time.clone())?;
+            }
         }
 
         Ok(packets)
