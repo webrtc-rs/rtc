@@ -413,7 +413,8 @@ impl<T: Depacketizer> SampleBuilder<T> {
     ///
     /// One packet can give several samples, so call this until it returns `None`.
     pub fn pop(&mut self, now: Instant) -> Option<Sample> {
-        let _ = self.build_sample(now, false);
+        // A packet can also have no frame, and then the next one may have some.
+        while self.prepared.empty() && self.build_sample(now, false).is_ok() {}
 
         if self.prepared.empty() {
             return None;
@@ -426,6 +427,8 @@ impl<T: Depacketizer> SampleBuilder<T> {
     /// Compiles pushed RTP packets into media samples and then
     /// returns the next valid sample with its associated RTP timestamp (or `None` if
     /// no sample is compiled).
+    ///
+    /// One packet can give several samples, so call this until it returns `None`.
     pub fn pop_with_timestamp(&mut self, now: Instant) -> Option<(Sample, u32)> {
         if let Some(sample) = self.pop(now) {
             let timestamp = sample.packet_timestamp;

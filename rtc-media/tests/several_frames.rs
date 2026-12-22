@@ -183,6 +183,76 @@ fn a_frame_of_another_duration_ends_a_packet() -> Result<()> {
     Ok(())
 }
 
+/// Has a frame for every two bytes: its data, and how many times 480 units it lasts.
+struct Script;
+
+impl Depacketizer for Script {
+    fn depacketize(&mut self, _: &Bytes) -> Result<Bytes> {
+        unreachable!("the sample builder asks for all frames")
+    }
+
+    fn depacketize_frames(&mut self, b: &Bytes) -> Result<Vec<Frame>> {
+        let frame = |i| Frame::new(b.slice(i..i + 1), u32::from(b[i + 1]) * 480);
+        Ok((0..b.len()).step_by(2).map(frame).collect())
+    }
+
+    fn is_partition_head(&self, _: &Bytes) -> bool {
+        true
+    }
+
+    fn is_partition_tail(&self, marker: bool, _: &Bytes) -> bool {
+        marker
+    }
+}
+
+/// A builder with one packet for each timestamp, marker and payload.
+fn scripted(packets: &[(u32, bool, &'static [u8])]) -> SampleBuilder<Script> {
+    let mut builder = SampleBuilder::new(50, Script, RATE);
+    for (i, (timestamp, marker, payload)) in packets.iter().enumerate() {
+        let mut packet = Packet::default();
+        packet.header.sequence_number = i as u16;
+        packet.header.timestamp = *timestamp;
+        packet.header.marker = *marker;
+        packet.payload = Bytes::from_static(payload);
+        builder.push(Instant::now(), packet);
+    }
+    builder
+}
+
+/// `None` means that there is nothing more to get from the packets so far.
+#[test]
+fn a_packet_without_frames_does_not_end_the_samples() {
+    let packets: [(u32, bool, &[u8]); 4] = [
+        (0, true, &[1, 1]),
+        (480, true, &[]),
+        (960, true, &[2, 1]),
+        (1440, true, &[3, 1]),
+    ];
+    let mut builder = scripted(&packets);
+    let mut samples = vec![];
+    while let Some(sample) = builder.pop(Instant::now()) {
+        samples.push((sample.data[0], sample.prev_dropped_packets));
+    }
+    assert_eq!(samples, [(1, 0), (2, 1)]);
+}
+
+/// The samples of a packet are made when the ones before them are gone, not earlier.
+#[test]
+fn samples_are_made_when_needed() {
+    let packets: [(u32, bool, &[u8]); 3] = [
+        (0, true, &[1, 1, 2, 1, 3, 1]),
+        (1440, true, &[4, 1, 5, 1]),
+        (2400, true, &[6, 1]),
+    ];
+    let mut builder = scripted(&packets);
+    let start = Instant::now();
+    let samples: Vec<(u8, u64)> = (0..5)
+        .map(|i| builder.pop(start + Duration::from_secs(i)).unwrap())
+        .map(|sample| (sample.data[0], (sample.timestamp - start).as_secs()))
+        .collect();
+    assert_eq!(samples, [(1, 0), (2, 0), (3, 0), (4, 3), (5, 3)]);
+}
+
 /// Dropped packets count for the first sample after them only.
 #[test]
 fn dropped_packets_count_once() -> Result<()> {
