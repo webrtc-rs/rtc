@@ -151,6 +151,15 @@ pub enum Slot {
     /// packets it was about to rebuild locally — paying for the same data twice, and adding a round
     /// trip to data it already had.
     FecDecoder,
+    /// `RtxReceiverInterceptor` — turns RTX packets back into the packets they carry.
+    ///
+    /// **Inbound only.**
+    ///
+    /// **Why here — before anything looks for loss, and after FEC.** The NACK generator would go on
+    /// requesting a packet that has come as RTX, and the jitter buffer would not find its place. The
+    /// FEC decoder needs packets as they were protected, and RTX does not restore every header field.
+    /// The arrival recorders report the RTX packet itself.
+    RtxReceiver,
     /// `NackGeneratorInterceptor` — asks the remote for what did not arrive.
     ///
     /// **Both legs.** *Read:* detects gaps in the inbound sequence space. *Write:* emits NACK on a

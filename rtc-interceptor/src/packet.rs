@@ -70,6 +70,9 @@ pub enum Attribute {
     ///
     /// Still new bytes on the wire, which is why a send history has to count it — counting it as
     /// an original tells a bandwidth estimator the path is carrying less than it is.
+    ///
+    /// Inbound, it is a packet that came as RTX, which
+    /// [`RtxReceiverInterceptor`](crate::RtxReceiverInterceptor) has unwrapped.
     Retransmission,
 
     /// Inbound RTCP an interceptor has decided the application should see.

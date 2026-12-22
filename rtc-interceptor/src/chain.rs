@@ -31,9 +31,10 @@
 //! | 4 | FEC encoder | its repair packets reach 3, 2, 1, 0 |
 //! | 5–7 | TWCC receiver, RFC 8888, RTCP receiver reports | **arrival recorders — before anything adds, removes or delays a packet** |
 //! | 8 | FEC decoder | recovery before anything looks for loss |
-//! | 9 | NACK generator | loss detected from arrivals, not from released packets |
-//! | 10–11 | RTCP sender reports, interval PLI | generators with no read-side ordering constraint |
-//! | 12 | jitter buffer | delays and re-stamps; releases toward the application |
+//! | 9 | RTX receiver | a retransmission takes its place in the stream |
+//! | 10 | NACK generator | loss detected from arrivals, not from released packets |
+//! | 11–12 | RTCP sender reports, interval PLI | generators with no read-side ordering constraint |
+//! | 13 | jitter buffer | delays and re-stamps; releases toward the application |
 //!
 //! TWCC receiver and RFC 8888 do the same job in different formats — a chain carries one or the
 //! other — so they are listed together; the receiver reports beside them are RFC 3550 reception

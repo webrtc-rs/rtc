@@ -22,8 +22,7 @@
 use super::buffer::{JitterBuffer as Buffer, Rejected, State};
 use super::sequence::TimestampExtender;
 use crate::stream_info::StreamInfo;
-use crate::{Interceptor, Role};
-use crate::{Packet, TaggedPacket};
+use crate::{Attribute, Interceptor, Packet, Role, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::{HashMap, VecDeque};
@@ -235,6 +234,13 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
             return Ok(());
         };
 
+        // A retransmission can be of any packet, also from before the stream started, when a sender
+        // probes with it. It has its place in the timeline, but says nothing about where that is.
+        let is_retransmission = msg.message.has(&Attribute::Retransmission);
+        if is_retransmission && stream.anchor.is_none() {
+            return Ok(());
+        }
+
         let extended_timestamp = stream.timestamps.extend(timestamp);
 
         // Anchor the timeline on the first packet, or re-anchor across a discontinuity.
@@ -255,12 +261,15 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
                 let ticks = extended_timestamp.abs_diff(anchor.previous_timestamp);
                 let elapsed = Duration::from_secs_f64(ticks as f64 / f64::from(stream.clock_rate));
                 if elapsed > DISCONTINUITY {
+                    if is_retransmission {
+                        return Ok(());
+                    }
                     stream.restart(arrived, extended_timestamp);
                 }
             }
         }
 
-        if let Some(anchor) = stream.anchor.as_mut() {
+        if !is_retransmission && let Some(anchor) = stream.anchor.as_mut() {
             anchor.previous_timestamp = extended_timestamp;
         }
         let anchor = stream.anchor.expect("just anchored");

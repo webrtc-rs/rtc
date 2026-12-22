@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `RtxReceiverInterceptor` and `Slot::RtxReceiver` turn RTX packets back into the packets they carry
+  before the NACK generator and the jitter buffer. `configure_nack` adds it.
 - `Interceptor::reserve_header`: an interceptor that writes a header extension adds it to a packet
   before the other interceptors get it, so that the size of the header does not change any more.
 - `Interceptor::roles`: an interceptor can say what it does, such as `Role::RecordsArrivals`. The order
@@ -300,6 +302,11 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `NackGeneratorInterceptor` no longer requests a packet that RTX has already recovered, nor lost
+  RTX and FEC packets (RFC 4588 §6.3; [#436](https://github.com/webrtc-rs/rtc/issues/436)). A very
+  old packet no longer hides the loss of a newer one.
+- `JitterBufferInterceptor` puts a packet recovered by RTX in its place. It released the packet out of
+  order.
 - FlexFEC rebuilds a packet with the right payload when `TwccSenderInterceptor` numbers the packets
   after they are protected ([#438](https://github.com/webrtc-rs/rtc/issues/438)). Repair packets
   cover the header extensions that are written as a packet is sent as zero, and

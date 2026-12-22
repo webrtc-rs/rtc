@@ -46,6 +46,11 @@ impl ReceiveLog {
         })
     }
 
+    /// Whether a packet has been received yet.
+    pub(crate) fn is_started(&self) -> bool {
+        self.started
+    }
+
     /// Add a received sequence number to the log.
     pub(crate) fn add(&mut self, seq: u16) {
         if !self.started {
@@ -81,6 +86,10 @@ impl ReceiveLog {
             }
             _ => {
                 // Negative diff: seq < end (out of order packet)
+                if self.end.wrapping_sub(seq) >= self.size {
+                    // Its place in the window is that of a later packet by now.
+                    return;
+                }
                 if self.last_consecutive.wrapping_add(1) == seq {
                     self.last_consecutive = seq;
                     self.fix_last_consecutive();
@@ -170,6 +179,20 @@ mod tests {
         assert!(ReceiveLog::new(512).is_some());
         assert!(ReceiveLog::new(1024).is_some());
         assert!(ReceiveLog::new(32768).is_some());
+    }
+
+    /// A packet from before the window does not stand for the one that has its place now.
+    #[test]
+    fn test_receive_log_ignores_packets_older_than_the_window() {
+        let mut rl = ReceiveLog::new(64).unwrap();
+        for seq in (0..=100).filter(|&seq| seq != 90) {
+            rl.add(seq);
+        }
+        assert_eq!(rl.missing_seq_numbers(0), [90]);
+        rl.add(90 - 64);
+        assert_eq!(rl.missing_seq_numbers(0), [90]);
+        rl.add(90);
+        assert!(rl.missing_seq_numbers(0).is_empty());
     }
 
     #[test]

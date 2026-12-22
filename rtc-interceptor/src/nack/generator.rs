@@ -3,7 +3,7 @@
 use super::receive_log::ReceiveLog;
 use super::stream_supports_nack;
 use crate::stream_info::StreamInfo;
-use crate::{AttributedPacket, Packet, TaggedPacket};
+use crate::{Attribute, AttributedPacket, Packet, TaggedPacket};
 use crate::{Interceptor, Role};
 use rtcp::transport_feedbacks::transport_layer_nack::{
     TransportLayerNack, nack_pairs_from_sequence_numbers,
@@ -106,6 +106,9 @@ impl NackGeneratorBuilder {
 /// This interceptor monitors incoming RTP packets on remote streams,
 /// tracks which sequence numbers have been received, and periodically
 /// generates RTCP TransportLayerNack packets for missing sequences.
+///
+/// It takes [`RtxReceiverInterceptor`](crate::RtxReceiverInterceptor) before this one to notice that
+/// a packet has come as RTX. Nothing is requested on the RTX and FEC streams themselves: "NACKs MUST be sent only for the original RTP stream" (RFC 4588 section 6.3).
 pub struct NackGeneratorInterceptor {
     /// Configuration
     size: u16,
@@ -121,6 +124,9 @@ pub struct NackGeneratorInterceptor {
 
     /// Receive logs per remote stream SSRC
     receive_logs: HashMap<u32, ReceiveLog>,
+
+    /// The SSRCs of RTX and FEC streams, with that of the media they repair.
+    repair_streams: HashMap<u32, u32>,
 
     /// NACK count per (SSRC, sequence number) for max_nacks_per_packet limiting
     nack_counts: HashMap<u32, HashMap<u16, u16>>,
@@ -142,6 +148,7 @@ impl NackGeneratorInterceptor {
             next_timeout: None,
             sender_ssrc: rand::random(),
             receive_logs: HashMap::new(),
+            repair_streams: HashMap::new(),
             nack_counts: HashMap::new(),
             write_queue: VecDeque::new(),
         }
@@ -212,6 +219,9 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for NackGeneratorInterceptor {
         // Track incoming RTP packets
         if let Packet::Rtp(ref rtp_packet) = msg.message.packet
             && let Some(receive_log) = self.receive_logs.get_mut(&rtp_packet.header.ssrc)
+            // The log does not start with a retransmission. It can be of an older packet, as
+            // padding, and what is missing between that and the stream was never sent here.
+            && (receive_log.is_started() || !msg.message.has(&Attribute::Retransmission))
         {
             receive_log.add(rtp_packet.header.sequence_number);
 
@@ -265,8 +275,21 @@ impl Interceptor for NackGeneratorInterceptor {
     }
 
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
+        // A repair stream is bound in its own right as well, with the feedback of its media.
+        if self.repair_streams.contains_key(&info.ssrc) {
+            return;
+        }
+        self.repair_streams
+            .retain(|_, media_ssrc| *media_ssrc != info.ssrc);
+        for repair_ssrc in [info.ssrc_rtx, info.ssrc_fec].into_iter().flatten() {
+            self.receive_logs.remove(&repair_ssrc);
+            self.nack_counts.remove(&repair_ssrc);
+            self.repair_streams.insert(repair_ssrc, info.ssrc);
+        }
+
         if !stream_supports_nack(info) {
-            self.unbind_remote_stream(info);
+            self.receive_logs.remove(&info.ssrc);
+            self.nack_counts.remove(&info.ssrc);
         } else if !self.receive_logs.contains_key(&info.ssrc)
             && let Some(receive_log) = ReceiveLog::new(self.size)
         {
@@ -277,6 +300,8 @@ impl Interceptor for NackGeneratorInterceptor {
     fn unbind_remote_stream(&mut self, info: &StreamInfo) {
         self.receive_logs.remove(&info.ssrc);
         self.nack_counts.remove(&info.ssrc);
+        self.repair_streams
+            .retain(|_, media_ssrc| *media_ssrc != info.ssrc);
     }
 
     fn bind_local_stream(&mut self, _info: &StreamInfo) {}

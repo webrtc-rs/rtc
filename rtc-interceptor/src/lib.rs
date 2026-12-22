@@ -18,6 +18,7 @@
 //! | Interceptor | Description |
 //! |-------------|-------------|
 //! | [`NackGeneratorInterceptor`] | Detects missing RTP packets and generates NACK requests (RFC 4585) |
+//! | [`RtxReceiverInterceptor`] | Turns received RTX packets back into the packets they carry (RFC 4588) |
 //! | [`NackResponderInterceptor`] | Buffers sent packets and retransmits on NACK, with optional RTX support (RFC 4588) |
 //!
 //! ## TWCC (Transport Wide Congestion Control)
@@ -284,6 +285,7 @@ pub use jitterbuffer::receiver::{
 };
 pub use nack::generator::{NackGeneratorBuilder, NackGeneratorInterceptor};
 pub use nack::responder::{NackResponderBuilder, NackResponderInterceptor};
+pub use nack::rtx::RtxReceiverInterceptor;
 pub use noop::NoopInterceptor;
 pub use pacing::pacer::{MIN_BURST_BITS as PACER_MIN_BURST_BITS, Pacer};
 pub use pacing::sender::{

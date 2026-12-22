@@ -641,3 +641,104 @@ fn rtcp_is_forwarded_without_being_buffered() {
     harness.tick(ms(200));
     assert!(harness.released().is_empty());
 }
+
+// ---------------------------------------------------------------------------------------
+// Retransmissions
+// ---------------------------------------------------------------------------------------
+
+/// A packet that comes as RTX is played out in its place. RTX of packets from long ago, with which a
+/// sender probes, does not disturb the timeline.
+#[test]
+fn a_packet_recovered_by_rtx_takes_its_place() {
+    use rtc_interceptor::RtxReceiverInterceptor;
+
+    const SECOND: u32 = 90_000;
+    let mut chain = Registry::new()
+        .with(Slot::RtxReceiver, RtxReceiverInterceptor::new())
+        .with(
+            Slot::JitterBuffer,
+            JitterBufferBuilder::new()
+                .with_depth(Duration::from_millis(100))
+                .build(),
+        )
+        .build()
+        .unwrap();
+    let media = StreamInfo::default()
+        .with_ssrc(1)
+        .with_ssrc_rtx(2)
+        .with_payload_type(96)
+        .with_payload_type_rtx(97)
+        .with_clock_rate(SECOND);
+    chain.bind_remote_stream(&media);
+    // As `rtc` binds them: the RTX stream in its own right, too.
+    chain.bind_remote_stream(&{
+        let mut value = media.with_ssrc(2).with_payload_type(97);
+        value.ssrc_rtx = None;
+        value.payload_type_rtx = None;
+        value
+    });
+
+    let epoch = Instant::now();
+    let packet = |is_rtx: bool, sequence_number: u16, timestamp: u32| {
+        rtp::Packet::new(
+            rtp::Header::default()
+                .with_version(2)
+                .with_ssrc(if is_rtx { 2 } else { 1 })
+                .with_payload_type(if is_rtx { 97 } else { 96 })
+                .with_sequence_number(sequence_number)
+                .with_timestamp(timestamp),
+            if is_rtx {
+                sequence_number.to_be_bytes().to_vec().into()
+            } else {
+                Default::default()
+            },
+        )
+    };
+    let start = 100 * SECOND;
+    let mut played = vec![];
+    for (millis, packet) in [
+        (0, packet(true, 400, start - 5 * SECOND)),
+        (1, packet(false, 1000, start)),
+        (21, packet(false, 1001, start + 1800)),
+        (61, packet(false, 1003, start + 5400)),
+        (70, packet(true, 401, start - 20 * SECOND)),
+        // Within 10 s of the packet before it, but not of the one after it.
+        (80, packet(true, 900, start + 6300 - 10 * SECOND)),
+        (81, packet(false, 1004, start + 7200)),
+        (90, packet(true, 1002, start + 3600)),
+    ] {
+        chain
+            .handle_read(TaggedPacket::new(
+                epoch + Duration::from_millis(millis),
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtp(packet)),
+            ))
+            .unwrap();
+    }
+    while let Some(at) = chain.poll_timeout() {
+        chain.handle_timeout(at).unwrap();
+        while let Some(packet) = chain.poll_read() {
+            let Packet::Rtp(packet) = packet.message.packet else {
+                panic!("not RTP");
+            };
+            played.push((
+                at.duration_since(epoch).as_millis(),
+                packet.header.ssrc,
+                packet.header.sequence_number,
+            ));
+        }
+    }
+    let media: Vec<_> = played.iter().filter(|played| played.2 >= 1000).collect();
+    assert_eq!(
+        vec![
+            &(101, 1, 1000),
+            &(121, 1, 1001),
+            &(141, 1, 1002),
+            &(161, 1, 1003),
+            &(181, 1, 1004),
+        ],
+        media
+    );
+    let sequence_numbers: Vec<_> = played.iter().map(|played| played.2).collect();
+    assert!(sequence_numbers.is_sorted(), "{sequence_numbers:?}");
+}

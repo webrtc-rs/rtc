@@ -31,6 +31,7 @@
 //!   wire-most   [NACK Responder]    buffers sent RTP, retransmits on NACK
 //!               [TWCC Receiver]     records arrivals, emits TransportLayerCC
 //!               [Receiver Report]   emits RR from inbound RTP statistics
+//!               [RTX Receiver]      unwraps retransmissions
 //!               [NACK Generator]    detects gaps in inbound RTP, emits NACK
 //!    app-most   [Sender Report]     emits SR, filters hop-by-hop RTCP
 //!                     ↓
@@ -138,8 +139,8 @@ use crate::rtp_transceiver::rtp_sender::{
 use crate::rtp_transceiver::{PayloadType, SSRC};
 use interceptor::{
     BandwidthEstimator, CongestionControlBuilder, NackGeneratorBuilder, NackResponderBuilder,
-    PacerBuilder, ReceiverReportBuilder, Rfc8888Builder, SenderReportBuilder, TwccReceiverBuilder,
-    TwccSenderBuilder,
+    PacerBuilder, ReceiverReportBuilder, Rfc8888Builder, RtxReceiverInterceptor,
+    SenderReportBuilder, TwccReceiverBuilder, TwccSenderBuilder,
 };
 
 /// The chain registry these helpers take and return, and the positions they place interceptors at.
@@ -213,6 +214,7 @@ pub fn register_default_interceptors(
 ///
 /// This function registers the following:
 /// - **NACK Generator**: Monitors incoming RTP packets and generates NACK requests for missing packets
+/// - **RTX Receiver**: Turns retransmissions back into the packets they carry
 /// - **NACK Responder**: Buffers outgoing RTP packets and retransmits them when NACK requests arrive
 /// - **RTCP Feedback**: Registers "nack" and "nack pli" feedback types for video codecs
 ///
@@ -260,6 +262,7 @@ pub fn configure_nack(registry: Registry, media_engine: &mut MediaEngine) -> Reg
 
     registry
         .with(Slot::NackResponder, NackResponderBuilder::new().build())
+        .with(Slot::RtxReceiver, RtxReceiverInterceptor::new())
         .with(Slot::NackGenerator, NackGeneratorBuilder::new().build())
 }
 
@@ -852,6 +855,7 @@ mod slot_order_tests {
                 Slot::NackResponder,
                 Slot::TwccReceiver,
                 Slot::ReceiverReport,
+                Slot::RtxReceiver,
                 Slot::NackGenerator,
                 Slot::SenderReport,
             ]),
@@ -884,6 +888,7 @@ mod slot_order_tests {
                 Slot::Pacer,
                 Slot::NackResponder,
                 Slot::TwccReceiver,
+                Slot::RtxReceiver,
                 Slot::NackGenerator,
             ]),
             slots(&registry)
@@ -1048,6 +1053,10 @@ mod slot_order_tests {
                 (
                     Slot::ReceiverReport.into(),
                     "ReceiverReportInterceptor".to_owned()
+                ),
+                (
+                    Slot::RtxReceiver.into(),
+                    "RtxReceiverInterceptor".to_owned()
                 ),
                 (
                     Slot::NackGenerator.into(),

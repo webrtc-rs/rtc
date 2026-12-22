@@ -463,7 +463,8 @@ mod tests {
             Slot::TwccReceiver => Slot::Rfc8888,
             Slot::Rfc8888 => Slot::ReceiverReport,
             Slot::ReceiverReport => Slot::FecDecoder,
-            Slot::FecDecoder => Slot::NackGenerator,
+            Slot::FecDecoder => Slot::RtxReceiver,
+            Slot::RtxReceiver => Slot::NackGenerator,
             Slot::NackGenerator => Slot::SenderReport,
             Slot::SenderReport => Slot::IntervalPli,
             Slot::IntervalPli => Slot::JitterBuffer,
@@ -490,6 +491,7 @@ mod tests {
             Slot::Rfc8888 => Box::new(Rfc8888Builder::new().build()),
             Slot::ReceiverReport => Box::new(ReceiverReportBuilder::new().build()),
             Slot::FecDecoder => Box::new(FlexFec03ReceiveBuilder::new().build()),
+            Slot::RtxReceiver => Box::new(RtxReceiverInterceptor::new()),
             Slot::NackGenerator => Box::new(NackGeneratorBuilder::new().build()),
             Slot::SenderReport => Box::new(SenderReportBuilder::new().build()),
             Slot::IntervalPli => {
