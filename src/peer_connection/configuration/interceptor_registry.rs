@@ -29,18 +29,17 @@
 //!
 //! ```text
 //!   wire-most   [NACK Responder]    buffers sent RTP, retransmits on NACK
-//!               [NACK Generator]    detects gaps in inbound RTP, emits NACK
 //!               [TWCC Receiver]     records arrivals, emits TransportLayerCC
 //!               [Receiver Report]   emits RR from inbound RTP statistics
+//!               [NACK Generator]    detects gaps in inbound RTP, emits NACK
 //!    app-most   [Sender Report]     emits SR, filters hop-by-hop RTCP
 //!                     ↓
 //!               [Noop]              ends the inbound RTCP path
 //! ```
 //!
 //! The NACK responder is wire-most because its retransmissions must still pass everything between
-//! it and the network; the generator is above it because loss has to be detected from arrivals.
-//! The arrival recorders come before the report generators, and before anything that delays or
-//! re-stamps a packet.
+//! it and the network. The arrival recorders come before anything that recovers, delays or
+//! re-stamps an inbound packet.
 //!
 //! When adding an interceptor that **delays** a packet (jitter buffer, pacer) or **generates**
 //! one (FEC repair, a recovered packet), its position stops being a preference and becomes a
@@ -851,9 +850,9 @@ mod slot_order_tests {
         assert_eq!(
             places([
                 Slot::NackResponder,
-                Slot::NackGenerator,
                 Slot::TwccReceiver,
                 Slot::ReceiverReport,
+                Slot::NackGenerator,
                 Slot::SenderReport,
             ]),
             slots
@@ -884,8 +883,8 @@ mod slot_order_tests {
                 Slot::TwccSender,
                 Slot::Pacer,
                 Slot::NackResponder,
-                Slot::NackGenerator,
                 Slot::TwccReceiver,
+                Slot::NackGenerator,
             ]),
             slots(&registry)
         );
@@ -1042,16 +1041,16 @@ mod slot_order_tests {
                     "NackResponderInterceptor".to_owned()
                 ),
                 (
-                    Slot::NackGenerator.into(),
-                    "NackGeneratorInterceptor".to_owned()
-                ),
-                (
                     Slot::TwccReceiver.into(),
                     "TwccReceiverInterceptor".to_owned()
                 ),
                 (
                     Slot::ReceiverReport.into(),
                     "ReceiverReportInterceptor".to_owned()
+                ),
+                (
+                    Slot::NackGenerator.into(),
+                    "NackGeneratorInterceptor".to_owned()
                 ),
                 (
                     Slot::SenderReport.into(),

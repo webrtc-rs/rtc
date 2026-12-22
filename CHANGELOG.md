@@ -294,6 +294,10 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `TwccReceiverInterceptor`, `Rfc8888Interceptor` and `ReceiverReportInterceptor` report FlexFEC repair
+  packets as received, and no longer report packets as received that were lost and rebuilt by FEC
+  ([#437](https://github.com/webrtc-rs/rtc/issues/437)). Their slots are now before
+  `Slot::FecDecoder`.
 - An empty RTCP packet that carries an attribute from one interceptor to another towards the wire is
   dropped, as documented. It led to an error in SRTP.
 - `PacerInterceptor` no longer queues audio behind video. Audio leaves at once and counts against the

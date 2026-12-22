@@ -110,12 +110,43 @@ pub enum Slot {
     /// protects has already been buffered for retransmission, so the two recovery mechanisms cover
     /// the same packets rather than racing to protect different ones.
     FecEncoder,
+    /// `TwccReceiverInterceptor` — reports arrival times to the **remote** sender's congestion
+    /// controller.
+    ///
+    /// **Both legs.** *Read:* records when each inbound packet arrived. *Write:* emits
+    /// `TransportLayerCC` on a timer.
+    ///
+    /// **Why here — the write leg is what pins it.** It reads as a receive-side interceptor, and
+    /// moving it wire-ward looks harmless because nothing it does affects what this endpoint sends.
+    /// It does not work: it *generates*, and below the pacer its feedback would leave unpaced and
+    /// unrecorded by the send history. It is also an arrival recorder, so it must precede everything
+    /// that adds, removes or delays inbound packets. After [`Slot::FecDecoder`] it would miss the
+    /// repair packets and report lost packets as received; after [`Slot::JitterBuffer`] it would
+    /// report the buffering here as delay of the path.
+    TwccReceiver,
+    /// `Rfc8888Interceptor` — the same job as [`Slot::TwccReceiver`] in a different format.
+    ///
+    /// **Both legs**, and pinned by the same two constraints: a generator above the pacer, an
+    /// arrival recorder before the FEC decoder. It sits next to the TWCC receiver because the two
+    /// are alternatives — registering both reports every packet to the remote twice, and its
+    /// estimator cannot tell the two formats apart, so it reads the path as carrying double.
+    Rfc8888,
+    /// `ReceiverReportInterceptor` — RFC 3550 reception quality, not congestion-control feedback.
+    ///
+    /// **Both legs.** *Read:* accumulates loss, jitter and the extended sequence number from
+    /// inbound RTP. *Write:* emits RR on a timer.
+    ///
+    /// **Why here — the same pair of constraints as the arrival recorders above.** Above the pacer
+    /// because it generates; before the FEC decoder because RFC 3550 section 6.4.1 counts "packets
+    /// actually received", and before the jitter buffer because the jitter it measures must be the
+    /// path's.
+    ReceiverReport,
     /// `FlexFec03ReceiveInterceptor` — rebuilds packets the path dropped.
     ///
     /// **Inbound only.** Nothing on the write leg.
     ///
-    /// **Why here — before anything reads a sequence number.** The read walk runs wire to
-    /// application, so this recovers a packet before the NACK generator can notice it was
+    /// **Why here — after the arrival recorders, before anything looks for loss.** The read walk runs
+    /// wire to application, so this recovers a packet before the NACK generator can notice it was
     /// missing. Placed the other way round, this endpoint would ask the remote to retransmit
     /// packets it was about to rebuild locally — paying for the same data twice, and adding a round
     /// trip to data it already had.
@@ -130,34 +161,6 @@ pub enum Slot {
     /// it judges loss from arrival order rather than from playout order. And, being a generator,
     /// application-ward of the pacer so its NACKs are metered.
     NackGenerator,
-    /// `TwccReceiverInterceptor` — reports arrival times to the **remote** sender's congestion
-    /// controller.
-    ///
-    /// **Both legs.** *Read:* records when each inbound packet arrived. *Write:* emits
-    /// `TransportLayerCC` on a timer.
-    ///
-    /// **Why here — the write leg is what pins it.** It reads as a receive-side interceptor, and
-    /// moving it wire-ward looks harmless because nothing it does affects what this endpoint sends.
-    /// It does not work: it *generates*, and below the pacer its feedback would leave unpaced and
-    /// unrecorded by the send history. It is also an arrival recorder, so it must precede the
-    /// jitter buffer — see [`Slot::JitterBuffer`].
-    TwccReceiver,
-    /// `Rfc8888Interceptor` — the same job as [`Slot::TwccReceiver`] in a different format.
-    ///
-    /// **Both legs**, and pinned by the same two constraints: a generator above the pacer, an
-    /// arrival recorder before the jitter buffer. It sits next to the TWCC receiver because the two
-    /// are alternatives — registering both reports every packet to the remote twice, and its
-    /// estimator cannot tell the two formats apart, so it reads the path as carrying double.
-    Rfc8888,
-    /// `ReceiverReportInterceptor` — RFC 3550 reception quality, not congestion-control feedback.
-    ///
-    /// **Both legs.** *Read:* accumulates loss, jitter and the extended sequence number from
-    /// inbound RTP. *Write:* emits RR on a timer.
-    ///
-    /// **Why here — the same pair of constraints as the arrival recorders above.** Above the pacer
-    /// because it generates; before the jitter buffer because the jitter it measures must be the
-    /// path's, not this endpoint's buffering.
-    ReceiverReport,
     /// `SenderReportInterceptor` — emits SR on a timer, describing what this endpoint has sent.
     ///
     /// **Outbound only.**

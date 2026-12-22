@@ -536,3 +536,188 @@ fn a_recovered_packet_stops_the_nack_generator_asking_for_it() {
         "the generator asked for a packet FEC had already rebuilt: {asked_for:?}"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// Feedback about the path
+// ---------------------------------------------------------------------------------------
+
+/// Feedback reports the packets that arrived, so repair packets as well, and not those that were
+/// lost and rebuilt here (webrtc-rs/rtc#437).
+#[test]
+fn feedback_reports_what_arrived() {
+    use rtc_interceptor::{RTPHeaderExtension, Rfc8888Builder, TwccReceiverBuilder, convert_twcc};
+    use rtcp::transport_feedbacks::cc_feedback_report::CcFeedbackReport;
+    use rtcp::transport_feedbacks::transport_layer_cc::TransportLayerCc;
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let marker = Marker {
+        seen: Arc::clone(&seen),
+        read_queue: VecDeque::new(),
+        write_queue: VecDeque::new(),
+    };
+    let mut chain = Registry::new()
+        .with(Slot::FecDecoder, FlexFec03ReceiveBuilder::new().build())
+        .with(Slot::FecDecoder.app_side(1), marker)
+        .with(Slot::TwccReceiver, TwccReceiverBuilder::new().build())
+        .with(Slot::Rfc8888, Rfc8888Builder::new().build())
+        .build();
+    let media = StreamInfo::default()
+        .with_ssrc(MEDIA_SSRC)
+        .with_ssrc_fec(REPAIR_SSRC)
+        .with_payload_type(96)
+        .with_payload_type_fec(REPAIR_PT)
+        .with_clock_rate(90_000)
+        .with_rtp_header_extensions(vec![
+            RTPHeaderExtension::default()
+                .with_uri(
+                    "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"
+                        .to_owned(),
+                )
+                .with_id(1),
+        ]);
+    // As `rtc` binds them: the repair stream in its own right, too.
+    let mut repair = media.clone().with_ssrc(REPAIR_SSRC);
+    repair.ssrc_fec = None;
+    repair.payload_type_fec = None;
+    chain.bind_remote_stream(&media);
+    chain.bind_remote_stream(&repair);
+
+    // The transport-wide numbers are 0 to 4 for media, and 5 and 6 for the repair packets.
+    let number = |packet: &mut rtp::Packet, number: u16| {
+        let number = number.to_be_bytes().to_vec();
+        packet.header.set_extension(1, number.into()).unwrap();
+    };
+    let mut sent = block(200, 5);
+    for (i, packet) in sent.iter_mut().enumerate() {
+        number(packet, i as u16);
+    }
+    let mut repair = encode(&sent, 2);
+    for (i, packet) in repair.iter_mut().enumerate() {
+        number(packet, 5 + i as u16);
+    }
+    let first_repair = repair[0].header.sequence_number;
+    sent.extend(repair);
+
+    let epoch = Instant::now();
+    let mut delivered = vec![];
+    for (i, packet) in sent.into_iter().enumerate().filter(|(i, _)| *i != 2) {
+        let packet = TaggedPacket::new(
+            epoch + Duration::from_millis(i as u64),
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtp(packet)),
+        );
+        chain.handle_read(packet).unwrap();
+        while let Some(packet) = chain.poll_read() {
+            match packet.message.packet {
+                Packet::Rtp(packet) => delivered.push(packet.header.sequence_number),
+                other => panic!("{other:?} left the chain"),
+            }
+        }
+    }
+    assert_eq!(vec![200, 201, 203, 204, 202], delivered, "202 is rebuilt");
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|packet| packet.header.ssrc == MEDIA_SSRC),
+        "other interceptors get no repair packets"
+    );
+
+    chain
+        .handle_timeout(epoch + Duration::from_secs(1))
+        .unwrap();
+    let mut twcc = vec![];
+    let mut ccfb = HashMap::new();
+    while let Some(packet) = chain.poll_write() {
+        let Packet::Rtcp(rtcp_packets) = packet.message.packet else {
+            panic!("not RTCP");
+        };
+        for rtcp_packet in rtcp_packets {
+            if let Some(feedback) = rtcp_packet.as_any().downcast_ref::<TransportLayerCc>() {
+                twcc.extend(
+                    convert_twcc(feedback)
+                        .iter()
+                        .map(|ack| (ack.sequence_number, ack.arrived)),
+                );
+            }
+            if let Some(report) = rtcp_packet.as_any().downcast_ref::<CcFeedbackReport>() {
+                for block in &report.report_blocks {
+                    let received: Vec<_> = block.metric_blocks.iter().map(|b| b.received).collect();
+                    ccfb.insert(block.media_ssrc, (block.begin_sequence, received));
+                }
+            }
+        }
+    }
+    let expected: Vec<_> = (0..7).map(|i| (i, i != 2)).collect();
+    assert_eq!(expected, twcc);
+    let media = (200, vec![true, true, false, true, true]);
+    assert_eq!(Some(&media), ccfb.get(&MEDIA_SSRC));
+    let repair = (first_repair, vec![true, true]);
+    assert_eq!(Some(&repair), ccfb.get(&REPAIR_SSRC));
+}
+
+/// Receiver reports count a packet that was rebuilt as lost, and repair packets as received
+/// (RFC 3550 section 6.4.1: "packets actually received").
+#[test]
+fn receiver_reports_count_what_arrived() {
+    use rtc_interceptor::ReceiverReportBuilder;
+    use rtcp::receiver_report::ReceiverReport;
+    use std::time::Duration;
+
+    let mut chain = Registry::new()
+        .with(Slot::FecDecoder, FlexFec03ReceiveBuilder::new().build())
+        .with(Slot::ReceiverReport, ReceiverReportBuilder::new().build())
+        .build();
+    let media = StreamInfo::default()
+        .with_ssrc(MEDIA_SSRC)
+        .with_ssrc_fec(REPAIR_SSRC)
+        .with_payload_type_fec(REPAIR_PT)
+        .with_clock_rate(90_000);
+    chain.bind_remote_stream(&media);
+    chain.bind_remote_stream(
+        &StreamInfo::default()
+            .with_ssrc(REPAIR_SSRC)
+            .with_clock_rate(90_000),
+    );
+
+    let mut sent = block(200, 5);
+    let repair = encode(&sent, 2);
+    let last_repair = repair[1].header.sequence_number;
+    sent.extend(repair);
+    let epoch = Instant::now();
+    for (_, packet) in sent.into_iter().enumerate().filter(|(i, _)| *i != 2) {
+        chain
+            .handle_read(TaggedPacket::new(
+                epoch,
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtp(packet)),
+            ))
+            .unwrap();
+    }
+    let delivered = std::iter::from_fn(|| chain.poll_read()).count();
+    assert_eq!(5, delivered, "202 is rebuilt");
+
+    chain
+        .handle_timeout(epoch + Duration::from_secs(1))
+        .unwrap();
+    let mut lost = vec![];
+    while let Some(packet) = chain.poll_write() {
+        let Packet::Rtcp(rtcp_packets) = packet.message.packet else {
+            panic!("not RTCP");
+        };
+        for rtcp_packet in rtcp_packets {
+            let report = rtcp_packet.as_any().downcast_ref::<ReceiverReport>();
+            for block in &report.expect("only receiver reports").reports {
+                let last = block.last_sequence_number as u16;
+                lost.push((block.ssrc, block.total_lost, last));
+            }
+        }
+    }
+    lost.sort_unstable();
+    assert_eq!(
+        vec![(MEDIA_SSRC, 1, 204), (REPAIR_SSRC, 0, last_repair)],
+        lost
+    );
+}

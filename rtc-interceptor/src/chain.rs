@@ -29,9 +29,9 @@
 //! | 2 | pacer | gates departures; everything that generates a packet sits above it |
 //! | 3 | NACK responder | its retransmissions reach 2, 1, 0 |
 //! | 4 | FEC encoder | its repair packets reach 3, 2, 1, 0 |
-//! | 5 | FEC decoder | recovery before anything inspects sequence numbers |
-//! | 6 | NACK generator | loss detected from arrivals, not from released packets |
-//! | 7–9 | TWCC receiver, RFC 8888, RTCP receiver reports | **arrival recorders — must precede the jitter buffer** |
+//! | 5–7 | TWCC receiver, RFC 8888, RTCP receiver reports | **arrival recorders — before anything adds, removes or delays a packet** |
+//! | 8 | FEC decoder | recovery before anything looks for loss |
+//! | 9 | NACK generator | loss detected from arrivals, not from released packets |
 //! | 10–11 | RTCP sender reports, interval PLI | generators with no read-side ordering constraint |
 //! | 12 | jitter buffer | delays and re-stamps; releases toward the application |
 //!
@@ -39,10 +39,13 @@
 //! other — so they are listed together; the receiver reports beside them are RFC 3550 reception
 //! quality, not congestion-control feedback. Their order relative to each other does not matter.
 //!
-//! Arrival recorders precede the jitter buffer because the buffer re-stamps a packet with its
-//! *release* instant. A recorder below it would report local playout times to the remote as
-//! arrival times, and the remote's congestion controller would read this endpoint's buffering
-//! depth as network delay variation.
+//! Arrival recorders precede the FEC decoder because it consumes the repair packets and adds the
+//! packets it rebuilds. A recorder after it would report neither as the path treated them.
+//!
+//! They precede the jitter buffer because the buffer re-stamps a packet with its *release* instant.
+//! A recorder after it would report local playout times to the remote as arrival times, and the
+//! remote's congestion controller would read this endpoint's buffering depth as network delay
+//! variation.
 
 use crate::Interceptor;
 use crate::TaggedPacket;
