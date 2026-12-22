@@ -95,8 +95,8 @@ impl Harness {
 
         let chain = Registry::new()
             .with(
-                // Wire-ward of the FEC encoder at 5_000, so it sees the repair packets it emits.
-                Slot::from(4_500),
+                // Wire-ward of the FEC encoder, so it sees the repair packets it emits.
+                Slot::FecEncoder.wire_side(1),
                 Marker {
                     sent: marker_sent,
                     read_queue: VecDeque::new(),

@@ -105,8 +105,8 @@ impl Harness {
                     .build(),
             )
             .with(
-                // Application-ward of the jitter buffer at 13_000, so it records playout.
-                Slot::from(13_500),
+                // Application-ward of the jitter buffer, so it records playout.
+                Slot::JitterBuffer.app_side(1),
                 Marker {
                     released: marker_released,
                     epoch,

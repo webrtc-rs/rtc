@@ -206,7 +206,7 @@ async fn run(input_sdp_file: String) -> Result<()> {
     // Inbound RTCP is for the interceptors unless something marks it for the application. This
     // example is about reading it, so it marks all of it — application-ward of everything the
     // default chain registers, so those have already acted on the packet by the time it is marked.
-    let registry = Registry::new().with(Slot::from(14_000), DeliverRtcp::default());
+    let registry = Registry::new().with(Slot::JitterBuffer.app_side(1), DeliverRtcp::default());
 
     // Register default interceptors (NACK, reports, etc.)
     let registry = register_default_interceptors(registry, &mut media_engine)?;

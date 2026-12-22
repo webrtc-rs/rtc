@@ -111,8 +111,8 @@ impl Harness {
 
         let chain = Registry::new()
             .with(
-                // Wire-ward of the pacer at 3_000, so it sees what the pacer released.
-                Slot::from(2_500),
+                // Wire-ward of the pacer, so it sees what the pacer released.
+                Slot::Pacer.wire_side(1),
                 Marker {
                     released: marker_released,
                     epoch,

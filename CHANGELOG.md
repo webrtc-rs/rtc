@@ -137,6 +137,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** an interceptor of an application is placed next to a named `Slot`, with
+  `Slot::app_side(distance)` or `Slot::wire_side(distance)`, and no longer at a number. `Registry::with`
+  takes a `Slot` or such a `Place`, and `Registry::slots` returns places. For example,
+  `Slot::from(6_500)` is now `Slot::FecDecoder.app_side(1)`, and `Slot::from(14_000)` is
+  `Slot::JitterBuffer.app_side(1)`.
 - **Every public struct and enum is `#[non_exhaustive]`**, in `rtc` and in all its subcrates
   ([#448](https://github.com/webrtc-rs/rtc/issues/448)), so that a field or variant can be added
   without a breaking release. Code outside these crates changes as follows:
@@ -260,6 +265,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
 see `docs/crypto-provider-migration.md` for before/after examples.
 
+- **BREAKING:** `Slot::Custom`, `Slot::slot`, and the conversions between `Slot` and `usize`.
 - Removed the partial `openssl` and `vendored-openssl` Cargo features from `rtc-srtp` and `rtc`; SRTP cryptography now uses the selected `rtc-crypto` provider for every protection profile. They selected only an alternate AES-CTR path and never implemented the full provider contract. An OpenSSL backend can return as a complete downstream `RTCCryptoProvider`.
 - Removed `rtc_shared::crypto::KeyingMaterialExporter`. `rtc-shared` performs no cryptography and
   no longer carries a crypto bridge.

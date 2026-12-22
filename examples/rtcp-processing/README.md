@@ -35,7 +35,7 @@ its own chain is already acting on.
 ```rust
 // `DeliverRtcp` is this example's own interceptor: it marks inbound RTCP so the terminus lets it past.
 // Application-ward of everything the default chain registers, so those have acted on the packet first.
-let builder = Registry::new().with(Slot::from(14_000), DeliverRtcp::default());
+let builder = Registry::new().with(Slot::JitterBuffer.app_side(1), DeliverRtcp::default());
 
 // Register default interceptors (NACK, reports, TWCC, etc.)
 let registry = register_default_interceptors(builder, & mut media_engine) ?;

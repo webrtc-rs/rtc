@@ -45,8 +45,7 @@
 //! When adding an interceptor that **delays** a packet (jitter buffer, pacer) or **generates**
 //! one (FEC repair, a recovered packet), its position stops being a preference and becomes a
 //! correctness property. The named slots carry those rules; one of your own goes at
-//! `Slot::from(n)`, and they are spaced a thousand apart so there is room between any two. The
-//! rules are documented on [`Slot`],
+//! `slot.app_side(n)` or `slot.wire_side(n)`. The rules are documented on [`Slot`],
 //! [`Registry`] and on the interceptor trait itself.
 //!
 //! # Quick Start
@@ -149,7 +148,7 @@ use interceptor::{
 /// Re-exported so the helpers and the type they operate on can be named from one path — every
 /// example here reaches for both, and the definitions live in `rtc-interceptor` because the chain
 /// does.
-pub use interceptor::{Registry, Slot};
+pub use interceptor::{Place, Registry, Slot};
 use shared::error::Result;
 use std::time::Duration;
 
@@ -803,9 +802,17 @@ pub(crate) fn create_stream_info(
 mod slot_order_tests {
     use super::*;
 
+    fn places<const N: usize>(slots: [Slot; N]) -> Vec<Place> {
+        slots.map(Place::from).to_vec()
+    }
+
     /// Just the positions, for the tests that are about ordering rather than identity.
-    fn slots(registry: &Registry) -> Vec<Slot> {
-        registry.slots().into_iter().map(|(slot, _)| slot).collect()
+    fn slots(registry: &Registry) -> Vec<Place> {
+        registry
+            .slots()
+            .into_iter()
+            .map(|(place, _)| place)
+            .collect()
     }
 
     /// The hazard this type exists for: with append-only helpers, TWCC spans NACK and no call
@@ -842,13 +849,13 @@ mod slot_order_tests {
             "default chain is not wire-to-application: {slots:?}"
         );
         assert_eq!(
-            vec![
+            places([
                 Slot::NackResponder,
                 Slot::NackGenerator,
                 Slot::TwccReceiver,
                 Slot::ReceiverReport,
                 Slot::SenderReport,
-            ],
+            ]),
             slots
         );
     }
@@ -872,14 +879,14 @@ mod slot_order_tests {
         .expect("congestion control");
 
         assert_eq!(
-            vec![
+            places([
                 Slot::CongestionControl,
                 Slot::TwccSender,
                 Slot::Pacer,
                 Slot::NackResponder,
                 Slot::NackGenerator,
                 Slot::TwccReceiver,
-            ],
+            ]),
             slots(&registry)
         );
     }
@@ -962,7 +969,7 @@ mod slot_order_tests {
         .expect("congestion control");
 
         assert_eq!(
-            vec![Slot::CongestionControl, Slot::Pacer, Slot::Rfc8888],
+            places([Slot::CongestionControl, Slot::Pacer, Slot::Rfc8888]),
             slots(&registry),
             "RFC 8888 needs no transport-wide sequence numbers"
         );
@@ -978,25 +985,32 @@ mod slot_order_tests {
 
         let slots = slots(&registry);
         assert!(
-            !slots.contains(&(Slot::CongestionControl)),
+            !slots.contains(&Slot::CongestionControl.into()),
             "no estimator by default: {slots:?}"
         );
         assert!(
-            !slots.contains(&(Slot::Pacer)),
+            !slots.contains(&Slot::Pacer.into()),
             "and no pacer by default: {slots:?}"
         );
     }
 
-    /// A bare number puts an interceptor between two named slots — the reason they are spaced.
+    /// An interceptor of the application goes next to a named slot.
     #[test]
     fn a_custom_interceptor_fits_between_named_slots() {
         let mut media_engine = MediaEngine::default();
         let registry = configure_twcc(Registry::new(), &mut media_engine)
             .expect("twcc")
-            .with(Slot::from(2_500), interceptor::NoopInterceptor::new());
+            .with(
+                Slot::Pacer.wire_side(1),
+                interceptor::NoopInterceptor::new(),
+            );
 
         assert_eq!(
-            vec![Slot::TwccSender, Slot::from(2_500), Slot::TwccReceiver],
+            vec![
+                Slot::TwccSender.into(),
+                Slot::Pacer.wire_side(1),
+                Slot::TwccReceiver.into()
+            ],
             slots(&registry)
         );
     }
@@ -1009,7 +1023,7 @@ mod slot_order_tests {
             .with(Slot::Pacer, interceptor::NoopInterceptor::new())
             .with(Slot::Pacer, interceptor::NoopInterceptor::new());
 
-        assert_eq!(vec![Slot::Pacer], slots(&registry));
+        assert_eq!(places([Slot::Pacer]), slots(&registry));
     }
 
     /// What the default chain is actually made of, by name. The ordering tests above prove the
@@ -1023,11 +1037,26 @@ mod slot_order_tests {
 
         assert_eq!(
             vec![
-                (Slot::NackResponder, "NackResponderInterceptor".to_owned()),
-                (Slot::NackGenerator, "NackGeneratorInterceptor".to_owned()),
-                (Slot::TwccReceiver, "TwccReceiverInterceptor".to_owned()),
-                (Slot::ReceiverReport, "ReceiverReportInterceptor".to_owned()),
-                (Slot::SenderReport, "SenderReportInterceptor".to_owned()),
+                (
+                    Slot::NackResponder.into(),
+                    "NackResponderInterceptor".to_owned()
+                ),
+                (
+                    Slot::NackGenerator.into(),
+                    "NackGeneratorInterceptor".to_owned()
+                ),
+                (
+                    Slot::TwccReceiver.into(),
+                    "TwccReceiverInterceptor".to_owned()
+                ),
+                (
+                    Slot::ReceiverReport.into(),
+                    "ReceiverReportInterceptor".to_owned()
+                ),
+                (
+                    Slot::SenderReport.into(),
+                    "SenderReportInterceptor".to_owned()
+                ),
             ],
             registry.slots()
         );
@@ -1083,7 +1112,7 @@ mod slot_order_tests {
         )
         .expect("congestion control");
 
-        let recorders: Vec<Slot> = registry
+        let recorders: Vec<Place> = registry
             .slots()
             .into_iter()
             .map(|(slot, _)| slot)
@@ -1091,7 +1120,7 @@ mod slot_order_tests {
             .collect();
 
         assert_eq!(
-            vec![Slot::TwccReceiver, Slot::Rfc8888],
+            places([Slot::TwccReceiver, Slot::Rfc8888]),
             recorders,
             "known gap: different slots, so nothing de-duplicates them — an RFC 8888 chain has to \
              be built without `register_default_interceptors`, or `Registry` needs a way to drop a \

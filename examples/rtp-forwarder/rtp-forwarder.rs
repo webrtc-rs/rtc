@@ -273,7 +273,10 @@ async fn run_peer_connection(
     // before this one narrows it to keyframe requests.
     // An interceptor of the application's own, so it takes a position of its own: past the
     // report generators at 10_000 and 11_000, whose output it exists to observe.
-    let registry = registry.with(Slot::from(11_500), RtcpForwarderBuilder::new().build());
+    let registry = registry.with(
+        Slot::SenderReport.app_side(1),
+        RtcpForwarderBuilder::new().build(),
+    );
 
     let config = RTCConfigurationBuilder::new()
         .with_ice_servers(vec![

@@ -64,7 +64,7 @@ fn chain(estimator: Recorder) -> impl Interceptor {
     Registry::new()
         // So a test can see the feedback packet the estimate rides out on. The real consumer is
         // the pacer, which reads the attribute mid-chain and needs no such thing.
-        .with(Slot::from(14_000), DeliverRtcp::new())
+        .with(Slot::JitterBuffer.app_side(1), DeliverRtcp::new())
         .with(
             Slot::CongestionControl,
             CongestionControlBuilder::new(estimator).build(),
@@ -363,7 +363,7 @@ fn a_retransmission_is_recorded_as_a_separate_departure() {
     let estimator = Recorder::new(BITRATE);
 
     let mut chain = Registry::new()
-        .with(Slot::from(14_000), DeliverRtcp::new())
+        .with(Slot::JitterBuffer.app_side(1), DeliverRtcp::new())
         .with(
             Slot::CongestionControl,
             CongestionControlBuilder::new(estimator.clone()).build(),

@@ -26,12 +26,15 @@ fn an_application_can_supply_its_own_estimator() {
     assert_eq!(
         vec![
             (
-                Slot::CongestionControl,
+                Slot::CongestionControl.into(),
                 "CongestionControlInterceptor<ConstantBitrate>".to_owned()
             ),
-            (Slot::TwccSender, "TwccSenderInterceptor".to_owned()),
-            (Slot::Pacer, "PacerInterceptor".to_owned()),
-            (Slot::TwccReceiver, "TwccReceiverInterceptor".to_owned()),
+            (Slot::TwccSender.into(), "TwccSenderInterceptor".to_owned()),
+            (Slot::Pacer.into(), "PacerInterceptor".to_owned()),
+            (
+                Slot::TwccReceiver.into(),
+                "TwccReceiverInterceptor".to_owned()
+            ),
         ],
         registry.slots(),
         "the estimator the application brought is the one in the chain"
@@ -57,11 +60,11 @@ fn rfc8888_is_selectable() {
     assert_eq!(
         vec![
             (
-                Slot::CongestionControl,
+                Slot::CongestionControl.into(),
                 "CongestionControlInterceptor<Gcc>".to_owned()
             ),
-            (Slot::Pacer, "PacerInterceptor".to_owned()),
-            (Slot::Rfc8888, "Rfc8888Interceptor".to_owned()),
+            (Slot::Pacer.into(), "PacerInterceptor".to_owned()),
+            (Slot::Rfc8888.into(), "Rfc8888Interceptor".to_owned()),
         ],
         registry.slots(),
         "no TWCC sender: RFC 8888 reports against the RTP sequence number and needs none. The \

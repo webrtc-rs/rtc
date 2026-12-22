@@ -263,14 +263,14 @@ impl Peer {
         // observer runs after the standard feedback consumers.
         registry = registry
             .with(
-                Slot::from(1),
+                Slot::CongestionControl.wire_side(1),
                 Observer {
                     counts: reports.clone(),
                     ..Default::default()
                 },
             )
             .with(
-                Slot::from(14_000),
+                Slot::JitterBuffer.app_side(1),
                 Observer {
                     counts: Arc::default(),
                     deliver: true,

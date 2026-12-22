@@ -230,6 +230,7 @@ pub(crate) mod packet;
 pub(crate) mod report;
 pub(crate) mod rfc8888;
 pub(crate) mod rtpfb;
+pub(crate) mod slot;
 pub(crate) mod stream_info;
 pub(crate) mod twcc;
 
@@ -288,7 +289,7 @@ pub use pacing::sender::{
     PacerBuilder, PacerInterceptor,
 };
 pub use packet::{Attribute, AttributedPacket, Packet, TaggedPacket};
-pub use registry::{Registry, Slot};
+pub use registry::Registry;
 pub use report::receiver::{ReceiverReportBuilder, ReceiverReportInterceptor};
 pub use report::sender::{SenderReportBuilder, SenderReportInterceptor};
 pub use rfc8888::recorder::CcFeedbackRecorder;
@@ -299,6 +300,7 @@ pub use rfc8888::sender::{
 pub use rtpfb::acknowledgement::{Acknowledgement, PacketReport, Report};
 pub use rtpfb::convert::{convert_ccfb, convert_twcc};
 pub use rtpfb::history::History;
+pub use slot::{Place, Slot};
 pub use stream_info::{RTCPFeedback, RTPHeaderExtension, StreamInfo};
 pub use twcc::receiver::{TwccReceiverBuilder, TwccReceiverInterceptor};
 pub use twcc::sender::{TwccSenderBuilder, TwccSenderInterceptor};
