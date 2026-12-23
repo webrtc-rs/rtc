@@ -98,12 +98,17 @@ fn check_padding(data: &[u8], mac_len: usize) -> (Choice, usize) {
     let value = data[data.len() - 1];
     // The padding, its length byte and the MAC have to fit in the record.
     let room = (data.len() - mac_len - 1).min(MAX_PADDING_LEN - 1) as u16;
-    let mut valid = !u16::from(value).ct_gt(&room);
 
+    // Every one of the last 256 bytes is looked at, and those before the padding are masked out.
+    // This is arithmetic rather than `Choice`, whose optimization barrier for each byte would cost
+    // more than the decryption; the one in the `ct_eq` below covers the result.
+    let mut difference = 0;
     for (index, byte) in data.iter().rev().take(MAX_PADDING_LEN).enumerate() {
-        let outside = (index as u16).ct_gt(&u16::from(value));
-        valid &= outside | byte.ct_eq(&value);
+        // The top bit is set if `index <= value`: the difference is then negative.
+        let in_padding = (index as u16).wrapping_sub(u16::from(value) + 1) >> 15;
+        difference |= (byte ^ value) & (in_padding as u8).wrapping_neg();
     }
+    let valid = !u16::from(value).ct_gt(&room) & difference.ct_eq(&0);
 
     let len = u16::conditional_select(&1, &(u16::from(value) + 1), valid);
     (valid, usize::from(len))
