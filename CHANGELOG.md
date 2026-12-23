@@ -149,6 +149,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `rtc-dtls` leaves all cryptography to the crypto provider. A self-signed certificate
+  is made with a key of the provider, and a certificate chain is checked with the provider's
+  signature verification, where rcgen and rustls used ring or aws-lc-rs whatever the provider was.
+  `Certificate::generate_self_signed_with_alg` takes a `rtc_crypto::SignatureScheme` instead of an
+  rcgen algorithm. The new `Certificate::generate_from_params` and `Certificate::self_signed` take
+  rcgen's `CertificateParams`. With aws-lc-rs, chains signed with P-521, ECDSA with SHA-512 or
+  ML-DSA no longer verify. This does not affect WebRTC, which compares fingerprints.
 - **`RTCTransportStats::tls_version` is `FEFD` for DTLS 1.2**, where it was `DTLS 1.2`. W3C
   webrtc-stats has the version as four upper case hexadecimal digits.
 - `NackGeneratorInterceptor` requests a packet as soon as it is missed, and again after about one
@@ -291,6 +298,10 @@ These are deliberate pre-1.0 API removals, not behaviour changes. Every entry ha
 see `docs/crypto-provider-migration.md` for before/after examples.
 
 - **BREAKING:** `Slot::Custom`, `Slot::slot`, and the conversions between `Slot` and `usize`.
+- **BREAKING:** `rtc_dtls::config::RustlsVerifierAdapter`,
+  `ConfigBuilder::with_rustls_verifier_adapter` and `gen_self_signed_root_cert`. Chains are checked
+  with the provider given to `ConfigBuilder::with_crypto_provider`, against `with_roots_cas` and
+  `with_client_cas`.
 - Removed the partial `openssl` and `vendored-openssl` Cargo features from `rtc-srtp` and `rtc`; SRTP cryptography now uses the selected `rtc-crypto` provider for every protection profile. They selected only an alternate AES-CTR path and never implemented the full provider contract. An OpenSSL backend can return as a complete downstream `RTCCryptoProvider`.
 - Removed `rtc_shared::crypto::KeyingMaterialExporter`. `rtc-shared` performs no cryptography and
   no longer carries a crypto bridge.

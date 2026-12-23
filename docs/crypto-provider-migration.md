@@ -111,7 +111,10 @@ Enabling `crypto-aws-lc-rs` alongside the default never silently switches the de
 | `MessageIntegrity::default()` | removed | construct with an explicit key and provider |
 | `rtc_dtls::crypto::CustomSigner` | removed | implement `rtc_crypto::SigningKey` |
 | `CryptoPrivateKey::from_custom_signer` | removed | `CryptoPrivateKey::from_signing_key` |
-| `CryptoPrivateKey::from_key_pair(&KeyPair)` | changed | now takes a provider: `from_key_pair(&KeyPair, provider)` |
+| `CryptoPrivateKey::from_key_pair(&KeyPair)` | removed | `CryptoPrivateKey::from_signing_key`, with a key from `RTCCrypto::import_signing_key` |
+| `Certificate::generate_self_signed_with_alg(names, &rcgen::PKCS_…, …)` | changed | takes a `rtc_crypto::SignatureScheme` |
+| `rtc_dtls::config::RustlsVerifierAdapter`, `with_rustls_verifier_adapter` | removed | the crypto provider checks the signatures of a chain |
+| `rtc_dtls::config::gen_self_signed_root_cert` | removed | `Certificate::generate_self_signed` |
 | `CryptoPrivateKey::serialized_der` field | removed | `SigningKey::to_pkcs8_der()` |
 | `rtc_dtls::crypto::CryptoPrivateKeyKind` | removed | opaque `Arc<dyn SigningKey>` |
 | `RTCCertificate::from_key_pair` | removed | `RTCCertificate::generate` |
@@ -277,6 +280,11 @@ let config = ConfigBuilder::default()
 `Certificate::generate_self_signed`, `generate_self_signed_with_alg`, and `from_pem` all take the
 provider as their last argument. The default-resolving overloads are gone, as is
 `ConfigBuilder::build`'s silent fallback — it now returns an error if no provider was configured.
+
+An application that authenticates peers by certificate chain, instead of by fingerprint, gives the
+authorities to `with_roots_cas` (client) or `with_client_cas` (server). webpki applies the rules for
+chains and names, and the crypto provider checks the signatures. No feature of rustls or rcgen is
+involved.
 
 ### DTLS-SRTP keying material
 
