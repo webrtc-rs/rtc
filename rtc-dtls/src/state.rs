@@ -286,8 +286,10 @@ impl State {
     }
 
     /// The active cipher suite, once one has been negotiated.
-    pub fn cipher_suite(&self) -> Option<&dyn CipherSuite> {
-        self.cipher_suite.as_deref()
+    pub fn cipher_suite_id(&self) -> Option<CipherSuiteId> {
+        self.cipher_suite
+            .as_ref()
+            .map(|cipher_suite| cipher_suite.id())
     }
 
     /// Whether the negotiated cipher suite authenticates with a pre-shared key.
