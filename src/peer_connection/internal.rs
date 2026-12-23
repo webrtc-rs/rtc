@@ -1328,7 +1328,7 @@ impl RTCPeerConnection {
                     ssrc,
                     kind,
                     &mid,
-                    rid.as_deref().unwrap_or_default(),
+                    rid.as_deref(),
                     encoding_index,
                     rtx_ssrc,
                     transceiver_id,
@@ -2187,16 +2187,26 @@ impl RTCPeerConnection {
                 let track = sender.track();
                 let send_codecs = sender.get_send_codecs();
                 for coding in track.codings() {
-                    if let Some(ssrc) = coding.rtp_coding_parameters.ssrc
-                        && let Some(codec) = &coding.codec
-                        // Find matching payload type from send codecs
-                        && let Some(codec_params) = send_codecs.iter().find(|cp| {
-                            cp.rtp_codec.mime_type == codec.mime_type
-                                && (cp.rtp_codec.sdp_fmtp_line.is_empty()
-                                    || cp.rtp_codec.sdp_fmtp_line == codec.sdp_fmtp_line)
-                        })
-                    {
-                        outbound_codecs.push((ssrc, codec.clone(), codec_params.payload_type));
+                    let Some(ssrc) = coding.rtp_coding_parameters.ssrc else {
+                        continue;
+                    };
+                    // The packets say which of the negotiated codecs is used. Before the first one it
+                    // is the codec of the encoding, if that names one.
+                    let sent = self
+                        .pipeline_context
+                        .stats
+                        .outbound_rtp_streams
+                        .get(&ssrc)
+                        .and_then(|stream| stream.last_payload_type)
+                        .and_then(|sent| send_codecs.iter().find(|cp| cp.payload_type == sent))
+                        .cloned();
+                    let codec = sent.or_else(|| {
+                        let (codec, match_type) =
+                            codec_parameters_fuzzy_search(coding.codec.as_ref()?, send_codecs);
+                        (match_type != CodecMatch::None).then_some(codec)
+                    });
+                    if let Some(codec) = codec {
+                        outbound_codecs.push((ssrc, codec.rtp_codec, codec.payload_type));
                     }
                 }
             }

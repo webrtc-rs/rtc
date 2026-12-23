@@ -36,11 +36,11 @@ impl AudioPlayoutStatsAccumulator {
                 id: id.to_string(),
             },
             kind: self.kind,
-            synthesized_samples_duration: self.synthesized_samples_duration,
-            synthesized_samples_events: self.synthesized_samples_events,
-            total_samples_duration: self.total_samples_duration,
-            total_playout_delay: self.total_playout_delay,
-            total_samples_count: self.total_samples_count,
+            synthesized_samples_duration: Some(self.synthesized_samples_duration),
+            synthesized_samples_events: Some(self.synthesized_samples_events),
+            total_samples_duration: Some(self.total_samples_duration),
+            total_playout_delay: Some(self.total_playout_delay),
+            total_samples_count: Some(self.total_samples_count),
         }
     }
 }

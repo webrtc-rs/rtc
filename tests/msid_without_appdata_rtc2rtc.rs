@@ -296,7 +296,10 @@ impl Pair {
             .inbound_rtp_streams()
             .find(|s| s.received_rtp_stream_stats.rtp_stream_stats.ssrc == ssrc)
             .map(|s| {
-                let packets = s.received_rtp_stream_stats.packets_received;
+                let packets = s
+                    .received_rtp_stream_stats
+                    .packets_received
+                    .unwrap_or_default();
                 (s.track_identifier.clone(), packets)
             })
             .unwrap_or_default()

@@ -25,7 +25,7 @@ pub mod remote_inbound;
 /// # Specification
 ///
 /// See [RTCReceivedRtpStreamStats](https://www.w3.org/TR/webrtc-stats/#receivedrtpstats-dict*)
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RTCReceivedRtpStreamStats {
@@ -34,34 +34,45 @@ pub struct RTCReceivedRtpStreamStats {
     pub rtp_stream_stats: RTCRtpStreamStats,
 
     /// Total number of RTP packets received.
-    pub packets_received: u64,
+    ///
+    /// For a remote inbound stream, this is worked out from the sequence number and the loss of
+    /// the remote peer's latest report (RFC 3550 section 6.4.1 and appendix A.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packets_received: Option<u64>,
 
     /// Number of packets received with ECT(1) marking.
     ///
     /// ECT (ECN-Capable Transport) indicates congestion-aware transport.
-    pub packets_received_with_ect1: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packets_received_with_ect1: Option<u64>,
 
     /// Number of packets received with CE (Congestion Experienced) marking.
     ///
     /// CE indicates network congestion was experienced.
-    pub packets_received_with_ce: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packets_received_with_ce: Option<u64>,
 
-    /// Number of packets reported as lost in RTCP RR.
-    pub packets_reported_as_lost: u64,
+    /// Number of packets reported as lost in congestion control feedback (RFC 8888).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packets_reported_as_lost: Option<u64>,
 
     /// Number of packets reported lost but later recovered.
     ///
-    /// This can happen with retransmission or FEC recovery.
-    pub packets_reported_as_lost_but_recovered: u64,
+    /// The packet was reported as not received, and a later report has it as received.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packets_reported_as_lost_but_recovered: Option<u64>,
 
     /// Total number of packets lost.
     ///
     /// This value can be negative if more packets are received
     /// than expected (e.g., due to duplicates).
-    pub packets_lost: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packets_lost: Option<i64>,
 
     /// Inter-arrival jitter in seconds.
     ///
-    /// Measured according to RFC 3550.
-    pub jitter: f64,
+    /// The interarrival jitter of RFC 3550 section 6.4.1, divided by the clock rate of the codec.
+    /// `None` before the first RTCP report with it, and while the codec is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jitter: Option<f64>,
 }

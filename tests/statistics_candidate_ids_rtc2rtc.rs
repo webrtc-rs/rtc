@@ -116,10 +116,12 @@ impl Peer {
 fn selected_pair_candidates(
     report: &RTCStatsReport,
 ) -> (&RTCIceCandidateStats, &RTCIceCandidateStats) {
-    let pair_id = &report
+    let pair_id = report
         .transport()
         .expect("the report has transport stats")
-        .selected_candidate_pair_id;
+        .selected_candidate_pair_id
+        .as_ref()
+        .expect("a pair is selected");
     let Some(RTCStatsReportEntry::IceCandidatePair(pair)) = report.get(pair_id) else {
         panic!("the selected pair {pair_id:?} is not a candidate-pair entry in the report");
     };
@@ -148,7 +150,7 @@ fn remote_candidate_ports(report: &RTCStatsReport) -> Vec<u16> {
     report
         .iter()
         .filter_map(|entry| match entry {
-            RTCStatsReportEntry::RemoteCandidate(candidate) => Some(candidate.port),
+            RTCStatsReportEntry::RemoteCandidate(candidate) => candidate.port,
             _ => None,
         })
         .collect()
@@ -328,7 +330,7 @@ fn the_selected_pair_names_a_peer_reflexive_remote_candidate() -> Result<()> {
     // W3C webrtc-stats: a remote candidate's address MUST be null until the application
     // supplies it; the answerer learned this one from a connectivity check.
     assert_eq!(remote.address, None);
-    assert_eq!(remote.port, 50020);
+    assert_eq!(remote.port, Some(50020));
     Ok(())
 }
 

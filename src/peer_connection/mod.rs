@@ -2470,12 +2470,13 @@ impl RTCPeerConnection {
     ///
     /// // Access peer connection stats
     /// if let Some(pc_stats) = report.peer_connection() {
-    ///     println!("Data channels opened: {}", pc_stats.data_channels_opened);
+    ///     println!("Data channels opened: {:?}", pc_stats.data_channels_opened);
     /// }
     ///
     /// // Iterate over inbound RTP streams
     /// for stream in report.inbound_rtp_streams() {
-    ///     println!("SSRC {}: {} packets received", stream.received_rtp_stream_stats.rtp_stream_stats.ssrc, stream.received_rtp_stream_stats.packets_received);
+    ///     let received = &stream.received_rtp_stream_stats;
+    ///     println!("SSRC {}: {:?} packets received", received.rtp_stream_stats.ssrc, received.packets_received);
     /// }
     /// # Ok(())
     /// # }

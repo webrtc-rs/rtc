@@ -65,7 +65,7 @@ reason = "Chrome cannot demonstrate three simultaneous return encodings on one r
 [gaps.stats]
 expires = 2027-03-21
 record = "tests-chrome/GAPS.md"
-reason = "Stats tests check progress but not timestamp units or the remote priority formula."
+reason = "Stats tests check timestamp units and the local priority, but not the remote priority formula."
 
 [gaps.nomination]
 expires = 2027-03-21
@@ -168,6 +168,7 @@ evidence = "scenario assertions in the named integration function"
 "chrome_simulcast_browser_to_rtc::receive_layers" = { id = "api/chrome_simulcast_browser_to_rtc/receive_layers", capabilities = [], risk = false }
 "chrome_simulcast_browser_to_rtc::three_tracks" = { id = "api/chrome_simulcast_browser_to_rtc/three_tracks", capabilities = [], risk = false }
 "chrome_simulcast_rtc_to_browser::send_layers" = { id = "api/chrome_simulcast_rtc_to_browser/send_layers", capabilities = [], risk = false }
+"chrome_statistics::statistics" = { id = "api/chrome_statistics/statistics", capabilities = [], risk = false }
 "chrome_transceiver_stop::before" = { id = "api/chrome_transceiver_stop/before", capabilities = [], risk = false }
 "chrome_transceiver_stop::hold" = { id = "api/chrome_transceiver_stop/hold", capabilities = [], risk = false }
 "chrome_transceiver_stop::recycle" = { id = "api/chrome_transceiver_stop/recycle", capabilities = [], risk = true }

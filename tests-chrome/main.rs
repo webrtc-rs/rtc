@@ -34,5 +34,6 @@ mod chrome_rtcp_processing;
 mod chrome_save_to_disk_vpx;
 mod chrome_simulcast_browser_to_rtc;
 mod chrome_simulcast_rtc_to_browser;
+mod chrome_statistics;
 mod chrome_transceiver_stop;
 mod chrome_trickle_ice;

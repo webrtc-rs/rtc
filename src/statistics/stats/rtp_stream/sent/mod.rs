@@ -25,7 +25,7 @@ pub mod remote_outbound;
 /// # Specification
 ///
 /// See [RTCSentRtpStreamStats](https://www.w3.org/TR/webrtc-stats/#sentrtpstats-dict*)
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RTCSentRtpStreamStats {
@@ -34,8 +34,10 @@ pub struct RTCSentRtpStreamStats {
     pub rtp_stream_stats: RTCRtpStreamStats,
 
     /// Total number of RTP packets sent.
-    pub packets_sent: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packets_sent: Option<u64>,
 
     /// Total number of bytes sent (excluding headers and padding).
-    pub bytes_sent: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_sent: Option<u64>,
 }

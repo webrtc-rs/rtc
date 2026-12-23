@@ -19,7 +19,7 @@ use shared::time::SystemInstant;
 /// # Specification
 ///
 /// See [RTCRemoteOutboundRtpStreamStats](https://www.w3.org/TR/webrtc-stats/#remoteoutboundrtpstats-dict*)
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RTCRemoteOutboundRtpStreamStats {
@@ -30,25 +30,35 @@ pub struct RTCRemoteOutboundRtpStreamStats {
     /// The ID of the corresponding local inbound stats.
     ///
     /// References an [`RTCInboundRtpStreamStats`](super::super::received::inbound::RTCInboundRtpStreamStats) object.
-    pub local_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_id: Option<String>,
 
     /// The remote timestamp from the RTCP SR.
     ///
-    /// This is the NTP timestamp from the sender report.
-    #[serde(with = "instant_to_epoch")]
-    pub remote_timestamp: SystemInstant,
+    /// This is the NTP timestamp from the sender report, on the remote peer's clock. `None` if
+    /// the remote peer does not report wall-clock time.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "instant_to_epoch::option"
+    )]
+    pub remote_timestamp: Option<SystemInstant>,
 
-    /// Number of RTCP Sender Reports sent.
-    pub reports_sent: u64,
+    /// Number of RTCP Sender Reports received from the remote peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reports_sent: Option<u64>,
 
     /// The most recent round trip time in seconds.
     ///
-    /// Calculated from RTCP sender and receiver reports.
-    pub round_trip_time: f64,
+    /// Needs RTCP extended reports (RFC 3611), which are not evaluated: always `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_trip_time: Option<f64>,
 
     /// Cumulative round trip time in seconds.
-    pub total_round_trip_time: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_round_trip_time: Option<f64>,
 
     /// Number of round trip time measurements.
-    pub round_trip_time_measurements: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_trip_time_measurements: Option<u64>,
 }

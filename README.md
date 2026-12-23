@@ -512,13 +512,13 @@ fn report(pc: &mut RTCPeerConnection) {
     let report = pc.get_stats(Instant::now(), StatsSelector::None);
 
     if let Some(stats) = report.peer_connection() {
-        println!("data channels opened: {}", stats.data_channels_opened);
+        println!("data channels opened: {}", stats.data_channels_opened.unwrap_or_default());
     }
     for stream in report.inbound_rtp_streams() {
         println!(
             "ssrc {}: {} packets received",
             stream.received_rtp_stream_stats.rtp_stream_stats.ssrc,
-            stream.received_rtp_stream_stats.packets_received
+            stream.received_rtp_stream_stats.packets_received.unwrap_or_default()
         );
     }
 }

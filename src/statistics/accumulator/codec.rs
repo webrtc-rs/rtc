@@ -3,6 +3,7 @@
 use crate::rtp_transceiver::PayloadType;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::RTCRtpCodec;
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
+use crate::statistics::accumulator::text;
 use crate::statistics::stats::codec::RTCCodecStats;
 use crate::statistics::stats::{RTCStats, RTCStatsType};
 use shared::time::SystemInstant;
@@ -38,6 +39,8 @@ impl std::fmt::Display for CodecDirection {
 /// - May need separate encode/decode entries if sdpFmtpLine differs
 #[derive(Debug, Default, Clone)]
 pub struct CodecStatsAccumulator {
+    /// The transport the codec is used on.
+    pub transport_id: String,
     /// The RTP payload type for this codec.
     pub payload_type: PayloadType,
     /// The MIME type of the codec (e.g., "video/VP8", "audio/opus").
@@ -52,8 +55,9 @@ pub struct CodecStatsAccumulator {
 
 impl CodecStatsAccumulator {
     /// Creates a new codec stats accumulator from RTCRtpCodecParameters.
-    pub fn from_codec_parameters(params: &RTCRtpCodecParameters) -> Self {
+    pub fn from_codec_parameters(transport_id: &str, params: &RTCRtpCodecParameters) -> Self {
         Self {
+            transport_id: transport_id.to_owned(),
             payload_type: params.payload_type,
             mime_type: params.rtp_codec.mime_type.clone(),
             channels: params.rtp_codec.channels,
@@ -63,8 +67,9 @@ impl CodecStatsAccumulator {
     }
 
     /// Creates a new codec stats accumulator from RTCRtpCodec and payload type.
-    pub fn from_codec(codec: &RTCRtpCodec, payload_type: PayloadType) -> Self {
+    pub fn from_codec(transport_id: &str, codec: &RTCRtpCodec, payload_type: PayloadType) -> Self {
         Self {
+            transport_id: transport_id.to_owned(),
             payload_type,
             mime_type: codec.mime_type.clone(),
             channels: codec.channels,
@@ -95,11 +100,12 @@ impl CodecStatsAccumulator {
                 typ: RTCStatsType::Codec,
                 id: id.to_string(),
             },
+            transport_id: self.transport_id.clone(),
             payload_type: self.payload_type,
             mime_type: self.mime_type.clone(),
-            channels: self.channels,
-            clock_rate: self.clock_rate,
-            sdp_fmtp_line: self.sdp_fmtp_line.clone(),
+            channels: (self.channels != 0).then_some(self.channels),
+            clock_rate: (self.clock_rate != 0).then_some(self.clock_rate),
+            sdp_fmtp_line: text(&self.sdp_fmtp_line),
         }
     }
 }
@@ -154,7 +160,7 @@ mod tests {
             ..Default::default()
         };
 
-        let acc = CodecStatsAccumulator::from_codec(&codec, 96);
+        let acc = CodecStatsAccumulator::from_codec("RTCTransport_0", &codec, 96);
 
         assert_eq!(acc.payload_type, 96);
         assert_eq!(acc.mime_type, "video/VP8");
@@ -172,7 +178,7 @@ mod tests {
             ..Default::default()
         };
 
-        let acc = CodecStatsAccumulator::from_codec(&codec, 111);
+        let acc = CodecStatsAccumulator::from_codec("RTCTransport_0", &codec, 111);
 
         assert_eq!(acc.payload_type, 111);
         assert_eq!(acc.mime_type, "audio/opus");
@@ -185,6 +191,7 @@ mod tests {
     fn test_snapshot_video_codec() {
         let now = Instant::now();
         let acc = CodecStatsAccumulator {
+            transport_id: "RTCTransport_0".to_string(),
             payload_type: 96,
             mime_type: "video/H264".to_string(),
             clock_rate: 90000,
@@ -200,15 +207,20 @@ mod tests {
         assert_stamped_at(stats.stats.timestamp, now);
         assert_eq!(stats.payload_type, 96);
         assert_eq!(stats.mime_type, "video/H264");
-        assert_eq!(stats.clock_rate, 90000);
-        assert_eq!(stats.channels, 0);
-        assert!(stats.sdp_fmtp_line.contains("profile-level-id=42e01f"));
+        assert_eq!(stats.clock_rate, Some(90000));
+        assert_eq!(stats.channels, None);
+        assert!(
+            stats
+                .sdp_fmtp_line
+                .is_some_and(|line| line.contains("profile-level-id=42e01f"))
+        );
     }
 
     #[test]
     fn test_snapshot_audio_codec() {
         let now = Instant::now();
         let acc = CodecStatsAccumulator {
+            transport_id: "RTCTransport_0".to_string(),
             payload_type: 111,
             mime_type: "audio/opus".to_string(),
             clock_rate: 48000,
@@ -221,13 +233,14 @@ mod tests {
         assert_eq!(stats.stats.id, "RTCCodec_RTCTransport_0_recv_PT111");
         assert_eq!(stats.payload_type, 111);
         assert_eq!(stats.mime_type, "audio/opus");
-        assert_eq!(stats.clock_rate, 48000);
-        assert_eq!(stats.channels, 2);
+        assert_eq!(stats.clock_rate, Some(48000));
+        assert_eq!(stats.channels, Some(2));
     }
 
     #[test]
     fn test_clone() {
         let acc = CodecStatsAccumulator {
+            transport_id: "RTCTransport_0".to_string(),
             payload_type: 96,
             mime_type: "video/VP9".to_string(),
             clock_rate: 90000,
@@ -247,6 +260,7 @@ mod tests {
     fn test_snapshot_json_serialization() {
         let now = Instant::now();
         let acc = CodecStatsAccumulator {
+            transport_id: "RTCTransport_0".to_string(),
             payload_type: 96,
             mime_type: "video/VP8".to_string(),
             clock_rate: 90000,
@@ -267,6 +281,7 @@ mod tests {
     fn test_different_payload_types_same_codec() {
         // Same codec can have different payload types in different sessions
         let acc1 = CodecStatsAccumulator {
+            transport_id: "RTCTransport_0".to_string(),
             payload_type: 96,
             mime_type: "video/VP8".to_string(),
             clock_rate: 90000,
@@ -275,6 +290,7 @@ mod tests {
         };
 
         let acc2 = CodecStatsAccumulator {
+            transport_id: "RTCTransport_0".to_string(),
             payload_type: 100,
             mime_type: "video/VP8".to_string(),
             clock_rate: 90000,

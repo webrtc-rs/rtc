@@ -55,6 +55,19 @@ fn truncated(s: &str, max: usize) -> String {
     s[..end].to_owned()
 }
 
+/// An optional text member of a stats object: `None` while it has not been set.
+fn text(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// The interarrival jitter of an RTCP report in seconds, as W3C webrtc-stats has it.
+///
+/// RTCP has it in RTP timestamp units (RFC 3550 section 6.4.1), so the codec has to be known.
+fn jitter_in_seconds(jitter: Option<u32>, clock_rate: Option<u32>) -> Option<f64> {
+    let clock_rate = clock_rate.filter(|clock_rate| *clock_rate != 0)?;
+    Some(f64::from(jitter?) / f64::from(clock_rate))
+}
+
 /// Master statistics accumulator for a peer connection.
 ///
 /// This struct aggregates all category-specific accumulators and provides
@@ -215,9 +228,11 @@ impl RTCStatsAccumulator {
             let id = format!("RTCInboundRTPStream_{}_{}", stream.kind, ssrc);
             entries.push(RTCStatsReportEntry::InboundRtp(stream.snapshot(now, &id)));
             // Also add remote outbound stats derived from RTCP SR
-            entries.push(RTCStatsReportEntry::RemoteOutboundRtp(
-                stream.snapshot_remote(now),
-            ));
+            entries.extend(
+                stream
+                    .snapshot_remote(now)
+                    .map(RTCStatsReportEntry::RemoteOutboundRtp),
+            );
         }
 
         // Outbound RTP stream stats
@@ -225,9 +240,11 @@ impl RTCStatsAccumulator {
             let id = format!("RTCOutboundRTPStream_{}_{}", stream.kind, ssrc);
             entries.push(RTCStatsReportEntry::OutboundRtp(stream.snapshot(now, &id)));
             // Also add remote inbound stats derived from RTCP RR
-            entries.push(RTCStatsReportEntry::RemoteInboundRtp(
-                stream.snapshot_remote(now),
-            ));
+            entries.extend(
+                stream
+                    .snapshot_remote(now)
+                    .map(RTCStatsReportEntry::RemoteInboundRtp),
+            );
         }
 
         // Media source stats
@@ -303,9 +320,11 @@ impl RTCStatsAccumulator {
                 let id = format!("RTCOutboundRTPStream_{}_{}", stream.kind, ssrc);
                 entries.push(RTCStatsReportEntry::OutboundRtp(stream.snapshot(now, &id)));
                 // Also add remote inbound stats derived from RTCP RR
-                entries.push(RTCStatsReportEntry::RemoteInboundRtp(
-                    stream.snapshot_remote(now),
-                ));
+                entries.extend(
+                    stream
+                        .snapshot_remote(now)
+                        .map(RTCStatsReportEntry::RemoteInboundRtp),
+                );
                 // Track referenced codec
                 if !stream.codec_id.is_empty() {
                     referenced_codec_ids.insert(stream.codec_id.clone());
@@ -374,9 +393,11 @@ impl RTCStatsAccumulator {
                 let id = format!("RTCInboundRTPStream_{}_{}", stream.kind, ssrc);
                 entries.push(RTCStatsReportEntry::InboundRtp(stream.snapshot(now, &id)));
                 // Also add remote outbound stats derived from RTCP SR
-                entries.push(RTCStatsReportEntry::RemoteOutboundRtp(
-                    stream.snapshot_remote(now),
-                ));
+                entries.extend(
+                    stream
+                        .snapshot_remote(now)
+                        .map(RTCStatsReportEntry::RemoteOutboundRtp),
+                );
                 // Track referenced codec
                 if !stream.codec_id.is_empty() {
                     referenced_codec_ids.insert(stream.codec_id.clone());
@@ -508,7 +529,7 @@ impl RTCStatsAccumulator {
     /// * `ssrc` - The SSRC identifier for this stream
     /// * `kind` - The media kind (audio/video)
     /// * `mid` - The media stream identification tag from SDP
-    /// * `rid` - The RTP stream ID for simulcast (empty if not simulcast)
+    /// * `rid` - The RTP stream ID for simulcast (if there is one)
     /// * `encoding_index` - The index of this encoding in the simulcast layer order
     /// * `rtx_ssrc` - The RTX SSRC for retransmissions (if available)
     /// * `transceiver_id` - The transceiver ID that owns this stream
@@ -518,7 +539,7 @@ impl RTCStatsAccumulator {
         ssrc: SSRC,
         kind: RtpCodecKind,
         mid: &str,
-        rid: &str,
+        rid: Option<&str>,
         encoding_index: u32,
         rtx_ssrc: Option<u32>,
         transceiver_id: RTCRtpTransceiverId,
@@ -534,7 +555,7 @@ impl RTCStatsAccumulator {
                 kind,
                 transport_id: self.transport.transport_id.clone(),
                 mid: mid.to_string(),
-                rid: rid.to_string(),
+                rid: rid.unwrap_or_default().to_string(),
                 encoding_index,
                 rtx_ssrc,
                 transceiver_id,
@@ -562,7 +583,7 @@ impl RTCStatsAccumulator {
                 // The wire value is filled in by `set_data_channel_stream_id` once the SCTP
                 // connected procedure assigns one; the map itself is keyed by handle, so an
                 // accumulator can exist before then.
-                data_channel_identifier: 0,
+                data_channel_identifier: None,
                 label: label.to_string(),
                 protocol: protocol.to_string(),
                 ..Default::default()
@@ -608,10 +629,10 @@ impl RTCStatsAccumulator {
     /// The accumulator is keyed by the channel's handle, which exists from creation, but
     /// `data_channel_identifier` is the W3C-defined *wire* value and is only known once the
     /// SCTP connected procedure assigns one (RFC 8832 section 6). This fills it in at that
-    /// point; until then it reads 0.
+    /// point; until then it is `None`.
     pub(crate) fn set_data_channel_stream_id(&mut self, id: RTCDataChannelId, stream_id: StreamId) {
         if let Some(dc) = self.data_channels.get_mut(&id) {
-            dc.data_channel_identifier = stream_id;
+            dc.data_channel_identifier = Some(stream_id);
         }
     }
 
@@ -810,7 +831,7 @@ impl RTCStatsAccumulator {
         self.media_sources
             .entry(track_id.to_string())
             .or_insert_with(|| MediaSourceStatsAccumulator {
-                track_id: track_id.to_string(),
+                track_identifier: track_id.to_string(),
                 kind,
                 ..Default::default()
             })
@@ -982,7 +1003,8 @@ impl RTCStatsAccumulator {
         pair.responses_received = cp_stats.responses_received;
         pair.consent_requests_sent = cp_stats.consent_requests_sent;
         pair.total_round_trip_time = cp_stats.total_round_trip_time;
-        pair.current_round_trip_time = cp_stats.current_round_trip_time;
+        pair.current_round_trip_time =
+            (cp_stats.responses_received != 0).then_some(cp_stats.current_round_trip_time);
     }
 
     // ========================================================================
@@ -1014,13 +1036,14 @@ impl RTCStatsAccumulator {
         );
 
         // Register the codec if not already present
-        self.codecs
-            .entry(codec_id.clone())
-            .or_insert_with(|| CodecStatsAccumulator::from_codec(codec, payload_type));
+        self.codecs.entry(codec_id.clone()).or_insert_with(|| {
+            CodecStatsAccumulator::from_codec(&transport_id, codec, payload_type)
+        });
 
         // Link the codec to the inbound RTP stream
         if let Some(stream) = self.inbound_rtp_streams.get_mut(&ssrc) {
             stream.codec_id = codec_id;
+            stream.clock_rate = Some(codec.clock_rate);
         }
     }
 
@@ -1046,13 +1069,14 @@ impl RTCStatsAccumulator {
             CodecStatsAccumulator::generate_id(&transport_id, CodecDirection::Send, payload_type);
 
         // Register the codec if not already present
-        self.codecs
-            .entry(codec_id.clone())
-            .or_insert_with(|| CodecStatsAccumulator::from_codec(codec, payload_type));
+        self.codecs.entry(codec_id.clone()).or_insert_with(|| {
+            CodecStatsAccumulator::from_codec(&transport_id, codec, payload_type)
+        });
 
         // Link the codec to the outbound RTP stream
         if let Some(stream) = self.outbound_rtp_streams.get_mut(&ssrc) {
             stream.codec_id = codec_id;
+            stream.clock_rate = Some(codec.clock_rate);
         }
     }
 

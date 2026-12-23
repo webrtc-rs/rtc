@@ -12,8 +12,8 @@ use std::time::Instant;
 /// This struct tracks message/byte counters and state for a data channel.
 #[derive(Debug, Default)]
 pub struct DataChannelStatsAccumulator {
-    /// The SCTP stream identifier, or 0 while the channel has not been assigned one.
-    pub data_channel_identifier: StreamId,
+    /// The SCTP stream identifier, once the channel has been assigned one.
+    pub data_channel_identifier: Option<StreamId>,
     /// The label assigned to the data channel.
     pub label: String,
     /// The sub-protocol name.
@@ -59,13 +59,13 @@ impl DataChannelStatsAccumulator {
                 id,
             },
             data_channel_identifier: self.data_channel_identifier,
-            label: self.label.clone(),
-            protocol: self.protocol.clone(),
+            label: Some(self.label.clone()),
+            protocol: Some(self.protocol.clone()),
             state: self.state,
-            messages_sent: self.messages_sent,
-            bytes_sent: self.bytes_sent,
-            messages_received: self.messages_received,
-            bytes_received: self.bytes_received,
+            messages_sent: Some(self.messages_sent),
+            bytes_sent: Some(self.bytes_sent),
+            messages_received: Some(self.messages_received),
+            bytes_received: Some(self.bytes_received),
         }
     }
 }
@@ -78,7 +78,7 @@ mod tests {
     #[test]
     fn test_default() {
         let acc = DataChannelStatsAccumulator::default();
-        assert_eq!(acc.data_channel_identifier, 0);
+        assert_eq!(acc.data_channel_identifier, None);
         assert_eq!(acc.label, "");
         assert_eq!(acc.protocol, "");
         assert_eq!(acc.state, RTCDataChannelState::default());
@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn test_snapshot() {
         let mut acc = DataChannelStatsAccumulator {
-            data_channel_identifier: 42,
+            data_channel_identifier: Some(42),
             label: "test-channel".to_string(),
             protocol: "json".to_string(),
             state: RTCDataChannelState::Open,
@@ -167,20 +167,20 @@ mod tests {
         assert_eq!(stats.stats.id, "RTCDataChannel_42");
         assert_eq!(stats.stats.typ, RTCStatsType::DataChannel);
         assert_stamped_at(stats.stats.timestamp, now);
-        assert_eq!(stats.data_channel_identifier, 42);
-        assert_eq!(stats.label, "test-channel");
-        assert_eq!(stats.protocol, "json");
+        assert_eq!(stats.data_channel_identifier, Some(42));
+        assert_eq!(stats.label, Some("test-channel".to_string()));
+        assert_eq!(stats.protocol, Some("json".to_string()));
         assert_eq!(stats.state, RTCDataChannelState::Open);
-        assert_eq!(stats.messages_sent, 1);
-        assert_eq!(stats.bytes_sent, 100);
-        assert_eq!(stats.messages_received, 1);
-        assert_eq!(stats.bytes_received, 50);
+        assert_eq!(stats.messages_sent, Some(1));
+        assert_eq!(stats.bytes_sent, Some(100));
+        assert_eq!(stats.messages_received, Some(1));
+        assert_eq!(stats.bytes_received, Some(50));
     }
 
     #[test]
     fn test_snapshot_json_serialization() {
         let mut acc = DataChannelStatsAccumulator {
-            data_channel_identifier: 1,
+            data_channel_identifier: Some(1),
             label: "my-channel".to_string(),
             protocol: "".to_string(),
             state: RTCDataChannelState::Open,

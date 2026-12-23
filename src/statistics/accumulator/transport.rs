@@ -3,6 +3,7 @@
 use crate::peer_connection::transport::{
     RTCDtlsRole, RTCDtlsTransportState, RTCIceRole, RTCIceTransportState,
 };
+use crate::statistics::accumulator::text;
 use crate::statistics::stats::transport::RTCTransportStats;
 use crate::statistics::stats::{RTCStats, RTCStatsType};
 use shared::time::SystemInstant;
@@ -138,24 +139,26 @@ impl TransportStatsAccumulator {
                 typ: RTCStatsType::Transport,
                 id: self.transport_id.clone(),
             },
-            packets_sent: self.packets_sent,
-            packets_received: self.packets_received,
-            bytes_sent: self.bytes_sent,
-            bytes_received: self.bytes_received,
-            ice_role: self.ice_role,
-            ice_local_username_fragment: self.ice_local_username_fragment.clone(),
+            packets_sent: Some(self.packets_sent),
+            packets_received: Some(self.packets_received),
+            bytes_sent: Some(self.bytes_sent),
+            bytes_received: Some(self.bytes_received),
+            ice_role: Some(self.ice_role).filter(|role| *role != RTCIceRole::Unspecified),
+            ice_local_username_fragment: text(&self.ice_local_username_fragment),
             dtls_state: self.dtls_state,
-            ice_state: self.ice_state,
-            selected_candidate_pair_id: self.selected_candidate_pair_id.clone(),
-            local_certificate_id: self.local_certificate_id.clone(),
-            remote_certificate_id: self.remote_certificate_id.clone(),
-            tls_version: self.tls_version.clone(),
-            dtls_cipher: self.dtls_cipher.clone(),
-            dtls_role: self.dtls_role,
-            srtp_cipher: self.srtp_cipher.clone(),
-            selected_candidate_pair_changes: self.selected_candidate_pair_changes,
-            ccfb_messages_sent: self.ccfb_messages_sent,
-            ccfb_messages_received: self.ccfb_messages_received,
+            ice_state: Some(self.ice_state)
+                .filter(|state| *state != RTCIceTransportState::Unspecified),
+            selected_candidate_pair_id: text(&self.selected_candidate_pair_id),
+            local_certificate_id: text(&self.local_certificate_id),
+            remote_certificate_id: text(&self.remote_certificate_id),
+            tls_version: text(&self.tls_version),
+            dtls_cipher: text(&self.dtls_cipher),
+            dtls_role: Some(self.dtls_role)
+                .filter(|role| matches!(role, RTCDtlsRole::Client | RTCDtlsRole::Server)),
+            srtp_cipher: text(&self.srtp_cipher),
+            selected_candidate_pair_changes: Some(self.selected_candidate_pair_changes),
+            ccfb_messages_sent: Some(self.ccfb_messages_sent),
+            ccfb_messages_received: Some(self.ccfb_messages_received),
         }
     }
 }
@@ -350,20 +353,20 @@ mod tests {
         assert_eq!(stats.stats.id, "RTCTransport_0");
         assert_eq!(stats.stats.typ, RTCStatsType::Transport);
         assert_stamped_at(stats.stats.timestamp, now);
-        assert_eq!(stats.packets_sent, 1);
-        assert_eq!(stats.bytes_sent, 100);
-        assert_eq!(stats.packets_received, 1);
-        assert_eq!(stats.bytes_received, 80);
-        assert_eq!(stats.ice_state, RTCIceTransportState::Connected);
+        assert_eq!(stats.packets_sent, Some(1));
+        assert_eq!(stats.bytes_sent, Some(100));
+        assert_eq!(stats.packets_received, Some(1));
+        assert_eq!(stats.bytes_received, Some(80));
+        assert_eq!(stats.ice_state, Some(RTCIceTransportState::Connected));
         assert_eq!(stats.dtls_state, RTCDtlsTransportState::Connected);
-        assert_eq!(stats.tls_version, "FEFD");
-        assert_eq!(stats.dtls_cipher, "AES_GCM");
-        assert_eq!(stats.srtp_cipher, "SRTP_AES");
-        assert_eq!(stats.dtls_role, RTCDtlsRole::Server);
-        assert_eq!(stats.selected_candidate_pair_id, "pair_1");
-        assert_eq!(stats.selected_candidate_pair_changes, 1);
-        assert_eq!(stats.ccfb_messages_sent, 1);
-        assert_eq!(stats.ccfb_messages_received, 1);
+        assert_eq!(stats.tls_version, Some("FEFD".to_string()));
+        assert_eq!(stats.dtls_cipher, Some("AES_GCM".to_string()));
+        assert_eq!(stats.srtp_cipher, Some("SRTP_AES".to_string()));
+        assert_eq!(stats.dtls_role, Some(RTCDtlsRole::Server));
+        assert_eq!(stats.selected_candidate_pair_id, Some("pair_1".to_string()));
+        assert_eq!(stats.selected_candidate_pair_changes, Some(1));
+        assert_eq!(stats.ccfb_messages_sent, Some(1));
+        assert_eq!(stats.ccfb_messages_received, Some(1));
     }
 
     #[test]

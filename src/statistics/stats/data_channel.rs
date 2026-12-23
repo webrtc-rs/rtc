@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 /// # Specification
 ///
 /// See [RTCDataChannelStats](https://www.w3.org/TR/webrtc-stats/#dcstats-dict*)
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RTCDataChannelStats {
@@ -27,37 +27,44 @@ pub struct RTCDataChannelStats {
 
     /// The data channel identifier.
     ///
-    /// This is the SCTP stream ID used for this data channel. It is 0 while the channel has
+    /// This is the SCTP stream ID used for this data channel. `None` while the channel has
     /// not been assigned one, which per RFC 8832 section 6 cannot happen before the DTLS role
     /// is resolved.
-    pub data_channel_identifier: StreamId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_channel_identifier: Option<StreamId>,
 
     /// The label assigned to the data channel.
     ///
     /// This is the label specified when creating the data channel.
-    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 
     /// The sub-protocol negotiated for this data channel.
     ///
     /// Empty string if no protocol was specified.
-    pub protocol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
 
     /// The current state of the data channel.
     pub state: RTCDataChannelState,
 
     /// Total number of messages sent on this data channel.
-    pub messages_sent: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages_sent: Option<u32>,
 
     /// Total number of bytes sent on this data channel.
     ///
     /// This counts application data bytes, not including any protocol overhead.
-    pub bytes_sent: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_sent: Option<u64>,
 
     /// Total number of messages received on this data channel.
-    pub messages_received: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages_received: Option<u32>,
 
     /// Total number of bytes received on this data channel.
     ///
     /// This counts application data bytes, not including any protocol overhead.
-    pub bytes_received: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_received: Option<u64>,
 }

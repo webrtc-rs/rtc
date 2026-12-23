@@ -12,6 +12,18 @@
 //! - Codec information
 //! - ICE candidate information
 //!
+//! # Members without a value
+//!
+//! A member that the specification does not mark as `required` is an `Option`. It is `None`, and
+//! left out of the JSON, if
+//!
+//! - it does not apply, such as a video member of an audio stream,
+//! - it has not been measured yet, such as a round trip time before the first report, or
+//! - this crate does not measure it. That is the case for what only an encoder, a decoder, a
+//!   jitter buffer or a capture device knows: `rtc` contains none of them.
+//!
+//! A counter that applies and has counted nothing is `Some(0)`.
+//!
 //! # Examples
 //!
 //! ```
@@ -24,13 +36,14 @@
 //!
 //! // Access transport statistics
 //! if let Some(transport) = report.transport() {
-//!     println!("Bytes sent: {}", transport.bytes_sent);
-//!     println!("Bytes received: {}", transport.bytes_received);
+//!     println!("Bytes sent: {}", transport.bytes_sent.unwrap_or_default());
+//!     println!("Bytes received: {}", transport.bytes_received.unwrap_or_default());
 //! }
 //!
 //! // Iterate over data channels
 //! for dc in report.data_channels() {
-//!     println!("Channel '{}': {} messages sent", dc.label, dc.messages_sent);
+//!     let label = dc.label.as_deref().unwrap_or_default();
+//!     println!("Channel '{label}': {} messages sent", dc.messages_sent.unwrap_or_default());
 //! }
 //! # }
 //! ```
@@ -48,6 +61,9 @@ pub mod media;
 pub mod peer_connection;
 pub mod rtp_stream;
 pub mod transport;
+
+#[cfg(test)]
+mod idl_test;
 
 /// The type of a statistics object.
 ///
@@ -122,12 +138,12 @@ pub type RTCStatsId = String;
 ///
 /// The `timestamp` field is serialized as milliseconds since the Unix epoch,
 /// and `typ` is serialized as `"type"` with the W3C-specified string value.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RTCStats {
     /// The timestamp when this statistics object was generated.
     ///
-    /// Serialized as milliseconds since the Unix epoch for W3C compatibility.
+    /// Serialized as milliseconds since the Unix epoch, a W3C `DOMHighResTimeStamp`.
     #[serde(with = "instant_to_epoch")]
     pub timestamp: SystemInstant,
 

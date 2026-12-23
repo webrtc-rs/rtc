@@ -372,7 +372,7 @@ impl Peer {
     fn version(&mut self, now: Instant) -> String {
         let report = self.pc.get_stats(now, StatsSelector::None);
         let transport = report.transport().expect("transport statistics");
-        transport.tls_version.clone()
+        transport.tls_version.clone().unwrap_or_default()
     }
 
     /// The handshake datagrams this peer sent outside STUN while it had no selected pair.
@@ -1124,10 +1124,14 @@ fn a_driver_that_polls_writes_first_gets_client_hello_on_selection() -> Result<(
                 let report = client.pc.get_stats(now, StatsSelector::None);
                 let pair = report
                     .candidate_pairs()
-                    .find(|pair| pair.nominated)
+                    .find(|pair| pair.nominated == Some(true))
                     .expect("selected pair");
-                assert_eq!(pair.packets_sent, 1, "count the first ClientHello once");
-                assert!(pair.bytes_sent > 0);
+                assert_eq!(
+                    pair.packets_sent,
+                    Some(1),
+                    "count the first ClientHello once"
+                );
+                assert!(pair.bytes_sent > Some(0));
                 break;
             }
             while client.pc.poll_event().is_some() {}

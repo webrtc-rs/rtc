@@ -146,7 +146,10 @@ impl Peer {
     fn dtls(&mut self, now: Instant) -> (String, String) {
         let report = self.pc.get_stats(now, StatsSelector::None);
         let transport = report.transport().expect("transport statistics");
-        (transport.tls_version.clone(), transport.dtls_cipher.clone())
+        (
+            transport.tls_version.clone().unwrap_or_default(),
+            transport.dtls_cipher.clone().unwrap_or_default(),
+        )
     }
 }
 

@@ -20,7 +20,7 @@ Chrome cannot demonstrate three simultaneous return encodings on one receiver. O
 
 ## stats
 
-Stats tests check progress but not timestamp units or the remote priority formula.
+Stats tests check timestamp units and the local priority, but not the remote priority formula.
 
 ## nomination
 

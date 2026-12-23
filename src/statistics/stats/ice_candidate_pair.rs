@@ -63,7 +63,7 @@ impl From<CandidatePairState> for RTCStatsIceCandidatePairState {
 /// # Specification
 ///
 /// See [RTCIceCandidatePairStats](https://www.w3.org/TR/webrtc-stats/#candidatepair-dict*)
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RTCIceCandidatePairStats {
@@ -81,63 +81,86 @@ pub struct RTCIceCandidatePairStats {
     pub remote_candidate_id: String,
 
     /// Total number of packets sent using this candidate pair.
-    pub packets_sent: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packets_sent: Option<u64>,
 
     /// Total number of packets received using this candidate pair.
-    pub packets_received: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packets_received: Option<u64>,
 
     /// Total number of bytes sent using this candidate pair.
-    pub bytes_sent: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_sent: Option<u64>,
 
     /// Total number of bytes received using this candidate pair.
-    pub bytes_received: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_received: Option<u64>,
 
-    /// Timestamp of the last packet sent using this candidate pair.
-    #[serde(with = "instant_to_epoch")]
-    pub last_packet_sent_timestamp: SystemInstant,
+    /// Timestamp of the last packet sent using this candidate pair. `None` before the first.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "instant_to_epoch::option"
+    )]
+    pub last_packet_sent_timestamp: Option<SystemInstant>,
 
-    /// Timestamp of the last packet received using this candidate pair.
-    #[serde(with = "instant_to_epoch")]
-    pub last_packet_received_timestamp: SystemInstant,
+    /// Timestamp of the last packet received using this candidate pair. `None` before the first.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "instant_to_epoch::option"
+    )]
+    pub last_packet_received_timestamp: Option<SystemInstant>,
 
     /// Total round trip time in seconds for all STUN requests.
     ///
     /// Divide by `responses_received` to get the average RTT.
-    pub total_round_trip_time: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_round_trip_time: Option<f64>,
 
-    /// The most recent round trip time measurement in seconds.
-    pub current_round_trip_time: f64,
+    /// The most recent round trip time measurement in seconds. `None` before the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_round_trip_time: Option<f64>,
 
     /// Number of STUN connectivity check requests sent.
-    pub requests_sent: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_sent: Option<u64>,
 
     /// Number of STUN connectivity check requests received.
-    pub requests_received: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_received: Option<u64>,
 
     /// Number of STUN connectivity check responses sent.
-    pub responses_sent: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responses_sent: Option<u64>,
 
     /// Number of STUN connectivity check responses received.
-    pub responses_received: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responses_received: Option<u64>,
 
     /// Number of ICE consent freshness requests sent.
-    pub consent_requests_sent: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent_requests_sent: Option<u64>,
 
     /// Number of packets discarded due to send errors.
-    pub packets_discarded_on_send: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packets_discarded_on_send: Option<u32>,
 
     /// Number of bytes discarded due to send errors.
-    pub bytes_discarded_on_send: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_discarded_on_send: Option<u64>,
 
     /// Estimated available outgoing bitrate in bits per second.
     ///
     /// Calculated using congestion control feedback.
-    pub available_outgoing_bitrate: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_outgoing_bitrate: Option<f64>,
 
     /// Estimated available incoming bitrate in bits per second.
     ///
     /// Calculated using congestion control feedback.
-    pub available_incoming_bitrate: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_incoming_bitrate: Option<f64>,
 
     /// Current state of the candidate pair.
     pub state: RTCStatsIceCandidatePairState,
@@ -146,5 +169,6 @@ pub struct RTCIceCandidatePairStats {
     ///
     /// A nominated pair is one that has been selected for use
     /// by the ICE controlling agent.
-    pub nominated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nominated: Option<bool>,
 }

@@ -54,9 +54,6 @@ These are library behaviours, not example bugs. The cases tolerate them or avoid
 | Area | Observed | Expected | Where the suite works around it |
 |---|---|---|---|
 | rtc-ice | A new peer-reflexive remote candidate is paired with every local candidate. | RFC 8445 section 7.3.1.3: such a candidate is not paired. | B05 relay-only cases check the relay port carries checks, because nomination can still pick the direct pair. |
-| Stats timestamp | `timestamp` is in seconds. | W3C webrtc-stats: a `DOMHighResTimeStamp`, which is milliseconds. | D07 only requires timestamps to advance. |
-| Remote candidate stats | `priority` is the RFC 5245 priority shifted right by 16 (32382 for Chrome's 2122194687). | W3C webrtc-stats: the priority as calculated in RFC 5245 section 15.1. | D07 joins candidates by address and port. |
-| Remote candidate stats | `relayProtocol` and `tcpType` are `"Unspecified"`, and `url` is `""`. | W3C webrtc-stats: `relayProtocol` and `url` must not be present for remote candidates. | D07 does not read these fields. |
 | OggWriter | Closing the writer rewrites the last page with the end-of-stream flag and repeats its page sequence number. | One end-of-stream page with the next sequence number. | `media::check_ogg_opus` allows exactly that duplicate. |
 
 ## Regression checks

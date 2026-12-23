@@ -1,0 +1,232 @@
+# The members of the dictionaries of W3C webrtc-stats, Candidate Recommendation Draft of
+# 10 December 2026: https://www.w3.org/TR/2026/CRD-webrtc-stats-20261210/
+#
+# `Dictionary < Parent`, then one line per member: its name, `!` if it is required, and its type.
+
+RTCStats
+  timestamp! DOMHighResTimeStamp
+  type! RTCStatsType
+  id! DOMString
+RTCRtpStreamStats < RTCStats
+  ssrc! unsigned long
+  kind! DOMString
+  transportId DOMString
+  codecId DOMString
+RTCCodecStats < RTCStats
+  payloadType! unsigned long
+  transportId! DOMString
+  mimeType! DOMString
+  clockRate unsigned long
+  channels unsigned long
+  sdpFmtpLine DOMString
+RTCReceivedRtpStreamStats < RTCRtpStreamStats
+  packetsReceived unsigned long long
+  packetsReceivedWithEct1 unsigned long long
+  packetsReceivedWithCe unsigned long long
+  packetsReportedAsLost unsigned long long
+  packetsReportedAsLostButRecovered unsigned long long
+  packetsLost long long
+  jitter double
+RTCInboundRtpStreamStats < RTCReceivedRtpStreamStats
+  trackIdentifier! DOMString
+  mid DOMString
+  remoteId DOMString
+  framesDecoded unsigned long
+  keyFramesDecoded unsigned long
+  framesRendered unsigned long
+  framesDropped unsigned long
+  frameWidth unsigned long
+  frameHeight unsigned long
+  framesPerSecond double
+  qpSum unsigned long long
+  totalDecodeTime double
+  totalInterFrameDelay double
+  totalSquaredInterFrameDelay double
+  pauseCount unsigned long
+  totalPausesDuration double
+  freezeCount unsigned long
+  totalFreezesDuration double
+  lastPacketReceivedTimestamp DOMHighResTimeStamp
+  headerBytesReceived unsigned long long
+  packetsDiscarded unsigned long long
+  fecBytesReceived unsigned long long
+  fecPacketsReceived unsigned long long
+  fecPacketsDiscarded unsigned long long
+  bytesReceived unsigned long long
+  nackCount unsigned long
+  firCount unsigned long
+  pliCount unsigned long
+  totalProcessingDelay double
+  estimatedPlayoutTimestamp DOMHighResTimeStamp
+  jitterBufferDelay double
+  jitterBufferTargetDelay double
+  jitterBufferEmittedCount unsigned long long
+  jitterBufferMinimumDelay double
+  totalSamplesReceived unsigned long long
+  concealedSamples unsigned long long
+  silentConcealedSamples unsigned long long
+  concealmentEvents unsigned long long
+  insertedSamplesForDeceleration unsigned long long
+  removedSamplesForAcceleration unsigned long long
+  audioLevel double
+  totalAudioEnergy double
+  totalSamplesDuration double
+  framesReceived unsigned long
+  decoderImplementation DOMString
+  playoutId DOMString
+  powerEfficientDecoder boolean
+  framesAssembledFromMultiplePackets unsigned long
+  totalAssemblyTime double
+  retransmittedPacketsReceived unsigned long long
+  retransmittedBytesReceived unsigned long long
+  rtxSsrc unsigned long
+  fecSsrc unsigned long
+  totalCorruptionProbability double
+  totalSquaredCorruptionProbability double
+  corruptionMeasurements unsigned long long
+RTCRemoteInboundRtpStreamStats < RTCReceivedRtpStreamStats
+  localId DOMString
+  roundTripTime double
+  totalRoundTripTime double
+  fractionLost double
+  roundTripTimeMeasurements unsigned long long
+  packetsWithBleachedEct1Marking unsigned long long
+RTCSentRtpStreamStats < RTCRtpStreamStats
+  packetsSent unsigned long long
+  bytesSent unsigned long long
+RTCOutboundRtpStreamStats < RTCSentRtpStreamStats
+  mid DOMString
+  mediaSourceId DOMString
+  remoteId DOMString
+  rid DOMString
+  encodingIndex unsigned long
+  headerBytesSent unsigned long long
+  retransmittedPacketsSent unsigned long long
+  retransmittedBytesSent unsigned long long
+  rtxSsrc unsigned long
+  targetBitrate double
+  frameWidth unsigned long
+  frameHeight unsigned long
+  framesPerSecond double
+  framesSent unsigned long
+  hugeFramesSent unsigned long
+  framesEncoded unsigned long
+  keyFramesEncoded unsigned long
+  qpSum unsigned long long
+  psnrSum record<DOMString, double>
+  psnrMeasurements unsigned long long
+  totalEncodeTime double
+  totalPacketSendDelay double
+  qualityLimitationReason RTCQualityLimitationReason
+  qualityLimitationDurations record<DOMString, double>
+  qualityLimitationResolutionChanges unsigned long
+  nackCount unsigned long
+  firCount unsigned long
+  pliCount unsigned long
+  encoderImplementation DOMString
+  powerEfficientEncoder boolean
+  active boolean
+  scalabilityMode DOMString
+  packetsSentWithEct1 unsigned long long
+RTCRemoteOutboundRtpStreamStats < RTCSentRtpStreamStats
+  localId DOMString
+  remoteTimestamp DOMHighResTimeStamp
+  reportsSent unsigned long long
+  roundTripTime double
+  totalRoundTripTime double
+  roundTripTimeMeasurements unsigned long long
+RTCMediaSourceStats < RTCStats
+  trackIdentifier! DOMString
+  kind! DOMString
+RTCAudioSourceStats < RTCMediaSourceStats
+  audioLevel double
+  totalAudioEnergy double
+  totalSamplesDuration double
+  echoReturnLoss double
+  echoReturnLossEnhancement double
+RTCVideoSourceStats < RTCMediaSourceStats
+  width unsigned long
+  height unsigned long
+  frames unsigned long
+  framesPerSecond double
+RTCAudioPlayoutStats < RTCStats
+  kind! DOMString
+  synthesizedSamplesDuration double
+  synthesizedSamplesEvents unsigned long
+  totalSamplesDuration double
+  totalPlayoutDelay double
+  totalSamplesCount unsigned long long
+RTCPeerConnectionStats < RTCStats
+  dataChannelsOpened unsigned long
+  dataChannelsClosed unsigned long
+RTCDataChannelStats < RTCStats
+  label DOMString
+  protocol DOMString
+  dataChannelIdentifier unsigned short
+  state! RTCDataChannelState
+  messagesSent unsigned long
+  bytesSent unsigned long long
+  messagesReceived unsigned long
+  bytesReceived unsigned long long
+RTCTransportStats < RTCStats
+  packetsSent unsigned long long
+  packetsReceived unsigned long long
+  bytesSent unsigned long long
+  bytesReceived unsigned long long
+  iceRole RTCIceRole
+  iceLocalUsernameFragment DOMString
+  dtlsState! RTCDtlsTransportState
+  iceState RTCIceTransportState
+  selectedCandidatePairId DOMString
+  localCertificateId DOMString
+  remoteCertificateId DOMString
+  tlsVersion DOMString
+  tlsGroup unsigned short
+  dtlsCipher DOMString
+  dtlsRole RTCDtlsRole
+  srtpCipher DOMString
+  selectedCandidatePairChanges unsigned long
+  ccfbMessagesSent unsigned long
+  ccfbMessagesReceived unsigned long
+RTCIceCandidateStats < RTCStats
+  transportId! DOMString
+  address DOMString?
+  port long
+  protocol DOMString
+  candidateType! RTCIceCandidateType
+  priority long
+  url DOMString
+  relayProtocol RTCIceServerTransportProtocol
+  foundation DOMString
+  relatedAddress DOMString
+  relatedPort long
+  usernameFragment DOMString
+  tcpType RTCIceTcpCandidateType
+RTCIceCandidatePairStats < RTCStats
+  transportId! DOMString
+  localCandidateId! DOMString
+  remoteCandidateId! DOMString
+  state! RTCStatsIceCandidatePairState
+  nominated boolean
+  packetsSent unsigned long long
+  packetsReceived unsigned long long
+  bytesSent unsigned long long
+  bytesReceived unsigned long long
+  lastPacketSentTimestamp DOMHighResTimeStamp
+  lastPacketReceivedTimestamp DOMHighResTimeStamp
+  totalRoundTripTime double
+  currentRoundTripTime double
+  availableOutgoingBitrate double
+  availableIncomingBitrate double
+  requestsReceived unsigned long long
+  requestsSent unsigned long long
+  responsesReceived unsigned long long
+  responsesSent unsigned long long
+  consentRequestsSent unsigned long long
+  packetsDiscardedOnSend unsigned long
+  bytesDiscardedOnSend unsigned long long
+RTCCertificateStats < RTCStats
+  fingerprint! DOMString
+  fingerprintAlgorithm! DOMString
+  base64Certificate! DOMString
+  issuerCertificateId DOMString
