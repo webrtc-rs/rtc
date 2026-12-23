@@ -773,6 +773,22 @@ pub fn assert_key_exchange(crypto: &dyn RTCCrypto) {
             Err(CryptoError::InvalidPublicKey)
         ));
     }
+
+    // A public key of small order gives an all-zero secret, whatever the private key. That must be
+    // refused (RFC 9846 §7.4.2, RFC 8422 §5.11).
+    for small_order in [[0; 32], {
+        let mut one = [0; 32];
+        one[0] = 1;
+        one
+    }] {
+        let x25519 = crypto
+            .start_key_exchange(KeyExchangeAlgorithm::X25519)
+            .unwrap();
+        assert!(matches!(
+            x25519.complete(&small_order),
+            Err(CryptoError::InvalidPublicKey)
+        ));
+    }
 }
 
 /// Checks signing, verification, key import/export, and invalid signatures and encodings.
