@@ -25,11 +25,9 @@
 //! # fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! // Increase timeouts for mobile or unstable networks
 //! let setting_engine = SettingEngineBuilder::new()
-//!     .with_ice_timeouts(
-//!         Some(Duration::from_secs(10)),  // disconnected_timeout (default: 5s)
-//!         Some(Duration::from_secs(30)),  // failed_timeout (default: 25s)
-//!         Some(Duration::from_secs(3)),   // keep_alive_interval (default: 2s)
-//!     )
+//!     .with_ice_disconnected_timeout(Some(Duration::from_secs(10))) // default: 5 s
+//!     .with_ice_failed_timeout(Some(Duration::from_secs(30)))       // default: 25 s
+//!     .with_ice_keepalive_interval(Some(Duration::from_secs(3)))    // default: 2 s
 //!     .build();
 //!
 //! // Use with RTCConfiguration
@@ -438,11 +436,9 @@ pub enum SctpSnapMode {
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let setting_engine = SettingEngineBuilder::new()
 ///     // Configure timeouts
-///     .with_ice_timeouts(
-///         Some(Duration::from_secs(10)),
-///         Some(Duration::from_secs(30)),
-///         Some(Duration::from_secs(3)),
-///     )
+///     .with_ice_disconnected_timeout(Some(Duration::from_secs(10)))
+///     .with_ice_failed_timeout(Some(Duration::from_secs(30)))
+///     .with_ice_keepalive_interval(Some(Duration::from_secs(3)))
 ///     // Enable loopback for testing
 ///     .with_include_loopback_candidate(true)
 ///     .build();
@@ -818,19 +814,15 @@ impl SettingEngineBuilder {
         self
     }
 
-    /// Configures ICE timeout behavior for connection health monitoring.
+    /// Sets how long the peer may be silent before the ICE connection is disconnected.
     ///
-    /// These timeouts control when ICE transitions between connection states
-    /// and when keepalive packets are sent. Adjust these for different network
-    /// conditions:
-    /// - Increase for unstable networks (mobile, satellite)
-    /// - Decrease for low-latency applications
+    /// Increase it for unstable networks (mobile, satellite), and decrease it to notice a lost
+    /// peer earlier.
     ///
     /// # Parameters
     ///
-    /// * `disconnected_timeout` - Duration without activity before considered disconnected (default: 5s)
-    /// * `failed_timeout` - Duration after disconnected before considered failed (default: 25s)
-    /// * `keep_alive_interval` - How often to send keepalives when idle (default: 2s)
+    /// * `timeout` - `None` for the default of 5 seconds. With [`Duration::ZERO`] the connection
+    ///   never becomes disconnected.
     ///
     /// # Examples
     ///
@@ -838,31 +830,44 @@ impl SettingEngineBuilder {
     /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
     /// use std::time::Duration;
     ///
-    /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// // Conservative settings for mobile networks
     /// let setting_engine = SettingEngineBuilder::new()
-    ///     .with_ice_timeouts(
-    ///         Some(Duration::from_secs(10)),  // Longer before disconnected
-    ///         Some(Duration::from_secs(40)),  // Longer before failed
-    ///         Some(Duration::from_secs(5)),   // Less frequent keepalives
-    ///     )
+    ///     .with_ice_disconnected_timeout(Some(Duration::from_secs(10)))
+    ///     .with_ice_failed_timeout(Some(Duration::from_secs(40)))
+    ///     .with_ice_keepalive_interval(Some(Duration::from_secs(5)))
     ///     .build();
-    /// # Ok(())
-    /// # }
     /// ```
+    pub fn with_ice_disconnected_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.0.timeout.ice_disconnected_timeout = timeout;
+        self
+    }
+
+    /// Sets how long the peer may stay silent after the
+    /// [disconnected timeout](Self::with_ice_disconnected_timeout) before the ICE connection has
+    /// failed.
     ///
-    /// # See Also
+    /// # Parameters
     ///
-    /// - [RFC 8445 §16 - Timers](https://datatracker.ietf.org/doc/html/rfc8445#section-16)
-    pub fn with_ice_timeouts(
-        mut self,
-        disconnected_timeout: Option<Duration>,
-        failed_timeout: Option<Duration>,
-        keep_alive_interval: Option<Duration>,
-    ) -> Self {
-        self.0.timeout.ice_disconnected_timeout = disconnected_timeout;
-        self.0.timeout.ice_failed_timeout = failed_timeout;
-        self.0.timeout.ice_keepalive_interval = keep_alive_interval;
+    /// * `timeout` - `None` for the default of 25 seconds. With [`Duration::ZERO`] a connection
+    ///   that was established never fails.
+    pub fn with_ice_failed_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.0.timeout.ice_failed_timeout = timeout;
+        self
+    }
+
+    /// Sets how often ICE sends a check on the selected candidate pair, which keeps NAT bindings
+    /// open and shows that the peer still consents to receive ([RFC 7675]).
+    ///
+    /// It has to be shorter than the
+    /// [disconnected timeout](Self::with_ice_disconnected_timeout).
+    ///
+    /// # Parameters
+    ///
+    /// * `interval` - `None` for the default of 2 seconds. With [`Duration::ZERO`] none are sent.
+    ///
+    /// [RFC 7675]: https://datatracker.ietf.org/doc/html/rfc7675
+    pub fn with_ice_keepalive_interval(mut self, interval: Option<Duration>) -> Self {
+        self.0.timeout.ice_keepalive_interval = interval;
         self
     }
 
@@ -884,8 +889,10 @@ impl SettingEngineBuilder {
     ///
     /// # Parameters
     ///
-    /// * `check_interval` - The delay between each connection attempt (default: 200 ms)
-    /// * `max_binding_requests` - Maximum number of connection attempts per candidate (default: 7)
+    /// * `check_interval` - The delay between each connection attempt. `None` is the default of
+    ///   200 ms, and so is [`Duration::ZERO`].
+    /// * `max_binding_requests` - Maximum number of connection attempts per candidate. `None` is
+    ///   the default of 7.
     pub fn with_ice_connection_attempts(
         mut self,
         check_interval: Option<Duration>,
@@ -900,7 +907,7 @@ impl SettingEngineBuilder {
     ///
     /// # Parameters
     ///
-    /// * `t` - Minimum wait duration, or `None` for immediate acceptance
+    /// * `t` - Minimum wait duration. `None` is the default, which is no wait.
     pub fn with_host_acceptance_min_wait(mut self, t: Option<Duration>) -> Self {
         self.0.timeout.ice_host_acceptance_min_wait = t;
         self
@@ -912,7 +919,8 @@ impl SettingEngineBuilder {
     ///
     /// # Parameters
     ///
-    /// * `t` - Minimum wait duration, or `None` for immediate acceptance
+    /// * `t` - Minimum wait duration. `None` is the default of 500 ms, and [`Duration::ZERO`] is no
+    ///   wait.
     pub fn with_srflx_acceptance_min_wait(mut self, t: Option<Duration>) -> Self {
         self.0.timeout.ice_srflx_acceptance_min_wait = t;
         self
@@ -924,7 +932,8 @@ impl SettingEngineBuilder {
     ///
     /// # Parameters
     ///
-    /// * `t` - Minimum wait duration, or `None` for immediate acceptance
+    /// * `t` - Minimum wait duration. `None` is the default of 1 second, and [`Duration::ZERO`] is no
+    ///   wait.
     pub fn with_prflx_acceptance_min_wait(mut self, t: Option<Duration>) -> Self {
         self.0.timeout.ice_prflx_acceptance_min_wait = t;
         self
@@ -936,7 +945,8 @@ impl SettingEngineBuilder {
     ///
     /// # Parameters
     ///
-    /// * `t` - Minimum wait duration, or `None` for immediate acceptance
+    /// * `t` - Minimum wait duration. `None` is the default of 2 seconds, and [`Duration::ZERO`] is no
+    ///   wait.
     pub fn with_relay_acceptance_min_wait(mut self, t: Option<Duration>) -> Self {
         self.0.timeout.ice_relay_acceptance_min_wait = t;
         self
@@ -1167,6 +1177,8 @@ impl SettingEngineBuilder {
     }
 
     /// Sets the timeout for multicast DNS resolution.
+    ///
+    /// Without this call it is 10 seconds. With `None` a query is repeated until it is answered.
     pub fn with_multicast_dns_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.0.multicast_dns.timeout = timeout;
         self
@@ -1187,6 +1199,10 @@ impl SettingEngineBuilder {
     }
 
     /// Sets the local IP address to use for multicast DNS.
+    ///
+    /// It is the address that queries for the own name are answered with, so only
+    /// [`MulticastDnsMode::QueryAndGather`] uses it. `None` is the default of 127.0.0.1, which only a
+    /// peer on the same host can reach.
     pub fn with_multicast_dns_local_ip(mut self, local_ip: Option<IpAddr>) -> Self {
         self.0.multicast_dns.local_ip = local_ip;
         self
@@ -1917,6 +1933,20 @@ impl SettingEngineBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_ice_timeout_has_its_own_setter() {
+        let seconds = |seconds| Some(Duration::from_secs(seconds));
+        let timeout = SettingEngineBuilder::new()
+            .with_ice_disconnected_timeout(seconds(1))
+            .with_ice_failed_timeout(seconds(2))
+            .with_ice_keepalive_interval(seconds(3))
+            .build()
+            .timeout;
+        assert_eq!(timeout.ice_disconnected_timeout, seconds(1));
+        assert_eq!(timeout.ice_failed_timeout, seconds(2));
+        assert_eq!(timeout.ice_keepalive_interval, seconds(3));
+    }
 
     // Regression guard for the Safari mDNS interop fix. Safari (and Chrome)
     // emit only mDNS "<uuid>.local" host candidates by default; a default
