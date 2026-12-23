@@ -226,16 +226,14 @@ async fn run(
         if !simulcast && input != "q" {
             continue;
         }
-        let rid = if simulcast { output } else { "" };
+        let rid = simulcast.then_some(output);
         let ssrc = rand::random::<u32>();
         routes.insert(input, (ssrc, rid));
+        let mut coding = RTCRtpCodingParameters::default().with_ssrc(ssrc);
+        coding.rid = rid.map(str::to_owned);
         codings.push(
             RTCRtpEncodingParameters::default()
-                .with_rtp_coding_parameters(
-                    RTCRtpCodingParameters::default()
-                        .with_rid(rid.to_string())
-                        .with_ssrc(ssrc),
-                )
+                .with_rtp_coding_parameters(coding)
                 .with_codec(video_codec.rtp_codec.clone()),
         );
     }
@@ -435,7 +433,9 @@ async fn run(
                     for ext in &rtp_sender.get_parameters().rtp_parameters.header_extensions {
                         let value = if ext.uri.ends_with(":mid") {
                             mid.as_str()
-                        } else if ext.uri.ends_with(":rtp-stream-id") && !output.is_empty() {
+                        } else if ext.uri.ends_with(":rtp-stream-id")
+                            && let Some(output) = output
+                        {
                             output
                         } else {
                             continue;
@@ -445,7 +445,7 @@ async fn run(
                             bytes::Bytes::copy_from_slice(value.as_bytes()),
                         )?;
                     }
-                    debug!("forwarding rid={rid} as {output}, sender_ssrc={ssrc}");
+                    debug!("forwarding rid={rid} as {output:?}, sender_ssrc={ssrc}");
                     rtp_sender.write_rtp(Instant::now(), rtp_packet)?;
                 }
                 RTCMessage::RtcpPacket(_, _) => {
