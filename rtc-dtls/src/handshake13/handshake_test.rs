@@ -67,6 +67,7 @@ fn sent(actions: Vec<Action>, is_complete: &mut bool) -> Queue {
                 *is_complete = true;
                 None
             }
+            Action::UseDtls12 => panic!("these handshakes stay with DTLS 1.3"),
             Action::Read { .. } | Action::Write { .. } => None,
         })
         .collect()
@@ -656,4 +657,53 @@ fn the_server_tells_which_groups_it_likes_better() {
         let expected = vec![NamedCurve::P256 as u16, NamedCurve::X25519 as u16];
         assert_eq!(told, is_told.then_some(expected));
     }
+}
+
+#[test]
+fn a_retry_settles_the_version() {
+    let both = || config().with_version_range(DtlsVersion::V1_2, DtlsVersion::V1_3);
+    // Without a retry, these would mean DTLS 1.2.
+    let configs = || (both(), with_cookie());
+    rejects_from(configs(), Client, 1, ProtocolVersion, |_, body| {
+        edit_server_hello(body, |hello| {
+            remove(&mut hello.extensions, SUPPORTED_VERSIONS);
+        });
+    });
+    rejects_from(configs(), Client, 1, UnexpectedMessage, |kind, body| {
+        *kind = HandshakeType::HelloVerifyRequest;
+        *body = vec![0xfe, 0xfd, 1, 1];
+    });
+}
+
+#[test]
+fn damaged_messages_never_panic() {
+    let mut random = 1u32;
+    let mut below = move |limit: usize| {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        (random >> 8) as usize % limit
+    };
+    let mut failed = 0;
+    for round in 0..3000 {
+        let server = [asking, with_cookie][round % 2]();
+        // Some have nothing left to change, or a change that does not matter.
+        let (side, nth) = [(Client, below(7)), (Server, below(4))][below(2)];
+        let result = run(config(), server, |to, count, _, body| {
+            if (to, count) != (side, nth) || body.is_empty() {
+                return;
+            }
+            for _ in 0..=below(3) {
+                let position = below(body.len());
+                match below(4) {
+                    0 => body[position] = below(256) as u8,
+                    1 => body[position] = [0, 1, 0x7f, 0xff][below(4)],
+                    2 => body.truncate(position + 1),
+                    _ => body.insert(position, below(256) as u8),
+                }
+            }
+        });
+        failed += usize::from(result.is_err());
+    }
+    assert!(failed > 2000, "{failed}");
 }

@@ -3,9 +3,10 @@
 #[cfg(all(test, any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
 mod conn_test;
 
-use super::{Datagram, early_queue_has_room};
+use super::v12::{Conn12, SentClientHello};
+use super::{Datagram, Undecided, early_queue_has_room};
 use crate::alert::{AlertDescription, AlertLevel};
-use crate::config::HandshakeConfig;
+use crate::config::{DtlsVersion, HandshakeConfig};
 use crate::content::ContentType;
 use crate::fragment_buffer::{FragmentBuffer, ReassembledMessage, Stored};
 use crate::handshake::HandshakeType;
@@ -84,6 +85,13 @@ pub(crate) struct Conn13 {
     /// so without this a peer could go silent after one.
     give_up: Option<Instant>,
 
+    /// The parts of the server's answer, for a client that allows DTLS 1.2 and does not know the
+    /// version yet.
+    undecided: Option<Undecided>,
+    /// Whether the server has selected DTLS 1.2. Then this connection is over, and
+    /// [`Self::into_dtls12`] gives the next one.
+    pub(crate) must_use_dtls12: bool,
+
     /// Records that cannot be decrypted yet.
     early_records: VecDeque<Vec<u8>>,
     incoming_data: VecDeque<BytesMut>,
@@ -114,12 +122,19 @@ impl Conn13 {
             wanted_key_update: None,
             asked_to_replace: EPOCH_PLAINTEXT,
             give_up: None,
+            undecided: (is_client && config.min_version == DtlsVersion::V1_2)
+                .then(Undecided::default),
+            must_use_dtls12: false,
             early_records: VecDeque::new(),
             incoming_data: VecDeque::new(),
             early_writes: VecDeque::new(),
             outgoing: VecDeque::new(),
             config,
         }
+    }
+
+    pub(crate) fn config(&self) -> &Arc<HandshakeConfig> {
+        &self.config
     }
 
     /// Sends the ClientHello of a client.
@@ -146,7 +161,42 @@ impl Conn13 {
             return Ok(());
         }
         let result = self.read_all(now, datagram);
+        if self.must_use_dtls12 {
+            return Ok(());
+        }
         self.finish_event(now, result)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn undecided_len(&self) -> usize {
+        self.undecided
+            .as_ref()
+            .map_or(0, |undecided| undecided.records.len())
+    }
+
+    /// The connection that goes on with DTLS 1.2, as if it had received everything itself.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server has not selected DTLS 1.2. The other result is that of reading `datagram`,
+    /// which told that.
+    pub(crate) fn into_dtls12(self, now: Instant, datagram: &[u8]) -> Result<(Conn12, Result<()>)> {
+        let Some(Handshake::Client(client)) = &self.handshake else {
+            return Err(Error::ErrInvalidFsmTransition);
+        };
+        let sent = SentClientHello {
+            hello: client.hello().clone(),
+            next_record_number: self.keys.next_plaintext_number(),
+            interval: self.flight.interval(),
+            was_retransmitted: self.flight.was_retransmitted(),
+        };
+        let mut conn = Conn12::after_client_hello(self.config.clone(), now, sent)?;
+        for data in &self.early_writes {
+            conn.write(data)?;
+        }
+        let undecided = self.undecided.unwrap_or_default();
+        let result = undecided.read_again(datagram, |data| conn.read(now, data));
+        Ok((conn, result))
     }
 
     fn read_all(&mut self, now: Instant, datagram: &[u8]) -> StepResult<()> {
@@ -179,6 +229,9 @@ impl Conn13 {
         while let Some(first) = FirstRecord::parse(datagram) {
             let (record, rest) = datagram.split_at_mut(first.len());
             self.read_record(now, &first, record)?;
+            if self.must_use_dtls12 {
+                break;
+            }
             datagram = rest;
         }
         Ok(())
@@ -196,8 +249,7 @@ impl Conn13 {
                     epoch: EPOCH_PLAINTEXT,
                     sequence_number: header.sequence_number,
                 };
-                let content = &record[first.header_len..];
-                return self.read_plaintext(now, number, header.content_type, content);
+                return self.read_plaintext(now, number, header.content_type, first, record);
             }
             return Ok(());
         }
@@ -251,11 +303,18 @@ impl Conn13 {
         now: Instant,
         number: RecordNumber,
         content_type: ContentType,
-        content: &[u8],
+        first: &FirstRecord,
+        record: &[u8],
     ) -> StepResult<()> {
+        let content = &record[first.header_len..];
         match content_type {
             ContentType::Handshake if self.keys.read_epoch() == EPOCH_PLAINTEXT => {
                 if let Ok(stored) = self.fragments.push_content(EPOCH_PLAINTEXT, content) {
+                    if stored.is_new
+                        && let Some(undecided) = &mut self.undecided
+                    {
+                        undecided.push(record);
+                    }
                     return self.read_handshake(now, number, stored);
                 }
             }
@@ -396,7 +455,9 @@ impl Conn13 {
             };
             let is_hello = matches!(
                 message.handshake_type,
-                HandshakeType::ClientHello | HandshakeType::ServerHello
+                HandshakeType::ClientHello
+                    | HandshakeType::ServerHello
+                    | HandshakeType::HelloVerifyRequest
             );
             let epoch = if is_hello {
                 EPOCH_PLAINTEXT
@@ -408,6 +469,11 @@ impl Conn13 {
             }
             let actions =
                 handshake.handle(&mut self.state, message.handshake_type, &message.body)?;
+            if matches!(actions[..], [Action::UseDtls12]) {
+                self.must_use_dtls12 = true;
+                return Ok(());
+            }
+            self.undecided = None;
             self.flight.acknowledge_all();
             self.expect_progress(now);
             self.apply(now, actions)?;
@@ -510,6 +576,7 @@ impl Conn13 {
                     debug!("{}: -> {handshake_type} (epoch: {epoch})", self.name());
                     self.flight.push(epoch, sequence, handshake_type, body)?;
                 }
+                Action::UseDtls12 => return Err(Error::ErrInvalidFsmTransition),
                 Action::SendRetry { body } => {
                     self.begin_flight(ReliableFlight::only_repeated(self.next_interval()));
                     let sequence = self.take_message_sequence()?;
@@ -592,6 +659,10 @@ impl Conn13 {
 
     /// Makes datagrams of everything that is due.
     fn flush(&mut self, now: Instant) -> Result<()> {
+        if self.undecided.is_some() {
+            // A server with DTLS 1.2 does not know them, and may end the handshake.
+            self.acks.clear();
+        }
         let mtu = self.config.maximum_transmission_unit;
         // An ACK of the handshake must not have a lower epoch than the records it is about (RFC
         // 9147 section 7), and afterwards it has to have the highest one.

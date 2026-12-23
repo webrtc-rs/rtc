@@ -172,6 +172,19 @@ impl Flight for Flight3 {
                 ));
             }
 
+            // This server knows DTLS 1.3, and we have offered that (RFC 9846 section 4.2.3).
+            if cfg.max_version > DtlsVersion::V1_2 && h.random.is_downgrade() {
+                return Err((
+                    Some(Alert {
+                        alert_level: AlertLevel::Fatal,
+                        alert_description: AlertDescription::IllegalParameter,
+                    }),
+                    Some(Error::Other(
+                        "the DTLS version was downgraded by an attacker".to_owned(),
+                    )),
+                ));
+            }
+
             for extension in &h.extensions {
                 match extension {
                     Extension::UseSrtp(e) => {

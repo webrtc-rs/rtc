@@ -16,7 +16,9 @@ use crate::fragment_buffer::*;
 use crate::handshake::handshake_cache::*;
 use crate::handshake::handshake_header::{HANDSHAKE_HEADER_LENGTH, HandshakeHeader};
 use crate::handshake::*;
+use crate::handshake13::message::ClientHello;
 use crate::handshaker::*;
+use crate::negotiation::ClientOffer;
 use crate::record_layer::record_layer_header::*;
 use crate::record_layer::*;
 use crate::state::*;
@@ -35,6 +37,14 @@ use std::time::{Duration, Instant};
 /// The shortest piece a handshake message is split into, however small the MTU. Without it, an MTU
 /// that barely holds the headers would need more pieces than a peer reassembles.
 const MIN_FRAGMENT_LENGTH: usize = 24;
+
+/// What a client has done before the server has selected DTLS 1.2.
+pub(crate) struct SentClientHello {
+    pub(crate) hello: ClientHello,
+    pub(crate) next_record_number: u64,
+    pub(crate) interval: Duration,
+    pub(crate) was_retransmitted: bool,
+}
 
 /// One DTLS 1.2 association: the handshake state machine plus the record layer around it.
 pub(crate) struct Conn12 {
@@ -158,6 +168,45 @@ impl Conn12 {
             repeated_flight_seqs: std::collections::HashSet::new(),
             received_handshake_in_last_datagram: false,
         }
+    }
+
+    /// Goes on for a client that has sent a ClientHello for both versions, after the server has
+    /// selected this one.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the ClientHello cannot be repeated.
+    pub(crate) fn after_client_hello(
+        config: Arc<HandshakeConfig>,
+        now: Instant,
+        sent: SentClientHello,
+    ) -> Result<Self> {
+        let mut conn = Self::new(config, true, None);
+        let offer = ClientOffer::from_sent(&sent.hello)?;
+        let mut handshake = Handshake::new(HandshakeMessage::ClientHello(offer.hello(&[])));
+        handshake.handshake_header.length =
+            handshake.size() as u32 - HANDSHAKE_HEADER_LENGTH as u32;
+        let mut raw = vec![];
+        handshake.marshal(&mut raw)?;
+        conn.cache.push(raw, 0, 0, HandshakeType::ClientHello, true);
+        conn.flights = Some(vec![Packet {
+            record: RecordLayer::new(PROTOCOL_VERSION1_2, 0, Content::Handshake(handshake)),
+            should_encrypt: false,
+            reset_local_sequence_number: false,
+        }]);
+
+        conn.state.named_curve = super::DEFAULT_NAMED_CURVE;
+        conn.state.local_random = offer.random().clone();
+        conn.state.client_offer = Some(offer);
+        conn.state.handshake_send_sequence = 1;
+        conn.state.local_sequence_number = vec![sent.next_record_number];
+
+        conn.current_handshake_state = HandshakeState::Waiting;
+        conn.retransmit = true;
+        conn.current_retransmit_interval = sent.interval;
+        conn.current_retransmit_count = usize::from(sent.was_retransmitted);
+        conn.current_retransmit_timer = Some(conn.retransmit_deadline(now)?);
+        Ok(conn)
     }
 
     pub(crate) fn has_complete_repeated_peer_flight(&self) -> bool {

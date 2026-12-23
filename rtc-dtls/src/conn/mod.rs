@@ -8,14 +8,19 @@
 //! Normally an application drives [`Endpoint`](crate::endpoint::Endpoint) instead, which owns one
 //! of these per remote address.
 
+mod selecting;
 pub(crate) mod v12;
 mod v13;
+#[cfg(all(test, any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
+mod version_test;
 
 use crate::config::{DtlsVersion, HandshakeConfig};
 use crate::curve::named_curve::NamedCurve;
 use crate::state::State;
 use bytes::BytesMut;
+use selecting::Selecting;
 use shared::error::{Error, Result};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use v12::Conn12;
@@ -83,6 +88,8 @@ pub struct DTLSConn {
 }
 
 enum Protocol {
+    /// A server that waits for the ClientHello to know the version.
+    Selecting(Box<Selecting>),
     V12(Box<Conn12>),
     V13(Box<Conn13>),
 }
@@ -96,10 +103,15 @@ impl DTLSConn {
         is_client: bool,
         initial_state: Option<State>,
     ) -> Self {
-        let is_dtls13 =
-            initial_state.is_none() && handshake_config.min_version == DtlsVersion::V1_3;
-        let protocol = if is_dtls13 {
-            Protocol::V13(Box::new(Conn13::new(handshake_config, is_client)))
+        let allows = |version| {
+            handshake_config.min_version <= version && version <= handshake_config.max_version
+        };
+        let protocol = if initial_state.is_none() && allows(DtlsVersion::V1_3) {
+            if is_client || !allows(DtlsVersion::V1_2) {
+                Protocol::V13(Box::new(Conn13::new(handshake_config, is_client)))
+            } else {
+                Protocol::Selecting(Box::new(Selecting::new(handshake_config)))
+            }
         } else {
             Protocol::V12(Box::new(Conn12::new(
                 handshake_config,
@@ -113,6 +125,7 @@ impl DTLSConn {
     /// Begins the handshake: a client gets its ClientHello to send.
     pub(crate) fn start(&mut self, now: Instant) -> Result<()> {
         match &mut self.protocol {
+            Protocol::Selecting(_) => Ok(()),
             Protocol::V12(conn) => conn.handshake(now),
             Protocol::V13(conn) => conn.start(now),
         }
@@ -129,14 +142,60 @@ impl DTLSConn {
     /// the handshake cannot go on.
     pub fn read(&mut self, now: Instant, buf: &[u8]) -> Result<()> {
         match &mut self.protocol {
+            Protocol::Selecting(selecting) => match selecting.read(buf) {
+                Some(version) => self.use_version(now, version, buf),
+                None => Ok(()),
+            },
             Protocol::V12(conn) => conn.read(now, buf),
-            Protocol::V13(conn) => conn.read(now, buf),
+            Protocol::V13(conn) => {
+                let result = conn.read(now, buf);
+                if conn.must_use_dtls12 {
+                    self.fall_back(now, buf)
+                } else {
+                    result
+                }
+            }
         }
+    }
+
+    /// Goes on with the version for the ClientHello of a client, which is read again.
+    fn use_version(&mut self, now: Instant, version: DtlsVersion, datagram: &[u8]) -> Result<()> {
+        let Protocol::Selecting(selecting) = &mut self.protocol else {
+            return Ok(());
+        };
+        let config = selecting.config.clone();
+        let undecided = std::mem::take(&mut selecting.undecided);
+        let writes = std::mem::take(&mut selecting.early_writes);
+        self.protocol = match version {
+            DtlsVersion::V1_2 => Protocol::V12(Box::new(Conn12::new(config, false, None))),
+            DtlsVersion::V1_3 => Protocol::V13(Box::new(Conn13::new(config, false))),
+        };
+        for data in writes {
+            self.write(now, &data)?;
+        }
+        undecided.read_again(datagram, |data| self.read(now, data))
+    }
+
+    /// Goes on with DTLS 1.2 after a server has selected it.
+    fn fall_back(&mut self, now: Instant, datagram: &[u8]) -> Result<()> {
+        let config = match &self.protocol {
+            Protocol::V13(conn) => conn.config().clone(),
+            _ => return Ok(()),
+        };
+        // Something has to be there while the connection is taken apart.
+        let nothing = Protocol::V13(Box::new(Conn13::new(config, true)));
+        let Protocol::V13(conn) = std::mem::replace(&mut self.protocol, nothing) else {
+            return Ok(());
+        };
+        let (conn, result) = conn.into_dtls12(now, datagram)?;
+        self.protocol = Protocol::V12(Box::new(conn));
+        result
     }
 
     /// Takes the next decrypted application payload, if one is ready.
     pub fn incoming_application_data(&mut self) -> Option<BytesMut> {
         match &mut self.protocol {
+            Protocol::Selecting(_) => None,
             Protocol::V12(conn) => conn.incoming_application_data(),
             Protocol::V13(conn) => conn.incoming_application_data(),
         }
@@ -150,6 +209,7 @@ impl DTLSConn {
     /// As [`Self::outgoing_raw_packet`], with what the datagram is made of.
     pub(crate) fn outgoing_datagram(&mut self) -> Option<Datagram> {
         match &mut self.protocol {
+            Protocol::Selecting(_) => None,
             Protocol::V12(conn) => conn.outgoing_datagram(),
             Protocol::V13(conn) => conn.outgoing_datagram(),
         }
@@ -163,6 +223,10 @@ impl DTLSConn {
     /// bytes, or if the keys have reached their limit and the peer does not answer an update.
     pub fn write(&mut self, now: Instant, p: &[u8]) -> Result<()> {
         match &mut self.protocol {
+            Protocol::Selecting(selecting) => {
+                selecting.early_writes.push(p.to_vec());
+                Ok(())
+            }
             Protocol::V12(conn) => conn.write(p),
             Protocol::V13(conn) => conn.write(now, p),
         }
@@ -176,6 +240,7 @@ impl DTLSConn {
     /// Fails with DTLS 1.2, which cannot do that, or if the handshake is not complete.
     pub fn update_keys(&mut self, now: Instant) -> Result<()> {
         match &mut self.protocol {
+            Protocol::Selecting(_) => Err(Error::HandshakeInProgress),
             Protocol::V12(_) => Err(Error::ErrUnsupportedProtocolVersion),
             Protocol::V13(conn) => conn.update_keys(now),
         }
@@ -184,6 +249,12 @@ impl DTLSConn {
     /// Begins an orderly shutdown by queueing a `close_notify` alert.
     pub fn close(&mut self) {
         match &mut self.protocol {
+            Protocol::Selecting(selecting) => {
+                // Either version closes in the same way.
+                let mut conn = Conn13::new(selecting.config.clone(), false);
+                conn.close();
+                self.protocol = Protocol::V13(Box::new(conn));
+            }
             Protocol::V12(conn) => conn.close(),
             Protocol::V13(conn) => conn.close(),
         }
@@ -192,6 +263,7 @@ impl DTLSConn {
     /// When the connection next needs [`Self::handle_timeout`].
     pub fn poll_timeout(&self) -> Option<Instant> {
         match &self.protocol {
+            Protocol::Selecting(_) => None,
             Protocol::V12(conn) => conn.poll_timeout(),
             Protocol::V13(conn) => conn.poll_timeout(),
         }
@@ -206,6 +278,7 @@ impl DTLSConn {
     /// Fails if the handshake has exhausted its retransmissions.
     pub fn handle_timeout(&mut self, now: Instant) -> Result<()> {
         match &mut self.protocol {
+            Protocol::Selecting(_) => Ok(()),
             Protocol::V12(conn) => conn.handle_timeout(now),
             Protocol::V13(conn) => conn.handle_timeout(now),
         }
@@ -214,6 +287,7 @@ impl DTLSConn {
     /// Starts the retransmission timer again from `now`, if it runs.
     pub(crate) fn restart_retransmit_timer(&mut self, now: Instant) {
         match &mut self.protocol {
+            Protocol::Selecting(_) => {}
             Protocol::V12(conn) => conn.restart_retransmit_timer(now),
             Protocol::V13(conn) => conn.restart_retransmit_timer(now),
         }
@@ -222,6 +296,7 @@ impl DTLSConn {
     /// What has been negotiated so far.
     pub fn connection_state(&self) -> &State {
         match &self.protocol {
+            Protocol::Selecting(selecting) => &selecting.state,
             Protocol::V12(conn) => conn.connection_state(),
             Protocol::V13(conn) => conn.connection_state(),
         }
@@ -229,6 +304,7 @@ impl DTLSConn {
 
     pub(crate) fn is_handshake_completed(&self) -> bool {
         match &self.protocol {
+            Protocol::Selecting(_) => false,
             Protocol::V12(conn) => conn.is_handshake_completed(),
             Protocol::V13(conn) => conn.is_handshake_completed(),
         }
@@ -237,6 +313,7 @@ impl DTLSConn {
     /// Whether the peer sent close_notify. The reply is queued, and the connection is finished.
     pub(crate) fn is_closed_by_peer(&self) -> bool {
         match &self.protocol {
+            Protocol::Selecting(_) => false,
             Protocol::V12(conn) => conn.closed_by_peer,
             Protocol::V13(conn) => conn.closed_by_peer,
         }
@@ -246,7 +323,7 @@ impl DTLSConn {
     pub(crate) fn v12(&self) -> &Conn12 {
         match &self.protocol {
             Protocol::V12(conn) => conn,
-            Protocol::V13(_) => panic!("not DTLS 1.2"),
+            _ => panic!("not DTLS 1.2"),
         }
     }
 
@@ -254,8 +331,36 @@ impl DTLSConn {
     pub(crate) fn v12_mut(&mut self) -> &mut Conn12 {
         match &mut self.protocol {
             Protocol::V12(conn) => conn,
-            Protocol::V13(_) => panic!("not DTLS 1.2"),
+            _ => panic!("not DTLS 1.2"),
         }
+    }
+}
+
+/// What has arrived before the version was known: the records with parts of a handshake message. The
+/// connection of the right version reads them again.
+#[derive(Default)]
+struct Undecided {
+    records: VecDeque<Vec<u8>>,
+}
+
+impl Undecided {
+    /// Keeps a record. The oldest ones make room for it, as the peer sends them again if they are
+    /// missing.
+    fn push(&mut self, record: &[u8]) {
+        while !early_queue_has_room(self.records.iter().map(Vec::len), record.len())
+            && self.records.pop_front().is_some()
+        {}
+        self.records.push_back(record.to_vec());
+    }
+
+    /// Reads them, and then all of the datagram that told the version. The result is that of the
+    /// latter.
+    fn read_again(self, datagram: &[u8], mut read: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        for record in &self.records {
+            // They were fine before, and must not keep the last one from being read.
+            let _ = read(record);
+        }
+        read(datagram)
     }
 }
 

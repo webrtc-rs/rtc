@@ -1,14 +1,14 @@
 //! The handshake of a client (RFC 9846 section 4, RFC 9147 section 5).
 
-use super::VERSION_DTLS13;
 use super::common::{
     Action, Common, Failure, HandshakeKeys, StepResult, illegal, missing, server_name_extension,
     unexpected,
 };
 use super::extension::{self, Context, Extensions, KEY_SHARE, KeyShareEntry, SUPPORTED_VERSIONS};
 use super::message::{Certificate, ClientHello, Message, ServerHello};
+use super::{VERSION_DTLS12, VERSION_DTLS13};
 use crate::alert::AlertDescription;
-use crate::config::HandshakeConfig;
+use crate::config::{DtlsVersion, ExtendedMasterSecretType, HandshakeConfig};
 use crate::curve::named_curve::NamedCurveKeypair;
 use crate::extension::extension_use_srtp::SrtpProtectionProfile;
 use crate::handshake::HandshakeType;
@@ -66,8 +66,14 @@ impl ClientHandshake {
             .ok_or(Error::ErrNoSupportedEllipticCurves)?;
         let key_pair = group.generate_keypair_with_crypto(common.crypto())?;
 
+        let allows_dtls12 = config.min_version == DtlsVersion::V1_2;
+        let versions: &[u16] = if allows_dtls12 {
+            &[VERSION_DTLS13, VERSION_DTLS12]
+        } else {
+            &[VERSION_DTLS13]
+        };
         let mut extensions = vec![
-            extension::supported_versions(&[VERSION_DTLS13])?,
+            extension::supported_versions(versions)?,
             extension::supported_groups(&common.groups())?,
             extension::signature_algorithms(&config.local_signature_schemes)?,
             key_share(&key_pair)?,
@@ -79,16 +85,20 @@ impl ClientHandshake {
         if !config.server_name.is_empty() && config.server_name.parse::<IpAddr>().is_err() {
             extensions.push(server_name_extension(&config.server_name)?);
         }
+        if allows_dtls12 {
+            let extended_master_secret =
+                config.extended_master_secret != ExtendedMasterSecretType::Disable;
+            extensions.extend(extension::only_for_dtls12(extended_master_secret));
+        }
+        let suites13 = config.local_cipher_suites13.iter().map(|suite| suite.id);
+        // They are empty if DTLS 1.2 is not allowed.
+        let suites12 = config.local_cipher_suites.iter().copied();
         let hello = ClientHello {
             legacy_version: LEGACY_VERSION,
             random: common.random()?,
             legacy_session_id: vec![],
             legacy_cookie: vec![],
-            cipher_suites: config
-                .local_cipher_suites13
-                .iter()
-                .map(|suite| suite.id as u16)
-                .collect(),
+            cipher_suites: suites13.chain(suites12).map(|id| id as u16).collect(),
             legacy_compression_methods: vec![0],
             extensions,
         };
@@ -117,10 +127,19 @@ impl ClientHandshake {
         body: &[u8],
     ) -> StepResult<Vec<Action>> {
         if self.step == Step::ServerHello {
+            let may_fall_back =
+                self.common.config.min_version == DtlsVersion::V1_2 && self.retry_suite.is_none();
+            // Only DTLS 1.2 has this message.
+            if handshake_type == HandshakeType::HelloVerifyRequest && may_fall_back {
+                return Ok(vec![Action::UseDtls12]);
+            }
             if handshake_type != HandshakeType::ServerHello {
                 return Err(unexpected());
             }
             let hello = ServerHello::decode(body)?;
+            if may_fall_back && hello.legacy_version == LEGACY_VERSION && !has_version(&hello) {
+                return Ok(vec![Action::UseDtls12]);
+            }
             return if hello.is_hello_retry_request() {
                 self.read_retry(&hello, body)
             } else {
@@ -175,6 +194,11 @@ impl ClientHandshake {
         Ok(vec![])
     }
 
+    /// The ClientHello that was sent last.
+    pub(crate) fn hello(&self) -> &ClientHello {
+        &self.hello
+    }
+
     fn keys(&self) -> Result<&HandshakeKeys> {
         self.keys.as_ref().ok_or_else(no_keys)
     }
@@ -192,12 +216,7 @@ impl ClientHandshake {
     /// the extensions (RFC 9846 sections 4.2.3 and 4.2.4).
     fn check_hello(&self, hello: &ServerHello) -> StepResult<(CipherSuite13, Extensions)> {
         // Without it, the server has selected DTLS 1.2.
-        if hello.legacy_version != LEGACY_VERSION
-            || !hello
-                .extensions
-                .iter()
-                .any(|extension| extension.extension_type == SUPPORTED_VERSIONS)
-        {
+        if hello.legacy_version != LEGACY_VERSION || !has_version(hello) {
             return Err(Failure::new(
                 AlertDescription::ProtocolVersion,
                 Error::ErrUnsupportedProtocolVersion,
@@ -403,6 +422,12 @@ impl ClientHandshake {
         });
         self.common.send(&none, actions)
     }
+}
+
+/// Whether the server says which version it has selected, as DTLS 1.3 does.
+fn has_version(hello: &ServerHello) -> bool {
+    let mut extensions = hello.extensions.iter();
+    extensions.any(|extension| extension.extension_type == SUPPORTED_VERSIONS)
 }
 
 fn no_keys() -> Error {
