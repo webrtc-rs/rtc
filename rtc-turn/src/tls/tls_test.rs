@@ -864,7 +864,7 @@ mod allocate_through_tls {
         };
         let mut client = Client::new(
             ClientConfig {
-                turn_serv_addr: SERVER_ADDR.to_owned(),
+                turn_serv_addr: Some(SERVER_ADDR.parse().unwrap()),
                 local_addr: CLIENT_ADDR.parse().unwrap(),
                 transport_protocol: TransportProtocol::TCP,
                 username: "alice".to_owned(),

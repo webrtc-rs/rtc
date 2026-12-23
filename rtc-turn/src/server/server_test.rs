@@ -664,7 +664,7 @@ fn existing_client_can_allocate_forward_and_release_without_network_io() {
     .unwrap();
     let mut client = Client::new(
         ClientConfig {
-            turn_serv_addr: server_addr.to_string(),
+            turn_serv_addr: Some(server_addr),
             local_addr: client_addr,
             username: "alice".into(),
             password: "password".into(),

@@ -6,7 +6,7 @@ use sansio::Protocol;
 use shared::error::{Error, Result};
 use shared::{TransportContext, TransportMessage, TransportProtocol};
 use std::io::{ErrorKind, Write};
-use std::net::UdpSocket;
+use std::net::{ToSocketAddrs, UdpSocket};
 use std::str::FromStr;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -80,18 +80,21 @@ fn main() -> Result<()> {
     let peer_addr = pinger.local_addr()?;
     let mut pinger = Some(pinger);
 
-    let turn_server_addr = format!("{host}:{port}");
+    // The client does no I/O, so the application looks up the server.
+    let turn_server_addr = format!("{host}:{port}")
+        .to_socket_addrs()?
+        .find(|addr| addr.is_ipv4() == local_addr.is_ipv4())
+        .ok_or_else(|| Error::Other(format!("{host} has no address of the right family")))?;
 
     let cfg = ClientConfig::default()
-        .with_stun_serv_addr(turn_server_addr.clone())
+        .with_stun_serv_addr(turn_server_addr)
         .with_turn_serv_addr(turn_server_addr)
         .with_local_addr(local_addr)
         .with_transport_protocol(TransportProtocol::UDP)
         .with_username(cred[0].to_string())
         .with_password(cred[1].to_string())
         .with_realm(realm.to_string())
-        .with_software(String::new())
-        .with_rto_in_ms(0);
+        .with_software(String::new());
 
     // An application selects the crypto provider; library code never resolves a default.
     let provider = crypto::default_provider().map_err(|e| Error::Other(e.to_string()))?;

@@ -864,6 +864,9 @@ pub enum Error {
     #[error("password is empty")]
     ErrPasswordEmpty,
 
+    /// A server and the local address are not of the same address family.
+    #[error("the addresses are not of the same family")]
+    ErrAddressFamilyMismatch,
     /// Indicates we were unable to parse a candidate address.
     #[error("failed to parse address")]
     ErrAddressParseFailed,

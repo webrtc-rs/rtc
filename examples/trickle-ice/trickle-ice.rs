@@ -301,7 +301,7 @@ async fn run_main_loop(cli: Cli, ws_addr: SocketAddr) -> Result<()> {
             // Resolve TURN server address
             use tokio::net::lookup_host;
             let mut addrs = lookup_host(&turn_server_str as &str).await?;
-            if let Some(addr) = addrs.next() {
+            if let Some(addr) = addrs.find(|addr| addr.is_ipv4() == local_addr.is_ipv4()) {
                 turn_server_addr = Some(addr);
                 println!(
                     "Connecting to TURN server: {} (resolved to {})",
@@ -309,15 +309,14 @@ async fn run_main_loop(cli: Cli, ws_addr: SocketAddr) -> Result<()> {
                 );
 
                 let cfg = TurnClientConfig::default()
-                    .with_stun_serv_addr(turn_server_str.clone())
-                    .with_turn_serv_addr(turn_server_str.clone())
+                    .with_stun_serv_addr(addr)
+                    .with_turn_serv_addr(addr)
                     .with_local_addr(local_addr)
                     .with_transport_protocol(TransportProtocol::UDP)
                     .with_username(cred[0].to_string())
                     .with_password(cred[1].to_string())
                     .with_realm(cli.turn_realm.to_string())
-                    .with_software(String::new())
-                    .with_rto_in_ms(0);
+                    .with_software(String::new());
 
                 let mut client = TurnClient::new(cfg, crypto::default_provider()?)?;
                 let tid = client.allocate(Instant::now())?;

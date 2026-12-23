@@ -37,9 +37,9 @@ target_count = 37
 "stats" = "8b213ad10079c9f846e15c28023dcb3ea50de9a5e1e99b8bb23fc10beb685dd6"
 "swap-tracks" = "784c362de4d486580eea7b6fbf08204127711a428742a8f4a3b3df173a5cf18b"
 "test-data" = "7d2d77cc4271336436789e469a9ad15909e5a74999a3f28c58681137fa4d481c"
-"trickle-ice" = "aea6c2a99a0dd96fccbfd83b3d4aced959ebab56f83ee7666b3bad9d4bf653fa"
+"trickle-ice" = "3140dad6b3d8ec21ef18c66781c2684ff02474c7a1cda03a8a3fc2f8adee6938"
 "trickle-ice-host" = "c8b881bb0b5c8ac4dd468532dbc4f103742360a90eb14694938eba3718492ea1"
-"trickle-ice-relay" = "d2049d3e5592442425c8ce66fff14378ddf4fbdb60484c2d276fc477b2fe4dc6"
+"trickle-ice-relay" = "42eb0129580120f0c0b1496e3edb1cdf79d00593733defeb57c98134d957b380"
 "trickle-ice-srflx" = "8f9d9f4633d79207d1c2741d9b143ae148982a521eecf1532527c0a3d4a41835"
 
 [gaps.hevc]
