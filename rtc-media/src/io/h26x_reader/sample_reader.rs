@@ -1,3 +1,4 @@
+use crate::io::H26xCodec;
 use bytes::{Bytes, BytesMut};
 use shared::error::{Error, Result};
 use std::io::Read;
@@ -25,12 +26,10 @@ pub struct H26xSampleReader<R: Read> {
 
 impl<R: Read> H26xSampleReader<R> {
     /// Wraps `reader`, buffering up to `capacity` bytes.
-    ///
-    /// Set `is_hevc` for H.265; the two codecs differ in how NAL headers are parsed.
-    pub fn new(reader: R, capacity: usize, is_hevc: bool) -> Self {
+    pub fn new(reader: R, capacity: usize, codec: H26xCodec) -> Self {
         Self {
-            reader: H26xReader::new(reader, capacity, is_hevc),
-            is_hevc,
+            reader: H26xReader::new(reader, capacity, codec),
+            is_hevc: codec == H26xCodec::H265,
             pending_hevc_nals: vec![],
         }
     }
@@ -145,7 +144,7 @@ mod tests {
             0x00, 0x00, 0x00, 0x01, 0x44, 0x01, 0x03, //
             0x00, 0x00, 0x00, 0x01, 0x28, 0x01, 0xaa, //
         ];
-        let mut reader = H26xSampleReader::new(Cursor::new(stream), 1024, true);
+        let mut reader = H26xSampleReader::new(Cursor::new(stream), 1024, H26xCodec::H265);
 
         let sample = reader.next_sample()?;
 
@@ -171,7 +170,7 @@ mod tests {
             0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x06, 0xe2, //
             0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21, //
         ];
-        let mut reader = H26xSampleReader::new(Cursor::new(stream), 1024, false);
+        let mut reader = H26xSampleReader::new(Cursor::new(stream), 1024, H26xCodec::H264);
 
         let sps = reader.next_sample()?;
         assert!(!sps.timed);

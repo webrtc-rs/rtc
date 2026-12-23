@@ -16,7 +16,7 @@ fn test_h26x_writer_h264() {
 
 #[test]
 fn test_h26x_writer_h265_single_nal_preserves_header() {
-    let mut writer = H26xWriter::new(Vec::<u8>::new(), true);
+    let mut writer = H26xWriter::new(Vec::<u8>::new(), H26xCodec::H265);
 
     writer
         .write_rtp(&Packet::new(
@@ -40,7 +40,7 @@ fn test_h26x_writer_h265_flushes_exact_full_tail_fragment() {
 
     assert_eq!(packets.len(), 2, "expected two H265 FU packets");
 
-    let mut writer = H26xWriter::new(Vec::<u8>::new(), true);
+    let mut writer = H26xWriter::new(Vec::<u8>::new(), H26xCodec::H265);
 
     writer
         .write_rtp(&Packet::new(Default::default(), packets[0].clone()))
@@ -90,7 +90,7 @@ const H265_FU_END: u8 = 0x40;
 
 #[test]
 fn test_h26x_writer_h265_fragments_are_bounded() {
-    let mut writer = H26xWriter::new(Vec::<u8>::new(), true);
+    let mut writer = H26xWriter::new(Vec::<u8>::new(), H26xCodec::H265);
     let chunk = vec![0xaa; 60_000];
     writer.write_rtp(&h265_fu(H265_FU_START, &chunk)).unwrap();
     let mut errors = 0;
@@ -111,7 +111,7 @@ fn test_h26x_writer_h265_fragments_are_bounded() {
 /// Fragments whose NAL unit's start was lost used to be written without a header.
 #[test]
 fn test_h26x_writer_h265_needs_a_start_fragment() {
-    let mut writer = H26xWriter::new(Vec::<u8>::new(), true);
+    let mut writer = H26xWriter::new(Vec::<u8>::new(), H26xCodec::H265);
     writer.write_rtp(&h265_fu(0, &[1])).unwrap();
     assert!(writer.buffer.is_empty());
     writer.write_rtp(&h265_fu(H265_FU_END, &[2])).unwrap();

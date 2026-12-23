@@ -4,6 +4,7 @@ use clap::Parser;
 use env_logger::Target;
 use log::{debug, error, trace};
 use rtc::interceptor::Registry;
+use rtc::media::io::H26xCodec;
 use rtc::media::io::h26x_reader::H26xSampleReader;
 use rtc::media::io::ogg_reader::OggReader;
 use rtc::media_stream::MediaStreamTrack;
@@ -553,7 +554,12 @@ async fn stream_video(
     // Open video file
     let file = File::open(&video_file_name)?;
     let reader = BufReader::new(file);
-    let mut video_reader = H26xSampleReader::new(reader, 1_048_576, is_hevc);
+    let h26x_codec = if is_hevc {
+        H26xCodec::H265
+    } else {
+        H26xCodec::H264
+    };
+    let mut video_reader = H26xSampleReader::new(reader, 1_048_576, h26x_codec);
 
     // It is important to use a time.Ticker instead of time.Sleep because
     // * avoids accumulating skew, just calling time.Sleep didn't compensate for the time spent parsing the data

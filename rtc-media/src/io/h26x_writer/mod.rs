@@ -9,7 +9,7 @@ use rtp::codec::h264::H264Packet;
 use rtp::codec::h265::{H265Packet, H265Payload};
 use rtp::packetizer::Depacketizer;
 
-use crate::io::Writer;
+use crate::io::{H26xCodec, Writer};
 use shared::error::{Error, Result};
 
 const NALU_TTYPE_STAP_A: u32 = 24;
@@ -57,11 +57,11 @@ impl H26xPacket {
 
 /// H26xWriter is used to take RTP packets, parse them and
 /// write the data to an io.Writer.
-/// Supports both H264 and H265 codecs based on the is_hevc flag.
+/// Supports both H264 and H265 codecs based on the codec.
 pub struct H26xWriter<W: Write> {
     writer: W,
     packet: H26xPacket,
-    is_hevc: bool,
+    codec: H26xCodec,
     // H264-specific fields
     has_key_frame: bool,
     // H265-specific fields
@@ -70,16 +70,14 @@ pub struct H26xWriter<W: Write> {
 
 impl<W: Write> H26xWriter<W> {
     /// new initializes a new H26x writer with an io.Writer output
-    /// is_hevc: true for H265, false for H264
-    pub fn new(writer: W, is_hevc: bool) -> Self {
+    pub fn new(writer: W, codec: H26xCodec) -> Self {
         H26xWriter {
             writer,
-            packet: if is_hevc {
-                H26xPacket::H265(H265Packet::default())
-            } else {
-                H26xPacket::H264(H264Packet::default())
+            packet: match codec {
+                H26xCodec::H264 => H26xPacket::H264(H264Packet::default()),
+                H26xCodec::H265 => H26xPacket::H265(H265Packet::default()),
             },
-            is_hevc,
+            codec,
             has_key_frame: false,
             buffer: BytesMut::new(),
         }
@@ -93,10 +91,9 @@ impl<W: Write> Writer for H26xWriter<W> {
             return Ok(());
         }
 
-        if self.is_hevc {
-            self.write_h265(packet)
-        } else {
-            self.write_h264(packet)
+        match self.codec {
+            H26xCodec::H264 => self.write_h264(packet),
+            H26xCodec::H265 => self.write_h265(packet),
         }
     }
 

@@ -8,6 +8,7 @@ use clap::Parser;
 use env_logger::Target;
 use log::{error, trace};
 use rtc::interceptor::Registry;
+use rtc::media::io::H26xCodec;
 use rtc::media::io::Writer;
 use rtc::media::io::h26x_writer::H26xWriter;
 use rtc::media::io::ogg_writer::OggWriter;
@@ -306,8 +307,13 @@ async fn run(
 
     println!("listening {}...", socket.local_addr()?);
 
+    let h26x_codec = if is_hevc {
+        H26xCodec::H265
+    } else {
+        H26xCodec::H264
+    };
     let mut video_writer: Option<H26xWriter<File>> = if let Some(ref video_file_name) = video_file {
-        Some(H26xWriter::new(File::create(video_file_name)?, is_hevc))
+        Some(H26xWriter::new(File::create(video_file_name)?, h26x_codec))
     } else {
         None
     };
