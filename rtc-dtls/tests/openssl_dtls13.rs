@@ -395,6 +395,30 @@ fn as_server_of_openssl() {
     as_server("SRTP", srtp, &["-use_srtp", "SRTP_AES128_CM_SHA1_80"]);
 }
 
+/// OpenSSL allows only the group, so it is used, except where it says otherwise.
+#[test]
+#[ignore = "needs OpenSSL 4.1 or later"]
+fn hybrid_group_with_openssl() {
+    const ONLY: [&str; 2] = ["-groups", "X25519MLKEM768"];
+    let ecdsa = PemFiles::ecdsa();
+    let first = || vec![NamedCurve::X25519MlKem768, NamedCurve::X25519];
+    let hybrid = || config().with_named_curves(first());
+    as_client("hybrid", hybrid(), &ecdsa, &ONLY);
+    as_client("retry for the hybrid", config(), &ecdsa, &ONLY);
+    as_client("no hybrid", hybrid(), &ecdsa, &["-groups", "X25519"]);
+    for cookie_exchange in [CookieExchange::Always, CookieExchange::Never] {
+        let config = || config().with_cookie_exchange(cookie_exchange);
+        let what = |name| format!("{name}, {cookie_exchange:?}");
+        as_server(&what("hybrid"), config(), &ONLY);
+        let both = ["-groups", "X25519:X25519MLKEM768"];
+        let hybrid = config().with_named_curves(first());
+        as_server(&what("retry for the hybrid"), hybrid, &both);
+    }
+    let dtls12 = config().with_version_range(DtlsVersion::V1_2, DtlsVersion::V1_3);
+    let dtls12 = dtls12.with_named_curves(first());
+    accept("DTLS 1.2", dtls12, &["-dtls1_2"], DtlsVersion::V1_2);
+}
+
 #[test]
 #[ignore = "needs OpenSSL 4.1 or later"]
 fn every_suite_with_openssl() {

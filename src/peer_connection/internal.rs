@@ -161,6 +161,7 @@ impl RTCPeerConnection {
             srtp_profile_selection: setting_engine.srtp_profile_selection,
             dtls_cipher_suites: setting_engine.dtls_cipher_suites.clone(),
             dtls_version_range: setting_engine.dtls_version_range,
+            dtls_named_curves: setting_engine.dtls_named_curves.clone(),
             dtls_flight_interval: setting_engine.dtls_flight_interval,
             dtls_maximum_retransmit_number: setting_engine.dtls_maximum_retransmit_number,
             allow_insecure_verification_algorithm: setting_engine

@@ -6,6 +6,7 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use rtc::{
     data_channel::RTCDataChannelId,
+    dtls::curve::named_curve::NamedCurve,
     ice::mdns::MulticastDnsMode,
     interceptor::{ReceiverReportBuilder, Registry, SenderReportBuilder, Slot},
     mdns::{MDNS_DEST_ADDR, Mdns, MdnsConfig},
@@ -288,6 +289,9 @@ impl Peer {
         let mut settings = SettingEngineBuilder::new();
         if let Some((min, max)) = dtls.versions {
             settings = settings.with_dtls_version_range(min, max);
+        }
+        if dtls.hybrid {
+            settings = settings.with_dtls_named_curves(vec![NamedCurve::X25519MlKem768]);
         }
         if dtls.sped {
             settings = settings.with_ice_sped(IceSpedMode::Negotiated);

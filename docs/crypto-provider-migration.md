@@ -411,13 +411,14 @@ stalled handshake.
 
 The built-in providers are **composite**: each uses its primary backend where that backend is
 strong and RustCrypto elsewhere. `ring` supplies SHA-256, SHA-384, HKDF, AEAD, key exchange and
-signatures; AES-CTR, CCM, CBC, MD5 and HMAC-SHA1 come from RustCrypto because `ring`'s SHA-1 does
+signatures; ML-KEM, AES-CTR, CCM, CBC, MD5 and HMAC-SHA1 come from RustCrypto because `ring`'s SHA-1 does
 not use the ARMv8 instructions. `aws-lc-rs` keeps its own SHA-1, which is faster than both.
 
 Randomness for protocol values — DTLS randoms and record IVs, cookies, transaction IDs — comes
 from an OS-seeded, periodically reseeded thread-local CSPRNG rather than a per-call read of the
 operating system, which measured 100-250x slower and showed up directly on the DTLS record path.
-Keypair generation and signing still use the backend's own RNG.
+Keypair generation and signing still use the backend's own RNG, except that ML-KEM next to `ring`
+uses that CSPRNG too.
 
 After these choices, SRTP and DTLS per-packet throughput is at parity with, or better than,
 pre-`rtc-crypto` releases on the default provider. `aws-lc-rs` is faster on the SRTP AES-CM/HMAC

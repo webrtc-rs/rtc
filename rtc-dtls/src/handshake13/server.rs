@@ -1,7 +1,7 @@
 //! The handshake of a server (RFC 9846 section 4, RFC 9147 section 5).
 
 use super::VERSION_DTLS13;
-use super::client::{LEGACY_VERSION, complete_exchange};
+use super::client::{LEGACY_VERSION, exchange_failure};
 use super::common::{
     Action, Common, Failure, HandshakeKeys, StepResult, illegal, missing, unexpected,
 };
@@ -212,7 +212,7 @@ impl ServerHandshake {
                 )
             })?;
         let group = config
-            .local_named_curves
+            .local_named_curves13
             .iter()
             .find(|curve| groups.contains(&(**curve as u16)))
             .ok_or_else(|| {
@@ -221,12 +221,21 @@ impl ServerHandshake {
                     Error::ErrNoSupportedEllipticCurves,
                 )
             })?;
-        let key_share = config.local_named_curves.iter().find_map(|curve| {
+        let key_share_for = |curve: NamedCurve| {
             key_shares
                 .iter()
-                .find(|key_share| key_share.group == *curve as u16)
-                .map(|key_share| (*curve, key_share.key_exchange.clone()))
-        });
+                .find(|key_share| key_share.group == curve as u16)
+                .map(|key_share| (curve, key_share.key_exchange.clone()))
+        };
+        // The hybrid is better than the others, but its keys are big. So it is used if the client has
+        // sent one already, and is only asked for if it is our favourite.
+        let hybrid = NamedCurve::X25519MlKem768;
+        let curves = &config.local_named_curves13;
+        let key_share = match key_share_for(hybrid) {
+            Some(key_share) if curves.contains(&hybrid) => Some(key_share),
+            None if *group == hybrid && curves.first() == Some(&hybrid) => None,
+            _ => curves.iter().copied().find_map(key_share_for),
+        };
         Ok(Selection {
             suite: *suite,
             key_share,
@@ -295,12 +304,15 @@ impl ServerHandshake {
             })?;
         let encrypted_extensions = self.encrypted_extensions(state, group, extensions)?;
 
-        let mut key_pair = group.generate_keypair_with_crypto(self.common.crypto())?;
+        let (key_exchange, shared_secret) = self
+            .common
+            .crypto()
+            .respond_key_exchange(group.crypto_algorithm()?, &key_exchange)
+            .map_err(exchange_failure)?;
         let key_share = KeyShareEntry {
             group: group as u16,
-            key_exchange: key_pair.public_key.clone(),
+            key_exchange,
         };
-        let shared_secret = complete_exchange(&mut key_pair, &key_exchange)?;
         let hello = server_hello(
             self.common.random()?,
             suite,
@@ -402,7 +414,10 @@ impl ServerHandshake {
             answer.push(extension::use_srtp(&[profile])?);
         }
         // The client may start with a better group the next time (RFC 9846 section 4.3.7).
-        if config.local_named_curves.first() != Some(&group) {
+        // There is none better than the hybrid.
+        let is_best = group == NamedCurve::X25519MlKem768
+            || config.local_named_curves13.first() == Some(&group);
+        if !is_best {
             answer.push(extension::supported_groups(&self.common.groups())?);
         }
         Ok(answer)

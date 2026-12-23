@@ -9,7 +9,7 @@ use super::server::ServerHandshake;
 use crate::alert::AlertDescription::{self, *};
 use crate::config::{ClientAuthType, ConfigBuilder, CookieExchange, DtlsVersion};
 use crate::crypto::Certificate as OwnCertificate;
-use crate::curve::named_curve::NamedCurve;
+use crate::curve::named_curve::NamedCurve::{self, *};
 use crate::extension::RawExtension;
 use crate::extension::extension_use_srtp::SrtpProtectionProfile;
 use crate::handshake::HandshakeType;
@@ -303,6 +303,193 @@ fn a_key_share_has_to_be_a_valid_key() {
             );
         });
     });
+}
+
+/// A public value for the hybrid from random keys, of the client or of the server.
+fn hybrid_value(of_client: bool) -> Vec<u8> {
+    let provider = crypto::default_provider().unwrap();
+    let hybrid = crypto::KeyExchangeAlgorithm::X25519MlKem768;
+    let exchange = provider.crypto().start_key_exchange(hybrid).unwrap();
+    if of_client {
+        return exchange.public_key().to_vec();
+    }
+    let answer = provider
+        .crypto()
+        .respond_key_exchange(hybrid, exchange.public_key());
+    answer.unwrap().0
+}
+
+/// The checks of RFC 10024 sections 4.2 and 4.3.
+#[test]
+fn a_hybrid_key_share_has_to_be_valid() {
+    const ENCAPSULATION_KEY: usize = 1184;
+    const CIPHERTEXT: usize = 1088;
+    let configs = || {
+        let hybrid = || config().with_named_curves(vec![X25519MlKem768]);
+        (hybrid(), hybrid())
+    };
+    let client_value = hybrid_value(true);
+    let mut big_number = client_value.clone();
+    big_number[..3].fill(0xff);
+    let mut small_order = client_value.clone();
+    small_order[ENCAPSULATION_KEY..].fill(0);
+    let short = client_value[..ENCAPSULATION_KEY].to_vec();
+    let long = [client_value.as_slice(), &[0]].concat();
+    for value in [big_number, small_order, short, long, vec![9; 32]] {
+        rejects_from(configs(), Server, 0, IllegalParameter, |_, body| {
+            edit_client_hello(body, |hello| {
+                let shares = [share(X25519MlKem768, value)];
+                let shares = extension::client_key_shares(&shares).unwrap();
+                replace(&mut hello.extensions, shares);
+            });
+        });
+    }
+
+    let server_value = hybrid_value(false);
+    let mut small_order = server_value.clone();
+    small_order[CIPHERTEXT..].fill(0);
+    let short = server_value[1..].to_vec();
+    let long = [server_value.as_slice(), &[0]].concat();
+    let answer = |value| {
+        move |_: &mut HandshakeType, body: &mut Vec<u8>| {
+            edit_server_hello(body, |hello| {
+                let share = share(X25519MlKem768, value);
+                let share = extension::server_key_share(&share).unwrap();
+                replace(&mut hello.extensions, share);
+            });
+        }
+    };
+    for value in [small_order, short, long, vec![9; 32]] {
+        rejects_from(configs(), Client, 0, IllegalParameter, answer(value));
+    }
+}
+
+#[test]
+fn only_a_wrong_public_value_is_the_fault_of_the_peer() {
+    use super::client::exchange_failure;
+    use crypto::CryptoError;
+    for (error, alert) in [
+        (CryptoError::InvalidPublicKey, IllegalParameter),
+        (CryptoError::Provider("broken".into()), InternalError),
+        (CryptoError::RandomnessFailed, InternalError),
+    ] {
+        assert_eq!(exchange_failure(error).alert, Some(alert));
+    }
+}
+
+/// The groups of the key shares in each ClientHello, the group of the ServerHello, and whether the
+/// server says that it likes others better.
+fn groups_used(client: &[NamedCurve], server: &[NamedCurve]) -> (Vec<Vec<u16>>, u16, bool) {
+    let mut offered = vec![];
+    let mut selected = 0;
+    let mut is_told = false;
+    let client = config().with_named_curves(client.to_vec());
+    let server = config().with_named_curves(server.to_vec());
+    run(client, server, |_, _, handshake_type, body| {
+        // That of a retry is replaced by that of the ServerHello.
+        if *handshake_type == HandshakeType::ServerHello {
+            let hello = ServerHello::decode(body).unwrap();
+            let mut extensions = hello.extensions.iter();
+            if let Some(share) = extensions.find(|it| it.extension_type == KEY_SHARE) {
+                selected = u16::from_be_bytes(share.data[..2].try_into().unwrap());
+            }
+        } else if *handshake_type == HandshakeType::ClientHello {
+            let hello = ClientHello::decode(body).unwrap();
+            let extensions = Extensions::parse(&hello.extensions, Context::ClientHello);
+            let shares = extensions.unwrap().key_shares.unwrap();
+            offered.push(shares.iter().map(|share| share.group).collect());
+        } else if let Ok(Message::EncryptedExtensions(extensions)) =
+            Message::decode(*handshake_type, body)
+        {
+            let mut extensions = extensions.iter();
+            is_told = extensions.any(|it| it.extension_type == SUPPORTED_GROUPS);
+        }
+    })
+    .unwrap();
+    (offered, selected, is_told)
+}
+
+#[test]
+fn the_hybrid_is_used_if_that_costs_no_round_trip() {
+    let [x25519, hybrid, p256] = [X25519, X25519MlKem768, P256].map(|curve| curve as u16);
+    let default: &[NamedCurve] = &[];
+    let first: &[NamedCurve] = &[X25519MlKem768, X25519];
+    let both = vec![hybrid, x25519];
+    for (client, server, offered, selected, is_told) in [
+        (default, default, vec![vec![x25519]], x25519, false),
+        // The client puts it first, so it sends keys for both.
+        (first, default, vec![both.clone()], hybrid, false),
+        (first, first, vec![both.clone()], hybrid, false),
+        (
+            first,
+            &[X25519, X25519MlKem768],
+            vec![both.clone()],
+            hybrid,
+            false,
+        ),
+        (first, &[X25519], vec![both.clone()], x25519, false),
+        (first, &[P256, X25519], vec![both.clone()], x25519, true),
+        (
+            &[X25519MlKem768, P256],
+            default,
+            vec![vec![hybrid]],
+            hybrid,
+            false,
+        ),
+        // The server puts it first, so it asks for it, if the client has it.
+        (
+            default,
+            first,
+            vec![vec![x25519], vec![hybrid]],
+            hybrid,
+            false,
+        ),
+        (&[X25519], first, vec![vec![x25519]], x25519, true),
+        // The server likes it better than the key it gets, but not best.
+        (
+            &[P256, X25519MlKem768],
+            &[X25519, X25519MlKem768, P256],
+            vec![vec![p256]],
+            p256,
+            true,
+        ),
+        // There is a retry anyway.
+        (
+            &[X25519MlKem768, X25519, P256],
+            &[P256],
+            vec![both.clone(), vec![p256]],
+            p256,
+            false,
+        ),
+        (
+            &[P256, X25519MlKem768],
+            &[X25519, X25519MlKem768],
+            vec![vec![p256], vec![hybrid]],
+            hybrid,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            groups_used(client, server),
+            (offered, selected, is_told),
+            "{client:?} {server:?}"
+        );
+    }
+}
+
+/// A retry may not ask for a group that has one of the two key shares.
+#[test]
+fn a_retry_does_not_ask_for_a_key_that_is_there() {
+    for group in [X25519MlKem768, X25519] {
+        let client = config().with_named_curves(vec![X25519MlKem768, X25519, P256]);
+        let configs = (client, with_cookie());
+        rejects_from(configs, Client, 0, IllegalParameter, |_, body| {
+            edit_server_hello(body, |retry| {
+                let group = extension::selected_group(group as u16).unwrap();
+                retry.extensions.push(group);
+            });
+        });
+    }
 }
 
 #[test]

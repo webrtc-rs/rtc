@@ -386,6 +386,16 @@ pub(crate) fn handle_server_key_exchange(
         state.identity_hint.clone_from(&h.identity_hint);
         state.pre_master_secret = prf_psk_pre_master_secret(&psk);
     } else {
+        // The hybrid of DTLS 1.3 may be in our ClientHello, but it is not for this version.
+        if !cfg.local_named_curves.contains(&h.named_curve) {
+            return Err((
+                Some(Alert {
+                    alert_level: AlertLevel::Fatal,
+                    alert_description: AlertDescription::IllegalParameter,
+                }),
+                Some(Error::ErrInvalidNamedCurve),
+            ));
+        }
         let mut local_keypair = match h
             .named_curve
             .generate_keypair_with_crypto(cfg.provider().crypto())

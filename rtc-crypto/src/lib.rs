@@ -14,6 +14,8 @@ mod traits;
 
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
 mod common;
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+mod hybrid;
 pub mod providers;
 
 #[cfg(feature = "test-support")]

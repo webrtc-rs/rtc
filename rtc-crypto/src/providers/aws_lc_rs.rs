@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{self, KeyPair};
-use aws_lc_rs::{aead, agreement, digest, hkdf, hmac, tls_prf};
+use aws_lc_rs::{aead, agreement, digest, hkdf, hmac, kem, tls_prf};
 
 use crate::common;
+use crate::hybrid;
 use crate::kdf;
 use crate::{
     ActiveKeyExchange, AeadAlgorithm, AeadCipher, BlockCipherAlgorithm, CbcAlgorithm, CbcCipher,
@@ -90,7 +91,8 @@ impl RTCCrypto for AwsLcRsCrypto {
                 | CryptoAlgorithm::KeyExchange(
                     KeyExchangeAlgorithm::P256
                         | KeyExchangeAlgorithm::P384
-                        | KeyExchangeAlgorithm::X25519,
+                        | KeyExchangeAlgorithm::X25519
+                        | KeyExchangeAlgorithm::X25519MlKem768,
                 )
                 | CryptoAlgorithm::Signature(
                     SignatureScheme::Ed25519
@@ -242,7 +244,25 @@ impl RTCCrypto for AwsLcRsCrypto {
         &self,
         algorithm: KeyExchangeAlgorithm,
     ) -> Result<Box<dyn ActiveKeyExchange>, CryptoError> {
+        if algorithm == KeyExchangeAlgorithm::X25519MlKem768 {
+            let x25519 = AwsLcRsKeyExchange::start(KeyExchangeAlgorithm::X25519)?;
+            return start_hybrid(x25519);
+        }
         AwsLcRsKeyExchange::start(algorithm)
+    }
+
+    fn respond_key_exchange(
+        &self,
+        algorithm: KeyExchangeAlgorithm,
+        peer_public_key: &[u8],
+    ) -> Result<(Vec<u8>, SecretVec), CryptoError> {
+        if algorithm == KeyExchangeAlgorithm::X25519MlKem768 {
+            let x25519 = AwsLcRsKeyExchange::start(KeyExchangeAlgorithm::X25519)?;
+            return hybrid::respond(peer_public_key, encapsulate, x25519);
+        }
+        let exchange = AwsLcRsKeyExchange::start(algorithm)?;
+        let public_key = exchange.public_key().to_vec();
+        Ok((public_key, exchange.complete(peer_public_key)?))
     }
 
     fn generate_signing_key(
@@ -467,6 +487,43 @@ impl ActiveKeyExchange for AwsLcRsKeyExchange {
     }
 }
 
+/// Starts X25519MLKEM768 on the side of the client.
+fn start_hybrid(
+    x25519: Box<dyn ActiveKeyExchange>,
+) -> Result<Box<dyn ActiveKeyExchange>, CryptoError> {
+    let failed = |_| CryptoError::Provider("ML-KEM key generation failed".into());
+    let key = kem::DecapsulationKey::generate(&kem::ML_KEM_768).map_err(failed)?;
+    let encapsulation_key = key.encapsulation_key().map_err(failed)?;
+    let encapsulation_key = encapsulation_key.key_bytes().map_err(failed)?;
+    Ok(hybrid::start(
+        encapsulation_key.as_ref(),
+        Box::new(key),
+        x25519,
+    ))
+}
+
+impl hybrid::Decapsulate for kem::DecapsulationKey {
+    fn decapsulate(&self, ciphertext: &[u8]) -> Result<SecretVec, CryptoError> {
+        kem::DecapsulationKey::decapsulate(self, ciphertext.into())
+            .map(|secret| SecretVec::new(secret.as_ref().to_vec()))
+            .map_err(|_| CryptoError::Provider("ML-KEM decapsulation failed".into()))
+    }
+}
+
+/// Makes a secret for `key`. AWS-LC checks the key (FIPS 203 section 7.2) only here, so an error is
+/// one of the key.
+fn encapsulate(key: &[u8]) -> Result<(Vec<u8>, SecretVec), CryptoError> {
+    let key = kem::EncapsulationKey::new(&kem::ML_KEM_768, key)
+        .map_err(|_| CryptoError::InvalidPublicKey)?;
+    let (ciphertext, secret) = key
+        .encapsulate()
+        .map_err(|_| CryptoError::InvalidPublicKey)?;
+    Ok((
+        ciphertext.as_ref().to_vec(),
+        SecretVec::new(secret.as_ref().to_vec()),
+    ))
+}
+
 /// The ECDSA signing algorithm for `scheme`; callers pass only ECDSA signing schemes.
 fn ecdsa_signing_algorithm(scheme: SignatureScheme) -> &'static signature::EcdsaSigningAlgorithm {
     match scheme {
@@ -619,7 +676,8 @@ fn agreement_algorithm(algorithm: KeyExchangeAlgorithm) -> &'static agreement::A
     match algorithm {
         KeyExchangeAlgorithm::P256 => &agreement::ECDH_P256,
         KeyExchangeAlgorithm::P384 => &agreement::ECDH_P384,
-        KeyExchangeAlgorithm::X25519 => &agreement::X25519,
+        // Of the hybrid, this is the part that is an agreement.
+        KeyExchangeAlgorithm::X25519 | KeyExchangeAlgorithm::X25519MlKem768 => &agreement::X25519,
     }
 }
 

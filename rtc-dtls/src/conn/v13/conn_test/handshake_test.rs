@@ -49,6 +49,29 @@ fn a_retry_asks_for_a_group_that_the_server_supports() {
 }
 
 #[test]
+fn the_hybrid_group_takes_two_datagrams_but_no_round_trip() {
+    let hybrid = vec![NamedCurve::X25519MlKem768, NamedCurve::X25519];
+    let mut net = Net::new(config().with_named_curves(hybrid.clone()), config());
+    net.connect();
+    assert_eq!(net.now - net.started, 3 * DELAY);
+    // Two for the ClientHello and one for the Finished.
+    assert_eq!(net.sent[0], 3);
+    assert!(net.largest <= 1200);
+    net.exchange();
+
+    // The default is one datagram and another group.
+    let mut net = Net::new(config(), config());
+    net.connect();
+    assert_eq!(net.sent[0], 2);
+
+    // A server that puts it first asks for it.
+    let mut net = Net::new(config(), config().with_named_curves(hybrid));
+    net.connect();
+    assert_eq!(net.now - net.started, 5 * DELAY);
+    net.exchange();
+}
+
+#[test]
 fn a_key_share_that_is_there_is_better_than_a_round_trip() {
     let client = config().with_named_curves(vec![NamedCurve::X25519, NamedCurve::P256]);
     let server = config().with_named_curves(vec![NamedCurve::P256, NamedCurve::X25519]);

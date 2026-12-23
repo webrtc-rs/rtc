@@ -317,7 +317,7 @@ impl Common {
     /// The code points of our groups, the favourite first.
     pub(crate) fn groups(&self) -> Vec<u16> {
         self.config
-            .local_named_curves
+            .local_named_curves13
             .iter()
             .map(|curve| *curve as u16)
             .collect()

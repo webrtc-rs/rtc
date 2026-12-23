@@ -36,6 +36,7 @@ CRYPTO_IMPLEMENTATIONS = {
     "ctr",
     "cbc",
     "ccm",
+    "ml-kem",
     "md-5",
     "subtle",
     "x25519-dalek",

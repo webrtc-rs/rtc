@@ -94,6 +94,16 @@ fn key_exchange_is_interoperable() {
         let right_secret = right.complete(&left_public).unwrap();
         assert_eq!(left_secret.as_ref(), right_secret.as_ref());
     }
+
+    let hybrid = KeyExchangeAlgorithm::X25519MlKem768;
+    for (client, server) in [(ring.crypto(), aws.crypto()), (aws.crypto(), ring.crypto())] {
+        let exchange = client.start_key_exchange(hybrid).unwrap();
+        let (public_key, server_secret) = server
+            .respond_key_exchange(hybrid, exchange.public_key())
+            .unwrap();
+        let client_secret = exchange.complete(&public_key).unwrap();
+        assert_eq!(client_secret.as_ref(), server_secret.as_ref());
+    }
 }
 
 #[test]

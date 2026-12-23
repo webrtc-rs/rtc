@@ -4,7 +4,14 @@ use super::*;
 
 /// Client authentication, a retry and small datagrams give as many records as possible.
 fn long_handshake(mtu: usize) -> Net {
-    let client = config().with_mtu(mtu).with_maximum_retransmit_number(40);
+    long_handshake_with(mtu, vec![])
+}
+
+fn long_handshake_with(mtu: usize, named_curves: Vec<NamedCurve>) -> Net {
+    let client = config()
+        .with_named_curves(named_curves)
+        .with_mtu(mtu)
+        .with_maximum_retransmit_number(40);
     let server = config()
         .with_mtu(mtu)
         .with_maximum_retransmit_number(40)
@@ -15,13 +22,20 @@ fn long_handshake(mtu: usize) -> Net {
 
 #[test]
 fn the_loss_of_any_datagram_is_repaired() {
-    for mtu in [256, 1200] {
-        let mut whole = long_handshake(mtu);
+    let hybrid = vec![NamedCurve::X25519MlKem768, NamedCurve::X25519];
+    for (mtu, named_curves) in [
+        (256, vec![]),
+        (1200, vec![]),
+        (256, hybrid.clone()),
+        (1200, hybrid),
+    ] {
+        let new_handshake = || long_handshake_with(mtu, named_curves.clone());
+        let mut whole = new_handshake();
         whole.connect();
         whole.run_for(Duration::from_secs(10));
         for side in [Side::Client, Side::Server] {
             for lost in 0..whole.sent[side as usize] {
-                let mut net = long_handshake(mtu).with_fate(move |from, index, _| {
+                let mut net = new_handshake().with_fate(move |from, index, _| {
                     if (from, index) == (side, lost) {
                         vec![]
                     } else {
@@ -45,7 +59,11 @@ fn a_bad_network_only_takes_longer() {
         let mut random = Random::new(seed);
         let mtu = [256, 400, 1200][random.below(3) as usize];
         let loss = random.below(40);
-        let mut net = long_handshake(mtu).with_fate(move |_, _, _| {
+        let named_curves = match random.below(2) {
+            0 => vec![],
+            _ => vec![NamedCurve::X25519MlKem768, NamedCurve::X25519],
+        };
+        let mut net = long_handshake_with(mtu, named_curves).with_fate(move |_, _, _| {
             let copies = 1 + usize::from(random.below(100) < 15);
             (0..copies)
                 .filter_map(|_| {

@@ -14,7 +14,7 @@ readme = "README.md"
 
 [features]
 default = ["crypto-ring"]
-crypto-ring = ["dep:ring", "dep:aes", "dep:ctr", "dep:ccm", "dep:md-5", "dep:hmac", "dep:sha1"]
+crypto-ring = ["dep:ring", "dep:aes", "dep:ctr", "dep:ccm", "dep:md-5", "dep:hmac", "dep:sha1", "dep:ml-kem"]
 crypto-aws-lc-rs = ["dep:aws-lc-rs", "dep:aes", "dep:ctr", "dep:ccm", "dep:md-5", "dep:hmac", "dep:sha1"]
 test-support = []
 
@@ -33,6 +33,7 @@ subtle.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 ring = { workspace = true, optional = true }
+ml-kem = { workspace = true, optional = true }
 aws-lc-rs = { workspace = true, optional = true }
 
 [dev-dependencies]

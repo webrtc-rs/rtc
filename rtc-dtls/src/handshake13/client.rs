@@ -9,7 +9,7 @@ use super::message::{Certificate, ClientHello, Message, ServerHello};
 use super::{VERSION_DTLS12, VERSION_DTLS13};
 use crate::alert::AlertDescription;
 use crate::config::{DtlsVersion, ExtendedMasterSecretType, HandshakeConfig};
-use crate::curve::named_curve::NamedCurveKeypair;
+use crate::curve::named_curve::{NamedCurve, NamedCurveKeypair};
 use crate::extension::extension_use_srtp::SrtpProtectionProfile;
 use crate::handshake::HandshakeType;
 use crate::record_layer::record_layer_header::PROTOCOL_VERSION1_2;
@@ -17,7 +17,7 @@ use crate::record13::cipher_suite::CipherSuite13;
 use crate::record13::keys::{EPOCH_APPLICATION, EPOCH_HANDSHAKE, EPOCH_PLAINTEXT};
 use crate::signature_hash_algorithm::SignatureScheme;
 use crate::state::State;
-use crypto::SecretVec;
+use crypto::CryptoError;
 use shared::error::{Error, Result};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -41,8 +41,8 @@ pub(crate) struct ClientHandshake {
     step: Step,
     /// The last ClientHello.
     hello: ClientHello,
-    /// The key pair of its key share.
-    key_pair: NamedCurveKeypair,
+    /// The key pairs of its key shares.
+    key_pairs: Vec<NamedCurveKeypair>,
     /// The suite of a HelloRetryRequest, if there was one.
     retry_suite: Option<CipherSuite13>,
     keys: Option<HandshakeKeys>,
@@ -60,11 +60,14 @@ impl ClientHandshake {
         let mut common = Common::new(config);
         let config = &common.config;
         // The server can ask for another one (RFC 9846 section 4.3.8).
-        let group = *config
-            .local_named_curves
-            .first()
-            .ok_or(Error::ErrNoSupportedEllipticCurves)?;
-        let key_pair = group.generate_keypair_with_crypto(common.crypto())?;
+        let groups = &config.local_named_curves13;
+        let group = *groups.first().ok_or(Error::ErrNoSupportedEllipticCurves)?;
+        let mut key_pairs = vec![group.generate_keypair_with_crypto(common.crypto())?];
+        // Many do not know the hybrid. Next to its key, one for X25519 is small and saves a round
+        // trip.
+        if group == NamedCurve::X25519MlKem768 && groups.contains(&NamedCurve::X25519) {
+            key_pairs.push(NamedCurve::X25519.generate_keypair_with_crypto(common.crypto())?);
+        }
 
         let allows_dtls12 = config.min_version == DtlsVersion::V1_2;
         let versions: &[u16] = if allows_dtls12 {
@@ -76,7 +79,7 @@ impl ClientHandshake {
             extension::supported_versions(versions)?,
             extension::supported_groups(&common.groups())?,
             extension::signature_algorithms(&config.local_signature_schemes)?,
-            key_share(&key_pair)?,
+            key_shares(&key_pairs)?,
         ];
         if !config.local_srtp_protection_profiles.is_empty() {
             extensions.push(extension::use_srtp(&config.local_srtp_protection_profiles)?);
@@ -107,7 +110,7 @@ impl ClientHandshake {
             common,
             step: Step::ServerHello,
             hello,
-            key_pair,
+            key_pairs,
             retry_suite: None,
             keys: None,
             requested: None,
@@ -260,19 +263,24 @@ impl ClientHandshake {
             return Err(illegal("HelloRetryRequest that changes nothing"));
         }
         if let Some(group) = extensions.selected_group {
+            let has_key = |curve| {
+                self.key_pairs
+                    .iter()
+                    .any(|key_pair| key_pair.curve == curve)
+            };
             let group = self
                 .common
                 .config
-                .local_named_curves
+                .local_named_curves13
                 .iter()
                 .copied()
-                .find(|curve| *curve as u16 == group && *curve != self.key_pair.curve)
+                .find(|curve| *curve as u16 == group && !has_key(*curve))
                 .ok_or_else(|| illegal("group that cannot be asked for"))?;
-            self.key_pair = group.generate_keypair_with_crypto(self.common.crypto())?;
-            let key_share = key_share(&self.key_pair)?;
+            self.key_pairs = vec![group.generate_keypair_with_crypto(self.common.crypto())?];
+            let key_shares = key_shares(&self.key_pairs)?;
             for extension in &mut self.hello.extensions {
                 if extension.extension_type == KEY_SHARE {
-                    extension.data.clone_from(&key_share.data);
+                    extension.data.clone_from(&key_shares.data);
                 }
             }
         }
@@ -296,11 +304,19 @@ impl ClientHandshake {
         let key_shares = extensions
             .key_shares
             .ok_or_else(|| missing("ServerHello without a key share"))?;
-        let key_share = key_shares
-            .iter()
-            .find(|key_share| key_share.group == self.key_pair.curve as u16)
+        // There is one (RFC 9846 section 4.3.8). The other keys are not needed any more.
+        let (mut key_pair, key_share) = std::mem::take(&mut self.key_pairs)
+            .into_iter()
+            .find_map(|key_pair| {
+                let is_for_it =
+                    |key_share: &&KeyShareEntry| key_share.group == key_pair.curve as u16;
+                let key_share = key_shares.iter().find(is_for_it)?;
+                Some((key_pair, key_share))
+            })
             .ok_or_else(|| illegal("key share for another group"))?;
-        let shared_secret = complete_exchange(&mut self.key_pair, &key_share.key_exchange)?;
+        let shared_secret = key_pair
+            .shared_secret(&key_share.key_exchange)
+            .map_err(exchange_failure)?;
 
         self.common
             .transcript
@@ -434,11 +450,12 @@ fn no_keys() -> Error {
     Error::Other("the handshake has no keys".to_owned())
 }
 
-fn key_share(key_pair: &NamedCurveKeypair) -> Result<crate::extension::RawExtension> {
-    extension::client_key_shares(&[KeyShareEntry {
+fn key_shares(key_pairs: &[NamedCurveKeypair]) -> Result<crate::extension::RawExtension> {
+    let key_shares = key_pairs.iter().map(|key_pair| KeyShareEntry {
         group: key_pair.curve as u16,
         key_exchange: key_pair.public_key.clone(),
-    }])
+    });
+    extension::client_key_shares(&key_shares.collect::<Vec<_>>())
 }
 
 fn send_hello(common: &mut Common, hello: &ClientHello) -> Result<Action> {
@@ -451,14 +468,12 @@ fn send_hello(common: &mut Common, hello: &ClientHello) -> Result<Action> {
     })
 }
 
-/// The shared secret with the key share of the peer. It fails if that is not a valid public key
-/// (RFC 9846 sections 4.3.8.2 and 7.4.2).
-pub(crate) fn complete_exchange(
-    key_pair: &mut NamedCurveKeypair,
-    key_exchange: &[u8],
-) -> StepResult<SecretVec> {
-    key_pair
-        .complete(key_exchange)
-        .map(SecretVec::new)
-        .map_err(|error| Failure::new(AlertDescription::IllegalParameter, error))
+/// Why there is no shared secret with the key share of the peer. The alert is another one if that
+/// share is not a valid public value (RFC 9846 sections 4.3.8.2 and 7.4.2, RFC 10024 section 4.2).
+pub(crate) fn exchange_failure(error: CryptoError) -> Failure {
+    let alert = match error {
+        CryptoError::InvalidPublicKey => AlertDescription::IllegalParameter,
+        _ => AlertDescription::InternalError,
+    };
+    Failure::new(alert, Error::Crypto(error.to_string()))
 }
