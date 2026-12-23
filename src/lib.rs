@@ -139,7 +139,7 @@
 //!                         println!("Track opened: track_id={}, receiver_id={:?}",
 //!                             init.track_id, init.receiver_id);
 //!                     }
-//!                     RTCTrackEvent::OnClose(track_id) => {
+//!                     RTCTrackEvent::OnEnded(track_id) => {
 //!                         println!("Track closed: {track_id}");
 //!                     }
 //!                     _ => {}
@@ -601,7 +601,7 @@
 //!                     init.track_id, init.receiver_id);
 //!                 track_to_receiver.insert(init.track_id.clone(), init.receiver_id);
 //!             }
-//!             RTCTrackEvent::OnClose(track_id) => {
+//!             RTCTrackEvent::OnEnded(track_id) => {
 //!                 println!("Track closed: {track_id}");
 //!                 track_to_receiver.remove(&track_id);
 //!             }

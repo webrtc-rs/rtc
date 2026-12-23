@@ -358,7 +358,7 @@ async fn test_simulcast_rtc_to_rtc() -> Result<()> {
                             );
                         }
                     }
-                    RTCTrackEvent::OnClose(track_id) => {
+                    RTCTrackEvent::OnEnded(track_id) => {
                         log::info!("Answerer Track closed: {}", track_id);
                         track_id2_receiver_id.remove(&track_id);
                     }

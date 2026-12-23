@@ -311,7 +311,7 @@ async fn run(
                         track_id2_receiver_id.insert(init.track_id.clone(), init.receiver_id);
                         receiver_ids_in_order.push(init.receiver_id);
                     }
-                    RTCTrackEvent::OnClose(track_id) => {
+                    RTCTrackEvent::OnEnded(track_id) => {
                         if let Some(&receiver_id) = track_id2_receiver_id.get(&track_id) {
                             if let Some(pos) = receiver_ids_in_order
                                 .iter()

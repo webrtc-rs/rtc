@@ -230,7 +230,7 @@ impl Pair {
                     RTCTrackEvent::OnOpen(init) => Track::Open(init.track_id),
                     RTCTrackEvent::OnMute(id) => Track::Mute(id),
                     RTCTrackEvent::OnUnmute(id) => Track::Unmute(id),
-                    RTCTrackEvent::OnClose(id) => Track::Close(id),
+                    RTCTrackEvent::OnEnded(id) => Track::Close(id),
                     other => bail!("unexpected track event {other:?}"),
                 }),
                 _ => {}

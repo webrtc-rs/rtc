@@ -301,7 +301,7 @@ async fn run(
                         track_id_to_codec.insert(init.track_id.clone(), codec_name.to_string());
                         println!("New incoming track with codec: {}", codec_name);
                     }
-                    RTCTrackEvent::OnClose(_track_id) => {}
+                    RTCTrackEvent::OnEnded(_track_id) => {}
                     _ => {}
                 },
                 _ => {}

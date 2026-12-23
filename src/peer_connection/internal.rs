@@ -939,7 +939,7 @@ impl RTCPeerConnection {
             return;
         };
         let ctx = &mut self.pipeline_context.interceptor_handler_context;
-        ctx.queue_track_event(now, RTCTrackEvent::OnClose(track_id));
+        ctx.queue_track_event(now, RTCTrackEvent::OnEnded(track_id));
         ctx.refresh_muted_tracks(&self.rtp_transceivers);
     }
 

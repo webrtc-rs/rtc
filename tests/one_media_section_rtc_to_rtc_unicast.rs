@@ -282,7 +282,7 @@ async fn test_one_media_section_rtc_to_rtc_unicast() -> Result<()> {
                             );
                         }
                     }
-                    RTCTrackEvent::OnClose(track_id) => {
+                    RTCTrackEvent::OnEnded(track_id) => {
                         log::info!("Answerer Track closed: {}", track_id);
                         track_id2_receiver_id.remove(&track_id);
                     }
