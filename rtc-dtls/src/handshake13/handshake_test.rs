@@ -445,6 +445,14 @@ fn the_hybrid_is_used_if_that_costs_no_round_trip() {
             false,
         ),
         (&[X25519], first, vec![vec![x25519]], x25519, true),
+        // The server likes it better than the key it gets, but not best.
+        (
+            &[P256, X25519MlKem768],
+            &[X25519, X25519MlKem768, P256],
+            vec![vec![p256]],
+            p256,
+            true,
+        ),
         // There is a retry anyway.
         (
             &[X25519MlKem768, X25519, P256],
