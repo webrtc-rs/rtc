@@ -65,22 +65,21 @@ impl RTCCrypto for AwsLcRsCrypto {
     fn supports(&self, algorithm: CryptoAlgorithm) -> bool {
         matches!(
             algorithm,
-            CryptoAlgorithm::Hash(HashAlgorithm::Md5 | HashAlgorithm::Sha256)
-                | CryptoAlgorithm::Hmac(HmacAlgorithm::Sha1 | HmacAlgorithm::Sha256)
-                | CryptoAlgorithm::Aead(
-                    AeadAlgorithm::Aes128Gcm
-                        | AeadAlgorithm::Aes256Gcm
-                        | AeadAlgorithm::Aes128Ccm
-                        | AeadAlgorithm::Aes128Ccm8
-                        | AeadAlgorithm::ChaCha20Poly1305,
-                )
-                | CryptoAlgorithm::StreamCipher(
-                    StreamCipherAlgorithm::Aes128Ctr | StreamCipherAlgorithm::Aes256Ctr,
-                )
-                | CryptoAlgorithm::BlockCipher(
-                    BlockCipherAlgorithm::Aes128 | BlockCipherAlgorithm::Aes256,
-                )
-                | CryptoAlgorithm::Cbc(CbcAlgorithm::Aes256Cbc)
+            CryptoAlgorithm::Hash(
+                HashAlgorithm::Md5 | HashAlgorithm::Sha256 | HashAlgorithm::Sha384
+            ) | CryptoAlgorithm::Hmac(
+                HmacAlgorithm::Sha1 | HmacAlgorithm::Sha256 | HmacAlgorithm::Sha384
+            ) | CryptoAlgorithm::Aead(
+                AeadAlgorithm::Aes128Gcm
+                    | AeadAlgorithm::Aes256Gcm
+                    | AeadAlgorithm::Aes128Ccm
+                    | AeadAlgorithm::Aes128Ccm8
+                    | AeadAlgorithm::ChaCha20Poly1305,
+            ) | CryptoAlgorithm::StreamCipher(
+                StreamCipherAlgorithm::Aes128Ctr | StreamCipherAlgorithm::Aes256Ctr,
+            ) | CryptoAlgorithm::BlockCipher(
+                BlockCipherAlgorithm::Aes128 | BlockCipherAlgorithm::Aes256,
+            ) | CryptoAlgorithm::Cbc(CbcAlgorithm::Aes256Cbc)
                 | CryptoAlgorithm::KeyExchange(
                     KeyExchangeAlgorithm::P256
                         | KeyExchangeAlgorithm::P384
@@ -115,6 +114,7 @@ impl RTCCrypto for AwsLcRsCrypto {
         match algorithm {
             HashAlgorithm::Md5 => Ok(common::md5(data)),
             HashAlgorithm::Sha256 => Ok(digest::digest(&digest::SHA256, data).as_ref().to_vec()),
+            HashAlgorithm::Sha384 => Ok(digest::digest(&digest::SHA384, data).as_ref().to_vec()),
         }
     }
 
@@ -239,6 +239,7 @@ fn hmac_algorithm(algorithm: HmacAlgorithm) -> hmac::Algorithm {
     match algorithm {
         HmacAlgorithm::Sha1 => hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
         HmacAlgorithm::Sha256 => hmac::HMAC_SHA256,
+        HmacAlgorithm::Sha384 => hmac::HMAC_SHA384,
     }
 }
 

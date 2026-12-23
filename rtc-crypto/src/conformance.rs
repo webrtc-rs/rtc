@@ -130,6 +130,31 @@ pub fn assert_hashes_and_hmac(crypto: &dyn RTCCrypto) {
         sha256_mac.sign(&[b"x"], &mut [0; 31]),
         Err(CryptoError::InvalidTagLength { .. })
     ));
+
+    // Optional: only the SHA-384 cipher suites of TLS need it.
+    if crypto.supports(CryptoAlgorithm::Hash(HashAlgorithm::Sha384)) {
+        assert_eq!(
+            crypto.hash(HashAlgorithm::Sha384, b"abc").unwrap(),
+            bytes(concat!(
+                "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed",
+                "8086072ba1e7cc2358baeca134c825a7"
+            ))
+        );
+    }
+    if crypto.supports(CryptoAlgorithm::Hmac(HmacAlgorithm::Sha384)) {
+        let mut sha384 = [0; 48];
+        let mut sha384_mac = crypto.new_hmac(HmacAlgorithm::Sha384, &key).unwrap();
+        assert_eq!(sha384_mac.output_len(), HmacAlgorithm::Sha384.output_len());
+        sha384_mac.sign(&[b"Hi ", b"There"], &mut sha384).unwrap();
+        assert_eq!(
+            sha384.as_slice(),
+            bytes(concat!(
+                "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59c",
+                "faea9ea9076ede7f4af152e8b2fa9cb6"
+            ))
+        );
+        sha384_mac.verify(&[b"Hi There"], &sha384).unwrap();
+    }
 }
 
 /// Checks AES block and stream-cipher known-answer vectors and malformed inputs.

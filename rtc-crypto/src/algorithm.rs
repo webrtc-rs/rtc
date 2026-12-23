@@ -6,6 +6,8 @@ pub enum HashAlgorithm {
     Md5,
     /// SHA-256.
     Sha256,
+    /// SHA-384.
+    Sha384,
 }
 
 /// Algorithms accepted by the HMAC operations.
@@ -16,6 +18,8 @@ pub enum HmacAlgorithm {
     Sha1,
     /// HMAC-SHA256.
     Sha256,
+    /// HMAC-SHA384.
+    Sha384,
 }
 
 impl HmacAlgorithm {
@@ -25,6 +29,7 @@ impl HmacAlgorithm {
         match self {
             Self::Sha1 => 20,
             Self::Sha256 => 32,
+            Self::Sha384 => 48,
         }
     }
 }

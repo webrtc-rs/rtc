@@ -69,22 +69,21 @@ impl RTCCrypto for RingCrypto {
     fn supports(&self, algorithm: CryptoAlgorithm) -> bool {
         matches!(
             algorithm,
-            CryptoAlgorithm::Hash(HashAlgorithm::Md5 | HashAlgorithm::Sha256)
-                | CryptoAlgorithm::Hmac(HmacAlgorithm::Sha1 | HmacAlgorithm::Sha256)
-                | CryptoAlgorithm::Aead(
-                    AeadAlgorithm::Aes128Gcm
-                        | AeadAlgorithm::Aes256Gcm
-                        | AeadAlgorithm::Aes128Ccm
-                        | AeadAlgorithm::Aes128Ccm8
-                        | AeadAlgorithm::ChaCha20Poly1305,
-                )
-                | CryptoAlgorithm::StreamCipher(
-                    StreamCipherAlgorithm::Aes128Ctr | StreamCipherAlgorithm::Aes256Ctr,
-                )
-                | CryptoAlgorithm::BlockCipher(
-                    BlockCipherAlgorithm::Aes128 | BlockCipherAlgorithm::Aes256,
-                )
-                | CryptoAlgorithm::Cbc(CbcAlgorithm::Aes256Cbc)
+            CryptoAlgorithm::Hash(
+                HashAlgorithm::Md5 | HashAlgorithm::Sha256 | HashAlgorithm::Sha384
+            ) | CryptoAlgorithm::Hmac(
+                HmacAlgorithm::Sha1 | HmacAlgorithm::Sha256 | HmacAlgorithm::Sha384
+            ) | CryptoAlgorithm::Aead(
+                AeadAlgorithm::Aes128Gcm
+                    | AeadAlgorithm::Aes256Gcm
+                    | AeadAlgorithm::Aes128Ccm
+                    | AeadAlgorithm::Aes128Ccm8
+                    | AeadAlgorithm::ChaCha20Poly1305,
+            ) | CryptoAlgorithm::StreamCipher(
+                StreamCipherAlgorithm::Aes128Ctr | StreamCipherAlgorithm::Aes256Ctr,
+            ) | CryptoAlgorithm::BlockCipher(
+                BlockCipherAlgorithm::Aes128 | BlockCipherAlgorithm::Aes256,
+            ) | CryptoAlgorithm::Cbc(CbcAlgorithm::Aes256Cbc)
                 | CryptoAlgorithm::KeyExchange(
                     KeyExchangeAlgorithm::P256
                         | KeyExchangeAlgorithm::P384
@@ -119,16 +118,17 @@ impl RTCCrypto for RingCrypto {
         match algorithm {
             HashAlgorithm::Md5 => Ok(common::md5(data)),
             HashAlgorithm::Sha256 => Ok(digest::digest(&digest::SHA256, data).as_ref().to_vec()),
+            HashAlgorithm::Sha384 => Ok(digest::digest(&digest::SHA384, data).as_ref().to_vec()),
         }
     }
 
     fn new_hmac(&self, algorithm: HmacAlgorithm, key: &[u8]) -> Result<Box<dyn Mac>, CryptoError> {
         match algorithm {
             // ring's SHA-1 is a software implementation and measures 3.3x slower than
-            // RustCrypto's; see common::RustCryptoHmacSha1. SHA-256 stays on ring, which uses
+            // RustCrypto's; see common::RustCryptoHmacSha1. The others stay on ring, which uses
             // the hardware instructions.
             HmacAlgorithm::Sha1 => Ok(Box::new(RustCryptoHmacSha1::new(key))),
-            HmacAlgorithm::Sha256 => Ok(Box::new(RingHmac {
+            HmacAlgorithm::Sha256 | HmacAlgorithm::Sha384 => Ok(Box::new(RingHmac {
                 key: hmac::Key::new(hmac_algorithm(algorithm), key),
                 output_len: algorithm.output_len(),
             })),
@@ -249,6 +249,7 @@ fn hmac_algorithm(algorithm: HmacAlgorithm) -> hmac::Algorithm {
     match algorithm {
         HmacAlgorithm::Sha1 => hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
         HmacAlgorithm::Sha256 => hmac::HMAC_SHA256,
+        HmacAlgorithm::Sha384 => hmac::HMAC_SHA384,
     }
 }
 
