@@ -335,7 +335,7 @@ fn test_h265_single_nalunit_packet() -> Result<()> {
     for cur in tests {
         let mut parsed = H265SingleNALUnitPacket::default();
         if cur.with_donl {
-            parsed.with_donl(cur.with_donl);
+            parsed.set_donl(cur.with_donl);
         }
 
         let result = parsed.depacketize(&cur.raw);
@@ -486,7 +486,7 @@ fn test_h265_aggregation_packet() -> Result<()> {
     for cur in tests {
         let mut parsed = H265AggregationPacket::default();
         if cur.with_donl {
-            parsed.with_donl(cur.with_donl);
+            parsed.set_donl(cur.with_donl);
         }
 
         let result = parsed.depacketize(&cur.raw);
@@ -630,7 +630,7 @@ fn test_h265_fragmentation_unit_packet() -> Result<()> {
     for cur in tests {
         let mut parsed = H265FragmentationUnitPacket::default();
         if cur.with_donl {
-            parsed.with_donl(cur.with_donl);
+            parsed.set_donl(cur.with_donl);
         }
 
         let result = parsed.depacketize(&cur.raw);
@@ -921,7 +921,7 @@ fn test_h265_packet() -> Result<()> {
     for cur in tests {
         let mut pck = H265Packet::default();
         if cur.with_donl {
-            pck.with_donl(true);
+            pck.set_donl(true);
         }
 
         let result = pck.depacketize(&cur.raw);
