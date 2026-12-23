@@ -1,0 +1,15 @@
+chrome_test!(dtls12_sped_channel_browser);
+chrome_test!(dtls12_sped_channel_rtc);
+chrome_test!(dtls13_channel_browser);
+chrome_test!(dtls13_channel_rtc);
+chrome_test!(dtls13_lossy_channel_browser);
+chrome_test!(dtls13_lossy_channel_rtc);
+chrome_test!(dtls13_lossy_sped_channel_browser);
+chrome_test!(dtls13_lossy_sped_channel_rtc);
+chrome_test!(dtls13_only_channel_browser);
+chrome_test!(dtls13_only_channel_rtc);
+chrome_test!(dtls13_reflect_browser);
+chrome_test!(dtls13_reflect_rtc);
+chrome_test!(dtls13_restart_rtc);
+chrome_test!(dtls13_sped_channel_browser);
+chrome_test!(dtls13_sped_channel_rtc);

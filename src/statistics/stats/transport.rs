@@ -65,7 +65,7 @@ pub struct RTCTransportStats {
 
     /// The negotiated TLS version, as four upper case hexadecimal digits.
     ///
-    /// `FEFD` is DTLS 1.2. Empty until the DTLS handshake is complete.
+    /// `FEFD` is DTLS 1.2, and `FEFC` is DTLS 1.3. Empty until the DTLS handshake is complete.
     pub tls_version: String,
 
     /// The negotiated DTLS cipher suite.

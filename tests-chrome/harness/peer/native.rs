@@ -7,8 +7,8 @@ use std::{
 };
 // Packet-level companions for operations a browser may re-encode, adapt or decline.
 async fn pair(offerer: &str, answerer: &str) -> Result<(Peer, Peer)> {
-    let mut a = Peer::new(offerer, Path::new(".")).await?;
-    let mut b = Peer::new(answerer, Path::new(".")).await?;
+    let mut a = Peer::new(offerer, Default::default(), Path::new(".")).await?;
+    let mut b = Peer::new(answerer, Default::default(), Path::new(".")).await?;
     let offer = a.command(Command::Offer, String::new())?;
     let answer = b.command(Command::Remote, offer.as_str().unwrap().into())?;
     a.command(Command::Answer, answer.as_str().unwrap().into())?;

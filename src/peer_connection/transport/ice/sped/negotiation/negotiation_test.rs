@@ -43,13 +43,15 @@ fn an_embedding_outcome_waits_for_the_handshake_then_reports_what_crossed() {
 }
 
 #[test]
-fn only_a_dtls_1_2_client_discards_what_is_left_at_completion() {
-    assert_eq!(
-        pending_at_conclusion(RTCDtlsRole::Client),
-        PendingAtConclusion::Discard
-    );
-    assert_eq!(
-        pending_at_conclusion(RTCDtlsRole::Server),
-        PendingAtConclusion::Deliver
-    );
+fn only_the_last_flight_is_delivered_after_completion() {
+    use DtlsVersion::{V1_2, V1_3};
+    use PendingAtConclusion::{Deliver, Discard};
+    for (role, version, expected) in [
+        (RTCDtlsRole::Client, V1_2, Discard),
+        (RTCDtlsRole::Server, V1_2, Deliver),
+        (RTCDtlsRole::Client, V1_3, Deliver),
+        (RTCDtlsRole::Server, V1_3, Discard),
+    ] {
+        assert_eq!(pending_at_conclusion(role, Some(version)), expected);
+    }
 }

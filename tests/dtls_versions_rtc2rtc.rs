@@ -1,0 +1,335 @@
+//! Which DTLS version two peers use, by `SettingEngineBuilder::with_dtls_version_range`.
+//!
+//! The peers exchange datagrams in memory, on a virtual clock.
+
+use anyhow::Result;
+use rtc::crypto::{self, SignatureScheme};
+use rtc::data_channel::RTCDataChannelInit;
+use rtc::dtls::cipher_suite::CipherSuiteId;
+use rtc::dtls::config::DtlsVersion::{self, V1_2, V1_3};
+use rtc::peer_connection::certificate::{CertificateParams, RTCCertificate};
+use rtc::peer_connection::configuration::RTCConfigurationBuilder;
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+use rtc::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
+use rtc::peer_connection::message::RTCMessage;
+use rtc::peer_connection::transport::{
+    CandidateConfig, CandidateHostConfig, RTCDtlsRole, RTCIceCandidate,
+};
+use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
+use rtc::sansio::Protocol;
+use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
+use rtc::statistics::StatsSelector;
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+
+type Range = Option<(DtlsVersion, DtlsVersion)>;
+const DEFAULT: Range = None;
+const ONLY_12: Range = Some((V1_2, V1_2));
+const ONLY_13: Range = Some((V1_3, V1_3));
+const BOTH: Range = Some((V1_2, V1_3));
+
+const RSA_KEY: &str = include_str!("testdata/rsa_2048_offerer_key.pem");
+/// The first byte of a plaintext alert of DTLS.
+const ALERT: u8 = 21;
+
+struct Peer {
+    pc: RTCPeerConnection,
+    addr: SocketAddr,
+    opened: bool,
+    received: Vec<Vec<u8>>,
+    /// When a call returned an error.
+    errors: Vec<Instant>,
+}
+
+impl Peer {
+    fn new(port: u16, role: RTCDtlsRole, range: Range, options: &Options) -> Result<Self> {
+        let now = options.start;
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let mut settings = SettingEngineBuilder::new()
+            .with_answering_dtls_role(role)
+            .with_dtls_cipher_suites(options.suites.clone());
+        if let Some((min, max)) = range {
+            settings = settings.with_dtls_version_range(min, max);
+        }
+        let mut configuration = RTCConfigurationBuilder::new();
+        if options.rsa {
+            configuration = configuration.with_certificates(vec![rsa_certificate()?]);
+        }
+        let mut pc = RTCPeerConnectionBuilder::new()
+            .with_configuration(configuration.build())
+            .with_setting_engine(settings.build())
+            .build(now)?;
+        let host = CandidateHostConfig::default()
+            .with_base_config(
+                CandidateConfig::default()
+                    .with_network("udp".to_owned())
+                    .with_address(addr.ip().to_string())
+                    .with_port(addr.port())
+                    .with_component(1),
+            )
+            .new_candidate_host()?;
+        pc.add_local_candidate(RTCIceCandidate::from(&host).to_json()?)?;
+        pc.create_data_channel(
+            "data",
+            Some(RTCDataChannelInit::default().with_negotiated(0)),
+        )?;
+        Ok(Self {
+            pc,
+            addr,
+            opened: false,
+            received: vec![],
+            errors: vec![],
+        })
+    }
+
+    fn poll(&mut self, now: Instant) -> Result<Vec<TaggedBytesMut>> {
+        while let Some(event) = self.pc.poll_event() {
+            if let RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(id)) = event {
+                self.opened = true;
+                let mut channel = self.pc.data_channel(id).expect("it is open");
+                channel.send_text(now, self.addr.port().to_string())?;
+            }
+        }
+        while let Some(read) = self.pc.poll_read() {
+            if let RTCMessage::DataChannelMessage(_, message) = read.message {
+                self.received.push(message.data.to_vec());
+            }
+        }
+        Ok(std::iter::from_fn(|| self.pc.poll_write()).collect())
+    }
+
+    /// The version and the cipher suite in the statistics.
+    fn dtls(&mut self, now: Instant) -> (String, String) {
+        let report = self.pc.get_stats(now, StatsSelector::None);
+        let transport = report.transport().expect("transport statistics");
+        (transport.tls_version.clone(), transport.dtls_cipher.clone())
+    }
+}
+
+fn rsa_certificate() -> Result<RTCCertificate> {
+    let provider = crypto::default_provider()?;
+    let der = pem::parse(RSA_KEY)?.into_contents();
+    let scheme = SignatureScheme::RsaPkcs1Sha256;
+    let key = provider.crypto().import_signing_key(scheme, &der)?;
+    let params = CertificateParams::new(vec!["webrtc.rs".to_owned()])?;
+    Ok(RTCCertificate::generate_from_signing_key(
+        params, scheme, key,
+    )?)
+}
+
+struct Options {
+    start: Instant,
+    rsa: bool,
+    /// Empty for the default ones.
+    suites: Vec<CipherSuiteId>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            start: Instant::now(),
+            rsa: false,
+            suites: vec![],
+        }
+    }
+}
+
+struct Call {
+    peers: [Peer; 2],
+    start: Instant,
+    now: Instant,
+    /// The alerts in plaintext that each peer has sent, and when.
+    alerts: [Vec<(Instant, Vec<u8>)>; 2],
+    /// Whether a datagram from this peer gets lost.
+    loses: fn(usize, &[u8]) -> bool,
+}
+
+impl Call {
+    fn new(ranges: [Range; 2], answerer_role: RTCDtlsRole, options: Options) -> Result<Self> {
+        let now = options.start;
+        let mut offerer = Peer::new(50000, RTCDtlsRole::Auto, ranges[0], &options)?;
+        let mut answerer = Peer::new(50001, answerer_role, ranges[1], &options)?;
+        let offer = offerer.pc.create_offer(None)?;
+        offerer.pc.set_local_description(now, offer.clone())?;
+        answerer.pc.set_remote_description(now, offer)?;
+        let answer = answerer.pc.create_answer(None)?;
+        answerer.pc.set_local_description(now, answer.clone())?;
+        offerer.pc.set_remote_description(now, answer)?;
+        Ok(Self {
+            peers: [offerer, answerer],
+            start: now,
+            now,
+            alerts: [vec![], vec![]],
+            loses: |_, _| false,
+        })
+    }
+
+    /// Runs until both have the data of the other, or for this long.
+    fn run(&mut self, limit: Duration) -> Result<bool> {
+        let end = self.start + limit;
+        while self.now < end {
+            let mut is_quiet = true;
+            for from in 0..2 {
+                let source = self.peers[from].addr;
+                for datagram in self.peers[from].poll(self.now)? {
+                    is_quiet = false;
+                    if datagram.message[0] == ALERT {
+                        self.alerts[from].push((self.now, datagram.message.to_vec()));
+                    }
+                    if (self.loses)(from, &datagram.message) {
+                        continue;
+                    }
+                    let to = &mut self.peers[1 - from];
+                    let transport = TransportContext::new(to.addr, source, TransportProtocol::UDP);
+                    let datagram = TaggedBytesMut::new(self.now, transport, datagram.message);
+                    if to.pc.handle_read(datagram).is_err() {
+                        to.errors.push(self.now);
+                    }
+                }
+            }
+            if self.peers.iter().all(|peer| !peer.received.is_empty()) {
+                return Ok(true);
+            }
+            if is_quiet {
+                let timeouts = self.peers.iter_mut().map(|peer| peer.pc.poll_timeout());
+                let Some(next) = timeouts.flatten().min() else {
+                    break;
+                };
+                self.now = self.now.max(next);
+                for peer in &mut self.peers {
+                    if peer.pc.handle_timeout(self.now).is_err() {
+                        peer.errors.push(self.now);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Checks that data gets through, and what the statistics of both say.
+    fn assert_uses(&mut self, version: &str, case: &str) -> Result<()> {
+        assert!(self.run(Duration::from_secs(20))?, "{case}: no data");
+        let now = self.now;
+        let [offerer, answerer] = &mut self.peers;
+        assert!(offerer.opened && answerer.opened, "{case}");
+        assert_eq!(offerer.received, [b"50001"], "{case}");
+        assert_eq!(answerer.received, [b"50000"], "{case}");
+        let (ours, suite) = offerer.dtls(now);
+        assert_eq!(ours, version, "{case}");
+        assert_eq!(answerer.dtls(now), (ours, suite.clone()), "{case}");
+        assert_eq!(suite.contains("_WITH_"), version == "FEFD", "{suite}");
+        Ok(())
+    }
+}
+
+const ROLES: [RTCDtlsRole; 2] = [RTCDtlsRole::Client, RTCDtlsRole::Server];
+
+#[test]
+fn the_highest_version_in_common_is_used() -> Result<()> {
+    for (ranges, version) in [
+        ([DEFAULT, DEFAULT], "FEFD"),
+        ([DEFAULT, BOTH], "FEFD"),
+        ([BOTH, DEFAULT], "FEFD"),
+        ([ONLY_12, BOTH], "FEFD"),
+        ([BOTH, ONLY_12], "FEFD"),
+        ([BOTH, BOTH], "FEFC"),
+        ([BOTH, ONLY_13], "FEFC"),
+        ([ONLY_13, BOTH], "FEFC"),
+        ([ONLY_13, ONLY_13], "FEFC"),
+    ] {
+        for role in ROLES {
+            for rsa in [false, true] {
+                let options = Options {
+                    rsa,
+                    ..Options::default()
+                };
+                let case = format!("{ranges:?}, answerer is {role}, RSA {rsa}");
+                Call::new(ranges, role, options)?.assert_uses(version, &case)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The list of suites decides as well: without one for DTLS 1.3, that version is left out.
+#[test]
+fn a_version_without_a_suite_is_left_out() -> Result<()> {
+    let suite12 = CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256;
+    let suite13 = CipherSuiteId::Tls_Aes_256_Gcm_Sha384;
+    for (suites, version) in [
+        (vec![suite12], "FEFD"),
+        (vec![suite13], "FEFC"),
+        (vec![suite12, suite13], "FEFC"),
+    ] {
+        let case = format!("{suites:?}");
+        let options = Options {
+            suites,
+            ..Options::default()
+        };
+        Call::new([BOTH, BOTH], RTCDtlsRole::Client, options)?.assert_uses(version, &case)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn peers_without_a_common_version_fail_with_an_alert() -> Result<()> {
+    for (ranges, only_13) in [([DEFAULT, ONLY_13], 1), ([ONLY_13, DEFAULT], 0)] {
+        for role in ROLES {
+            let mut call = Call::new(ranges, role, Options::default())?;
+            assert!(!call.run(Duration::from_secs(3))?);
+            // The server tells the client why. For one with DTLS 1.2 only, there is no suite it knows.
+            let server = usize::from(role == RTCDtlsRole::Server);
+            let (_, alert) = call.alerts[server].first().expect("an alert");
+            let description = if server == only_13 { 70 } else { 71 };
+            assert_eq!(
+                alert[13..],
+                [2, description],
+                "{ranges:?}, answerer is {role}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A DTLS 1.3 handshake does not begin with a round trip for a cookie, because ICE has verified the
+/// address. And a lost ClientHello is repeated after 400 ms (RFC 9147 §5.8.2).
+#[test]
+fn a_dtls13_handshake_starts_quickly() -> Result<()> {
+    use std::sync::Mutex;
+    static HELLOS: Mutex<usize> = Mutex::new(0);
+    let options = Options::default();
+    let mut call = Call::new([ONLY_13, ONLY_13], RTCDtlsRole::Client, options)?;
+    call.loses = |from, datagram| {
+        // A plaintext handshake record with a ClientHello.
+        if from != 1 || datagram[0] != 22 || datagram[13] != 1 {
+            return false;
+        }
+        let mut hellos = HELLOS.lock().unwrap();
+        *hellos += 1;
+        *hellos == 1
+    };
+    call.assert_uses("FEFC", "lost ClientHello")?;
+    // One that is lost and one that is answered: no third with a cookie.
+    assert_eq!(*HELLOS.lock().unwrap(), 2);
+    let elapsed = call.now - call.start;
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    Ok(())
+}
+
+/// The timeout that ends a handshake returns an error, and the alert for the peer goes out with it.
+#[test]
+fn a_handshake_that_times_out_ends_with_an_alert() -> Result<()> {
+    let options = Options::default();
+    let mut call = Call::new([ONLY_13, ONLY_13], RTCDtlsRole::Client, options)?;
+    // All DTLS of the offerer, which is the server.
+    call.loses = |from, datagram| from == 0 && (20..64).contains(&datagram[0]);
+    assert!(!call.run(Duration::from_secs(150))?);
+    let handshake_failure = [2, 40];
+    let [(sent, alert)] = call.alerts[1].as_slice() else {
+        panic!("{:?}", call.alerts[1]);
+    };
+    assert_eq!(alert[13..], handshake_failure);
+    // Not only with the next packet or timeout of ICE.
+    assert_eq!(call.peers[1].errors.first(), Some(sent));
+    Ok(())
+}

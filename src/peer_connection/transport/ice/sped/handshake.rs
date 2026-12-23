@@ -115,9 +115,8 @@ pub(crate) fn carry_handshake(
     if matches!(ice.ice_transport.sped, IceSped::Decided { .. })
         && dtls_transport.state == RTCDtlsTransportState::Connected
     {
-        ice.ice_transport
-            .agent
-            .conclude_sped(now, pending_at_conclusion(dtls_transport.dtls_role));
+        let leftover = pending_at_conclusion(dtls_transport.dtls_role, dtls_transport.version());
+        ice.ice_transport.agent.conclude_sped(now, leftover);
         ice.ice_transport.sped = ice.ice_transport.sped.concluded();
     }
 }
@@ -220,10 +219,41 @@ pub(crate) fn write_before_selection(
     }
 }
 
-/// Reads a DTLS datagram that arrived outside STUN while ICE carries the handshake. A
-/// handshake or ChangeCipherSpec record is acknowledged by the next checks (draft -01 §4.4).
-/// Application data shows the peer's handshake completed, so a last flight of ours still
-/// riding checks has arrived and stops (libwebrtc's rule).
+/// What the first record of a DTLS datagram shows without decrypting it.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum FirstRecord {
+    /// A part of the handshake.
+    Handshake,
+    /// A record with the handshake keys of DTLS 1.3, until the epochs start over from 4.
+    EncryptedHandshake,
+    /// Application data of DTLS 1.2.
+    ApplicationData12,
+    /// Anything else, such as a record with the application keys of DTLS 1.3.
+    Other,
+}
+
+impl FirstRecord {
+    fn of(datagram: &[u8]) -> Self {
+        match datagram.first().copied() {
+            // DTLS 1.3 encrypts the type, but the header has the low bits of the epoch, and epoch 2
+            // is the handshake's (RFC 9147 §4 and §6.1).
+            Some(0b0010_0000..=0b0011_1111) if datagram[0] & 0b11 == 2 => Self::EncryptedHandshake,
+            Some(first) => match ContentType::from(first) {
+                ContentType::ChangeCipherSpec | ContentType::Handshake => Self::Handshake,
+                ContentType::ApplicationData => Self::ApplicationData12,
+                _ => Self::Other,
+            },
+            None => Self::Other,
+        }
+    }
+}
+
+/// Reads a DTLS datagram that arrived outside STUN while ICE carries the handshake. A part of
+/// the handshake is acknowledged by the next checks (draft -01 §4.4).
+///
+/// Application data of DTLS 1.2 shows the peer's handshake completed, so a last flight of ours
+/// still riding checks has arrived and stops (libwebrtc's rule). That of DTLS 1.3 does not show it:
+/// a server may send some before it has the client's last flight.
 pub(crate) fn read_direct(
     now: Instant,
     ice_transport: &mut IceTransport,
@@ -236,15 +266,43 @@ pub(crate) fn read_direct(
         HandshakePath::Ice => {}
         HandshakePath::Direct => return,
     }
-    match datagram.first().copied().map(ContentType::from) {
-        Some(ContentType::ChangeCipherSpec | ContentType::Handshake) => {
+    let is_concluded = matches!(ice_transport.sped, IceSped::Concluded { .. });
+    match FirstRecord::of(datagram) {
+        // It can be application data after some key updates, and a peer that still embeds its last
+        // flight gets the acknowledgement for that.
+        FirstRecord::EncryptedHandshake if is_concluded => {}
+        FirstRecord::Handshake | FirstRecord::EncryptedHandshake => {
             if let Ok(packet) = DtlsPacket::new(Bytes::copy_from_slice(datagram)) {
                 ice_transport
                     .agent
                     .acknowledge_direct_dtls_packet(now, &packet);
             }
         }
-        Some(ContentType::ApplicationData) => ice_transport.agent.discard_handshake_flight(now),
-        _ => {}
+        FirstRecord::ApplicationData12 => ice_transport.agent.discard_handshake_flight(now),
+        FirstRecord::Other => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FirstRecord::{self, ApplicationData12, EncryptedHandshake, Handshake, Other};
+
+    #[test]
+    fn the_first_byte_shows_what_a_datagram_is() {
+        for (first, expected) in [
+            (20, Handshake),
+            (21, Other),
+            (22, Handshake),
+            (23, ApplicationData12),
+            (26, Other),
+            (0b0010_1110, EncryptedHandshake),
+            (0b0011_0010, EncryptedHandshake),
+            (0b0010_1101, Other),
+            (0b0010_1111, Other),
+            (0b0010_1100, Other),
+        ] {
+            assert_eq!(FirstRecord::of(&[first, 0]), expected, "{first}");
+        }
+        assert_eq!(FirstRecord::of(&[]), Other);
     }
 }

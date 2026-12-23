@@ -9,12 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- DTLS 1.3 (RFC 9147) in `rtc-dtls`, for now without resumption
-  ([#149](https://github.com/webrtc-rs/rtc/issues/149)). `ConfigBuilder::with_version_range` turns it
-  on, alone or together with DTLS 1.2; the default is still DTLS 1.2, and `rtc` does not use 1.3 yet.
-  `with_cookie_exchange` says whether a server makes clients prove their address, `with_named_curves`
-  sets the groups of the key exchange, `Endpoint::update_keys` changes the keys of a connection, and
-  `State::version` tells the version.
+- **DTLS 1.3** (RFC 9147), for now without resumption
+  ([#149](https://github.com/webrtc-rs/rtc/issues/149)). The default is still DTLS 1.2.
+  `SettingEngineBuilder::with_dtls_version_range` turns it on, alone or together with DTLS 1.2, also
+  for the handshake in connectivity checks (SPED). `RTCTransportStats::tls_version` tells the version.
+  In `rtc-dtls`, `ConfigBuilder::with_version_range` does the same, `with_cookie_exchange` says
+  whether a server makes clients prove their address, `with_named_curves` sets the groups of the key
+  exchange, `Endpoint::update_keys` changes the keys of a connection, and `State::version` tells the
+  version.
 - `rtc-crypto` has what DTLS 1.3 needs ([#149](https://github.com/webrtc-rs/rtc/issues/149)):
   SHA-384 and HMAC-SHA-384, RSA-PSS signatures, HKDF (`hkdf_extract`, `hkdf_expand`,
   `hkdf_expand_label`), the record number mask (`new_record_number_mask`) and `record_nonce`. It also
@@ -344,6 +346,7 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- The alert of a DTLS handshake that times out is sent at once, not with the next packet.
 - A DTLS 1.2 client no longer ends the handshake when the answer to its first ClientHello arrives in
   pieces or out of order, from a server that does not ask for a cookie.
 - DTLS accepts a ClientHello with a session ID, which a client sends to resume a session, and a Hello

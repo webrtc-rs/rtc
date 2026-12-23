@@ -7,6 +7,7 @@ use crate::peer_connection::transport::dtls::DtlsTransport;
 use crate::peer_connection::transport::dtls::state::RTCDtlsTransportState;
 use crate::statistics::accumulator::{CertificateStatsAccumulator, RTCStatsAccumulator};
 use crypto::RTCCryptoProvider;
+use dtls::config::DtlsVersion;
 use dtls::endpoint::{Endpoint, EndpointEvent};
 use dtls::extension::extension_use_srtp::SrtpProtectionProfile;
 use dtls::state::State;
@@ -119,6 +120,7 @@ impl<'a> DtlsHandler<'a> {
         srtp_profile: SrtpProtectionProfile,
         peer_certificates: &[Vec<u8>],
         dtls_cipher: Option<String>,
+        version: Option<DtlsVersion>,
     ) -> Result<()> {
         // Update transport DTLS state
         self.stats
@@ -142,8 +144,12 @@ impl<'a> DtlsHandler<'a> {
         };
         self.stats.transport.srtp_cipher = srtp_cipher.to_string();
 
-        // Update TLS version
-        self.stats.transport.tls_version = "FEFD".to_string(); // DTLS 1.2
+        // W3C webrtc-stats: the version as four upper case hexadecimal digits.
+        self.stats.transport.tls_version = match version {
+            Some(DtlsVersion::V1_3) => "FEFC",
+            _ => "FEFD",
+        }
+        .to_owned();
 
         // Update DTLS cipher from the negotiated cipher suite
         if let Some(cipher) = dtls_cipher {
@@ -241,6 +247,7 @@ impl<'a>
             let mut srtp_profile_for_stats: Option<SrtpProtectionProfile> = None;
             let mut peer_certificates_for_stats: Vec<Vec<u8>> = vec![];
             let mut dtls_cipher_for_stats: Option<String> = None;
+            let mut version_for_stats = None;
 
             let dtls_endpoint = self
                 .ctx
@@ -275,6 +282,7 @@ impl<'a>
                             // Save DTLS cipher suite for stats
                             dtls_cipher_for_stats =
                                 state.cipher_suite_id().map(|id| id.to_string());
+                            version_for_stats = state.version();
 
                             let (local_srtp_context, remote_srtp_context) =
                                 DtlsHandler::update_srtp_contexts(
@@ -322,6 +330,7 @@ impl<'a>
                     srtp_profile,
                     &peer_certificates_for_stats,
                     dtls_cipher_for_stats,
+                    version_for_stats,
                 )?;
             }
 
@@ -404,12 +413,13 @@ impl<'a>
         };
 
         let remotes: Vec<SocketAddr> = dtls_endpoint.get_connections_keys().copied().collect();
+        let mut result = Ok(());
         for remote in remotes {
-            dtls_endpoint.handle_timeout(remote, now)?;
+            result = result.and(dtls_endpoint.handle_timeout(remote, now));
         }
+        // A timeout can emit an alert even when it returns an error.
         Self::drain_transmits(dtls_endpoint, &mut self.ctx.write_outs);
-
-        Ok(())
+        result
     }
 
     fn poll_timeout(&mut self) -> Option<Instant> {
@@ -531,6 +541,7 @@ mod tests {
                 srtp_protection_profiles: vec![],
                 srtp_profile_selection: Default::default(),
                 dtls_cipher_suites: vec![],
+                dtls_version_range: None,
                 dtls_flight_interval: None,
                 dtls_maximum_retransmit_number: None,
                 allow_insecure_verification_algorithm: false,
@@ -563,6 +574,7 @@ mod tests {
                 srtp_protection_profiles: vec![],
                 srtp_profile_selection: Default::default(),
                 dtls_cipher_suites: vec![],
+                dtls_version_range: None,
                 dtls_flight_interval: None,
                 dtls_maximum_retransmit_number: None,
                 allow_insecure_verification_algorithm: false,
@@ -584,6 +596,7 @@ mod tests {
             SrtpProtectionProfile::Srtp_Aead_Aes_128_Gcm,
             &peer_chain,
             None,
+            Some(DtlsVersion::V1_2),
         )?;
 
         assert_eq!(
