@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **DTLS 1.3** (RFC 9147), for now without resumption
+- **DTLS 1.3** (RFC 9147), without resumption and 0-RTT
   ([#149](https://github.com/webrtc-rs/rtc/issues/149)). The default is still DTLS 1.2.
   `SettingEngineBuilder::with_dtls_version_range` turns it on, alone or together with DTLS 1.2, also
   for the handshake in connectivity checks (SPED). `RTCTransportStats::tls_version` tells the version.

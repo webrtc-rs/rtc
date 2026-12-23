@@ -1,4 +1,4 @@
-//! What a client offers in its ClientHello.
+//! What a client of DTLS 1.2 offers in its ClientHello, also if it has offered DTLS 1.3 as well.
 
 use crate::compression_methods::default_compression_methods;
 use crate::config::{ExtendedMasterSecretType, HandshakeConfig};

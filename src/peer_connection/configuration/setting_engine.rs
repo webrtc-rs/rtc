@@ -697,6 +697,11 @@ impl SettingEngineBuilder {
     ///     .build();
     /// ```
     ///
+    /// Those three are suites of DTLS 1.2. DTLS 1.3 has its own, which work with every certificate:
+    /// `Tls_Aes_128_Gcm_Sha256`, `Tls_Aes_256_Gcm_Sha384` and `Tls_ChaCha20_Poly1305_Sha256`. If
+    /// [`with_dtls_version_range`](Self::with_dtls_version_range) allows both versions, a list needs
+    /// suites of both, or the version without any is left out.
+    ///
     /// The order is a preference order. Every suite named must be one the `dtls` crate
     /// implements, or building the transport fails with `ErrInvalidCipherSuite`; a list
     /// that filters down to nothing usable fails with `ErrNoAvailableCipherSuites`.
@@ -760,7 +765,8 @@ impl SettingEngineBuilder {
 
     /// Sets the initial DTLS handshake retransmission timeout.
     /// Each retry doubles the timeout up to 60 seconds, or the initial value if
-    /// higher. A loss-free exchange restores the initial value (RFC 6347 §4.2.4.1).
+    /// higher. A loss-free exchange restores the initial value (RFC 6347 §4.2.4.1, RFC 9147
+    /// §5.8.2).
     ///
     /// When unset (or `Duration::ZERO`), it is 1 second, or 400 milliseconds if
     /// [`with_dtls_version_range`](Self::with_dtls_version_range) allows DTLS 1.3, as RFC 9147
@@ -1351,6 +1357,7 @@ impl SettingEngineBuilder {
     /// # See Also
     ///
     /// - [RFC 6347 §4.1.2.6 - Anti-Replay](https://datatracker.ietf.org/doc/html/rfc6347#section-4.1.2.6)
+    /// - [RFC 9147 §4.5.1 - Anti-Replay](https://datatracker.ietf.org/doc/html/rfc9147#section-4.5.1), for DTLS 1.3
     pub fn with_dtls_replay_protection_window(mut self, n: usize) -> Self {
         self.0.replay_protection.dtls = n;
         self

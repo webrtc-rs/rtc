@@ -167,6 +167,7 @@ impl ConfigBuilder {
 
     /// extended_master_secret determines if the "Extended Master Secret" extension
     /// should be disabled, requested, or required (default requested).
+    /// It is only for DTLS 1.2, as DTLS 1.3 always has what it is for.
     pub fn with_extended_master_secret(
         mut self,
         extended_master_secret: ExtendedMasterSecretType,
@@ -177,7 +178,7 @@ impl ConfigBuilder {
 
     /// Sets the initial handshake retransmission timeout. Each retry doubles the
     /// timeout up to 60 seconds, or the initial value if higher. A loss-free
-    /// exchange restores the initial timeout (RFC 6347 §4.2.4.1).
+    /// exchange restores the initial timeout (RFC 6347 §4.2.4.1, RFC 9147 §5.8.2).
     /// Defaults to one second. Building fails if the interval exceeds `u64::MAX` nanoseconds.
     pub fn with_flight_interval(mut self, flight_interval: Duration) -> Self {
         self.flight_interval = flight_interval;
@@ -194,7 +195,7 @@ impl ConfigBuilder {
         self
     }
 
-    /// psk sets the pre-shared key used by this DTLS connection
+    /// psk sets the pre-shared key used by this DTLS connection, which then uses DTLS 1.2
     /// A client with a psk offers only psk cipher_suites; a server that also holds certificates
     /// offers both families and lets the negotiated suite decide which credential it uses
     pub fn with_psk(mut self, psk: Option<PskCallback>) -> Self {
@@ -313,8 +314,8 @@ impl ConfigBuilder {
     /// The groups for the key exchange, the favourite first. A DTLS 1.3 client sends a key for the
     /// first one, so a server that supports others only costs a round trip.
     ///
-    /// The default for DTLS 1.3 is X25519, X25519MLKEM768, P-256, P-384. DTLS 1.2 does not have
-    /// [`NamedCurve::X25519MlKem768`], and leaves it out. As its keys are big, it is only used if
+    /// The default is X25519, X25519MLKEM768, P-256, P-384 if DTLS 1.3 is allowed, and P-256, X25519,
+    /// P-384 otherwise. DTLS 1.2 does not have [`NamedCurve::X25519MlKem768`], and leaves it out. As its keys are big, it is only used if
     /// that costs no round trip:
     ///
     /// - A server uses it if the client has sent a key for it, wherever it is in this list.

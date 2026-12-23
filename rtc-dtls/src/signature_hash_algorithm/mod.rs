@@ -164,8 +164,6 @@ impl SignatureScheme {
     }
 }
 
-/// What is offered without [`ConfigBuilder::with_signature_schemes`](crate::config::ConfigBuilder::with_signature_schemes).
-/// RSA-PSS is not among them: only DTLS 1.3 needs it.
 /// What is offered in addition when DTLS 1.3 is allowed. An RSA key can sign with nothing else there.
 pub(crate) const RSA_PSS_SCHEMES: [SignatureScheme; 3] = [
     SignatureScheme::PssWithSha256,
@@ -173,6 +171,8 @@ pub(crate) const RSA_PSS_SCHEMES: [SignatureScheme; 3] = [
     SignatureScheme::PssWithSha512,
 ];
 
+/// What is offered without [`ConfigBuilder::with_signature_schemes`](crate::config::ConfigBuilder::with_signature_schemes).
+/// RSA-PSS is not among them: only DTLS 1.3 needs it.
 pub(crate) fn default_signature_schemes() -> Vec<SignatureScheme> {
     vec![
         SignatureScheme::EcdsaWithP256AndSha256,

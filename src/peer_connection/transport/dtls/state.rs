@@ -80,10 +80,12 @@ use std::fmt;
 /// - [W3C DtlsTransport.state]
 /// - [MDN DtlsTransport.state]
 /// - [RFC 6347] - DTLS 1.2
+/// - [RFC 9147] - DTLS 1.3
 ///
 /// [W3C DtlsTransport.state]: https://www.w3.org/TR/webrtc/#dom-rtcdtlstransportstate
 /// [MDN DtlsTransport.state]: https://developer.mozilla.org/en-US/docs/Web/API/DtlsTransport/state
 /// [RFC 6347]: https://datatracker.ietf.org/doc/html/rfc6347
+/// [RFC 9147]: https://datatracker.ietf.org/doc/html/rfc9147
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum RTCDtlsTransportState {

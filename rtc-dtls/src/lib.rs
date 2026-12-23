@@ -10,18 +10,52 @@
 //! media and data-channel path: SRTP keying material comes out of the DTLS handshake, and
 //! SCTP data channels run over the DTLS association itself.
 //!
+//! # Versions
+//!
+//! The default is DTLS 1.2 only.
+//! [`ConfigBuilder::with_version_range`](config::ConfigBuilder::with_version_range) allows DTLS 1.3,
+//! alone or together with 1.2. With both, a connection uses 1.3 if the peer has it, and
+//! [`State::version`](state::State::version) tells which one it is. The calls of the
+//! [`Endpoint`](endpoint::Endpoint) are the same for both.
+//!
+//! ```
+//! use rtc_dtls::config::{ConfigBuilder, DtlsVersion};
+//!
+//! let builder = ConfigBuilder::default().with_version_range(DtlsVersion::V1_2, DtlsVersion::V1_3);
+//! # let _ = builder;
+//! ```
+//!
+//! With DTLS 1.3:
+//!
+//! - The suites are AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305, and the groups are X25519, P-256,
+//!   P-384 and the hybrid X25519MLKEM768 ([RFC 10024]).
+//!   [`ConfigBuilder::with_named_curves`](config::ConfigBuilder::with_named_curves) says when the
+//!   hybrid is used.
+//! - A server makes every client prove its address. If that was done by other means, such as ICE,
+//!   [`CookieExchange::Never`](config::CookieExchange::Never) saves the round trip.
+//! - The keys of a connection are changed before they reach their limits, and by
+//!   [`Endpoint::update_keys`](endpoint::Endpoint::update_keys).
+//! - Pre-shared keys, resumption, 0-RTT, connection IDs and
+//!   [`State::marshal_binary`](state::State::marshal_binary) are not supported. With a pre-shared key,
+//!   a connection uses DTLS 1.2.
+//!
 //! # Structure
 //!
 //! * [`endpoint`] — the Sans-I/O entry point: feed it datagrams, poll it for the datagrams
 //!   it wants to send and the events it produces. No sockets, no timers of its own.
 //! * [`config`] — certificates, cipher-suite and curve preferences, the client/server role,
 //!   and the SRTP protection profiles to negotiate.
-//! * [`handshake`], [`flight`], [`state`] — the handshake message types and the flight state
-//!   machine that drives them, including retransmission.
-//! * [`cipher_suite`], [`crypto`], [`curve`], [`signature_hash_algorithm`] — the
-//!   cryptographic primitives and the negotiated-suite abstraction.
+//! * [`state`] — what a handshake has negotiated: the version, the suite, the certificates of the
+//!   peer, and the keying material to export.
+//! * [`handshake`], [`flight`], [`handshaker`] — the handshake message types of DTLS 1.2 and the
+//!   flight state machine that drives them, including retransmission.
+//! * [`cipher_suite`], [`crypto`], [`curve`], [`signature_hash_algorithm`] — the names of suites,
+//!   groups and signature schemes for both versions, certificates, and the record ciphers of
+//!   DTLS 1.2. The cryptography itself comes from a [`crypto_provider`].
 //! * [`extension`] — the ClientHello/ServerHello extensions, including `use_srtp` and SNI.
 //! * [`alert`], [`content`], [`record_layer`] — the record layer and its content types.
+//!
+//! The handshake, the record layer and the retransmission of DTLS 1.3 are internal.
 //!
 //! # Example
 //!
@@ -52,6 +86,7 @@
 //! [RFC 7627]: https://datatracker.ietf.org/doc/html/rfc7627
 //! [RFC 4492]: https://datatracker.ietf.org/doc/html/rfc4492
 //! [RFC 5289]: https://datatracker.ietf.org/doc/html/rfc5289
+//! [RFC 10024]: https://datatracker.ietf.org/doc/html/rfc10024
 
 /// The crypto provider API.
 ///
@@ -67,9 +102,9 @@ pub mod alert;
 pub mod application_data;
 /// Handing handshake flights to a carrier outside DTLS, and who then retransmits them.
 pub mod carrier;
-/// The ChangeCipherSpec record, which switches a side over to the negotiated keys.
+/// The ChangeCipherSpec record of DTLS 1.2, which switches a side over to the negotiated keys.
 pub mod change_cipher_spec;
-/// The negotiable cipher suites and the [`CipherSuite`] trait they
+/// The negotiable cipher suites, and the [`CipherSuite`] trait that those of DTLS 1.2
 /// implement.
 pub mod cipher_suite;
 /// Certificate types a server may request from a client.
@@ -80,30 +115,30 @@ pub mod compression_methods;
 pub mod config;
 /// Connection state shared across the handshake and record layers.
 pub mod conn;
-/// Record content types: handshake, alert, change-cipher-spec and application data.
+/// Record content types: handshake, alert, change-cipher-spec, application data and ACK.
 pub mod content;
 /// Cryptographic primitives: the AEAD and CBC ciphers, certificates and signatures.
 pub mod crypto;
-/// Elliptic curves and the key-exchange values exchanged over them.
+/// The groups for the key exchange, and the key pairs for them.
 pub mod curve;
 /// The Sans-I/O entry point: feed it datagrams, poll it for output and events.
 pub mod endpoint;
 /// ClientHello and ServerHello extensions, including `use_srtp` and SNI.
 pub mod extension;
-/// The flight state machine, which drives the handshake and its retransmissions.
+/// The flight state machine of DTLS 1.2, which drives the handshake and its retransmissions.
 pub mod flight;
 /// Reassembly of handshake messages fragmented across datagrams.
 pub mod fragment_buffer;
-/// The handshake message types and the cache that hashes them for `Finished`.
+/// The handshake message types of DTLS 1.2, and the cache that hashes them for `Finished`.
 pub mod handshake;
 mod handshake13;
-/// Handshake orchestration: state, roles and the verification callbacks.
+/// Handshake orchestration of DTLS 1.2, with its retransmission timer.
 pub mod handshaker;
 mod negotiation;
-/// The pseudo-random function that expands the master secret into keys.
+/// The pseudo-random function of DTLS 1.2, which expands the master secret into keys.
 pub mod prf;
 mod record13;
-/// The record layer: framing, sequence numbers and epochs.
+/// The record layer of DTLS 1.2: framing, sequence numbers and epochs.
 pub mod record_layer;
 mod reliability;
 /// Signature schemes, as negotiated for certificate verification.
