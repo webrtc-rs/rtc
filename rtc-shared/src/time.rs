@@ -30,18 +30,61 @@ impl SystemInstant {
     }
 
     /// Only used for deserialization
+    ///
+    /// # Panics
+    ///
+    /// If the time is too far away for this platform's clocks. See [`Self::checked_from_epoch`].
     pub fn from_epoch(duration_since_unix_epoch: Duration) -> Self {
+        Self::checked_from_epoch(duration_since_unix_epoch)
+            .expect("the time is out of range for this platform's clocks")
+    }
+
+    /// Only used for deserialization
+    ///
+    /// `None` if the time is too far away for this platform's clocks.
+    pub fn checked_from_epoch(duration_since_unix_epoch: Duration) -> Option<Self> {
         let system_now = SystemTime::now(); // Exemption: wall-clock is correct here to deserialization only
         let instant_now = Instant::now(); // Exemption: Instant-now is correct here to deserialization only
 
         let duration_since_approx = system_now
-            .duration_since(UNIX_EPOCH + duration_since_unix_epoch)
+            .duration_since(UNIX_EPOCH.checked_add(duration_since_unix_epoch)?)
             .unwrap_or_else(|_| Duration::from_secs(0));
 
-        let instant = instant_now - duration_since_approx;
+        Some(Self {
+            instant: instant_now.checked_sub(duration_since_approx)?,
+            duration_since_unix_epoch,
+        })
+    }
 
+    /// The same clock reading moved to the monotonic `instant`, before or after this one.
+    ///
+    /// For the wall-clock time of an event that was recorded as an [`Instant`] only.
+    pub fn at(&self, instant: Instant) -> Self {
+        let earlier = self.instant.saturating_duration_since(instant);
+        let later = instant.saturating_duration_since(self.instant);
         Self {
             instant,
+            duration_since_unix_epoch: self
+                .duration_since_unix_epoch
+                .saturating_add(later)
+                .saturating_sub(earlier),
+        }
+    }
+
+    /// The same clock reading moved to a wall-clock time, given as a duration since the Unix epoch.
+    ///
+    /// The time can come from another host. If it is too far away for this platform's monotonic
+    /// clock, only the wall-clock half moves.
+    pub fn at_unix(&self, duration_since_unix_epoch: Duration) -> Self {
+        let instant = if duration_since_unix_epoch >= self.duration_since_unix_epoch {
+            self.instant
+                .checked_add(duration_since_unix_epoch - self.duration_since_unix_epoch)
+        } else {
+            self.instant
+                .checked_sub(self.duration_since_unix_epoch - duration_since_unix_epoch)
+        };
+        Self {
+            instant: instant.unwrap_or(self.instant),
             duration_since_unix_epoch,
         }
     }
@@ -97,5 +140,39 @@ impl SystemInstant {
 
         /*let duration_since_unix_epoch =*/
         Duration::new(u / 1_000_000_000, (u % 1_000_000_000) as u32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_event_keeps_its_distance_to_the_reading() {
+        let now = Instant::now() + Duration::from_secs(10);
+        let reading = SystemInstant::now(now);
+        let unix = reading.duration_since_unix_epoch();
+        let step = Duration::from_secs(3);
+
+        assert_eq!(
+            unix - step,
+            reading.at(now - step).duration_since_unix_epoch()
+        );
+        assert_eq!(
+            unix + step,
+            reading.at(now + step).duration_since_unix_epoch()
+        );
+        assert_eq!(reading.at(now - step), reading.at_unix(unix - step));
+        assert_eq!(reading.at(now + step), reading.at_unix(unix + step));
+    }
+
+    /// The time of another host is not bound to this host's clocks.
+    #[test]
+    fn an_extreme_time_does_not_panic() {
+        let reading = SystemInstant::now(Instant::now());
+        for unix in [Duration::ZERO, Duration::MAX] {
+            assert_eq!(unix, reading.at_unix(unix).duration_since_unix_epoch());
+        }
+        assert!(SystemInstant::checked_from_epoch(Duration::MAX).is_none());
     }
 }
