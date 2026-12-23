@@ -107,3 +107,12 @@ fn session_id_is_skipped() -> Result<()> {
     assert!(HandshakeMessageClientHello::unmarshal(&mut raw.as_slice()).is_err());
     Ok(())
 }
+
+#[test]
+fn odd_cipher_suite_length_is_refused() {
+    let raw = client_hello(&[], &[0xc0, 0x2b, 0xc0], &SUPPORTED_GROUPS_X25519);
+    assert_eq!(
+        HandshakeMessageClientHello::unmarshal(&mut raw.as_slice()),
+        Err(Error::ErrLengthMismatch)
+    );
+}

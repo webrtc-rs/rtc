@@ -169,9 +169,12 @@ impl HandshakeMessageClientHello {
         let mut cookie = vec![0; cookie_len];
         reader.read_exact(&mut cookie)?;
 
-        let cipher_suites_len = reader.read_u16::<BigEndian>()? as usize / 2;
+        let cipher_suites_len = reader.read_u16::<BigEndian>()? as usize;
+        if !cipher_suites_len.is_multiple_of(2) {
+            return Err(Error::ErrLengthMismatch);
+        }
         let mut cipher_suites = vec![];
-        for _ in 0..cipher_suites_len {
+        for _ in 0..cipher_suites_len / 2 {
             let id: CipherSuiteId = reader.read_u16::<BigEndian>()?.into();
             //let cipher_suite = cipher_suite_for_id(id)?;
             cipher_suites.push(id);
