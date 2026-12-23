@@ -15,8 +15,11 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
+dtls.workspace = true
+
 tokio.workspace = true
 anyhow = "1.0.102"
+clap.workspace = true
 base64 = "0.22.1"
 lazy_static = "1.5.0"
 hyper = { version = "0.14.32", features = ["full"] }

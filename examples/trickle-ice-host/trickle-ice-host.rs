@@ -59,6 +59,9 @@ struct Cli {
     /// WebSocket signaling address. The page takes a non-default port as `?wsPort=`.
     #[arg(long, default_value_t = format!("0.0.0.0:8081"))]
     ws_addr: String,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 static INDEX: &str = "examples/trickle-ice-host/index.html";
@@ -73,6 +76,7 @@ enum WsMessage {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let output_log_file = cli.output_log_file;
     let log_level = log::LevelFilter::from_str(&cli.log_level)?;
 
@@ -124,7 +128,7 @@ async fn main() -> Result<()> {
     println!("Press ctrl-c to stop");
 
     // Run the main event loop with WebSocket handling
-    run_main_loop(ws_addr).await
+    run_main_loop(ws_addr, dtls).await
 }
 
 async fn run_http_server(addr: SocketAddr) {
@@ -159,7 +163,7 @@ async fn run_http_server(addr: SocketAddr) {
     }
 }
 
-async fn run_main_loop(ws_addr: SocketAddr) -> Result<()> {
+async fn run_main_loop(ws_addr: SocketAddr, dtls: signal::DtlsVersions) -> Result<()> {
     // WebSocket server listener (separate port for WebSocket)
     let ws_listener = TcpListener::bind(ws_addr).await?;
     println!(
@@ -388,6 +392,7 @@ async fn run_main_loop(ws_addr: SocketAddr) -> Result<()> {
                                                     println!("Bound to {}", local);
 
                                                     let setting_engine = SettingEngineBuilder::new()
+                                                        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
                                                         .with_answering_dtls_role(RTCDtlsRole::Client)
                                                         .build();
 

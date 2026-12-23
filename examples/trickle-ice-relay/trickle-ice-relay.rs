@@ -68,6 +68,9 @@ struct Cli {
     turn_user: String,
     #[arg(long, default_value_t = format!("webrtc.rs"))]
     turn_realm: String,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 static INDEX: &str = "examples/trickle-ice-relay/index.html";
@@ -82,6 +85,7 @@ enum WsMessage {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let output_log_file = cli.output_log_file;
     let log_level = log::LevelFilter::from_str(&cli.log_level)?;
 
@@ -139,6 +143,7 @@ async fn main() -> Result<()> {
         cli.turn_port,
         cli.turn_user,
         cli.turn_realm,
+        dtls,
     )
     .await
 }
@@ -181,6 +186,7 @@ async fn run_main_loop(
     turn_port: u16,
     turn_user: String,
     turn_realm: String,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     // WebSocket server listener (separate port for WebSocket)
     let ws_listener = TcpListener::bind(ws_addr).await?;
@@ -601,6 +607,7 @@ async fn run_main_loop(
                                                     relay_candidate_added = false;
 
                                                     let setting_engine = SettingEngineBuilder::new()
+                                                        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
                                                         .with_answering_dtls_role(RTCDtlsRole::Server)
                                                         .build();
 

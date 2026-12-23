@@ -13,6 +13,7 @@ use tokio::net::UdpSocket;
 use rtc::data_channel::RTCDataChannelInit;
 use rtc::peer_connection::RTCPeerConnectionBuilder;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::RTCDataChannelEvent;
 use rtc::peer_connection::event::RTCPeerConnectionEvent;
 use rtc::peer_connection::message::{RTCMessage, TaggedRTCMessage};
@@ -44,11 +45,15 @@ struct Cli {
     /// this process by default.
     #[arg(long, value_parser = ["requester", "responder"])]
     role: Option<String>,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let output_log_file = cli.output_log_file;
     let log_level = log::LevelFilter::from_str(&cli.log_level)?;
     if cli.debug {
@@ -105,7 +110,7 @@ async fn main() -> Result<()> {
             });
             let stop = stop_tx.clone();
             handles.push(spawn_side("requester", move || {
-                run_requester(stop, offer_tx, remote_rx)
+                run_requester(stop, offer_tx, remote_rx, dtls)
             }));
         }
         // The remote offer arrives on stdin and the responder's answer leaves on stdout.
@@ -121,17 +126,17 @@ async fn main() -> Result<()> {
             });
             let stop = stop_tx.clone();
             handles.push(spawn_side("responder", move || {
-                run_responder(stop, remote_rx, answer_tx)
+                run_responder(stop, remote_rx, answer_tx, dtls)
             }));
         }
         None => {
             let stop = stop_tx.clone();
             handles.push(spawn_side("requester", move || {
-                run_requester(stop, offer_tx, answer_rx)
+                run_requester(stop, offer_tx, answer_rx, dtls)
             }));
             let stop = stop_tx.clone();
             handles.push(spawn_side("responder", move || {
-                run_responder(stop, offer_rx, answer_tx)
+                run_responder(stop, offer_rx, answer_tx, dtls)
             }));
         }
     }
@@ -195,14 +200,19 @@ async fn run_requester(
     stop_tx: tokio::sync::broadcast::Sender<()>,
     offer_tx: tokio::sync::mpsc::Sender<RTCSessionDescription>,
     mut answer_rx: tokio::sync::mpsc::Receiver<RTCSessionDescription>,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     let requester_config = RTCConfigurationBuilder::new()
         .with_ice_servers(vec![RTCIceServer::default()])
         .build();
 
     // Create requester (sender) peer connection
+    let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
+        .build();
     let mut requester = RTCPeerConnectionBuilder::new()
         .with_configuration(requester_config)
+        .with_setting_engine(setting_engine)
         .build(Instant::now())?;
     let options = Some(
         RTCDataChannelInit::default()
@@ -379,14 +389,19 @@ async fn run_responder(
     stop_tx: tokio::sync::broadcast::Sender<()>,
     mut offer_rx: tokio::sync::mpsc::Receiver<RTCSessionDescription>,
     answer_tx: tokio::sync::mpsc::Sender<RTCSessionDescription>,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     let responder_config = RTCConfigurationBuilder::new()
         .with_ice_servers(vec![RTCIceServer::default()])
         .build();
 
     // Create responder (receiver) peer connection
+    let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
+        .build();
     let mut responder = RTCPeerConnectionBuilder::new()
         .with_configuration(responder_config)
+        .with_setting_engine(setting_engine)
         .build(Instant::now())?;
 
     // Create sockets first

@@ -29,6 +29,7 @@ use rtc::peer_connection::configuration::interceptor_registry::register_default_
 use rtc::peer_connection::configuration::media_engine::{
     MIME_TYPE_OPUS, MIME_TYPE_VP8, MediaEngine,
 };
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::RTCTrackEvent;
 use rtc::peer_connection::event::{RTCEvent, RTCPeerConnectionEvent, TaggedRTCEvent};
 use rtc::peer_connection::message::{RTCMessage, TaggedRTCMessage};
@@ -128,11 +129,15 @@ struct Cli {
     input_sdp_file: String,
     #[arg(short, long, default_value_t = format!(""))]
     output_log_file: String,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let input_sdp_file = cli.input_sdp_file;
     let output_log_file = cli.output_log_file;
     let log_level = log::LevelFilter::from_str(&cli.log_level)?;
@@ -166,12 +171,12 @@ async fn main() -> Result<()> {
     }
 
     // Run the peer connection with event loop
-    run(input_sdp_file).await?;
+    run(input_sdp_file, dtls).await?;
 
     Ok(())
 }
 
-async fn run(input_sdp_file: String) -> Result<()> {
+async fn run(input_sdp_file: String, dtls: signal::DtlsVersions) -> Result<()> {
     let socket = UdpSocket::bind("127.0.0.1:0").await?;
     let local_addr = socket.local_addr()?;
 
@@ -218,8 +223,12 @@ async fn run(input_sdp_file: String) -> Result<()> {
         ])
         .build();
 
+    let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
+        .build();
     let mut peer_connection = RTCPeerConnectionBuilder::new()
         .with_configuration(config)
+        .with_setting_engine(setting_engine)
         .with_media_engine(media_engine)
         .with_interceptor_registry(registry)
         .build(Instant::now())?;

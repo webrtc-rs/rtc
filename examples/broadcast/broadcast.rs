@@ -52,11 +52,15 @@ struct Cli {
     output_log_file: String,
     #[arg(long, default_value_t = 8080)]
     port: u16,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let output_log_file = cli.output_log_file;
     let log_level = log::LevelFilter::from_str(&cli.log_level)?;
     let port = cli.port;
@@ -135,8 +139,14 @@ async fn main() -> Result<()> {
             .unwrap();
 
         rt.block_on(async move {
-            if let Err(err) =
-                run_broadcaster(receiver_stop_rx, offer, broadcast_tx_clone, codec_tx_clone).await
+            if let Err(err) = run_broadcaster(
+                receiver_stop_rx,
+                offer,
+                broadcast_tx_clone,
+                codec_tx_clone,
+                dtls,
+            )
+            .await
             {
                 eprintln!("Broadcast receiver error: {}", err);
             }
@@ -145,7 +155,9 @@ async fn main() -> Result<()> {
 
     // Handle additional viewer connections in main task
     // Each viewer gets its own thread with its own event loop
-    if let Err(err) = handle_viewers(sdp_chan_rx, broadcast_tx, codec_rx, stop_tx.clone()).await {
+    if let Err(err) =
+        handle_viewers(sdp_chan_rx, broadcast_tx, codec_rx, stop_tx.clone(), dtls).await
+    {
         eprintln!("Viewers handler error: {}", err);
     }
 
@@ -166,6 +178,7 @@ async fn run_broadcaster(
     offer: RTCSessionDescription,
     broadcast_tx: Arc<tokio::sync::broadcast::Sender<rtp::Packet>>,
     codec_tx: tokio::sync::watch::Sender<Option<rtc::rtp_transceiver::rtp_sender::RTCRtpCodec>>,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     use tokio::net::UdpSocket;
 
@@ -173,6 +186,7 @@ async fn run_broadcaster(
     let local_addr = socket.local_addr()?;
 
     let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
         .with_answering_dtls_role(RTCDtlsRole::Server)
         .build();
 
@@ -418,6 +432,7 @@ async fn handle_viewers(
         >,
     >,
     stop_tx: tokio::sync::broadcast::Sender<()>,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     let mut viewer_count = 0;
     let mut main_stop_rx = stop_tx.subscribe();
@@ -454,7 +469,7 @@ async fn handle_viewers(
                         .unwrap();
 
                     rt.block_on(async move {
-                        if let Err(err) = run_viewer(viewer_id, offer, broadcast_rx, codec_rx_clone, viewer_stop_rx).await {
+                        if let Err(err) = run_viewer(viewer_id, offer, broadcast_rx, codec_rx_clone, viewer_stop_rx, dtls).await {
                             eprintln!("[Viewer {}] Error: {}", viewer_id, err);
                         }
                     });
@@ -496,6 +511,7 @@ async fn run_viewer(
         >,
     >,
     mut stop_rx: tokio::sync::broadcast::Receiver<()>,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     use tokio::net::UdpSocket;
 
@@ -503,6 +519,7 @@ async fn run_viewer(
     let local_addr = socket.local_addr()?;
 
     let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
         .with_answering_dtls_role(RTCDtlsRole::Server)
         .build();
 

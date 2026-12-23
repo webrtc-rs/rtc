@@ -69,11 +69,15 @@ struct Cli {
     audio_only: bool,
     #[arg(long)]
     hevc: bool,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let host = cli.host;
     let port = cli.port;
     let is_client = cli.client;
@@ -140,6 +144,7 @@ async fn main() -> Result<()> {
         video_file,
         audio_file,
         is_hevc,
+        dtls,
     )
     .await
     {
@@ -158,12 +163,14 @@ async fn run(
     video_file: Option<String>,
     audio_file: Option<String>,
     is_hevc: bool,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     // Everything below is the RTC API! Thanks for using it ❤️.
     let socket = UdpSocket::bind(format!("{host}:{port}")).await?;
     let local_addr = socket.local_addr()?;
 
     let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
         .with_answering_dtls_role(if is_client {
             RTCDtlsRole::Client
         } else {

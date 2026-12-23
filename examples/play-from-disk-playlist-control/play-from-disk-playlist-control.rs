@@ -79,6 +79,9 @@ struct Cli {
     output_log_file: String,
     #[arg(short, long, default_value_t = format!("playlist.ogg"))]
     playlist_file: String,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 /// A buffered audio page ready for streaming
@@ -126,6 +129,7 @@ struct WhepRequest {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let addr = cli.addr;
     let output_log_file = cli.output_log_file;
     let log_level = log::LevelFilter::from_str(&cli.log_level)?;
@@ -205,7 +209,7 @@ async fn main() -> Result<()> {
     println!("Serving UI at http://{} ...", addr);
 
     // Run the main WebRTC handler
-    if let Err(err) = run_webrtc_handler(stop_rx, whep_rx, tracks).await {
+    if let Err(err) = run_webrtc_handler(stop_rx, whep_rx, tracks, dtls).await {
         eprintln!("WebRTC handler error: {}", err);
     }
 
@@ -464,6 +468,7 @@ async fn run_webrtc_handler(
     mut stop_rx: Receiver<()>,
     mut whep_rx: Receiver<WhepRequest>,
     tracks: Arc<Vec<OggTrack>>,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     // Each session runs on its own, so a new one never waits for an older
     // one to end, and all of them close on Ctrl-C.
@@ -488,6 +493,7 @@ async fn run_webrtc_handler(
                         whep_request.response_tx,
                         tracks,
                         shutdown_rx,
+                        dtls,
                     ).await {
                         eprintln!("WHEP connection error: {}", err);
                     }
@@ -510,6 +516,7 @@ async fn handle_whep_connection(
     response_tx: oneshot::Sender<String>,
     tracks: Arc<Vec<OggTrack>>,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     println!("Received offer ({} bytes)", offer_sdp.len());
 
@@ -519,6 +526,7 @@ async fn handle_whep_connection(
 
     // Setup media engine
     let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
         .with_answering_dtls_role(RTCDtlsRole::Server)
         .build();
 

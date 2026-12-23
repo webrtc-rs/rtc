@@ -57,11 +57,15 @@ struct Cli {
     host: String,
     #[arg(long, default_value_t = 0)]
     port: u16,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let host = cli.host;
     let port = cli.port;
     let input_sdp_file = cli.input_sdp_file;
@@ -109,7 +113,7 @@ async fn main() -> Result<()> {
         .expect("Error setting Ctrl-C handler");
     });
 
-    if let Err(err) = run(stop_rx, input_sdp_file, host, port).await {
+    if let Err(err) = run(stop_rx, input_sdp_file, host, port, dtls).await {
         eprintln!("run got error: {}", err);
     }
 
@@ -121,12 +125,14 @@ async fn run(
     input_sdp_file: String,
     host: String,
     port: u16,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     // Everything below is the RTC API! Thanks for using it ❤️.
     let socket = UdpSocket::bind(format!("{host}:{port}")).await?;
     let local_addr = socket.local_addr()?;
 
     let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
         .with_answering_dtls_role(RTCDtlsRole::Server)
         .build();
 

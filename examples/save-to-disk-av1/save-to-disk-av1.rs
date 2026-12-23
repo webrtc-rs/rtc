@@ -66,11 +66,15 @@ struct Cli {
     port: u16,
     #[arg(short, long, default_value_t = format!("output.ivf"))]
     video: String,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let host = cli.host;
     let port = cli.port;
     let is_client = cli.client;
@@ -120,7 +124,17 @@ async fn main() -> Result<()> {
         .expect("Error setting Ctrl-C handler");
     });
 
-    if let Err(err) = run(stop_rx, host, port, input_sdp_file, is_client, video_file).await {
+    if let Err(err) = run(
+        stop_rx,
+        host,
+        port,
+        input_sdp_file,
+        is_client,
+        video_file,
+        dtls,
+    )
+    .await
+    {
         eprintln!("run got error: {}", err);
     }
 
@@ -134,12 +148,14 @@ async fn run(
     input_sdp_file: String,
     is_client: bool,
     video_file: String,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     // Everything below is the RTC API! Thanks for using it
     let socket = UdpSocket::bind(format!("{host}:{port}")).await?;
     let local_addr = socket.local_addr()?;
 
     let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
         .with_answering_dtls_role(if is_client {
             RTCDtlsRole::Client
         } else {

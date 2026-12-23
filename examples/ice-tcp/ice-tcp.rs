@@ -56,6 +56,9 @@ struct Cli {
     /// Address of the HTTP server for the demo page and signaling.
     #[arg(long, default_value_t = format!("0.0.0.0:8080"))]
     http_addr: String,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 static INDEX: &str = "examples/ice-tcp/index.html";
@@ -71,6 +74,7 @@ enum SignalingMessage {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
 
     if cli.debug {
         env_logger::Builder::new()
@@ -108,7 +112,7 @@ async fn main() -> Result<()> {
     println!("Press ctrl-c to stop");
 
     // Run main event loop
-    run_main_loop(signaling_rx, tcp_listener).await
+    run_main_loop(signaling_rx, tcp_listener, dtls).await
 }
 
 async fn run_http_server(signaling_tx: mpsc::Sender<SignalingMessage>, addr: SocketAddr) {
@@ -201,6 +205,7 @@ async fn handle_http_request(
 async fn run_main_loop(
     mut signaling_rx: mpsc::Receiver<SignalingMessage>,
     tcp_listener: TcpListener,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     let mut peer_connection: Option<RTCPeerConnection> = None;
     let mut tcp_stream: Option<TcpStream> = None;
@@ -392,6 +397,7 @@ async fn run_main_loop(
                                         local_addr = Some(SocketAddr::new(candidate_ip, tcp_local.port()));
 
                                         let setting_engine = SettingEngineBuilder::new()
+                                            .with_dtls_version_range(dtls.min_version(), dtls.max_version())
                                             .with_answering_dtls_role(RTCDtlsRole::Client)
                                             .build();
 
