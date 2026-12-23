@@ -171,6 +171,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `SettingEngineBuilder::with_ice_timeouts` is replaced by `with_ice_disconnected_timeout`,
+  `with_ice_failed_timeout` and `with_ice_keepalive_interval`. The three arguments were easy to swap. The
+  docs of all setters that take an `Option` say what `None` means.
+- **BREAKING:** `MediaEngine::get_header_extension_id` returns an `Option<NegotiatedHeaderExtension>`, which is
+  `None` if the extension was not negotiated. It returned `(0, false, false)`.
+- **BREAKING:** `configure_nack` and `configure_rtcp_reports` return a `Result<Registry>`, as the other
+  functions that configure interceptors do.
 - **BREAKING:** `RTCRtpTransceiverId` and `RTCDataChannelId` are types of their own, as `RTCRtpSenderId`
   and `RTCRtpReceiverId` are. They were both `usize`, so one could be passed as the other. The number in
   them is private: take an id from the object, an event or `RTCPeerConnection::get_transceivers`, and
