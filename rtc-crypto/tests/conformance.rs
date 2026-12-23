@@ -68,10 +68,16 @@ fn aws_lc_rs_provider_verifies_ecdsa_p256_sha384() {
 /// providers must support all of it.
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
 fn assert_dtls13_algorithms(crypto: &dyn rtc_crypto::RTCCrypto) {
-    use rtc_crypto::{CryptoAlgorithm, HashAlgorithm, HmacAlgorithm};
+    use rtc_crypto::{CryptoAlgorithm, HashAlgorithm, HmacAlgorithm, SignatureScheme};
     for algorithm in [
         CryptoAlgorithm::Hash(HashAlgorithm::Sha384),
         CryptoAlgorithm::Hmac(HmacAlgorithm::Sha384),
+        CryptoAlgorithm::Signature(SignatureScheme::RsaPssRsaeSha256),
+        CryptoAlgorithm::Signature(SignatureScheme::RsaPssRsaeSha384),
+        CryptoAlgorithm::Signature(SignatureScheme::RsaPssRsaeSha512),
+        CryptoAlgorithm::SigningKeyImport(SignatureScheme::RsaPssRsaeSha256),
+        CryptoAlgorithm::SigningKeyImport(SignatureScheme::RsaPssRsaeSha384),
+        CryptoAlgorithm::SigningKeyImport(SignatureScheme::RsaPssRsaeSha512),
     ] {
         assert!(crypto.supports(algorithm), "missing {algorithm:?}");
     }

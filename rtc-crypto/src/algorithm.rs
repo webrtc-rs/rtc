@@ -112,6 +112,15 @@ pub enum SignatureScheme {
     EcdsaP384Sha256,
     /// ECDSA P-256 with SHA-384 and ASN.1 DER signatures.
     EcdsaP256Sha384,
+    /// RSASSA-PSS with SHA-256, MGF1 with SHA-256 and a 32-byte salt, for a key whose certificate
+    /// names it `rsaEncryption`.
+    RsaPssRsaeSha256,
+    /// RSASSA-PSS with SHA-384, MGF1 with SHA-384 and a 48-byte salt, for a key whose certificate
+    /// names it `rsaEncryption`.
+    RsaPssRsaeSha384,
+    /// RSASSA-PSS with SHA-512, MGF1 with SHA-512 and a 64-byte salt, for a key whose certificate
+    /// names it `rsaEncryption`.
+    RsaPssRsaeSha512,
 }
 
 /// The encoding of public-key bytes.

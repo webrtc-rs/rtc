@@ -579,6 +579,39 @@ fn assert_verification_only_schemes(crypto: &dyn RTCCrypto) {
             )
             .unwrap();
     }
+
+    // Optional: DTLS 1.3 needs RSASSA-PSS, DTLS 1.2 does not. Made by OpenSSL with the same key.
+    let rsa_pss_vectors = [
+        (
+            SignatureScheme::RsaPssRsaeSha256,
+            "9cc006245a5de961835f961ae47b3c4988e0c342f47b855764ede687fc8a990d20eb266fc39f851fd88264f2cdb16deaf28060488bb690765956fb7652c9b5be9261337d1f61f5398763056fca1ed1771262732c340b7361dd46da8da4dac042c4329e843638963bbfa1092760031c3f6a4d7063d32967ee765530b07efa7d3245abbbd8cf7dd5319ab728f02263e814411c2036aca84c324f4117bc980d45ece2a2b24f19453f1ef87e4b88ea521220ceda0a537b0ee063e79eb5eae0384feeaa857fdcd8fda048e82112b00a186b6a7762ea6e7ae0e8a7f3662b59646d67cdf4a8baf1e4038827f5cea9a07acd6655b57657807deb5661f8d0605562aad9f4",
+        ),
+        (
+            SignatureScheme::RsaPssRsaeSha384,
+            "882e01c5e77144718d2af4f014974cf2198bda71bc5d66a995911704a61903d59bb5ad39d2773dc7eed009cf5e44f5e034d0beb2c4168467b83b8c15c166ffc0677c3d640d7928406cebf120fae2e4e618e5c6c53c221aaf7b765f53d2053dc36e1d2a83a3e368fb534802962f8df99b3b9975f75ea1c6aadefcf6f054f4d032e020edd10143c2f037715aa9eb922c9eac10b48191e6dd9a6136c610c87fe446bf2e86bc6f18b3df2779bfdde0f1582c03702490cf585678711a06e6bfb83a653bb97479bf9db62fe9177e5fd9843c8dc075198641dee343bf79cfe5adaaf5d8f760b154838855a01fee7f4c7ab9240401ed9341ca8fa6db92669a74b6335052",
+        ),
+        (
+            SignatureScheme::RsaPssRsaeSha512,
+            "15759bc1d12ecc7ad05d1078bbd748fbc9f58629b801f3eb4f75e93c3fb65e90ca7c841dd99d4a6965bc6912669826af8c245c52a08d6554a6ccdb56f9f293faed6e4bd985c1360865085aa6074646aaf2f78a6d1dd9f05a5b28d2867f9ef60e237050baa73b5933ab1a728c5b3d9fe487117f94a919185318795c71fde19abf16187b8fd793ff751823c3157928222ca2ad5c68346412f54a0b5bce88eb7ebd126294d7d2392e77bbefe7538bd6ad0718c24d03c86796129906d35f608dc750413418cb68b5db074953eb9d547b707e374d40a91ef24601bd9a1b91fa6261686cf43b1821a76af8297b6d26e7579296944c6607c84e9dd041bca9553be9b15a",
+        ),
+    ];
+    for (scheme, signature) in rsa_pss_vectors {
+        if !crypto.supports(CryptoAlgorithm::Signature(scheme)) {
+            continue;
+        }
+        let public_key = PublicKey {
+            encoding: PublicKeyEncoding::RsaPkcs1Der,
+            bytes: &rsa_public_key,
+        };
+        crypto
+            .verify_signature(scheme, public_key, message, &bytes(signature))
+            .unwrap();
+        // The same key and hash with the other padding is a different scheme.
+        assert_eq!(
+            crypto.verify_signature(scheme, public_key, message, &bytes(rsa_vectors[1].1)),
+            Err(CryptoError::InvalidSignature)
+        );
+    }
 }
 
 /// Checks that a provider's secure random source returns fresh output.

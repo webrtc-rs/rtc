@@ -98,7 +98,10 @@ impl RTCCrypto for RingCrypto {
                         | SignatureScheme::RsaPkcs1Sha1
                         | SignatureScheme::RsaPkcs1Sha256
                         | SignatureScheme::RsaPkcs1Sha384
-                        | SignatureScheme::RsaPkcs1Sha512,
+                        | SignatureScheme::RsaPkcs1Sha512
+                        | SignatureScheme::RsaPssRsaeSha256
+                        | SignatureScheme::RsaPssRsaeSha384
+                        | SignatureScheme::RsaPssRsaeSha512,
                 )
                 | CryptoAlgorithm::SigningKeyGeneration(
                     SignatureScheme::Ed25519
@@ -109,7 +112,10 @@ impl RTCCrypto for RingCrypto {
                     SignatureScheme::Ed25519
                         | SignatureScheme::EcdsaP256Sha256
                         | SignatureScheme::EcdsaP384Sha384
-                        | SignatureScheme::RsaPkcs1Sha256,
+                        | SignatureScheme::RsaPkcs1Sha256
+                        | SignatureScheme::RsaPssRsaeSha256
+                        | SignatureScheme::RsaPssRsaeSha384
+                        | SignatureScheme::RsaPssRsaeSha512,
                 )
         )
     }
@@ -383,6 +389,17 @@ fn ecdsa_signing_algorithm(scheme: SignatureScheme) -> &'static signature::Ecdsa
     }
 }
 
+/// The padding and hash an RSA key signs with under `scheme`, or `None` if it cannot.
+fn rsa_signing_encoding(scheme: SignatureScheme) -> Option<&'static dyn signature::RsaEncoding> {
+    match scheme {
+        SignatureScheme::RsaPkcs1Sha256 => Some(&signature::RSA_PKCS1_SHA256),
+        SignatureScheme::RsaPssRsaeSha256 => Some(&signature::RSA_PSS_SHA256),
+        SignatureScheme::RsaPssRsaeSha384 => Some(&signature::RSA_PSS_SHA384),
+        SignatureScheme::RsaPssRsaeSha512 => Some(&signature::RSA_PSS_SHA512),
+        _ => None,
+    }
+}
+
 enum RingSigningKeyKind {
     Ed25519(signature::Ed25519KeyPair),
     Ecdsa(signature::EcdsaKeyPair),
@@ -445,7 +462,8 @@ impl RingSigningKey {
                     PublicKeyEncoding::EcUncompressedPoint,
                 )
             }
-            SignatureScheme::RsaPkcs1Sha256 => {
+            // One RSA key signs with either padding, whichever scheme it was imported for.
+            _ if rsa_signing_encoding(scheme).is_some() => {
                 let key = signature::RsaKeyPair::from_pkcs8(pkcs8_der)
                     .map_err(|_| CryptoError::InvalidPrivateKey)?;
                 let public = key.public().as_ref().to_vec();
@@ -473,7 +491,10 @@ impl RingSigningKey {
 
 impl SigningKey for RingSigningKey {
     fn supports(&self, scheme: SignatureScheme) -> bool {
-        self.scheme == scheme
+        match self.kind {
+            RingSigningKeyKind::Rsa(_) => rsa_signing_encoding(scheme).is_some(),
+            _ => self.scheme == scheme,
+        }
     }
 
     fn public_key(&self) -> PublicKey<'_> {
@@ -496,14 +517,12 @@ impl SigningKey for RingSigningKey {
                 .map(|signature| signature.as_ref().to_vec())
                 .map_err(|_| CryptoError::Provider("signature generation failed".into())),
             RingSigningKeyKind::Rsa(key) => {
+                let encoding = rsa_signing_encoding(scheme).ok_or(
+                    CryptoError::UnsupportedAlgorithm(CryptoAlgorithm::Signature(scheme)),
+                )?;
                 let mut signature = vec![0; key.public().modulus_len()];
-                key.sign(
-                    &signature::RSA_PKCS1_SHA256,
-                    &SystemRandom::new(),
-                    message,
-                    &mut signature,
-                )
-                .map_err(|_| CryptoError::Provider("signature generation failed".into()))?;
+                key.sign(encoding, &SystemRandom::new(), message, &mut signature)
+                    .map_err(|_| CryptoError::Provider("signature generation failed".into()))?;
                 Ok(signature)
             }
         }
@@ -539,6 +558,9 @@ fn verification_algorithm(
         SignatureScheme::RsaPkcs1Sha512 => {
             &signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY
         }
+        SignatureScheme::RsaPssRsaeSha256 => &signature::RSA_PSS_2048_8192_SHA256,
+        SignatureScheme::RsaPssRsaeSha384 => &signature::RSA_PSS_2048_8192_SHA384,
+        SignatureScheme::RsaPssRsaeSha512 => &signature::RSA_PSS_2048_8192_SHA512,
     }
 }
 
@@ -560,7 +582,10 @@ fn verify_public_key_encoding(
                 SignatureScheme::RsaPkcs1Sha1
                     | SignatureScheme::RsaPkcs1Sha256
                     | SignatureScheme::RsaPkcs1Sha384
-                    | SignatureScheme::RsaPkcs1Sha512,
+                    | SignatureScheme::RsaPkcs1Sha512
+                    | SignatureScheme::RsaPssRsaeSha256
+                    | SignatureScheme::RsaPssRsaeSha384
+                    | SignatureScheme::RsaPssRsaeSha512,
                 PublicKeyEncoding::RsaPkcs1Der
             )
     );
