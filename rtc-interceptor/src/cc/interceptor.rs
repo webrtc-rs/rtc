@@ -5,7 +5,7 @@ use crate::rtpfb::convert::{convert_ccfb, convert_twcc};
 use crate::rtpfb::history::History;
 use crate::stream_info::StreamInfo;
 use crate::twcc::stream_supports_twcc;
-use crate::{Attribute, Packet, TaggedPacket};
+use crate::{Attribute, Packet, PacketLoss, TaggedInterceptorEvent, TaggedPacket, TargetBitrate};
 use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::error::Error;
@@ -165,12 +165,12 @@ impl<E: BandwidthEstimator> CongestionControlInterceptor<E> {
     }
 }
 
-impl<E: BandwidthEstimator> Protocol<TaggedPacket, TaggedPacket, ()>
+impl<E: BandwidthEstimator> Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent>
     for CongestionControlInterceptor<E>
 {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 
@@ -197,9 +197,8 @@ impl<E: BandwidthEstimator> Protocol<TaggedPacket, TaggedPacket, ()>
                 self.last_target = target;
                 // Onto *this* packet: the pacer is on the application side, so it sees this
                 // packet after this interceptor does and reads the attribute on its way past.
-                msg.message.add(Attribute::TargetBitrateChanged {
-                    bits_per_second: target,
-                });
+                msg.message
+                    .add(Attribute::TargetBitrateChanged(TargetBitrate::new(target)));
             }
 
             let loss = self.estimator.stats().packet_loss;
@@ -207,7 +206,8 @@ impl<E: BandwidthEstimator> Protocol<TaggedPacket, TaggedPacket, ()>
                 && loss != self.last_loss
             {
                 self.last_loss = loss;
-                msg.message.add(Attribute::PacketLoss { fraction });
+                msg.message
+                    .add(Attribute::PacketLoss(PacketLoss::new(fraction)));
             }
         }
 
@@ -227,8 +227,7 @@ impl<E: BandwidthEstimator> Protocol<TaggedPacket, TaggedPacket, ()>
                 self.history.add_outgoing(
                     rtp_packet.header.ssrc,
                     rtp_packet.header.sequence_number,
-                    twcc_sequence_number.is_some(),
-                    twcc_sequence_number.unwrap_or_default(),
+                    twcc_sequence_number,
                     rtp_packet.marshal_size(),
                     // The release instant. The pacer has already run on this leg — recording the
                     // enqueue instant instead would charge its queueing delay to the network.

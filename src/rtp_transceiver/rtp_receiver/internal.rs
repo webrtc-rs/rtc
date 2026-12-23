@@ -603,7 +603,7 @@ mod repair_association_test {
         RTCRtpCodec, RTCRtpFecParameters, RTCRtpRtxParameters,
     };
     use crate::rtp_transceiver::{PayloadType, SSRC};
-    use interceptor::{Interceptor, StreamInfo, TaggedPacket};
+    use interceptor::{Interceptor, StreamInfo, TaggedInterceptorEvent, TaggedPacket};
     use sansio::Protocol;
     use shared::error::Error;
     use std::collections::VecDeque;
@@ -620,10 +620,10 @@ mod repair_association_test {
         write_queue: VecDeque<TaggedPacket>,
     }
 
-    impl Protocol<TaggedPacket, TaggedPacket, ()> for Recorder {
+    impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Recorder {
         type Rout = TaggedPacket;
         type Wout = TaggedPacket;
-        type Eout = ();
+        type Eout = TaggedInterceptorEvent;
         type Error = Error;
         type Time = Instant;
 

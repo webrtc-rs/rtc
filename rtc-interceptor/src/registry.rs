@@ -201,7 +201,7 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AttributedPacket, Packet, TaggedPacket};
+    use crate::{AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
     use crate::{Slot, StreamInfo};
     use sansio::Protocol;
     use shared::TransportContext;
@@ -231,10 +231,10 @@ mod tests {
         }
     }
 
-    impl Protocol<TaggedPacket, TaggedPacket, ()> for Marker {
+    impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Marker {
         type Rout = TaggedPacket;
         type Wout = TaggedPacket;
-        type Eout = ();
+        type Eout = TaggedInterceptorEvent;
         type Error = Error;
         type Time = Instant;
 

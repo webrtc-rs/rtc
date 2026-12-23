@@ -3,7 +3,9 @@
 use super::encoder::FlexFec03Encoder;
 use super::send_time::SendTimeExtensions;
 use crate::stream_info::StreamInfo;
-use crate::{Attribute, AttributedPacket, Packet, TaggedPacket};
+use crate::{
+    Attribute, AttributedPacket, Packet, PacketLoss, TaggedInterceptorEvent, TaggedPacket,
+};
 use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::error::Error;
@@ -53,6 +55,8 @@ impl FlexFec03SendBuilder {
     ///
     /// Larger blocks cost less bandwidth per protected packet and recover later, since the block
     /// is only sent once it is full.
+    ///
+    /// The packet masks of FlexFEC have room for 110. With more than that there are no repair packets.
     pub fn with_num_media_packets(mut self, num_media_packets: u32) -> Self {
         self.num_media_packets = num_media_packets;
         self
@@ -61,7 +65,7 @@ impl FlexFec03SendBuilder {
     /// How many repair packets each block produces.
     ///
     /// This is what the block can survive: *n* repair packets recover up to *n* losses, spread
-    /// across the block by the interleaving.
+    /// across the block by the interleaving. There are at most 110.
     pub fn with_num_fec_packets(mut self, num_fec_packets: u32) -> Self {
         self.num_fec_packets = num_fec_packets;
         self
@@ -159,17 +163,14 @@ impl FlexFec03SendInterceptor {
     fn follow(&mut self, message: &AttributedPacket) {
         for attribute in &message.attributes {
             match *attribute {
-                Attribute::PacketLoss { fraction } if self.adapts_to_loss => {
+                Attribute::PacketLoss(PacketLoss { fraction, .. }) if self.adapts_to_loss => {
                     let is_protecting = self.loss.is_none_or(|loss| loss > 0.0);
                     let least = if is_protecting { STOP_LOSS } else { START_LOSS };
                     self.loss = Some(if fraction >= least { fraction } else { 0.0 });
                 }
-                Attribute::FecProtection {
-                    num_media_packets,
-                    num_fec_packets,
-                } => {
-                    self.num_media_packets = num_media_packets.max(1);
-                    self.num_fec_packets = num_fec_packets;
+                Attribute::FecProtection(protection) => {
+                    self.num_media_packets = protection.num_media_packets.max(1);
+                    self.num_fec_packets = protection.num_fec_packets;
                 }
                 _ => {}
             }
@@ -197,10 +198,10 @@ impl FlexFec03SendInterceptor {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03SendInterceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for FlexFec03SendInterceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

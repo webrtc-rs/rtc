@@ -10,7 +10,8 @@
 //! payload type wrong produces a packet a decoder will accept and render incorrectly, which is
 //! worse than losing it.
 
-use rtc_interceptor::{FlexFec03Decoder, FlexFec03Encoder};
+use super::decoder::FlexFec03Decoder;
+use super::encoder::FlexFec03Encoder;
 use shared::marshal::{Marshal, MarshalSize, Unmarshal};
 
 const MEDIA_SSRC: u32 = 476_325_762;

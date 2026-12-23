@@ -21,7 +21,8 @@ use clap::Parser;
 use env_logger::Target;
 use log::{error, trace};
 use rtc::interceptor::{
-    FlexFec03SendBuilder, Interceptor, Packet, Place, Registry, Slot, StreamInfo, TaggedPacket,
+    FlexFec03SendBuilder, Interceptor, Packet, Place, Registry, Slot, StreamInfo,
+    TaggedInterceptorEvent, TaggedPacket,
 };
 use rtc::media::io::ivf_reader::IVFReader;
 use rtc::media_stream::MediaStreamTrack;
@@ -198,10 +199,10 @@ impl DropFilter {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for DropFilter {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for DropFilter {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

@@ -18,6 +18,8 @@ pub(crate) mod estimator;
 pub(crate) mod kalman;
 pub(crate) mod loss;
 pub(crate) mod overuse;
+#[cfg(test)]
+mod path_test;
 pub(crate) mod rate_calc;
 pub(crate) mod rate_control;
 pub(crate) mod slope;

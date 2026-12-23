@@ -3,7 +3,7 @@
 use super::send_buffer::SendBuffer;
 use super::stream_supports_nack;
 use crate::stream_info::StreamInfo;
-use crate::{Attribute, AttributedPacket, Packet, TaggedPacket};
+use crate::{Attribute, AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
 use crate::{Interceptor, Role};
 use log::debug;
 use sansio::Protocol;
@@ -215,10 +215,10 @@ impl NackResponderInterceptor {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for NackResponderInterceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for NackResponderInterceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

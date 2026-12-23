@@ -202,7 +202,6 @@ fn run(
                     let mut report = PacketReport::new(index as u64, departures[index])
                         .with_ssrc(SSRC)
                         .with_rtp_sequence_number(arrival.twcc_sequence_number)
-                        .with_is_twcc(true)
                         .with_twcc_sequence_number(arrival.twcc_sequence_number)
                         .with_size((PACKET_BITS / 8.0) as usize)
                         .with_arrived(arrival.at.is_some());

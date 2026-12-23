@@ -4,7 +4,9 @@ use super::receive_log::ReceiveLog;
 use super::retry::{MissingPackets, RoundTripTime};
 use super::stream_supports_nack;
 use crate::stream_info::StreamInfo;
-use crate::{Attribute, AttributedPacket, Interceptor, Packet, Role, TaggedPacket};
+use crate::{
+    Attribute, AttributedPacket, Interceptor, Packet, Role, TaggedInterceptorEvent, TaggedPacket,
+};
 use rtcp::transport_feedbacks::transport_layer_nack::{
     TransportLayerNack, nack_pairs_from_sequence_numbers,
 };
@@ -306,10 +308,10 @@ impl NackGeneratorInterceptor {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for NackGeneratorInterceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for NackGeneratorInterceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

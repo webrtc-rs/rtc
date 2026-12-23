@@ -2,7 +2,7 @@
 
 use super::stream_supports_pli;
 use crate::stream_info::StreamInfo;
-use crate::{AttributedPacket, Packet, TaggedPacket};
+use crate::{AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
 use crate::{Interceptor, Role};
 use rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
 use sansio::Protocol;
@@ -134,19 +134,15 @@ impl IntervalPliInterceptor {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for IntervalPliInterceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for IntervalPliInterceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 
     fn handle_read(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
         self.observe(msg.now);
-
-        // A keyframe request arrives as an attribute on a packet rather than out of band: with no
-        // event channel, that is how one interceptor tells another something.
-
         self.read_queue.push_back(msg);
         Ok(())
     }
@@ -157,7 +153,6 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for IntervalPliInterceptor {
 
     fn handle_write(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
         self.observe(msg.now);
-
         // The leg an application's request arrives on.
 
         self.write_queue.push_back(msg);

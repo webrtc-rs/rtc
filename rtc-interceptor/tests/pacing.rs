@@ -11,7 +11,7 @@
 
 use rtc_interceptor::{
     Attribute, AttributedPacket, Interceptor, PacerBuilder, Packet, Registry, Slot, StreamInfo,
-    TaggedPacket,
+    TaggedInterceptorEvent, TaggedPacket, TargetBitrate,
 };
 use sansio::Protocol;
 use shared::TransportContext;
@@ -34,10 +34,10 @@ struct Marker {
     write_queue: VecDeque<TaggedPacket>,
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for Marker {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Marker {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = shared::error::Error;
     type Time = Instant;
 
@@ -177,7 +177,9 @@ impl Harness {
             AttributedPacket::new(Packet::Rtcp(vec![])),
         );
         msg.message
-            .add(Attribute::TargetBitrateChanged { bits_per_second });
+            .add(Attribute::TargetBitrateChanged(TargetBitrate::new(
+                bits_per_second,
+            )));
         self.chain.handle_read(msg).expect("handle_read");
         while self.chain.poll_read().is_some() {}
     }
@@ -718,7 +720,7 @@ fn audio_above_the_rate_does_not_starve_video_for_long() {
     assert_eq!(Some(&(0, ms(20))), harness.schedule().last());
 }
 
-/// The queue is released faster by the headroom, and the target that is reported stays the same.
+/// The queue is released faster by the headroom.
 #[test]
 fn headroom_releases_faster_than_the_target() {
     for (headroom, spacing) in [(2.5, 4), (0.5, 10)] {
@@ -735,12 +737,6 @@ fn headroom_releases_faster_than_the_target() {
         let expected: Vec<_> = (0..10).map(|i| (i, ms(u64::from(i) * spacing))).collect();
         assert_eq!(expected, harness.schedule());
     }
-
-    let pacer = PacerBuilder::new()
-        .with_target_bitrate(BITRATE)
-        .with_headroom(2.5)
-        .build();
-    assert_eq!(BITRATE, pacer.pacer().target_bitrate());
 }
 
 /// No packet waits longer than the limit, also if the target falls or audio takes up the rate, and

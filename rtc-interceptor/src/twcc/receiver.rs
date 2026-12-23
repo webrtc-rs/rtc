@@ -3,7 +3,7 @@
 use super::recorder::Recorder;
 use super::stream_supports_twcc;
 use crate::stream_info::StreamInfo;
-use crate::{AttributedPacket, Packet, TaggedPacket};
+use crate::{AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
 use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::TransportContext;
@@ -139,10 +139,10 @@ impl TwccReceiverInterceptor {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for TwccReceiverInterceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for TwccReceiverInterceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

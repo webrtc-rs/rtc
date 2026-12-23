@@ -10,8 +10,8 @@
 //! from one that was never lost.
 
 use rtc_interceptor::{
-    AttributedPacket, FlexFec03Encoder, FlexFec03ReceiveBuilder, Interceptor, Packet, Registry,
-    Slot, StreamInfo, TaggedPacket,
+    AttributedPacket, FlexFec03ReceiveBuilder, FlexFec03SendBuilder, Interceptor, Packet, Registry,
+    Slot, StreamInfo, TaggedInterceptorEvent, TaggedPacket,
 };
 use sansio::Protocol;
 use shared::TransportContext;
@@ -31,10 +31,10 @@ struct Marker {
     write_queue: VecDeque<TaggedPacket>,
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for Marker {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Marker {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = shared::error::Error;
     type Time = Instant;
 
@@ -151,8 +151,43 @@ fn block(first: u16, count: u16) -> Vec<rtp::Packet> {
     (0..count).map(|i| media_packet(first + i)).collect()
 }
 
+/// The repair packets that a sender makes for one block.
 fn encode(media: &[rtp::Packet], num_fec_packets: u32) -> Vec<rtp::Packet> {
-    FlexFec03Encoder::new(REPAIR_PT, REPAIR_SSRC).encode(media, num_fec_packets)
+    let mut chain = Registry::new()
+        .with(
+            Slot::FecEncoder,
+            FlexFec03SendBuilder::new()
+                .with_num_media_packets(media.len() as u32)
+                .with_num_fec_packets(num_fec_packets)
+                .build(),
+        )
+        .build()
+        .unwrap();
+    chain.bind_local_stream(
+        &StreamInfo::default()
+            .with_ssrc(MEDIA_SSRC)
+            .with_ssrc_fec(REPAIR_SSRC)
+            .with_payload_type(96)
+            .with_payload_type_fec(REPAIR_PT),
+    );
+    let mut repair = vec![];
+    for packet in media {
+        chain
+            .handle_write(TaggedPacket::new(
+                Instant::now(),
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtp(packet.clone())),
+            ))
+            .expect("handle_write");
+        while let Some(packet) = chain.poll_write() {
+            if let Packet::Rtp(packet) = packet.message.packet
+                && packet.header.ssrc == REPAIR_SSRC
+            {
+                repair.push(packet);
+            }
+        }
+    }
+    repair
 }
 
 fn bytes_of(packet: &rtp::Packet) -> Vec<u8> {
@@ -547,9 +582,11 @@ fn a_recovered_packet_stops_the_nack_generator_asking_for_it() {
 /// lost and rebuilt here (webrtc-rs/rtc#437).
 #[test]
 fn feedback_reports_what_arrived() {
-    use rtc_interceptor::{RTPHeaderExtension, Rfc8888Builder, TwccReceiverBuilder, convert_twcc};
+    use rtc_interceptor::{RTPHeaderExtension, Rfc8888Builder, TwccReceiverBuilder};
     use rtcp::transport_feedbacks::cc_feedback_report::CcFeedbackReport;
-    use rtcp::transport_feedbacks::transport_layer_cc::TransportLayerCc;
+    use rtcp::transport_feedbacks::transport_layer_cc::{
+        PacketStatusChunk, SymbolTypeTcc, TransportLayerCc,
+    };
     use std::collections::HashMap;
     use std::time::Duration;
 
@@ -639,11 +676,23 @@ fn feedback_reports_what_arrived() {
         };
         for rtcp_packet in rtcp_packets {
             if let Some(feedback) = rtcp_packet.as_any().downcast_ref::<TransportLayerCc>() {
-                twcc.extend(
-                    convert_twcc(feedback)
-                        .iter()
-                        .map(|ack| (ack.sequence_number, ack.arrived)),
-                );
+                assert_eq!(0, feedback.base_sequence_number);
+                for chunk in &feedback.packet_chunks {
+                    let symbols = match chunk {
+                        PacketStatusChunk::RunLengthChunk(run) => {
+                            vec![run.packet_status_symbol; run.run_length.into()]
+                        }
+                        PacketStatusChunk::StatusVectorChunk(vector) => vector.symbol_list.clone(),
+                        other => panic!("{other:?}"),
+                    };
+                    twcc.extend(
+                        symbols
+                            .iter()
+                            .map(|symbol| *symbol != SymbolTypeTcc::PacketNotReceived),
+                    );
+                }
+                // A chunk can describe more packets than the feedback is about.
+                twcc.truncate(feedback.packet_status_count.into());
             }
             if let Some(report) = rtcp_packet.as_any().downcast_ref::<CcFeedbackReport>() {
                 for block in &report.report_blocks {
@@ -653,7 +702,7 @@ fn feedback_reports_what_arrived() {
             }
         }
     }
-    let expected: Vec<_> = (0..7).map(|i| (i, i != 2)).collect();
+    let expected: Vec<_> = (0..7).map(|i| i != 2).collect();
     assert_eq!(expected, twcc);
     let media = (200, vec![true, true, false, true, true]);
     assert_eq!(Some(&media), ccfb.get(&MEDIA_SSRC));

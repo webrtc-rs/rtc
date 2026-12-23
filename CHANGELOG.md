@@ -171,6 +171,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `Ein` and `Eout` of an `Interceptor` are `TaggedInterceptorEvent` instead of `()`: an
+  `InterceptorEvent` and its time. There are no events yet, so an interceptor only has to name the type:
+  `impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent>` with
+  `type Eout = TaggedInterceptorEvent`.
+- **BREAKING:** `Attribute::TargetBitrateChanged`, `PacketLoss` and `FecProtection` have one value each,
+  a `TargetBitrate`, a `PacketLoss` or a `FecProtection`, which can get more fields later.
+- **BREAKING:** `PacketReport::twcc_sequence_number` of `rtc-interceptor` is an `Option`, which is `None`
+  for a packet without one. `is_twcc` and `with_is_twcc` are removed.
 - **BREAKING:** `RTCDataChannelEvent::OnError` says what went wrong: it has an
   `RTCDataChannelErrorEvent` with the channel and an `RTCError`, as in W3C webrtc-pc §11.
   `RTCErrorDetailType` tells a transport that was closed with an error from a channel without a stream.
@@ -355,6 +363,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
 see `docs/crypto-provider-migration.md` for before/after examples.
 
+- **BREAKING:** the parts that the interceptors of `rtc-interceptor` are made of are private now. Use the
+  interceptors and their builders, and `Gcc` or an own `BandwidthEstimator`. There is no other
+  replacement for:
+  - FlexFEC: `BitArray`, `ProtectionCoverage`, `FlexFec03Encoder`, `FlexFec03Decoder`,
+    `FlexFecParseError`, `MAX_MEDIA_PACKETS` and `MAX_FEC_PACKETS`.
+  - Congestion control: `ArrivalGroup`, `ArrivalGroupAccumulator`, `InterGroupDelay`, `Kalman`,
+    `LossController`, `OveruseDetector`, `Usage`, `RateCalculator`, `RateController`,
+    `RateControlState`, `SlopeEstimator`, `DelayTrend`, `AdaptiveThreshold`, and the `GCC_` constants
+    except `GCC_INITIAL_BITRATE`, `GCC_MIN_BITRATE` and `GCC_MAX_BITRATE`.
+  - Feedback: `CcFeedbackRecorder`, `History`, `Report`, `Acknowledgement`, `convert_ccfb` and
+    `convert_twcc`.
+  - Pacer: `Pacer`, `PACER_MIN_BURST_BITS`, `PacerInterceptor::pacer` and `pacer_mut`. An interceptor
+    sets the rate with `Attribute::TargetBitrateChanged`.
+  - Jitter buffer: `JitterBuffer`, `JitterBufferStats`, `JitterBufferState` and `Rejected`.
 - **BREAKING:** `RTCTrackEvent::OnError` and `OnClosing`, which were never raised.
 - **BREAKING:** `RTCOutboundRtpStreamStats::total_encoded_bytes_target`, which W3C webrtc-stats does
   not have any more. There is no replacement: it was always 0.

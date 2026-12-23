@@ -19,9 +19,9 @@ use std::time::Instant;
 /// sent packets, own a pacer, and correctly wrap a writer — four responsibilities that have nothing
 /// to do with the algorithm, reimplemented per algorithm.
 ///
-/// Here [`PacketReport`] is already resolved by [`History`](crate::History): departure joined with
-/// arrival, per packet, in send order within each batch. What is left is a function from acknowledgements to a number,
-/// which is what a congestion control algorithm actually is.
+/// Here [`PacketReport`] is already resolved: departure joined with arrival, per packet, in send
+/// order within each batch. What is left is a function from reports to a number, which is what a
+/// congestion control algorithm actually is.
 ///
 /// # Clocks
 ///
@@ -126,8 +126,7 @@ mod tests {
             ssrc: 1,
             id,
             rtp_sequence_number: id as u16,
-            is_twcc: true,
-            twcc_sequence_number: id as u16,
+            twcc_sequence_number: Some(id as u16),
             size: 1200,
             arrived,
             departure,

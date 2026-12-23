@@ -2,7 +2,7 @@
 
 use super::pacer::Pacer as LeakyBucket;
 use crate::StreamInfo;
-use crate::{Attribute, Packet, TaggedPacket};
+use crate::{Attribute, Packet, TaggedInterceptorEvent, TaggedPacket, TargetBitrate};
 use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::error::Error;
@@ -166,16 +166,6 @@ impl PacerInterceptor {
         }
     }
 
-    /// The pacing bucket, for a bandwidth estimator to drive.
-    pub fn pacer(&self) -> &LeakyBucket {
-        &self.pacer
-    }
-
-    /// The pacing bucket, mutably — this is where `set_target_bitrate` is reached.
-    pub fn pacer_mut(&mut self) -> &mut LeakyBucket {
-        &mut self.pacer
-    }
-
     /// How many packets are waiting to be released.
     pub fn queued(&self) -> usize {
         self.queue.len()
@@ -220,10 +210,10 @@ impl PacerInterceptor {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for PacerInterceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for PacerInterceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 
@@ -238,12 +228,11 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for PacerInterceptor {
         //
         // Observed, not consumed: the packet carries on with the attribute attached, so anything
         // further along reads the same number.
-        if let Some(Attribute::TargetBitrateChanged { bits_per_second }) =
-            msg.message.get(&Attribute::TargetBitrateChanged {
-                bits_per_second: 0.0,
-            })
+        if let Some(Attribute::TargetBitrateChanged(target)) = msg
+            .message
+            .get(&Attribute::TargetBitrateChanged(TargetBitrate::new(0.0)))
         {
-            self.pacer.set_target_bitrate(*bits_per_second);
+            self.pacer.set_target_bitrate(target.bits_per_second);
         }
 
         self.read_queue.push_back(msg);
@@ -362,4 +351,19 @@ impl Interceptor for PacerInterceptor {
     fn bind_remote_stream(&mut self, _info: &StreamInfo) {}
 
     fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The headroom is not part of the target.
+    #[test]
+    fn headroom_does_not_change_the_target() {
+        let pacer = PacerBuilder::new()
+            .with_target_bitrate(1_200_000.0)
+            .with_headroom(2.5)
+            .build();
+        assert_eq!(1_200_000.0, pacer.pacer.target_bitrate());
+    }
 }
