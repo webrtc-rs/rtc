@@ -785,23 +785,76 @@ mod test {
         Ok(())
     }
 
-    /// `generate` fills in the serial number itself, so that rcgen needs no cryptography of its
-    /// own. It is the one rcgen would have made.
+    /// Apart from the signature, a generated certificate is the one that rcgen makes on its own, with
+    /// its cryptography and its defaults.
     #[test]
-    fn test_generated_serial_number_is_that_of_rcgen() -> Result<()> {
+    fn test_generated_certificate_is_that_of_rcgen() -> Result<()> {
         let certificate = provider_certificate(default_test_provider()?.crypto())?;
-        let by_rcgen = RTCCertificate::generate_from_signing_key(
-            CertificateParams::new(vec!["webrtc.rs".to_owned()])
-                .map_err(|e| Error::Other(e.to_string()))?,
-            SignatureScheme::EcdsaP256Sha256,
-            certificate.dtls_certificate.private_key.signing_key.clone(),
-        )?;
-        let serial_number = |certificate: &RTCCertificate| {
-            let der = &certificate.dtls_certificate.certificate[0];
+        let private_key = &certificate.dtls_certificate.private_key.signing_key;
+        let key = private_key.to_pkcs8_der().map_err(crypto_error)?.unwrap();
+        let key = rcgen::KeyPair::try_from(key.as_ref()).unwrap();
+        let by_rcgen = rcgen::CertificateParams::new(vec!["webrtc.rs".to_owned()])
+            .and_then(|params| params.self_signed(&key))
+            .unwrap();
+
+        let content = |der: &[u8]| {
             let (_, parsed) = x509_parser::parse_x509_certificate(der).unwrap();
-            parsed.raw_serial().to_vec()
+            parsed.tbs_certificate.as_ref().to_vec()
         };
-        assert_eq!(serial_number(&certificate), serial_number(&by_rcgen));
+        assert_eq!(
+            content(&certificate.dtls_certificate.certificate[0]),
+            content(by_rcgen.der())
+        );
+        Ok(())
+    }
+
+    /// What a certificate says that is made with nothing but names.
+    #[test]
+    fn test_generated_certificate_content() -> Result<()> {
+        use x509_parser::extensions::{GeneralName, ParsedExtension};
+
+        let certificate = RTCCertificate::generate(
+            default_test_provider()?.crypto(),
+            SignatureScheme::EcdsaP256Sha256,
+            CertificateParams::new(vec![
+                "webrtc.rs".to_owned(),
+                "192.0.2.1".to_owned(),
+                "2001:db8::1".to_owned(),
+            ])
+            .map_err(|e| Error::Other(e.to_string()))?,
+        )?;
+        // 4096-01-01
+        #[cfg(not(target_arch = "arm"))]
+        assert_eq!(
+            certificate.expires,
+            SystemTime::UNIX_EPOCH + Duration::from_secs(67_090_118_400)
+        );
+
+        let der = &certificate.dtls_certificate.certificate[0];
+        let (_, parsed) = x509_parser::parse_x509_certificate(der).unwrap();
+        assert_eq!(parsed.version(), x509_parser::x509::X509Version::V3);
+        assert_eq!(parsed.subject().to_string(), "CN=rcgen self signed cert");
+        assert_eq!(parsed.issuer(), parsed.subject());
+        let validity = parsed.validity();
+        assert_eq!(validity.not_before.timestamp(), 157_766_400, "1975-01-01");
+        assert_eq!(validity.not_after.timestamp(), 67_090_118_400, "4096-01-01");
+
+        let [extension] = parsed.extensions() else {
+            panic!("one extension: {:?}", parsed.extensions());
+        };
+        assert!(!extension.critical);
+        let ParsedExtension::SubjectAlternativeName(names) = extension.parsed_extension() else {
+            panic!("{extension:?}");
+        };
+        let ipv6 = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).octets();
+        assert_eq!(
+            names.general_names,
+            [
+                GeneralName::DNSName("webrtc.rs"),
+                GeneralName::IPAddress(&[192, 0, 2, 1]),
+                GeneralName::IPAddress(&ipv6),
+            ]
+        );
         Ok(())
     }
 
