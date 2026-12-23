@@ -21,12 +21,6 @@ pub(crate) const HELLO_RETRY_REQUEST_RANDOM: [u8; RANDOM_LENGTH] = [
     0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
 ];
 
-/// How the random value ends when a server that knows DTLS 1.3 selects 1.2 (RFC 9846 section
-/// 4.2.3, RFC 9147 section 5.3).
-pub(crate) const DOWNGRADE_TO_DTLS12: [u8; 8] = *b"DOWNGRD\x01";
-/// The same for DTLS 1.0.
-pub(crate) const DOWNGRADE_TO_DTLS10: [u8; 8] = *b"DOWNGRD\x00";
-
 /// A ClientHello with every field as it is on the wire, so that a server can choose the version
 /// and compare two of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,12 +81,6 @@ impl ServerHello {
     /// A client has to look at this first (RFC 9846 section 4.2.3).
     pub(crate) fn is_hello_retry_request(&self) -> bool {
         self.random == HELLO_RETRY_REQUEST_RANDOM
-    }
-
-    /// Whether the server says that it would have selected a higher version, had it been offered.
-    /// Only for a ServerHello of DTLS 1.2 or below.
-    pub(crate) fn is_downgrade(&self) -> bool {
-        self.random.ends_with(&DOWNGRADE_TO_DTLS12) || self.random.ends_with(&DOWNGRADE_TO_DTLS10)
     }
 
     pub(crate) fn encode(&self) -> Result<Vec<u8>> {

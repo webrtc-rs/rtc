@@ -102,3 +102,21 @@ impl HandshakeRandom {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod handshake_random_test {
+    use super::*;
+
+    #[test]
+    fn a_downgrade_is_noticed() {
+        let mut random = HandshakeRandom::default();
+        assert!(!random.is_downgrade());
+        for (last, is_downgrade) in [(0, true), (1, true), (2, false)] {
+            random.random_bytes[20..]
+                .copy_from_slice(&[0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, last]);
+            assert_eq!(random.is_downgrade(), is_downgrade, "{last}");
+        }
+        random.mark_downgrade();
+        assert!(random.is_downgrade());
+    }
+}
