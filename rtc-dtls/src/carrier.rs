@@ -1,8 +1,7 @@
 #[cfg(test)]
 mod carrier_test;
 
-use crate::content::ContentType;
-use crate::record_layer::record_layer_header::{RECORD_LAYER_HEADER_SIZE, RecordLayerHeader};
+use crate::conn::Datagram;
 use bytes::BytesMut;
 use shared::{TransportContext, TransportMessage};
 use std::collections::VecDeque;
@@ -80,27 +79,22 @@ impl Retransmission {
         transmits: &mut VecDeque<TransportMessage<BytesMut>>,
         now: Instant,
         transport: TransportContext,
-        datagrams: Vec<BytesMut>,
+        datagrams: Vec<Datagram>,
     ) {
         match self {
-            Self::Timer => route_to(transmits, now, transport, datagrams),
+            Self::Timer => {
+                let datagrams = datagrams.into_iter().map(|datagram| datagram.data);
+                route_to(transmits, now, transport, datagrams)
+            }
             Self::Carrier { flights } => {
                 let mut flight = Vec::new();
-                for mut data in datagrams {
-                    while !data.is_empty() {
-                        let len = handshake_prefix(&data);
-                        if len > 0 {
-                            flight.push(data.split_to(len));
-                        } else {
-                            // Alerts and application records do not supersede a
-                            // pending flight. Keep them on the normal transmit path.
-                            let len = record(&data).map_or(data.len(), |(_, len)| len);
-                            transmits.push_back(TransportMessage::new(
-                                now,
-                                transport,
-                                data.split_to(len),
-                            ));
-                        }
+                for (is_handshake, data) in datagrams.into_iter().flat_map(Datagram::into_parts) {
+                    if is_handshake {
+                        flight.push(data);
+                    } else {
+                        // Alerts and application records do not supersede a
+                        // pending flight. Keep them on the normal transmit path.
+                        transmits.push_back(TransportMessage::new(now, transport, data));
                     }
                 }
                 if !flight.is_empty() {
@@ -111,30 +105,12 @@ impl Retransmission {
     }
 }
 
-// The connection can compact several DTLS 1.2 records into one datagram.
-// Preserve adjacent handshake records (including CCS) as a single packet.
-fn handshake_prefix(data: &[u8]) -> usize {
-    let mut offset = 0;
-    while let Some((ContentType::Handshake | ContentType::ChangeCipherSpec, len)) =
-        record(&data[offset..])
-    {
-        offset += len;
-    }
-    offset
-}
-
-fn record(mut data: &[u8]) -> Option<(ContentType, usize)> {
-    let header = RecordLayerHeader::unmarshal(&mut data).ok()?;
-    let len = usize::from(header.content_len);
-    (len <= data.len()).then_some((header.content_type, RECORD_LAYER_HEADER_SIZE + len))
-}
-
 /// Queues datagrams as ordinary transmits, as without a carrier.
 pub(crate) fn route_to(
     transmits: &mut VecDeque<TransportMessage<BytesMut>>,
     now: Instant,
     transport: TransportContext,
-    datagrams: Vec<BytesMut>,
+    datagrams: impl IntoIterator<Item = BytesMut>,
 ) {
     transmits.extend(
         datagrams

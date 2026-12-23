@@ -367,3 +367,17 @@ fn invalid_key(expected: usize, actual: usize) -> CryptoError {
 fn invalid_nonce(expected: usize, actual: usize) -> CryptoError {
     CryptoError::InvalidNonceLength { expected, actual }
 }
+
+/// XORs a DTLS 1.3 sequence number with the first bytes of `mask`.
+pub(crate) fn mask_record_number(mask: &[u8], number: &mut [u8]) -> Result<(), CryptoError> {
+    if !matches!(number.len(), 1 | 2) {
+        return Err(CryptoError::LengthOutOfRange {
+            maximum: 2,
+            actual: number.len(),
+        });
+    }
+    for (byte, mask) in number.iter_mut().zip(mask) {
+        *byte ^= mask;
+    }
+    Ok(())
+}

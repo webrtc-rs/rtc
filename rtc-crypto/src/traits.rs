@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use crate::{
     AeadAlgorithm, BlockCipherAlgorithm, CbcAlgorithm, CryptoAlgorithm, CryptoError, HashAlgorithm,
-    HmacAlgorithm, KeyExchangeAlgorithm, PublicKey, SecretVec, SignatureScheme,
-    StreamCipherAlgorithm,
+    HmacAlgorithm, KeyExchangeAlgorithm, PublicKey, RecordNumberMaskAlgorithm, SecretVec,
+    SignatureScheme, StreamCipherAlgorithm, kdf, tls12_cbc,
 };
 
 /// A bundle of cryptographic operations and cryptographically secure randomness.
@@ -60,6 +60,58 @@ pub trait RTCCrypto: Send + Sync {
         )))
     }
 
+    /// HKDF-Extract (RFC 5869 §2.2): mixes `secret`, the input keying material, into `salt`.
+    ///
+    /// The provided implementation is built on [`new_hmac`](Self::new_hmac), as are the other key
+    /// derivation functions, so a provider needs its own only to use a faster or validated one.
+    fn hkdf_extract(
+        &self,
+        hash: HmacAlgorithm,
+        salt: &[u8],
+        secret: &[u8],
+    ) -> Result<SecretVec, CryptoError> {
+        kdf::hkdf_extract(self, hash, salt, secret)
+    }
+
+    /// HKDF-Expand (RFC 5869 §2.3): derives `len` bytes, at most 255 times the hash length.
+    fn hkdf_expand(
+        &self,
+        hash: HmacAlgorithm,
+        secret: &[u8],
+        info: &[u8],
+        len: usize,
+    ) -> Result<SecretVec, CryptoError> {
+        kdf::hkdf_expand(self, hash, secret, info, len)
+    }
+
+    /// HKDF-Expand-Label (RFC 9846 §7.1): [`hkdf_expand`](Self::hkdf_expand) with the output
+    /// length, the label and `context` as its info.
+    ///
+    /// `prefix` comes before `label`: `tls13 ` for TLS 1.3, `dtls13` for DTLS 1.3 (RFC 9147 §5.9).
+    fn hkdf_expand_label(
+        &self,
+        hash: HmacAlgorithm,
+        secret: &[u8],
+        prefix: &[u8],
+        label: &[u8],
+        context: &[u8],
+        len: usize,
+    ) -> Result<SecretVec, CryptoError> {
+        kdf::hkdf_expand_label(self, hash, secret, prefix, label, context, len)
+    }
+
+    /// The TLS 1.2 PRF (RFC 5246 §5). The parts of `seed` are joined.
+    fn tls12_prf(
+        &self,
+        hash: HmacAlgorithm,
+        secret: &[u8],
+        label: &[u8],
+        seed: &[&[u8]],
+        len: usize,
+    ) -> Result<SecretVec, CryptoError> {
+        kdf::tls12_prf(self, hash, secret, label, seed, len)
+    }
+
     /// Creates a keyed stream cipher.
     fn new_stream_cipher(
         &self,
@@ -91,6 +143,31 @@ pub trait RTCCrypto: Send + Sync {
         Err(CryptoError::UnsupportedAlgorithm(CryptoAlgorithm::Cbc(
             algorithm,
         )))
+    }
+
+    /// Creates the keyed record protection of a TLS 1.2 CBC cipher suite.
+    ///
+    /// The provided implementation is built on [`new_cbc`](Self::new_cbc) and
+    /// [`new_hmac`](Self::new_hmac).
+    fn new_tls12_cbc(
+        &self,
+        cipher: CbcAlgorithm,
+        mac: HmacAlgorithm,
+        key: &[u8],
+        mac_key: &[u8],
+    ) -> Result<Box<dyn Tls12CbcCipher>, CryptoError> {
+        tls12_cbc::new_tls12_cbc(self, cipher, mac, key, mac_key)
+    }
+
+    /// Creates a keyed record number mask.
+    fn new_record_number_mask(
+        &self,
+        algorithm: RecordNumberMaskAlgorithm,
+        _key: &[u8],
+    ) -> Result<Box<dyn RecordNumberMask>, CryptoError> {
+        Err(CryptoError::UnsupportedAlgorithm(
+            CryptoAlgorithm::RecordNumberMask(algorithm),
+        ))
     }
 
     /// Starts a one-shot ephemeral key exchange.
@@ -202,6 +279,47 @@ pub trait CbcCipher: Send {
 
     /// Decrypts whole blocks in place without removing padding.
     fn decrypt_blocks(&mut self, iv: &[u8], blocks: &mut [u8]) -> Result<(), CryptoError>;
+}
+
+/// The record protection of a TLS 1.2 CBC cipher suite: HMAC, padding and encryption as one
+/// operation (RFC 5246 §6.2.3.2), for one direction.
+///
+/// It is one operation because a caller that did the steps itself could tell a sender whether the
+/// padding or the MAC was wrong, by its error or by its timing, which is enough to decrypt records.
+///
+/// `header_prefix` is what the MAC covers before the length of the content: the record number,
+/// which for DTLS is the epoch and the 48-bit sequence number, the content type and the protocol
+/// version. The implementation adds the length.
+pub trait Tls12CbcCipher: Send {
+    /// Adds the MAC and the padding to the content in `data` and encrypts it. `iv` must be
+    /// unpredictable.
+    fn seal(
+        &mut self,
+        iv: &[u8],
+        header_prefix: &[u8; 11],
+        data: &mut Vec<u8>,
+    ) -> Result<(), CryptoError>;
+
+    /// Decrypts `data`, checks the padding and the MAC, and leaves the content in it.
+    ///
+    /// A wrong length, wrong padding and a wrong MAC all give
+    /// [`CryptoError::AuthenticationFailed`]. The padding must be checked in constant time, and the
+    /// MAC must be computed whether or not the padding is valid.
+    fn open(
+        &mut self,
+        iv: &[u8],
+        header_prefix: &[u8; 11],
+        data: &mut Vec<u8>,
+    ) -> Result<(), CryptoError>;
+}
+
+/// Hides and reveals the record numbers of DTLS 1.3 (RFC 9147 §4.2.3) with a reusable key.
+pub trait RecordNumberMask: Send {
+    /// XORs `number`, the sequence number as it is in the record header, with the mask made from
+    /// `sample`, the first 16 bytes of the ciphertext. Doing it again undoes it.
+    ///
+    /// `number` is 1 or 2 bytes, the two lengths a DTLS 1.3 record header has.
+    fn apply(&mut self, sample: &[u8; 16], number: &mut [u8]) -> Result<(), CryptoError>;
 }
 
 /// Provider-owned one-shot ephemeral key exchange.

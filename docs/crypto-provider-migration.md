@@ -111,7 +111,10 @@ Enabling `crypto-aws-lc-rs` alongside the default never silently switches the de
 | `MessageIntegrity::default()` | removed | construct with an explicit key and provider |
 | `rtc_dtls::crypto::CustomSigner` | removed | implement `rtc_crypto::SigningKey` |
 | `CryptoPrivateKey::from_custom_signer` | removed | `CryptoPrivateKey::from_signing_key` |
-| `CryptoPrivateKey::from_key_pair(&KeyPair)` | changed | now takes a provider: `from_key_pair(&KeyPair, provider)` |
+| `CryptoPrivateKey::from_key_pair(&KeyPair)` | removed | `CryptoPrivateKey::from_signing_key`, with a key from `RTCCrypto::import_signing_key` |
+| `Certificate::generate_self_signed_with_alg(names, &rcgen::PKCS_…, …)` | changed | takes a `rtc_crypto::SignatureScheme` |
+| `rtc_dtls::config::RustlsVerifierAdapter`, `with_rustls_verifier_adapter` | removed | the crypto provider checks the signatures of a chain |
+| `rtc_dtls::config::gen_self_signed_root_cert` | removed | `Certificate::generate_self_signed` |
 | `CryptoPrivateKey::serialized_der` field | removed | `SigningKey::to_pkcs8_der()` |
 | `rtc_dtls::crypto::CryptoPrivateKeyKind` | removed | opaque `Arc<dyn SigningKey>` |
 | `RTCCertificate::from_key_pair` | removed | `RTCCertificate::generate` |
@@ -278,6 +281,11 @@ let config = ConfigBuilder::default()
 provider as their last argument. The default-resolving overloads are gone, as is
 `ConfigBuilder::build`'s silent fallback — it now returns an error if no provider was configured.
 
+An application that authenticates peers by certificate chain, instead of by fingerprint, gives the
+authorities to `with_roots_cas` (client) or `with_client_cas` (server). webpki applies the rules for
+chains and names, and the crypto provider checks the signatures. No feature of rustls or rcgen is
+involved.
+
 ### DTLS-SRTP keying material
 
 `KeyingMaterialExporter` is gone. Export is an inherent method on the DTLS session, and SRTP takes
@@ -380,9 +388,14 @@ fn my_provider_conforms() {
 ```
 
 `assert_provider` runs the whole suite. Individual sections are also public
-(`assert_hashes_and_hmac`, `assert_aead`, `assert_cbc`, `assert_block_and_stream_ciphers`,
-`assert_key_exchange`, `assert_signatures`, `assert_random`) for a provider that implements only
-part of the surface.
+(`assert_hashes_and_hmac`, `assert_key_derivation`, `assert_aead`, `assert_cbc`, `assert_tls12_cbc`,
+`assert_block_and_stream_ciphers`, `assert_record_number_mask`, `assert_key_exchange`,
+`assert_signatures`, `assert_random`) for a provider that implements only part of the surface.
+
+HKDF, the TLS 1.2 PRF and the TLS 1.2 CBC record protection are provided methods of `RTCCrypto`,
+built on `new_hmac` and `new_cbc`. Implement them only to use a faster or validated version; the
+suite then compares it with the provided one. SHA-384, RSA-PSS and the record number mask are
+optional: the suite tests them when `supports` reports them.
 
 The suite covers RFC known-answer vectors, round trips, tag-length and nonce-length validation,
 and unsupported-algorithm reporting. `cargo test --package rtc-crypto --no-default-features
@@ -397,9 +410,9 @@ stalled handshake.
 ## Provider performance
 
 The built-in providers are **composite**: each uses its primary backend where that backend is
-strong and RustCrypto elsewhere. `ring` supplies SHA-256, AEAD, key exchange and signatures;
-AES-CTR, CCM, CBC, MD5 and HMAC-SHA1 come from RustCrypto because `ring`'s SHA-1 does not use the
-ARMv8 instructions. `aws-lc-rs` keeps its own SHA-1, which is faster than both.
+strong and RustCrypto elsewhere. `ring` supplies SHA-256, SHA-384, HKDF, AEAD, key exchange and
+signatures; AES-CTR, CCM, CBC, MD5 and HMAC-SHA1 come from RustCrypto because `ring`'s SHA-1 does
+not use the ARMv8 instructions. `aws-lc-rs` keeps its own SHA-1, which is faster than both.
 
 Randomness for protocol values — DTLS randoms and record IVs, cookies, transaction IDs — comes
 from an OS-seeded, periodically reseeded thread-local CSPRNG rather than a per-call read of the

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `rtc-crypto` has what DTLS 1.3 needs ([#149](https://github.com/webrtc-rs/rtc/issues/149)):
+  SHA-384 and HMAC-SHA-384, RSA-PSS signatures, HKDF (`hkdf_extract`, `hkdf_expand`,
+  `hkdf_expand_label`), the record number mask (`new_record_number_mask`) and `record_nonce`. It also
+  has the TLS 1.2 PRF (`tls12_prf`) and the CBC record protection of TLS 1.2 (`new_tls12_cbc`). A
+  custom provider needs no change: the new methods of `RTCCrypto` have defaults, which use the
+  provider's HMAC and CBC or report an unsupported algorithm.
 - `RtxReceiverInterceptor` and `Slot::RtxReceiver` turn RTX packets back into the packets they carry
   before the NACK generator and the jitter buffer. `configure_nack` adds it.
 - `Interceptor::reserve_header`: an interceptor that writes a header extension adds it to a packet
@@ -143,6 +149,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `rtc-dtls` names a signature scheme by its 16-bit code point, as DTLS 1.3 does
+  ([#149](https://github.com/webrtc-rs/rtc/issues/149)). `SignatureScheme` has `Unknown` for others
+  and converts from and to `u16`. RSA-PSS now works when `with_signature_schemes` names it; it is not
+  offered by default. `State::cipher_suite_id` replaces `State::cipher_suite`, and
+  `DTLSConn::read` takes the time.
+- **BREAKING:** `rtc-dtls` leaves all cryptography to the crypto provider. A self-signed certificate
+  is made with a key of the provider, and a certificate chain is checked with the provider's
+  signature verification, where rcgen and rustls used ring or aws-lc-rs whatever the provider was.
+  `Certificate::generate_self_signed_with_alg` takes a `rtc_crypto::SignatureScheme` instead of an
+  rcgen algorithm. The new `Certificate::generate_from_params` and `Certificate::self_signed` take
+  rcgen's `CertificateParams`. With aws-lc-rs, chains signed with P-521, ECDSA with SHA-512 or
+  ML-DSA no longer verify. This does not affect WebRTC, which compares fingerprints.
 - **`RTCTransportStats::tls_version` is `FEFD` for DTLS 1.2**, where it was `DTLS 1.2`. W3C
   webrtc-stats has the version as four upper case hexadecimal digits.
 - `NackGeneratorInterceptor` requests a packet as soon as it is missed, and again after about one
@@ -284,7 +302,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
 see `docs/crypto-provider-migration.md` for before/after examples.
 
+- **BREAKING:** `SignatureHashAlgorithm`, `HashAlgorithm` and `SignatureAlgorithm` of `rtc-dtls`. Use
+  `SignatureScheme`.
 - **BREAKING:** `Slot::Custom`, `Slot::slot`, and the conversions between `Slot` and `usize`.
+- **BREAKING:** `rtc_dtls::config::RustlsVerifierAdapter`,
+  `ConfigBuilder::with_rustls_verifier_adapter` and `gen_self_signed_root_cert`. Chains are checked
+  with the provider given to `ConfigBuilder::with_crypto_provider`, against `with_roots_cas` and
+  `with_client_cas`.
 - Removed the partial `openssl` and `vendored-openssl` Cargo features from `rtc-srtp` and `rtc`; SRTP cryptography now uses the selected `rtc-crypto` provider for every protection profile. They selected only an alternate AES-CTR path and never implemented the full provider contract. An OpenSSL backend can return as a complete downstream `RTCCryptoProvider`.
 - Removed `rtc_shared::crypto::KeyingMaterialExporter`. `rtc-shared` performs no cryptography and
   no longer carries a crypto bridge.

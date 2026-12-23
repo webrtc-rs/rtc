@@ -3,6 +3,7 @@ use super::conn::*;
 use super::curve::named_curve::*;
 use super::extension::extension_use_srtp::SrtpProtectionProfile;
 use super::handshake::handshake_random::*;
+use super::negotiation::ClientOffer;
 use super::prf::*;
 use crypto::RTCCryptoProvider;
 use crypto::SecretVec;
@@ -40,6 +41,8 @@ pub struct State {
     pub(crate) named_curve: NamedCurve,
     pub(crate) local_keypair: Option<NamedCurveKeypair>,
     pub(crate) cookie: Vec<u8>,
+    /// What this client offered, from its first ClientHello on.
+    pub(crate) client_offer: Option<ClientOffer>,
     pub(crate) handshake_send_sequence: isize,
     pub(crate) handshake_recv_sequence: isize,
     pub(crate) server_name: String,
@@ -98,6 +101,7 @@ impl State {
             named_curve: NamedCurve::Unsupported,
             local_keypair: None,
             cookie: vec![],
+            client_offer: None,
             handshake_send_sequence: 0,
             handshake_recv_sequence: 0,
             server_name: "".to_string(),
@@ -286,8 +290,10 @@ impl State {
     }
 
     /// The active cipher suite, once one has been negotiated.
-    pub fn cipher_suite(&self) -> Option<&dyn CipherSuite> {
-        self.cipher_suite.as_deref()
+    pub fn cipher_suite_id(&self) -> Option<CipherSuiteId> {
+        self.cipher_suite
+            .as_ref()
+            .map(|cipher_suite| cipher_suite.id())
     }
 
     /// Whether the negotiated cipher suite authenticates with a pre-shared key.
@@ -329,29 +335,70 @@ impl State {
             self.remote_random.marshal(&mut writer)?;
         }
 
-        let mut seed = label.as_bytes().to_vec();
-        if self.is_client {
-            seed.extend_from_slice(&local_random);
-            seed.extend_from_slice(&remote_random);
+        // The client's random always comes first (RFC 5705 section 4).
+        let seed: [&[u8]; 2] = if self.is_client {
+            [&local_random, &remote_random]
         } else {
-            seed.extend_from_slice(&remote_random);
-            seed.extend_from_slice(&local_random);
-        }
+            [&remote_random, &local_random]
+        };
 
         if let Some(cipher_suite) = &self.cipher_suite {
-            let provider = self.crypto_provider.as_ref();
-            match prf_p_hash(
-                provider.crypto(),
+            prf(
+                self.crypto_provider.crypto(),
+                cipher_suite.hash_func(),
                 &self.master_secret,
+                label,
                 &seed,
                 length,
-                cipher_suite.hash_func(),
-            ) {
-                Ok(v) => Ok(SecretVec::new(v)),
-                Err(err) => Err(Error::Hash(err.to_string())),
-            }
+            )
+            .map_err(|err| Error::Hash(err.to_string()))
         } else {
             Err(Error::CipherSuiteUnset)
         }
+    }
+}
+
+#[cfg(all(test, any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exports_keying_material_with_the_randoms_in_the_same_order_on_both_sides() -> Result<()> {
+        let client_random: Vec<u8> = (0..32).collect();
+        let server_random: Vec<u8> = (0x70..0x90).collect();
+        let master_secret = vec![
+            0x91, 0x6a, 0xbf, 0x9d, 0xa5, 0x59, 0x73, 0xe1, 0x36, 0x14, 0xae, 0x0a, 0x3f, 0x5d,
+            0x3f, 0x37, 0xb0, 0x23, 0xba, 0x12, 0x9a, 0xee, 0x02, 0xcc, 0x91, 0x34, 0x33, 0x81,
+            0x27, 0xcd, 0x70, 0x49, 0x78, 0x1c, 0x8e, 0x19, 0xfc, 0x1e, 0xb2, 0xa7, 0x38, 0x7a,
+            0xc0, 0x6a, 0xe2, 0x37, 0x34, 0x4c,
+        ];
+        // Made by OpenSSL's TLS1-PRF, with SHA-256.
+        let expected = [
+            0x05, 0xac, 0x5a, 0x73, 0x1a, 0xd3, 0x59, 0xd5, 0x18, 0x6d, 0xee, 0x7f, 0x9b, 0x46,
+            0xfb, 0xd5, 0x34, 0xf0, 0xaf, 0x01, 0x3b, 0x34, 0x1b, 0x9f, 0x5c, 0x2d, 0xca, 0xd3,
+            0x91, 0x86, 0x65, 0x6e, 0x28, 0x8e, 0x38, 0xb7, 0x55, 0x1f, 0x9f, 0x18, 0x1f, 0x7c,
+            0x7b, 0xca, 0xfc, 0xab, 0x03, 0x56, 0x88, 0xfd, 0xdc, 0xb8, 0xfb, 0xd3, 0xfb, 0x32,
+            0xa0, 0x99, 0xc0, 0x6b,
+        ];
+
+        for is_client in [true, false] {
+            let mut state = State::new(crypto::default_provider().unwrap(), is_client);
+            let (local_random, remote_random) = if is_client {
+                (&client_random, &server_random)
+            } else {
+                (&server_random, &client_random)
+            };
+            state.local_epoch = 1;
+            state.local_random = HandshakeRandom::unmarshal(&mut Cursor::new(local_random))?;
+            state.remote_random = HandshakeRandom::unmarshal(&mut Cursor::new(remote_random))?;
+            state.master_secret.clone_from(&master_secret);
+            state.cipher_suite = Some(cipher_suite_for_id(
+                CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
+            )?);
+
+            let exported = state.export_keying_material("EXTRACTOR-dtls_srtp", &[], 60)?;
+            assert_eq!(exported.as_ref(), expected);
+        }
+        Ok(())
     }
 }

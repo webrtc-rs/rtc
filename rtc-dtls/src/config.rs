@@ -7,7 +7,7 @@
 //!
 //! WebRTC authenticates peers by comparing the certificate fingerprint against the one
 //! signalled in SDP, not against a CA chain — so certificates here are normally self-signed
-//! (see [`gen_self_signed_root_cert`](crate::config::gen_self_signed_root_cert)) and the check is implemented by supplying a
+//! (see [`Certificate::generate_self_signed`](crate::crypto::Certificate::generate_self_signed)) and the check is implemented by supplying a
 //! [`VerifyPeerCertificateFn`](crate::config::VerifyPeerCertificateFn).
 //!
 //! [`HandshakeConfig`](crate::config::HandshakeConfig) is the resolved form the handshake
@@ -23,9 +23,7 @@ use crate::conn::{
 use crate::crypto::*;
 use crate::curve::named_curve::NamedCurve;
 use crate::extension::extension_use_srtp::SrtpProtectionProfile;
-use crate::signature_hash_algorithm::{
-    SignatureHashAlgorithm, SignatureScheme, parse_signature_schemes,
-};
+use crate::signature_hash_algorithm::{SignatureScheme, parse_signature_schemes};
 use crypto::RTCCryptoProvider;
 use log::warn;
 use shared::error::*;
@@ -35,79 +33,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::CertificateDer;
-use rustls::server::danger::ClientCertVerifier;
-
-/// Explicit rustls/webpki backend used only for CA-chain and hostname verification.
-///
-/// This policy adapter is separate from [`RTCCryptoProvider`]. Applications authenticating with
-/// SDP fingerprints do not need it, while applications enabling WebPKI validation can select its
-/// backend without changing their primitive RTC provider.
-#[derive(Clone)]
-pub struct RustlsVerifierAdapter {
-    provider: Arc<rustls::crypto::CryptoProvider>,
-}
-
-impl RustlsVerifierAdapter {
-    /// Wraps a rustls crypto provider for WebPKI verification.
-    #[must_use]
-    pub fn new(provider: Arc<rustls::crypto::CryptoProvider>) -> Self {
-        Self { provider }
-    }
-
-    /// Uses rustls's ring verification backend.
-    #[cfg(feature = "crypto-ring")]
-    #[must_use]
-    pub fn ring() -> Self {
-        // rustls 0.23.48 deprecates ring's provider for its lack of post-quantum key exchange. This
-        // adapter uses only its signature verification algorithms, to check certificate chains; DTLS's
-        // key exchange isn't rustls's. rustls falls back to it the same way.
-        #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
-        Self::new(Arc::new(provider))
-    }
-
-    /// Uses rustls's AWS-LC-RS verification backend.
-    #[cfg(feature = "crypto-aws-lc-rs")]
-    #[must_use]
-    pub fn aws_lc_rs() -> Self {
-        Self::new(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-    }
-}
-
-fn default_verifier_adapter() -> Option<RustlsVerifierAdapter> {
-    #[cfg(feature = "crypto-ring")]
-    {
-        Some(RustlsVerifierAdapter::ring())
-    }
-    #[cfg(all(not(feature = "crypto-ring"), feature = "crypto-aws-lc-rs"))]
-    {
-        Some(RustlsVerifierAdapter::aws_lc_rs())
-    }
-    #[cfg(not(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
-    {
-        None
-    }
-}
-
-/// Builds the default server-certificate verifier, with an explicit provider where we have one.
-///
-/// # Errors
-///
-/// Fails if the root store holds no usable trust anchors.
-fn server_cert_verifier(
-    roots: std::sync::Arc<rustls::RootCertStore>,
-    adapter: &RustlsVerifierAdapter,
-) -> Result<std::sync::Arc<dyn ServerCertVerifier>> {
-    let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
-        roots,
-        adapter.provider.clone(),
-    )
-    .build()
-    .map_err(|err| Error::Other(format!("rustls server cert verifier: {err}")))?;
-    Ok(verifier)
-}
 
 /// Config is used to configure a DTLS client or server.
 /// After a Config is passed to a DTLS function it must not be modified.
@@ -131,7 +57,6 @@ pub struct ConfigBuilder {
     verify_peer_certificate: Option<VerifyPeerCertificateFn>,
     roots_cas: rustls::RootCertStore,
     client_cas: rustls::RootCertStore,
-    verifier_adapter: Option<RustlsVerifierAdapter>,
     server_name: String,
     mtu: usize,
     replay_protection_window: usize,
@@ -158,7 +83,6 @@ impl Default for ConfigBuilder {
             verify_peer_certificate: None,
             roots_cas: rustls::RootCertStore::empty(),
             client_cas: rustls::RootCertStore::empty(),
-            verifier_adapter: default_verifier_adapter(),
             server_name: String::default(),
             mtu: 0,
             replay_protection_window: 0,
@@ -191,7 +115,7 @@ impl ConfigBuilder {
         self
     }
 
-    /// signature_schemes contains the signature and hash schemes that the peer requests to verify.
+    /// signature_schemes contains the signature schemes that the peer requests to verify.
     pub fn with_signature_schemes(mut self, signature_schemes: Vec<SignatureScheme>) -> Self {
         self.signature_schemes = signature_schemes;
         self
@@ -331,12 +255,6 @@ impl ConfigBuilder {
     /// Used by Server to verify client's certificate
     pub fn with_client_cas(mut self, client_cas: rustls::RootCertStore) -> Self {
         self.client_cas = client_cas;
-        self
-    }
-
-    /// Selects the rustls/webpki adapter used for optional CA-chain and hostname verification.
-    pub fn with_rustls_verifier_adapter(mut self, adapter: RustlsVerifierAdapter) -> Self {
-        self.verifier_adapter = Some(adapter);
         self
     }
 
@@ -494,17 +412,17 @@ impl ConfigBuilder {
             return Err(Error::ErrNoAvailableCipherSuites);
         }
 
-        let sigs: Vec<u16> = self.signature_schemes.iter().map(|x| *x as u16).collect();
-        let local_signature_schemes: Vec<_> = parse_signature_schemes(&sigs, self.insecure_hashes)?
-            .into_iter()
-            .filter(|algorithm| {
-                algorithm.crypto_scheme().is_ok_and(|scheme| {
-                    crypto_provider
-                        .crypto()
-                        .supports(crypto::CryptoAlgorithm::Signature(scheme))
+        let local_signature_schemes: Vec<_> =
+            parse_signature_schemes(&self.signature_schemes, self.insecure_hashes)?
+                .into_iter()
+                .filter(|algorithm| {
+                    algorithm.crypto_scheme().is_ok_and(|scheme| {
+                        crypto_provider
+                            .crypto()
+                            .supports(crypto::CryptoAlgorithm::Signature(scheme))
+                    })
                 })
-            })
-            .collect();
+                .collect();
 
         let has_non_psk_suites = local_cipher_suites.iter().any(|(_, is_psk)| !is_psk);
         if has_non_psk_suites && local_signature_schemes.is_empty() {
@@ -530,17 +448,14 @@ impl ConfigBuilder {
             local_cipher_suites.retain(|(id, is_psk)| {
                 *is_psk
                     || local_signature_schemes.iter().any(|algorithm| {
-                        let signature_family_matches =
-                            match id {
-                                CipherSuiteId::Tls_Ecdhe_Rsa_With_Aes_128_Gcm_Sha256
-                                | CipherSuiteId::Tls_Ecdhe_Rsa_With_Aes_256_Cbc_Sha
-                                | CipherSuiteId::Tls_Ecdhe_Rsa_With_ChaCha20_Poly1305_Sha256 => {
-                                    algorithm.signature
-                                        == crate::signature_hash_algorithm::SignatureAlgorithm::Rsa
-                                }
-                                _ => algorithm.signature
-                                    == crate::signature_hash_algorithm::SignatureAlgorithm::Ecdsa,
-                            };
+                        let signature_family_matches = match id {
+                            CipherSuiteId::Tls_Ecdhe_Rsa_With_Aes_128_Gcm_Sha256
+                            | CipherSuiteId::Tls_Ecdhe_Rsa_With_Aes_256_Cbc_Sha
+                            | CipherSuiteId::Tls_Ecdhe_Rsa_With_ChaCha20_Poly1305_Sha256 => {
+                                algorithm.is_rsa()
+                            }
+                            _ => algorithm.is_ecdsa(),
+                        };
                         signature_family_matches
                             && algorithm
                                 .crypto_scheme()
@@ -599,40 +514,13 @@ impl ConfigBuilder {
             }
         }
 
-        let server_cert_verifier = if self.insecure_skip_verify {
-            None
-        } else {
-            let adapter = self.verifier_adapter.as_ref().ok_or_else(|| {
-                Error::Crypto("CA-chain verification requires a RustlsVerifierAdapter".to_owned())
-            })?;
-            let roots = if self.roots_cas.is_empty() {
-                gen_self_signed_root_cert()
-            } else {
-                self.roots_cas.clone()
-            };
-            Some(server_cert_verifier(Arc::new(roots), adapter)?)
-        };
-
-        let client_cert_verifier = if self.client_auth as u8
-            >= ClientAuthType::VerifyClientCertIfGiven as u8
+        if self.client_auth as u8 >= ClientAuthType::VerifyClientCertIfGiven as u8
+            && self.client_cas.is_empty()
         {
-            let adapter = self.verifier_adapter.as_ref().ok_or_else(|| {
-                Error::Crypto(
-                    "client-certificate verification requires a RustlsVerifierAdapter".to_owned(),
-                )
-            })?;
-            Some(
-                rustls::server::WebPkiClientVerifier::builder_with_provider(
-                    Arc::new(self.client_cas.clone()),
-                    adapter.provider.clone(),
-                )
-                .build()
-                .map_err(|err| Error::Other(format!("rustls client cert verifier: {err}")))?
-                    as Arc<dyn ClientCertVerifier>,
-            )
-        } else {
-            None
-        };
+            return Err(Error::Other(
+                "verifying client certificates needs an authority in client_cas".to_owned(),
+            ));
+        }
 
         // Fields not derived from the builder come from `HandshakeConfig::new`, which also
         // supplies `crypto_provider`.
@@ -654,8 +542,7 @@ impl ConfigBuilder {
             insecure_verification: self.insecure_verification,
             verify_peer_certificate: self.verify_peer_certificate.take(),
             roots_cas: self.roots_cas,
-            server_cert_verifier,
-            client_cert_verifier,
+            client_cas: self.client_cas,
             retransmit_interval,
             initial_epoch: 0,
             maximum_transmission_unit,
@@ -672,28 +559,6 @@ impl ConfigBuilder {
 pub type VerifyPeerCertificateFn =
     Arc<dyn (Fn(&[Vec<u8>], &[CertificateDer<'static>]) -> Result<()>) + Send + Sync>;
 
-/// Generates a self-signed certificate, as WebRTC endpoints use.
-pub fn gen_self_signed_root_cert() -> rustls::RootCertStore {
-    #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
-    {
-        let mut certs = rustls::RootCertStore::empty();
-        certs
-            .add(
-                rcgen::generate_simple_self_signed(vec![])
-                    .unwrap()
-                    .cert
-                    .der()
-                    .to_owned(),
-            )
-            .unwrap();
-        certs
-    }
-    #[cfg(not(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
-    {
-        rustls::RootCertStore::empty()
-    }
-}
-
 #[derive(Clone)]
 /// The resolved configuration a handshake runs with, produced by [`ConfigBuilder::build`].
 pub struct HandshakeConfig {
@@ -702,7 +567,7 @@ pub struct HandshakeConfig {
     pub(crate) local_psk_identity_hint: Option<Vec<u8>>,
     pub(crate) local_cipher_suites: Vec<CipherSuiteId>, // Available CipherSuites
     pub(crate) local_named_curves: Vec<NamedCurve>,
-    pub(crate) local_signature_schemes: Vec<SignatureHashAlgorithm>, // Available signature schemes
+    pub(crate) local_signature_schemes: Vec<SignatureScheme>, // Available signature schemes
     pub(crate) extended_master_secret: ExtendedMasterSecretType, // Policy for the Extended Master Support extension
     pub(crate) local_srtp_protection_profiles: Vec<SrtpProtectionProfile>, // Available SRTPProtectionProfiles, if empty no SRTP support
     pub(crate) srtp_profile_selection: SrtpProfileSelection, // Whose order wins when intersecting the client's use_srtp offer
@@ -714,8 +579,7 @@ pub struct HandshakeConfig {
     pub(crate) insecure_verification: bool,
     pub(crate) verify_peer_certificate: Option<VerifyPeerCertificateFn>,
     pub(crate) roots_cas: rustls::RootCertStore,
-    pub(crate) server_cert_verifier: Option<Arc<dyn ServerCertVerifier>>,
-    pub(crate) client_cert_verifier: Option<Arc<dyn ClientCertVerifier>>,
+    pub(crate) client_cas: rustls::RootCertStore,
     pub(crate) retransmit_interval: Duration,
     pub(crate) initial_epoch: u16,
     pub(crate) maximum_transmission_unit: usize,
@@ -743,6 +607,7 @@ impl fmt::Debug for HandshakeConfig {
             .field("insecure_skip_verify", &self.insecure_skip_verify)
             .field("insecure_verification", &self.insecure_verification)
             .field("roots_cas", &self.roots_cas)
+            .field("client_cas", &self.client_cas)
             .field("retransmit_interval", &self.retransmit_interval)
             .field("initial_epoch", &self.initial_epoch)
             .field("maximum_transmission_unit", &self.maximum_transmission_unit)
@@ -772,10 +637,7 @@ impl HandshakeConfig {
             insecure_verification: false,
             verify_peer_certificate: None,
             roots_cas: rustls::RootCertStore::empty(),
-            server_cert_verifier: default_verifier_adapter().and_then(|adapter| {
-                server_cert_verifier(Arc::new(gen_self_signed_root_cert()), &adapter).ok()
-            }),
-            client_cert_verifier: None,
+            client_cas: rustls::RootCertStore::empty(),
             retransmit_interval: std::time::Duration::from_secs(0),
             initial_epoch: 0,
             maximum_transmission_unit: DEFAULT_MTU,

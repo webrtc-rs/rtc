@@ -150,8 +150,8 @@ async fn test_sequence_number_overflow_on_handshake() -> Result<()> {
 
                         cipher_suites: vec![CipherSuiteId::Tls_Psk_With_Aes_128_Gcm_Sha256],
                         compression_methods: default_compression_methods(),
-                        extensions: vec![],
-                    },
+                        extensions: vec![], raw_extensions: vec![],
+},
                 ))),
             ),
             should_encrypt: false,
@@ -280,7 +280,7 @@ async fn test_export_keying_material() -> shared::error::Result<()> {
     let (handle_queue_tx, _handle_queue_rx) = mpsc::channel(1);
     let (ca, _cb) = pipe();
 
-    let mut c = DTLSConn {
+    let mut c = Conn12 {
         conn: Arc::new(ca),
         state: State {
             local_random: HandshakeRandom {
@@ -909,11 +909,11 @@ async fn test_client_certificate() -> Result<()> {
         let (ca, cb) = pipe();
         let client_cfg_clone = client_cfg.clone();
         tokio::spawn(async move {
-            let result = DTLSConn::new(Arc::new(ca), client_cfg_clone, true, None).await;
+            let result = Conn12::new(Arc::new(ca), client_cfg_clone, true, None).await;
             let _ = client_res_tx.send(result).await;
         });
 
-        let result = DTLSConn::new(Arc::new(cb), server_cfg.clone(), false, None).await;
+        let result = Conn12::new(Arc::new(cb), server_cfg.clone(), false, None).await;
         let client_result = client_res_rx.recv().await;
 
         if want_err {
@@ -1341,11 +1341,11 @@ async fn test_server_certificate() -> Result<()> {
         let (ca, cb) = pipe();
 
         tokio::spawn(async move {
-            let result = DTLSConn::new(Arc::new(cb), server_cfg, false, None).await;
+            let result = Conn12::new(Arc::new(cb), server_cfg, false, None).await;
             let _ = res_tx.send(result).await;
         });
 
-        let cli_result = DTLSConn::new(Arc::new(ca), client_cfg, true, None).await;
+        let cli_result = Conn12::new(Arc::new(ca), client_cfg, true, None).await;
 
         if !want_err && cli_result.is_err() {
             panic!("{}: Client failed({})", name, cli_result.err().unwrap());
@@ -1738,8 +1738,8 @@ async fn test_server_timeout() -> Result<()> {
                 random,
                 cipher_suites,
                 compression_methods: default_compression_methods(),
-                extensions,
-            },
+                extensions, raw_extensions: vec![],
+},
         ))),
     );
 
@@ -1866,8 +1866,8 @@ async fn test_protocol_version_validation() -> Result<()> {
                                 CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
                             ],
                             compression_methods: default_compression_methods(),
-                            extensions: vec![],
-                        },
+                            extensions: vec![], raw_extensions: vec![],
+},
                     ))),
                 )],
             ),
@@ -1886,8 +1886,8 @@ async fn test_protocol_version_validation() -> Result<()> {
                                     CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
                                 ],
                                 compression_methods: default_compression_methods(),
-                                extensions: vec![],
-                            },
+                                extensions: vec![], raw_extensions: vec![],
+},
                         ))),
                     ),
                     {
@@ -1903,8 +1903,8 @@ async fn test_protocol_version_validation() -> Result<()> {
                                     CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
                                 ],
                                 compression_methods: default_compression_methods(),
-                                extensions: vec![],
-                            },
+                                extensions: vec![], raw_extensions: vec![],
+},
                         ));
                         handshake.handshake_header.message_sequence = 1;
                         let mut record_layer =
@@ -2006,8 +2006,8 @@ async fn test_protocol_version_validation() -> Result<()> {
                             random: random.clone(),
                             cipher_suite: CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
                             compression_method: default_compression_methods().ids[0],
-                            extensions: vec![],
-                        },
+                            extensions: vec![], raw_extensions: vec![],
+},
                     ));
                     handshake.handshake_header.message_sequence = 1;
                     let mut record =
@@ -2249,8 +2249,8 @@ async fn send_client_hello(
 
         cipher_suites: vec![CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256],
         compression_methods: default_compression_methods(),
-        extensions,
-    }));
+        extensions, raw_extensions: vec![],
+}));
     h.handshake_header.message_sequence = sequence_number as u16;
 
     let mut record = RecordLayer::new(PROTOCOL_VERSION1_2, 0, Content::Handshake(h));
@@ -2388,7 +2388,7 @@ fn test_read_does_not_enqueue_after_handshake_completed() {
     let config = Arc::new(HandshakeConfig::new(
         crypto::default_provider().expect("a built-in crypto provider is enabled for tests"),
     ));
-    let mut conn = DTLSConn::new(config, false, None);
+    let mut conn = Conn12::new(config, false, None);
 
     // Mark handshake as completed.
     conn.set_handshake_completed(Instant::now());
@@ -2407,7 +2407,7 @@ fn test_read_does_not_enqueue_after_handshake_completed() {
     ];
 
     // read() with handshake completed: should NOT enqueue the epoch=1 packet.
-    let _ = conn.read(&datagram);
+    let _ = conn.read_records(&datagram);
     assert!(
         conn.incoming_encrypted_packets.is_empty(),
         "After handshake completion, future-epoch packets must be discarded, not queued"
@@ -2421,7 +2421,7 @@ fn test_read_enqueues_during_handshake() {
     let config = Arc::new(HandshakeConfig::new(
         crypto::default_provider().expect("a built-in crypto provider is enabled for tests"),
     ));
-    let mut conn = DTLSConn::new(config, false, None);
+    let mut conn = Conn12::new(config, false, None);
 
     assert!(!conn.is_handshake_completed());
     assert!(conn.incoming_encrypted_packets.is_empty());
@@ -2436,7 +2436,7 @@ fn test_read_enqueues_during_handshake() {
         0x00, // payload
     ];
 
-    let _ = conn.read(&datagram);
+    let _ = conn.read_records(&datagram);
     assert_eq!(
         conn.incoming_encrypted_packets.len(),
         1,
@@ -2456,7 +2456,7 @@ fn test_handle_incoming_queued_packets_drains_when_cipher_ready() {
     let config = Arc::new(HandshakeConfig::new(
         crypto::default_provider().expect("a built-in crypto provider is enabled for tests"),
     ));
-    let mut conn = DTLSConn::new(config, false, None);
+    let mut conn = Conn12::new(config, false, None);
 
     assert!(!conn.is_handshake_completed());
 
@@ -2514,7 +2514,7 @@ fn test_handle_incoming_queued_packets_sets_handshake_rx() {
     let config = Arc::new(HandshakeConfig::new(
         crypto::default_provider().expect("a built-in crypto provider is enabled for tests"),
     ));
-    let mut conn = DTLSConn::new(config, false, None);
+    let mut conn = Conn12::new(config, false, None);
 
     // Initialize cipher suite.
     let mut cs = Box::new(CipherSuiteAes128GcmSha256::new(false));
@@ -2557,12 +2557,12 @@ fn test_handle_incoming_queued_packets_sets_handshake_rx() {
     // key invariant is that the function runs without leaving packets behind.
 }
 
-fn setup_dtls_conn_server_handshake_in_progress() -> DTLSConn {
+fn setup_dtls_conn_server_handshake_in_progress() -> Conn12 {
     let handshake_config = Arc::new(HandshakeConfig::new(
         crypto::default_provider().expect("a built-in crypto provider is enabled for tests"),
     ));
     // is_client=false (server), no initial_state → handshake not completed
-    DTLSConn::new(handshake_config, false, None)
+    Conn12::new(handshake_config, false, None)
 }
 
 /// From issue #46 — verifies the fix for Bug 1:
@@ -2693,7 +2693,10 @@ fn test_old_epoch_alert_honoured_until_handshake_completes() {
     conn.state.remote_epoch = 1; // ChangeCipherSpec has been processed
     assert!(!conn.is_handshake_completed());
     assert!(
-        matches!(conn.read(&fatal_alert), Err(Error::ErrAlertFatalOrClose)),
+        matches!(
+            conn.read_records(&fatal_alert),
+            Err(Error::ErrAlertFatalOrClose)
+        ),
         "an old-epoch alert must be accepted until the handshake completes"
     );
 
@@ -2701,7 +2704,7 @@ fn test_old_epoch_alert_honoured_until_handshake_completes() {
     conn.state.remote_epoch = 1;
     conn.set_handshake_completed(Instant::now());
     assert!(
-        conn.read(&fatal_alert).is_ok(),
+        conn.read_records(&fatal_alert).is_ok(),
         "an old-epoch alert must be discarded once the handshake has completed"
     );
     assert!(
@@ -2724,8 +2727,8 @@ fn record_with_epoch(content_type: u8, epoch: u16, sequence: u64, body: &[u8]) -
     record
 }
 
-fn server_conn() -> DTLSConn {
-    DTLSConn::new(
+fn server_conn() -> Conn12 {
+    Conn12::new(
         Arc::new(HandshakeConfig::new(
             crypto::default_provider().expect("a built-in crypto provider is enabled for tests"),
         )),
@@ -2747,7 +2750,7 @@ fn test_read_survives_many_tiny_fragments() -> Result<()> {
         body.extend_from_slice(&[0, 0]);
         body.extend_from_slice(&offset.to_be_bytes()[1..]);
         body.extend_from_slice(&[0, 0, 1, 0xaa]);
-        conn.read(&plaintext_record(0x16, sequence as u64, &body))?;
+        conn.read_records(&plaintext_record(0x16, sequence as u64, &body))?;
     }
     Ok(())
 }
@@ -2757,19 +2760,19 @@ fn test_read_survives_many_tiny_fragments() -> Result<()> {
 fn test_early_encrypted_queue_is_bounded() -> Result<()> {
     let mut conn = server_conn();
     for sequence in 0..200 {
-        conn.read(&record_with_epoch(0x16, 1, sequence, &[0]))?;
+        conn.read_records(&record_with_epoch(0x16, 1, sequence, &[0]))?;
     }
     assert_eq!(conn.incoming_encrypted_packets.len(), MAX_EARLY_RECORDS);
 
     // ChangeCipherSpec is queued too while there is no cipher suite.
     for sequence in 0..200 {
-        conn.read(&plaintext_record(0x14, sequence, &[1]))?;
+        conn.read_records(&plaintext_record(0x14, sequence, &[1]))?;
     }
     assert_eq!(conn.incoming_encrypted_packets.len(), MAX_EARLY_RECORDS);
 
     let mut conn = server_conn();
     for sequence in 0..200 {
-        conn.read(&record_with_epoch(0x16, 1, sequence, &[0; 60_000]))?;
+        conn.read_records(&record_with_epoch(0x16, 1, sequence, &[0; 60_000]))?;
     }
     let queued: usize = conn.incoming_encrypted_packets.iter().map(Vec::len).sum();
     assert_eq!(conn.incoming_encrypted_packets.len(), 2);
@@ -2796,10 +2799,10 @@ fn test_early_application_data_is_bounded() -> Result<()> {
     conn.state.cipher_suite = Some(suite(false)?);
     conn.state.remote_epoch = 1;
 
-    let mut send = |conn: &mut DTLSConn, sequence| -> Result<()> {
+    let mut send = |conn: &mut Conn12, sequence| -> Result<()> {
         let plain = record_with_epoch(0x17, 1, sequence, b"early");
         let header = RecordLayerHeader::unmarshal(&mut plain.as_slice())?;
-        conn.read(&peer.encrypt(&header, &plain)?)
+        conn.read_records(&peer.encrypt(&header, &plain)?)
     };
     for sequence in 0..200 {
         send(&mut conn, sequence)?;
@@ -2819,7 +2822,7 @@ fn test_early_application_data_is_bounded() -> Result<()> {
 }
 
 /// A server whose cipher suite has got its keys.
-fn server_conn_with_keys() -> Result<DTLSConn> {
+fn server_conn_with_keys() -> Result<Conn12> {
     use crate::cipher_suite::CipherSuite;
     use crate::cipher_suite::cipher_suite_aes_128_gcm_sha256::CipherSuiteAes128GcmSha256;
 
@@ -2842,10 +2845,10 @@ fn test_change_cipher_spec_advances_the_epoch_once() -> Result<()> {
     let mut conn = server_conn_with_keys()?;
 
     // One of the next epoch isn't queued either.
-    conn.read(&record_with_epoch(0x14, 1, 0, &[1]))?;
+    conn.read_records(&record_with_epoch(0x14, 1, 0, &[1]))?;
     assert!(conn.incoming_encrypted_packets.is_empty());
 
-    conn.read(&plaintext_record(0x14, 0, &[1]))?;
+    conn.read_records(&plaintext_record(0x14, 0, &[1]))?;
     assert_eq!(conn.state.remote_epoch, 1);
 
     for completed in [false, true] {
@@ -2854,7 +2857,7 @@ fn test_change_cipher_spec_advances_the_epoch_once() -> Result<()> {
         }
         for epoch in 0..300 {
             for (sequence, body) in [(1000, &[1][..]), (1001, &[1; 40])] {
-                conn.read(&record_with_epoch(0x14, epoch, sequence, body))?;
+                conn.read_records(&record_with_epoch(0x14, epoch, sequence, body))?;
             }
         }
         assert_eq!(conn.state.remote_epoch, 1, "completed: {completed}");
@@ -2865,7 +2868,7 @@ fn test_change_cipher_spec_advances_the_epoch_once() -> Result<()> {
     // Nor does one change the epoch that the handshake has ended with.
     let mut conn = server_conn_with_keys()?;
     conn.set_handshake_completed(Instant::now());
-    conn.read(&plaintext_record(0x14, 0, &[1]))?;
+    conn.read_records(&plaintext_record(0x14, 0, &[1]))?;
     assert_eq!(conn.state.remote_epoch, 0);
     Ok(())
 }
@@ -2881,7 +2884,7 @@ fn test_last_epoch_does_not_overflow() -> Result<()> {
         }
         for content_type in [0x14, 0x15, 0x16, 0x17] {
             let record = record_with_epoch(content_type, u16::MAX, 1, &[1; 40]);
-            conn.read(&record)?;
+            conn.read_records(&record)?;
         }
         assert_eq!(conn.state.remote_epoch, u16::MAX);
     }
@@ -2905,7 +2908,7 @@ fn test_malformed_client_hello_is_answered_by_decode_error() {
 
     let mut conn = server_conn();
     assert!(matches!(
-        conn.read(&plaintext_record(0x16, 0, &message)),
+        conn.read_records(&plaintext_record(0x16, 0, &message)),
         Err(Error::ErrAlertFatalOrClose)
     ));
     assert!(matches!(
@@ -2942,7 +2945,7 @@ fn test_handshake_datagrams_fit_the_mtu() -> Result<()> {
         conn.handle_outgoing_packets()?;
 
         let mut sent = 0;
-        while let Some(datagram) = conn.outgoing_raw_packet() {
+        while let Some(Datagram { data: datagram, .. }) = conn.outgoing_datagram() {
             assert!(datagram.len() <= mtu, "{} bytes for {mtu}", datagram.len());
             sent += datagram.len() - RECORD_LAYER_HEADER_SIZE - HANDSHAKE_HEADER_LENGTH;
         }

@@ -57,6 +57,14 @@ pub enum CryptoError {
         /// Supplied length.
         actual: usize,
     },
+    /// An input, or the requested output, is longer than the algorithm allows.
+    #[error("length out of range: at most {maximum}, got {actual}")]
+    LengthOutOfRange {
+        /// Largest allowed length.
+        maximum: usize,
+        /// Supplied or requested length.
+        actual: usize,
+    },
     /// Sanitized provider diagnostic context.
     #[error("provider failure: {0}")]
     Provider(String),

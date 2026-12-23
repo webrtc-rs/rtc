@@ -33,6 +33,7 @@ fn test_handshake_message_server_hello() -> Result<()> {
         cipher_suite: CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
         compression_method: CompressionMethodId::Null,
         extensions: vec![],
+        raw_extensions: vec![],
     };
 
     let mut reader = BufReader::new(raw_server_hello.as_slice());

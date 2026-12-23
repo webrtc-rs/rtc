@@ -211,7 +211,7 @@ use std::ops::Add;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use crypto::{HashAlgorithm, PublicKeyEncoding, RTCCrypto, SignatureScheme, SigningKey};
+use crypto::{HashAlgorithm, RTCCrypto, SignatureScheme, SigningKey};
 /// X.509 certificate parameters — subject alt names, validity window, distinguished name.
 ///
 /// Re-exported from `rcgen` because it appears in [`RTCCertificate::generate`]'s signature and
@@ -381,8 +381,11 @@ impl RTCCertificate {
         scheme: SignatureScheme,
         params: CertificateParams,
     ) -> Result<Self> {
-        let signing_key = crypto.generate_signing_key(scheme).map_err(crypto_error)?;
-        Self::generate_from_signing_key(params, scheme, signing_key)
+        let expires = certificate_expiration(params.not_after);
+        Ok(Self::from_existing(
+            dtls::crypto::Certificate::generate_from_params(params, scheme, crypto)?,
+            expires,
+        ))
     }
 
     /// Imports a PKCS#8 private key through `provider` and associates it with an existing chain.
@@ -442,15 +445,9 @@ impl RTCCertificate {
         scheme: SignatureScheme,
         signing_key: Arc<dyn SigningKey>,
     ) -> Result<Self> {
-        let not_after = params.not_after;
-        let adapter = RcgenSigningKey::new(scheme, signing_key.clone())?;
-        let x509_cert = params
-            .self_signed(&adapter)
-            .map_err(|error| Error::Other(error.to_string()))?;
-        let expires = certificate_expiration(not_after);
-        Ok(Self::from_signing_key(
-            vec![x509_cert.der().to_owned()],
-            signing_key,
+        let expires = certificate_expiration(params.not_after);
+        Ok(Self::from_existing(
+            dtls::crypto::Certificate::self_signed(params, scheme, signing_key)?,
             expires,
         ))
     }
@@ -722,84 +719,6 @@ fn certificate_expiration(not_after: impl Into<SystemTime>) -> SystemTime {
     }
 }
 
-struct RcgenSigningKey {
-    scheme: SignatureScheme,
-    algorithm: &'static rcgen::SignatureAlgorithm,
-    signing_key: Arc<dyn SigningKey>,
-    public_key: Vec<u8>,
-}
-
-impl RcgenSigningKey {
-    fn new(scheme: SignatureScheme, signing_key: Arc<dyn SigningKey>) -> Result<Self> {
-        let algorithm = match scheme {
-            SignatureScheme::Ed25519 => &rcgen::PKCS_ED25519,
-            SignatureScheme::EcdsaP256Sha256 => &rcgen::PKCS_ECDSA_P256_SHA256,
-            SignatureScheme::EcdsaP384Sha384 => &rcgen::PKCS_ECDSA_P384_SHA384,
-            SignatureScheme::RsaPkcs1Sha256 => &rcgen::PKCS_RSA_SHA256,
-            SignatureScheme::RsaPkcs1Sha384 => &rcgen::PKCS_RSA_SHA384,
-            SignatureScheme::RsaPkcs1Sha512 => &rcgen::PKCS_RSA_SHA512,
-            _ => {
-                return Err(Error::Crypto(format!(
-                    "certificate generation does not support {scheme:?}"
-                )));
-            }
-        };
-        if !signing_key.supports(scheme) {
-            return Err(Error::Crypto(format!(
-                "signing key does not support {scheme:?}"
-            )));
-        }
-        let public_key = signing_key.public_key();
-        let public_key = match public_key.encoding {
-            PublicKeyEncoding::SubjectPublicKeyInfoDer => {
-                use x509_parser::prelude::FromDer;
-                let (remaining, subject_public_key_info) =
-                    x509_parser::x509::SubjectPublicKeyInfo::from_der(public_key.bytes)
-                        .map_err(|error| Error::Other(error.to_string()))?;
-                if !remaining.is_empty() {
-                    return Err(Error::Other(
-                        "trailing bytes in SubjectPublicKeyInfo".to_owned(),
-                    ));
-                }
-                subject_public_key_info.subject_public_key.data.to_vec()
-            }
-            PublicKeyEncoding::EcUncompressedPoint
-            | PublicKeyEncoding::Ed25519Raw
-            | PublicKeyEncoding::RsaPkcs1Der => public_key.bytes.to_vec(),
-            _ => {
-                return Err(Error::Crypto(format!(
-                    "certificate generation does not support public-key encoding {:?}",
-                    public_key.encoding
-                )));
-            }
-        };
-        Ok(Self {
-            scheme,
-            algorithm,
-            signing_key,
-            public_key,
-        })
-    }
-}
-
-impl rcgen::PublicKeyData for RcgenSigningKey {
-    fn der_bytes(&self) -> &[u8] {
-        &self.public_key
-    }
-
-    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
-        self.algorithm
-    }
-}
-
-impl rcgen::SigningKey for RcgenSigningKey {
-    fn sign(&self, message: &[u8]) -> std::result::Result<Vec<u8>, rcgen::Error> {
-        self.signing_key
-            .sign(self.scheme, message)
-            .map_err(|_| rcgen::Error::RemoteKeyError)
-    }
-}
-
 #[cfg(all(test, any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
 mod test {
     use super::*;
@@ -863,6 +782,26 @@ mod test {
                 .map_err(|e| Error::Other(e.to_string()))?,
         )?;
 
+        Ok(())
+    }
+
+    /// `generate` fills in the serial number itself, so that rcgen needs no cryptography of its
+    /// own. It is the one rcgen would have made.
+    #[test]
+    fn test_generated_serial_number_is_that_of_rcgen() -> Result<()> {
+        let certificate = provider_certificate(default_test_provider()?.crypto())?;
+        let by_rcgen = RTCCertificate::generate_from_signing_key(
+            CertificateParams::new(vec!["webrtc.rs".to_owned()])
+                .map_err(|e| Error::Other(e.to_string()))?,
+            SignatureScheme::EcdsaP256Sha256,
+            certificate.dtls_certificate.private_key.signing_key.clone(),
+        )?;
+        let serial_number = |certificate: &RTCCertificate| {
+            let der = &certificate.dtls_certificate.certificate[0];
+            let (_, parsed) = x509_parser::parse_x509_certificate(der).unwrap();
+            parsed.raw_serial().to_vec()
+        };
+        assert_eq!(serial_number(&certificate), serial_number(&by_rcgen));
         Ok(())
     }
 

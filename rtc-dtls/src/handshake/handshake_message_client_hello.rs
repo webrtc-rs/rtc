@@ -29,6 +29,9 @@ pub struct HandshakeMessageClientHello {
     pub(crate) cipher_suites: Vec<CipherSuiteId>,
     pub(crate) compression_methods: CompressionMethods,
     pub(crate) extensions: Vec<Extension>,
+    /// All extensions as received, for what `extensions` leaves out. Not used to send a hello, and
+    /// not compared.
+    pub(crate) raw_extensions: Vec<RawExtension>,
 }
 
 impl PartialEq for HandshakeMessageClientHello {
@@ -181,7 +184,8 @@ impl HandshakeMessageClientHello {
         }
 
         let compression_methods = CompressionMethods::unmarshal(reader)?;
-        let extensions = unmarshal_extensions(reader, HandshakeType::ClientHello)?;
+        let raw_extensions = unmarshal_raw_extensions(reader)?;
+        let extensions = parse_extensions(&raw_extensions, HandshakeType::ClientHello)?;
 
         Ok(HandshakeMessageClientHello {
             version: ProtocolVersion { major, minor },
@@ -191,6 +195,7 @@ impl HandshakeMessageClientHello {
             cipher_suites,
             compression_methods,
             extensions,
+            raw_extensions,
         })
     }
 }

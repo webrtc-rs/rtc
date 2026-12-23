@@ -1,4 +1,4 @@
-use crate::conn::*;
+use crate::conn::v12::Conn12;
 use crate::content::*;
 use shared::error::*;
 
@@ -77,7 +77,7 @@ pub(crate) fn srv_cli_str(is_client: bool) -> String {
     "server".to_owned()
 }
 
-impl DTLSConn {
+impl Conn12 {
     pub(crate) fn handshake(&mut self, now: Instant) -> Result<()> {
         loop {
             debug!(

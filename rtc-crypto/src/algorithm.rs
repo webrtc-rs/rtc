@@ -6,6 +6,8 @@ pub enum HashAlgorithm {
     Md5,
     /// SHA-256.
     Sha256,
+    /// SHA-384.
+    Sha384,
 }
 
 /// Algorithms accepted by the HMAC operations.
@@ -16,6 +18,8 @@ pub enum HmacAlgorithm {
     Sha1,
     /// HMAC-SHA256.
     Sha256,
+    /// HMAC-SHA384.
+    Sha384,
 }
 
 impl HmacAlgorithm {
@@ -25,6 +29,7 @@ impl HmacAlgorithm {
         match self {
             Self::Sha1 => 20,
             Self::Sha256 => 32,
+            Self::Sha384 => 48,
         }
     }
 }
@@ -73,6 +78,18 @@ pub enum CbcAlgorithm {
     Aes256Cbc,
 }
 
+/// Algorithms that hide the record number of DTLS 1.3.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecordNumberMaskAlgorithm {
+    /// AES-128, for the AES-128 cipher suites.
+    Aes128,
+    /// AES-256, for the AES-256 cipher suites.
+    Aes256,
+    /// ChaCha20, for ChaCha20-Poly1305.
+    ChaCha20,
+}
+
 /// Ephemeral key-agreement algorithms.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,6 +124,15 @@ pub enum SignatureScheme {
     EcdsaP384Sha256,
     /// ECDSA P-256 with SHA-384 and ASN.1 DER signatures.
     EcdsaP256Sha384,
+    /// RSASSA-PSS with SHA-256, MGF1 with SHA-256 and a 32-byte salt, for a key whose certificate
+    /// names it `rsaEncryption`.
+    RsaPssRsaeSha256,
+    /// RSASSA-PSS with SHA-384, MGF1 with SHA-384 and a 48-byte salt, for a key whose certificate
+    /// names it `rsaEncryption`.
+    RsaPssRsaeSha384,
+    /// RSASSA-PSS with SHA-512, MGF1 with SHA-512 and a 64-byte salt, for a key whose certificate
+    /// names it `rsaEncryption`.
+    RsaPssRsaeSha512,
 }
 
 /// The encoding of public-key bytes.
@@ -156,6 +182,8 @@ pub enum CryptoAlgorithm {
     BlockCipher(BlockCipherAlgorithm),
     /// CBC encryption and decryption.
     Cbc(CbcAlgorithm),
+    /// Record number encryption of DTLS 1.3.
+    RecordNumberMask(RecordNumberMaskAlgorithm),
     /// Ephemeral key agreement.
     KeyExchange(KeyExchangeAlgorithm),
     /// Signature verification.

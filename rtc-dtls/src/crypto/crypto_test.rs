@@ -3,7 +3,6 @@ use super::crypto_gcm::*;
 use super::*;
 use crate::content::ContentType;
 use crate::record_layer::record_layer_header::{ProtocolVersion, RECORD_LAYER_HEADER_SIZE};
-use crate::signature_hash_algorithm::HashAlgorithm;
 
 #[test]
 fn test_generate_key_signature() -> Result<()> {
@@ -35,10 +34,7 @@ fn test_generate_key_signature() -> Result<()> {
         &server_random,
         &public_key,
         NamedCurve::X25519,
-        &SignatureHashAlgorithm {
-            hash: HashAlgorithm::Sha256,
-            signature: SignatureAlgorithm::Ecdsa,
-        },
+        SignatureScheme::EcdsaWithP256AndSha256,
         &private_key,
     )?;
 
@@ -215,19 +211,16 @@ fn test_certificate_verify() -> Result<()> {
         vec!["localhost".to_owned()],
         crypto::default_provider().map_err(crypto_error)?.crypto(),
     )?;
-    let ecdsa_algorithm = SignatureHashAlgorithm {
-        hash: HashAlgorithm::Sha256,
-        signature: SignatureAlgorithm::Ecdsa,
-    };
+    let ecdsa_algorithm = SignatureScheme::EcdsaWithP256AndSha256;
     let cert_verify_ecdsa256 = generate_certificate_verify(
         &plain_text,
-        &ecdsa_algorithm,
+        ecdsa_algorithm,
         &certificate_ecdsa256.private_key,
     )?;
     verify_certificate_verify(
         provider.crypto(),
         &plain_text,
-        &ecdsa_algorithm,
+        ecdsa_algorithm,
         &cert_verify_ecdsa256,
         &certificate_ecdsa256
             .certificate
@@ -240,22 +233,19 @@ fn test_certificate_verify() -> Result<()> {
     //test ED25519
     let certificate_ed25519 = Certificate::generate_self_signed_with_alg(
         vec!["localhost".to_owned()],
-        &rcgen::PKCS_ED25519,
+        crypto::SignatureScheme::Ed25519,
         crypto::default_provider().map_err(crypto_error)?.crypto(),
     )?;
-    let ed25519_algorithm = SignatureHashAlgorithm {
-        hash: HashAlgorithm::Sha256,
-        signature: SignatureAlgorithm::Ed25519,
-    };
+    let ed25519_algorithm = SignatureScheme::Ed25519;
     let cert_verify_ed25519 = generate_certificate_verify(
         &plain_text,
-        &ed25519_algorithm,
+        ed25519_algorithm,
         &certificate_ed25519.private_key,
     )?;
     verify_certificate_verify(
         provider.crypto(),
         &plain_text,
-        &ed25519_algorithm,
+        ed25519_algorithm,
         &cert_verify_ed25519,
         &certificate_ed25519
             .certificate
@@ -308,17 +298,14 @@ fn test_verify_key_signature_ecdsa_p384_sha256() -> Result<()> {
     ];
 
     let message = b"dtls-verify-key-signature-p384-sha256";
-    let algorithm = SignatureHashAlgorithm {
-        hash: HashAlgorithm::Sha256,
-        signature: SignatureAlgorithm::Ecdsa,
-    };
+    let algorithm = SignatureScheme::EcdsaWithP256AndSha256;
 
     let raw_certs = vec![CERT_DER.to_vec()];
 
     verify_key_signature(
         provider.crypto(),
         message,
-        &algorithm,
+        algorithm,
         SIGNATURE,
         &raw_certs,
         false,
@@ -379,17 +366,14 @@ fn test_external_signing_key_is_invoked_for_signing() -> Result<()> {
     let named_curve = NamedCurve::X25519;
     let expected_key_message =
         value_key_message(&client_random, &server_random, &public_key, named_curve);
-    let algorithm = SignatureHashAlgorithm {
-        hash: HashAlgorithm::Sha256,
-        signature: SignatureAlgorithm::Ecdsa,
-    };
+    let algorithm = SignatureScheme::EcdsaWithP256AndSha256;
 
     let key_signature = generate_key_signature(
         &client_random,
         &server_random,
         &public_key,
         named_curve,
-        &algorithm,
+        algorithm,
         &private_key,
     )?;
 
@@ -398,7 +382,7 @@ fn test_external_signing_key_is_invoked_for_signing() -> Result<()> {
     assert_eq!(key_signature, expected_signature);
 
     let handshake_bodies = b"certificate-verify-handshake-bodies";
-    let cert_verify = generate_certificate_verify(handshake_bodies, &algorithm, &private_key)?;
+    let cert_verify = generate_certificate_verify(handshake_bodies, algorithm, &private_key)?;
 
     assert_eq!(*call_count.lock().unwrap(), 2);
     assert_eq!(&*last_message.lock().unwrap(), handshake_bodies);
@@ -467,7 +451,7 @@ fn test_p384_certificate_signs_and_verifies_certificate_verify() -> Result<()> {
     let provider = crypto::default_provider().map_err(crypto_error)?;
     let certificate = Certificate::generate_self_signed_with_alg(
         vec!["localhost".to_owned()],
-        &rcgen::PKCS_ECDSA_P384_SHA384,
+        crypto::SignatureScheme::EcdsaP384Sha384,
         provider.crypto(),
     )?;
     let public_key = certificate.private_key.signing_key.public_key();
@@ -475,21 +459,15 @@ fn test_p384_certificate_signs_and_verifies_certificate_verify() -> Result<()> {
     // A SEC1 uncompressed P-384 point is 1 + 48 + 48 bytes.
     assert_eq!(public_key.bytes.len(), 97);
 
-    let ecdsa_sha384 = SignatureHashAlgorithm {
-        hash: HashAlgorithm::Sha384,
-        signature: SignatureAlgorithm::Ecdsa,
-    };
+    let ecdsa_sha384 = SignatureScheme::EcdsaWithP384AndSha384;
     // The handshake picks the scheme a key supports, so a P-384 key must select ECDSA/SHA-384.
     assert!(ecdsa_sha384.is_compatible(&certificate.private_key));
-    let ecdsa_sha256 = SignatureHashAlgorithm {
-        hash: HashAlgorithm::Sha256,
-        signature: SignatureAlgorithm::Ecdsa,
-    };
+    let ecdsa_sha256 = SignatureScheme::EcdsaWithP256AndSha256;
     assert!(!ecdsa_sha256.is_compatible(&certificate.private_key));
 
     let handshake_bodies = b"handshake bodies signed with a P-384 certificate key";
     let signature =
-        generate_certificate_verify(handshake_bodies, &ecdsa_sha384, &certificate.private_key)?;
+        generate_certificate_verify(handshake_bodies, ecdsa_sha384, &certificate.private_key)?;
     let raw_certificates: Vec<Vec<u8>> = certificate
         .certificate
         .iter()
@@ -498,7 +476,7 @@ fn test_p384_certificate_signs_and_verifies_certificate_verify() -> Result<()> {
     verify_certificate_verify(
         provider.crypto(),
         handshake_bodies,
-        &ecdsa_sha384,
+        ecdsa_sha384,
         &signature,
         &raw_certificates,
         false,
@@ -507,7 +485,7 @@ fn test_p384_certificate_signs_and_verifies_certificate_verify() -> Result<()> {
         verify_certificate_verify(
             provider.crypto(),
             b"tampered handshake bodies",
-            &ecdsa_sha384,
+            ecdsa_sha384,
             &signature,
             &raw_certificates,
             false,
@@ -646,14 +624,7 @@ const ECDSA_P521_SHA384_SIGNATURE: &[u8] = &[
     0x97, 0x94, 0xe2, 0x2c, 0xa0, 0x4b, 0xa7, 0x38, 0x0f, 0xaa,
 ];
 
-fn ecdsa_with(hash: HashAlgorithm) -> SignatureHashAlgorithm {
-    SignatureHashAlgorithm {
-        hash,
-        signature: SignatureAlgorithm::Ecdsa,
-    }
-}
-
-/// A TLS 1.2 ECDSA signature algorithm names only the hash, so the curve comes from the peer
+/// An ECDSA scheme names only the hash in TLS 1.2, so the curve comes from the peer
 /// certificate: either key must verify with either hash, and with nothing else.
 #[test]
 fn test_verify_ecdsa_takes_the_curve_from_the_certificate() -> Result<()> {
@@ -661,37 +632,37 @@ fn test_verify_ecdsa_takes_the_curve_from_the_certificate() -> Result<()> {
     let signatures = [
         (
             ECDSA_P256_CERT_DER,
-            HashAlgorithm::Sha256,
+            SignatureScheme::EcdsaWithP256AndSha256,
             ECDSA_P256_SHA256_SIGNATURE,
         ),
         (
             ECDSA_P256_CERT_DER,
-            HashAlgorithm::Sha384,
+            SignatureScheme::EcdsaWithP384AndSha384,
             ECDSA_P256_SHA384_SIGNATURE,
         ),
         (
             ECDSA_P384_CERT_DER,
-            HashAlgorithm::Sha256,
+            SignatureScheme::EcdsaWithP256AndSha256,
             ECDSA_P384_SHA256_SIGNATURE,
         ),
         (
             ECDSA_P384_CERT_DER,
-            HashAlgorithm::Sha384,
+            SignatureScheme::EcdsaWithP384AndSha384,
             ECDSA_P384_SHA384_SIGNATURE,
         ),
     ];
 
-    for (certificate, hash, _) in signatures {
+    for (certificate, scheme, _) in signatures {
         for (signed_by, signed_with, signature) in signatures {
             let verified = verify_key_signature(
                 provider.crypto(),
                 ECDSA_CURVE_MESSAGE,
-                &ecdsa_with(hash),
+                scheme,
                 signature,
                 &[certificate.to_vec()],
                 false,
             );
-            if certificate == signed_by && hash == signed_with {
+            if certificate == signed_by && scheme == signed_with {
                 verified?;
             } else {
                 assert_eq!(verified, Err(Error::ErrKeySignatureMismatch));
@@ -710,7 +681,7 @@ fn test_verify_ecdsa_rejects_an_unsupported_curve() -> Result<()> {
         verify_key_signature(
             provider.crypto(),
             ECDSA_CURVE_MESSAGE,
-            &ecdsa_with(HashAlgorithm::Sha384),
+            SignatureScheme::EcdsaWithP384AndSha384,
             ECDSA_P521_SHA384_SIGNATURE,
             &[ECDSA_P521_CERT_DER.to_vec()],
             false,
@@ -725,14 +696,14 @@ fn test_verify_ecdsa_rejects_a_certificate_key_that_is_not_ec() -> Result<()> {
     let provider = crypto::default_provider().map_err(crypto_error)?;
     let ed25519 = Certificate::generate_self_signed_with_alg(
         vec!["localhost".to_owned()],
-        &rcgen::PKCS_ED25519,
+        crypto::SignatureScheme::Ed25519,
         provider.crypto(),
     )?;
     assert_eq!(
         verify_key_signature(
             provider.crypto(),
             ECDSA_CURVE_MESSAGE,
-            &ecdsa_with(HashAlgorithm::Sha256),
+            SignatureScheme::EcdsaWithP256AndSha256,
             ECDSA_P256_SHA256_SIGNATURE,
             &[ed25519.certificate[0].as_ref().to_vec()],
             false,

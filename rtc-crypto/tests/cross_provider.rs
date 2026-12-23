@@ -114,28 +114,21 @@ fn generated_and_imported_signatures_are_interoperable() {
         .import_signing_key(SignatureScheme::RsaPkcs1Sha256, &rsa_der)
         .unwrap();
     let message = b"cross-provider RSA";
-    let ring_signature = ring_key
-        .sign(SignatureScheme::RsaPkcs1Sha256, message)
-        .unwrap();
-    aws.crypto()
-        .verify_signature(
-            SignatureScheme::RsaPkcs1Sha256,
-            ring_key.public_key(),
-            message,
-            &ring_signature,
-        )
-        .unwrap();
-    let aws_signature = aws_key
-        .sign(SignatureScheme::RsaPkcs1Sha256, message)
-        .unwrap();
-    ring.crypto()
-        .verify_signature(
-            SignatureScheme::RsaPkcs1Sha256,
-            aws_key.public_key(),
-            message,
-            &aws_signature,
-        )
-        .unwrap();
+    for scheme in [
+        SignatureScheme::RsaPkcs1Sha256,
+        SignatureScheme::RsaPssRsaeSha256,
+        SignatureScheme::RsaPssRsaeSha384,
+        SignatureScheme::RsaPssRsaeSha512,
+    ] {
+        let ring_signature = ring_key.sign(scheme, message).unwrap();
+        aws.crypto()
+            .verify_signature(scheme, ring_key.public_key(), message, &ring_signature)
+            .unwrap();
+        let aws_signature = aws_key.sign(scheme, message).unwrap();
+        ring.crypto()
+            .verify_signature(scheme, aws_key.public_key(), message, &aws_signature)
+            .unwrap();
+    }
 }
 
 fn cross_signatures(generator: &dyn RTCCrypto, verifier: &dyn RTCCrypto) {

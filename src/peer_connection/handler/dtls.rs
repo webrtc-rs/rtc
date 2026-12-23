@@ -273,7 +273,8 @@ impl<'a>
                             peer_certificates_for_stats = state.peer_certificates.clone();
 
                             // Save DTLS cipher suite for stats
-                            dtls_cipher_for_stats = state.cipher_suite().map(|cs| cs.to_string());
+                            dtls_cipher_for_stats =
+                                state.cipher_suite_id().map(|id| id.to_string());
 
                             let (local_srtp_context, remote_srtp_context) =
                                 DtlsHandler::update_srtp_contexts(

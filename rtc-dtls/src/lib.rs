@@ -97,11 +97,12 @@ pub mod fragment_buffer;
 pub mod handshake;
 /// Handshake orchestration: state, roles and the verification callbacks.
 pub mod handshaker;
+mod negotiation;
 /// The pseudo-random function that expands the master secret into keys.
 pub mod prf;
 /// The record layer: framing, sequence numbers and epochs.
 pub mod record_layer;
-/// Signature and hash algorithm pairs, as negotiated for certificate verification.
+/// Signature schemes, as negotiated for certificate verification.
 pub mod signature_hash_algorithm;
 /// The negotiated connection state: keys, sequence numbers and peer identity.
 pub mod state;

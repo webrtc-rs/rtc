@@ -81,6 +81,7 @@ subtle = "2.6.1"
 x509-parser = "0.18.1"
 der-parser = "10.0.0"
 rustls = { version = "0.23.27", default-features = false, features = ["std"] }
+webpki = { package = "rustls-webpki", version = "0.103.4", default-features = false, features = ["std"] }
 rkyv = "0.8.17"
 bytecheck = "0.8"
 url = "2.5.0"
@@ -144,8 +145,8 @@ readme = "README.md"
 
 [features]
 default = ["crypto-ring"]
-crypto-ring = ["crypto/crypto-ring", "dtls/crypto-ring", "rustls/ring", "rcgen/ring", "ice/crypto-ring", "stun/crypto-ring", "srtp/crypto-ring", "turn/crypto-ring"]
-crypto-aws-lc-rs = ["crypto/crypto-aws-lc-rs", "dtls/crypto-aws-lc-rs", "rustls/aws-lc-rs", "rcgen/aws_lc_rs", "ice/crypto-aws-lc-rs", "stun/crypto-aws-lc-rs", "srtp/crypto-aws-lc-rs", "turn/crypto-aws-lc-rs"]
+crypto-ring = ["crypto/crypto-ring", "dtls/crypto-ring", "rcgen/ring", "ice/crypto-ring", "stun/crypto-ring", "srtp/crypto-ring", "turn/crypto-ring"]
+crypto-aws-lc-rs = ["crypto/crypto-aws-lc-rs", "dtls/crypto-aws-lc-rs", "rcgen/aws_lc_rs", "ice/crypto-aws-lc-rs", "stun/crypto-aws-lc-rs", "srtp/crypto-aws-lc-rs", "turn/crypto-aws-lc-rs"]
 turn-tls = ["turn/tls"]
 turn-tls-test-support = ["turn-tls", "turn/tls-test-support"]
 

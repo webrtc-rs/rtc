@@ -3,7 +3,7 @@
 use crate::{
     AeadAlgorithm, BlockCipherAlgorithm, CbcAlgorithm, CryptoAlgorithm, CryptoError, HashAlgorithm,
     HmacAlgorithm, KeyExchangeAlgorithm, PublicKey, PublicKeyEncoding, RTCCrypto,
-    RTCCryptoProvider, SignatureScheme, StreamCipherAlgorithm,
+    RTCCryptoProvider, RecordNumberMaskAlgorithm, SignatureScheme, StreamCipherAlgorithm, kdf,
 };
 
 /// Exercises the complete initial RTC crypto contract implemented by the built-in providers.
@@ -13,9 +13,12 @@ use crate::{
 pub fn assert_provider(provider: &dyn RTCCryptoProvider) {
     assert_basic_capabilities(provider.crypto());
     assert_hashes_and_hmac(provider.crypto());
+    assert_key_derivation(provider.crypto());
     assert_block_and_stream_ciphers(provider.crypto());
     assert_cbc(provider.crypto());
+    assert_tls12_cbc(provider.crypto());
     assert_aead(provider.crypto());
+    assert_record_number_mask(provider.crypto());
     assert_key_exchange(provider.crypto());
     assert_signatures(provider.crypto());
     assert_random(provider);
@@ -130,6 +133,196 @@ pub fn assert_hashes_and_hmac(crypto: &dyn RTCCrypto) {
         sha256_mac.sign(&[b"x"], &mut [0; 31]),
         Err(CryptoError::InvalidTagLength { .. })
     ));
+
+    // Optional: only the SHA-384 cipher suites of TLS need it.
+    if crypto.supports(CryptoAlgorithm::Hash(HashAlgorithm::Sha384)) {
+        assert_eq!(
+            crypto.hash(HashAlgorithm::Sha384, b"abc").unwrap(),
+            bytes(concat!(
+                "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed",
+                "8086072ba1e7cc2358baeca134c825a7"
+            ))
+        );
+    }
+    if crypto.supports(CryptoAlgorithm::Hmac(HmacAlgorithm::Sha384)) {
+        let mut sha384 = [0; 48];
+        let mut sha384_mac = crypto.new_hmac(HmacAlgorithm::Sha384, &key).unwrap();
+        assert_eq!(sha384_mac.output_len(), HmacAlgorithm::Sha384.output_len());
+        sha384_mac.sign(&[b"Hi ", b"There"], &mut sha384).unwrap();
+        assert_eq!(
+            sha384.as_slice(),
+            bytes(concat!(
+                "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59c",
+                "faea9ea9076ede7f4af152e8b2fa9cb6"
+            ))
+        );
+        sha384_mac.verify(&[b"Hi There"], &sha384).unwrap();
+    }
+}
+
+/// Checks the HKDF and TLS 1.2 PRF known-answer vectors, and that a provider with its own
+/// implementation gets the same as the one built on its HMAC.
+pub fn assert_key_derivation(crypto: &dyn RTCCrypto) {
+    let sha256 = HmacAlgorithm::Sha256;
+
+    // RFC 5869 A.1 and A.3.
+    let ikm = [0x0b; 22];
+    let prk = crypto
+        .hkdf_extract(sha256, &bytes("000102030405060708090a0b0c"), &ikm)
+        .unwrap();
+    assert_eq!(
+        prk.as_ref(),
+        bytes("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5")
+    );
+    let okm = crypto
+        .hkdf_expand(sha256, prk.as_ref(), &bytes("f0f1f2f3f4f5f6f7f8f9"), 42)
+        .unwrap();
+    assert_eq!(
+        okm.as_ref(),
+        bytes(concat!(
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf",
+            "34007208d5b887185865"
+        ))
+    );
+    let prk = crypto.hkdf_extract(sha256, &[], &ikm).unwrap();
+    let okm = crypto.hkdf_expand(sha256, prk.as_ref(), &[], 42).unwrap();
+    assert_eq!(
+        okm.as_ref(),
+        bytes(concat!(
+            "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d",
+            "9d201395faa4b61a96c8"
+        ))
+    );
+
+    // RFC 8448 §3: the server's handshake traffic secret.
+    let handshake_secret =
+        bytes("1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac");
+    let transcript = bytes("860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8");
+    let expand_label = |prefix: &[u8], label: &[u8], context: &[u8], len| {
+        crypto.hkdf_expand_label(sha256, &handshake_secret, prefix, label, context, len)
+    };
+    assert_eq!(
+        expand_label(b"tls13 ", b"s hs traffic", &transcript, 32)
+            .unwrap()
+            .as_ref(),
+        bytes("b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38")
+    );
+    // The prefix of DTLS 1.3 has no space (RFC 9147 §5.9). Made by OpenSSL.
+    assert_eq!(
+        expand_label(b"dtls13", b"sn", &[], 16).unwrap().as_ref(),
+        bytes("659b70727b840b79cbb651e1d0ebf69d")
+    );
+
+    // The vector that TLS implementations share for P_SHA256, checked with OpenSSL.
+    let output = crypto
+        .tls12_prf(
+            sha256,
+            &bytes("9bbe436ba940f017b17652849a71db35"),
+            b"test label",
+            &[&bytes("a0ba9f936cda311827a6f796ffd5198c")],
+            100,
+        )
+        .unwrap();
+    assert_eq!(
+        output.as_ref(),
+        bytes(concat!(
+            "e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a",
+            "6b301791e90d35c9c9a46b4e14baf9af0fa022f7077def17abfd3797c0564bab",
+            "4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff701",
+            "87347b66"
+        ))
+    );
+
+    // Too long an output, label or context.
+    for error in [
+        crypto.hkdf_expand(sha256, &[1; 32], &[], 255 * 32 + 1),
+        expand_label(b"dtls13", &[b'a'; 250], &[], 16),
+        expand_label(b"dtls13", b"sn", &[0; 256], 16),
+    ] {
+        assert!(matches!(error, Err(CryptoError::LengthOutOfRange { .. })));
+    }
+    crypto.hkdf_expand(sha256, &[1; 32], &[], 255 * 32).unwrap();
+
+    if crypto.supports(CryptoAlgorithm::Hmac(HmacAlgorithm::Sha384)) {
+        // Made by OpenSSL from the inputs of RFC 5869 A.1.
+        let sha384 = HmacAlgorithm::Sha384;
+        let prk = crypto
+            .hkdf_extract(sha384, &bytes("000102030405060708090a0b0c"), &ikm)
+            .unwrap();
+        let okm = crypto
+            .hkdf_expand(sha384, prk.as_ref(), &bytes("f0f1f2f3f4f5f6f7f8f9"), 42)
+            .unwrap();
+        assert_eq!(
+            okm.as_ref(),
+            bytes(concat!(
+                "9b5097a86038b805309076a44b3a9f38063e25b516dcbf369f394cfab43685f7",
+                "48b6457763e4f0204fc5"
+            ))
+        );
+        // The vector that TLS implementations share for P_SHA384, checked with OpenSSL.
+        let output = crypto
+            .tls12_prf(
+                sha384,
+                &bytes("b80b733d6ceefcdc71566ea48e5567df"),
+                b"test label",
+                &[&bytes("cd665cf6a8447dd6ff8b27555edb7465")],
+                148,
+            )
+            .unwrap();
+        assert_eq!(
+            output.as_ref(),
+            bytes(concat!(
+                "7b0c18e9ced410ed1804f2cfa34a336a1c14dffb4900bb5fd7942107e81c83cd",
+                "e9ca0faa60be9fe34f82b1233c9146a0e534cb400fed2700884f9dc236f80edd",
+                "8bfa961144c9e8d792eca722a7b32fc3d416d473ebc2c5fd4abfdad05d918425",
+                "9b5bf8cd4d90fa0d31e2dec479e4f1a26066f2eea9a69236a3e52655c9e9aee6",
+                "91c8f3a26854308d5eaa3be85e0990703d73e56f"
+            ))
+        );
+    }
+
+    for hash in [
+        HmacAlgorithm::Sha1,
+        HmacAlgorithm::Sha256,
+        HmacAlgorithm::Sha384,
+    ] {
+        if !crypto.supports(CryptoAlgorithm::Hmac(hash)) {
+            continue;
+        }
+        for secret_len in [0, 1, 32, 48, 65, 200] {
+            let secret = vec![0x5c; secret_len];
+            for len in [0, 1, 20, 32, 47, 48, 49, 300] {
+                assert_eq!(
+                    crypto
+                        .hkdf_expand(hash, &secret, b"info", len)
+                        .unwrap()
+                        .as_ref(),
+                    kdf::hkdf_expand(crypto, hash, &secret, b"info", len)
+                        .unwrap()
+                        .as_ref()
+                );
+                let seed: [&[u8]; 3] = [b"client", b"", b"server"];
+                assert_eq!(
+                    crypto
+                        .tls12_prf(hash, &secret, b"label", &seed, len)
+                        .unwrap()
+                        .as_ref(),
+                    kdf::tls12_prf(crypto, hash, &secret, b"label", &seed, len)
+                        .unwrap()
+                        .as_ref()
+                );
+            }
+            assert_eq!(
+                crypto
+                    .hkdf_extract(hash, &secret, b"secret")
+                    .unwrap()
+                    .as_ref(),
+                kdf::hkdf_extract(crypto, hash, &secret, b"secret")
+                    .unwrap()
+                    .as_ref()
+            );
+        }
+    }
 }
 
 /// Checks AES block and stream-cipher known-answer vectors and malformed inputs.
@@ -231,6 +424,135 @@ pub fn assert_cbc(crypto: &dyn RTCCrypto) {
     assert!(matches!(
         cipher.decrypt_blocks(&[0; 16], &mut [0; 15]),
         Err(CryptoError::OutputTooSmall { .. })
+    ));
+}
+
+/// Checks the TLS 1.2 CBC record protection: a known-answer vector, every length of padding, and
+/// that all that is wrong with a record gives the same error.
+pub fn assert_tls12_cbc(crypto: &dyn RTCCrypto) {
+    let key = bytes("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
+    let mac_key = [0x0b; 20];
+    let iv = bytes("000102030405060708090a0b0c0d0e0f");
+    // Epoch 1, sequence number 7, application data, DTLS 1.2.
+    let header: [u8; 11] = bytes("000100000000000717fefd").try_into().unwrap();
+    let mut cipher = crypto
+        .new_tls12_cbc(CbcAlgorithm::Aes256Cbc, HmacAlgorithm::Sha1, &key, &mac_key)
+        .unwrap();
+
+    // Made by OpenSSL from its HMAC and AES-256-CBC.
+    let mut data = b"CBC record payload".to_vec();
+    cipher.seal(&iv, &header, &mut data).unwrap();
+    assert_eq!(
+        data,
+        bytes(concat!(
+            "cf2341bce77bd596b1cd56a5e410faeae9e8bcf5fe03b68e10912b28ef36f68a",
+            "9de8b9c1081563f8fb294a76af363ed9"
+        ))
+    );
+    let sealed = data.clone();
+    cipher.open(&iv, &header, &mut data).unwrap();
+    assert_eq!(data, b"CBC record payload");
+
+    for len in 0..64 {
+        let content = vec![0x61; len];
+        let mut data = content.clone();
+        cipher.seal(&iv, &header, &mut data).unwrap();
+        // The least padding that fills the last block.
+        assert_eq!(data.len(), (len + 20 + 1).next_multiple_of(16));
+        cipher.open(&iv, &header, &mut data).unwrap();
+        assert_eq!(data, content);
+    }
+
+    // What a peer can encrypt, of which `seal` makes only a part.
+    let encrypt = |mut plaintext: Vec<u8>| {
+        crypto
+            .new_cbc(CbcAlgorithm::Aes256Cbc, &key)
+            .unwrap()
+            .encrypt_blocks(&iv, &mut plaintext)
+            .unwrap();
+        plaintext
+    };
+    let mac_of = |content: &[u8]| {
+        let mut mac = vec![0; 20];
+        let len = (content.len() as u16).to_be_bytes();
+        crypto
+            .new_hmac(HmacAlgorithm::Sha1, &mac_key)
+            .unwrap()
+            .sign(&[&header, &len, content], &mut mac)
+            .unwrap();
+        mac
+    };
+    let mut assert_rejected = |mut record: Vec<u8>| {
+        assert_eq!(
+            cipher.open(&iv, &header, &mut record),
+            Err(CryptoError::AuthenticationFailed)
+        );
+    };
+
+    // Padding may be longer than necessary, up to 255 bytes and the byte with its length, and
+    // each of these bytes has to be right.
+    for value in 0..=u8::MAX {
+        let padding_len = usize::from(value) + 1;
+        let content = vec![0x62; (20 + padding_len).next_multiple_of(16) - 20 - padding_len];
+        let mut plaintext = content.clone();
+        plaintext.extend_from_slice(&mac_of(&content));
+        let padding_start = plaintext.len();
+        plaintext.resize(padding_start + padding_len, value);
+
+        let mut record = encrypt(plaintext.clone());
+        let mut opener = crypto
+            .new_tls12_cbc(CbcAlgorithm::Aes256Cbc, HmacAlgorithm::Sha1, &key, &mac_key)
+            .unwrap();
+        opener.open(&iv, &header, &mut record).unwrap();
+        assert_eq!(record, content);
+
+        for wrong in padding_start..plaintext.len() - 1 {
+            let mut plaintext = plaintext.clone();
+            plaintext[wrong] ^= 0x80;
+            assert_rejected(encrypt(plaintext));
+        }
+    }
+
+    // Padding that leaves no room for the MAC, or is longer than the record.
+    for value in [12, 27, 31, 32, 255] {
+        assert_rejected(encrypt(vec![value; 32]));
+    }
+    // A record as if without padding, whose length byte is wrong but whose MAC is right.
+    let mut plaintext = vec![0x63; 11];
+    plaintext.extend_from_slice(&mac_of(&plaintext));
+    plaintext.push(1);
+    assert_rejected(encrypt(plaintext));
+    // Too short for a MAC, empty, and not a whole number of blocks.
+    assert_rejected(encrypt(vec![0; 16]));
+    assert_rejected(Vec::new());
+    assert_rejected(sealed[..47].to_vec());
+    // A changed ciphertext and a changed header.
+    let mut changed = sealed.clone();
+    changed[0] ^= 1;
+    assert_rejected(changed);
+    let mut other_header = header;
+    other_header[7] ^= 1;
+    assert_eq!(
+        cipher.open(&iv, &other_header, &mut sealed.clone()),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    assert!(matches!(
+        cipher.seal(&iv, &header, &mut vec![0; 1 << 16]),
+        Err(CryptoError::LengthOutOfRange { .. })
+    ));
+    assert!(matches!(
+        cipher.seal(&iv[1..], &header, &mut Vec::new()),
+        Err(CryptoError::InvalidNonceLength { .. })
+    ));
+    assert!(matches!(
+        crypto.new_tls12_cbc(
+            CbcAlgorithm::Aes256Cbc,
+            HmacAlgorithm::Sha1,
+            &key[1..],
+            &mac_key
+        ),
+        Err(CryptoError::InvalidKeyLength { .. })
     ));
 }
 
@@ -372,6 +694,62 @@ pub fn assert_aead(crypto: &dyn RTCCrypto) {
     }
 }
 
+/// Checks the DTLS 1.3 record number mask, for the algorithms the provider supports.
+///
+/// Optional: only DTLS 1.3 needs it.
+pub fn assert_record_number_mask(crypto: &dyn RTCCrypto) {
+    // RFC 9001 A.2 and A.5, whose header protection makes the same mask; AES-256 made by OpenSSL.
+    for (algorithm, key, sample, mask) in [
+        (
+            RecordNumberMaskAlgorithm::Aes128,
+            "9f50449e04a0e810283a1e9933adedd2",
+            "d1b1c98dd7689fb8ec11d242b123dc9b",
+            "437b",
+        ),
+        (
+            RecordNumberMaskAlgorithm::Aes256,
+            "25a282b9e82f06f21f488917a4fc8f1b73573685608597d0efcb076b0ab7a7a4",
+            "d1b1c98dd7689fb8ec11d242b123dc9b",
+            "2c13",
+        ),
+        (
+            RecordNumberMaskAlgorithm::ChaCha20,
+            "25a282b9e82f06f21f488917a4fc8f1b73573685608597d0efcb076b0ab7a7a4",
+            "5e5cd55c41f69080575d7999c25a5bfb",
+            "aefe",
+        ),
+    ] {
+        if !crypto.supports(CryptoAlgorithm::RecordNumberMask(algorithm)) {
+            continue;
+        }
+        let key = bytes(key);
+        let sample: [u8; 16] = bytes(sample).try_into().unwrap();
+        let mask = bytes(mask);
+        let mut cipher = crypto.new_record_number_mask(algorithm, &key).unwrap();
+
+        let mut number = [0; 2];
+        cipher.apply(&sample, &mut number).unwrap();
+        assert_eq!(number.as_slice(), mask);
+        cipher.apply(&sample, &mut number).unwrap();
+        assert_eq!(number, [0; 2], "applying the mask twice must undo it");
+
+        let mut short = [0x5a];
+        cipher.apply(&sample, &mut short).unwrap();
+        assert_eq!(short, [0x5a ^ mask[0]]);
+
+        for number in [&mut [][..], &mut [0; 3][..]] {
+            assert!(matches!(
+                cipher.apply(&sample, number),
+                Err(CryptoError::LengthOutOfRange { .. })
+            ));
+        }
+        assert!(matches!(
+            crypto.new_record_number_mask(algorithm, &key[1..]),
+            Err(CryptoError::InvalidKeyLength { .. })
+        ));
+    }
+}
+
 /// Checks every supported one-shot key exchange and malformed peer keys.
 pub fn assert_key_exchange(crypto: &dyn RTCCrypto) {
     for algorithm in [
@@ -392,6 +770,22 @@ pub fn assert_key_exchange(crypto: &dyn RTCCrypto) {
         let invalid = crypto.start_key_exchange(algorithm).unwrap();
         assert!(matches!(
             invalid.complete(&[0; 1]),
+            Err(CryptoError::InvalidPublicKey)
+        ));
+    }
+
+    // A public key of small order gives an all-zero secret, whatever the private key. That must be
+    // refused (RFC 9846 §7.4.2, RFC 8422 §5.11).
+    for small_order in [[0; 32], {
+        let mut one = [0; 32];
+        one[0] = 1;
+        one
+    }] {
+        let x25519 = crypto
+            .start_key_exchange(KeyExchangeAlgorithm::X25519)
+            .unwrap();
+        assert!(matches!(
+            x25519.complete(&small_order),
             Err(CryptoError::InvalidPublicKey)
         ));
     }
@@ -553,6 +947,39 @@ fn assert_verification_only_schemes(crypto: &dyn RTCCrypto) {
                 &bytes(signature),
             )
             .unwrap();
+    }
+
+    // Optional: DTLS 1.3 needs RSASSA-PSS, DTLS 1.2 does not. Made by OpenSSL with the same key.
+    let rsa_pss_vectors = [
+        (
+            SignatureScheme::RsaPssRsaeSha256,
+            "9cc006245a5de961835f961ae47b3c4988e0c342f47b855764ede687fc8a990d20eb266fc39f851fd88264f2cdb16deaf28060488bb690765956fb7652c9b5be9261337d1f61f5398763056fca1ed1771262732c340b7361dd46da8da4dac042c4329e843638963bbfa1092760031c3f6a4d7063d32967ee765530b07efa7d3245abbbd8cf7dd5319ab728f02263e814411c2036aca84c324f4117bc980d45ece2a2b24f19453f1ef87e4b88ea521220ceda0a537b0ee063e79eb5eae0384feeaa857fdcd8fda048e82112b00a186b6a7762ea6e7ae0e8a7f3662b59646d67cdf4a8baf1e4038827f5cea9a07acd6655b57657807deb5661f8d0605562aad9f4",
+        ),
+        (
+            SignatureScheme::RsaPssRsaeSha384,
+            "882e01c5e77144718d2af4f014974cf2198bda71bc5d66a995911704a61903d59bb5ad39d2773dc7eed009cf5e44f5e034d0beb2c4168467b83b8c15c166ffc0677c3d640d7928406cebf120fae2e4e618e5c6c53c221aaf7b765f53d2053dc36e1d2a83a3e368fb534802962f8df99b3b9975f75ea1c6aadefcf6f054f4d032e020edd10143c2f037715aa9eb922c9eac10b48191e6dd9a6136c610c87fe446bf2e86bc6f18b3df2779bfdde0f1582c03702490cf585678711a06e6bfb83a653bb97479bf9db62fe9177e5fd9843c8dc075198641dee343bf79cfe5adaaf5d8f760b154838855a01fee7f4c7ab9240401ed9341ca8fa6db92669a74b6335052",
+        ),
+        (
+            SignatureScheme::RsaPssRsaeSha512,
+            "15759bc1d12ecc7ad05d1078bbd748fbc9f58629b801f3eb4f75e93c3fb65e90ca7c841dd99d4a6965bc6912669826af8c245c52a08d6554a6ccdb56f9f293faed6e4bd985c1360865085aa6074646aaf2f78a6d1dd9f05a5b28d2867f9ef60e237050baa73b5933ab1a728c5b3d9fe487117f94a919185318795c71fde19abf16187b8fd793ff751823c3157928222ca2ad5c68346412f54a0b5bce88eb7ebd126294d7d2392e77bbefe7538bd6ad0718c24d03c86796129906d35f608dc750413418cb68b5db074953eb9d547b707e374d40a91ef24601bd9a1b91fa6261686cf43b1821a76af8297b6d26e7579296944c6607c84e9dd041bca9553be9b15a",
+        ),
+    ];
+    for (scheme, signature) in rsa_pss_vectors {
+        if !crypto.supports(CryptoAlgorithm::Signature(scheme)) {
+            continue;
+        }
+        let public_key = PublicKey {
+            encoding: PublicKeyEncoding::RsaPkcs1Der,
+            bytes: &rsa_public_key,
+        };
+        crypto
+            .verify_signature(scheme, public_key, message, &bytes(signature))
+            .unwrap();
+        // The same key and hash with the other padding is a different scheme.
+        assert_eq!(
+            crypto.verify_signature(scheme, public_key, message, &bytes(rsa_vectors[1].1)),
+            Err(CryptoError::InvalidSignature)
+        );
     }
 }
 

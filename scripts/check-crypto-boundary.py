@@ -48,7 +48,7 @@ CRYPTO_IMPLEMENTATIONS = {
 
 # Certificate format and trust policy are deliberately outside the provider (design section 5.2),
 # so these stay in the crates that own X.509 handling.
-CERTIFICATE_FORMAT_ALLOWED = {"rcgen", "rustls", "x509-parser", "der-parser", "pem"}
+CERTIFICATE_FORMAT_ALLOWED = {"rcgen", "rustls", "webpki", "x509-parser", "der-parser", "pem"}
 
 DEPENDENCY_SECTION = re.compile(
     r"^\[(?:target\.[^\]]+\.)?(?:dev-|build-)?dependencies\]$"
