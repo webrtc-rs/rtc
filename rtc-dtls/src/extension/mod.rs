@@ -25,6 +25,7 @@ use extension_use_srtp::*;
 use shared::error::*;
 
 use crate::extension::renegotiation_info::ExtensionRenegotiationInfo;
+use crate::handshake::HandshakeType;
 use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use std::io::{Read, Write};
 
@@ -167,4 +168,61 @@ impl Extension {
             _ => Err(Error::ErrInvalidExtensionType),
         }
     }
+}
+
+/// Reads the extension block at the end of a hello message. A hello may end without one
+/// [RFC5246 Section-7.4.1.2], which is the same as an empty block.
+///
+/// Extensions this crate does not implement are left out.
+///
+/// # Errors
+///
+/// Fails if the block, or an extension this crate implements, is malformed.
+pub(crate) fn unmarshal_extensions<R: Read>(
+    reader: &mut R,
+    hello: HandshakeType,
+) -> Result<Vec<Extension>> {
+    let mut block_len = [0u8; 2];
+    if reader.read(&mut block_len[..1])? == 0 {
+        return Ok(vec![]);
+    }
+    reader.read_exact(&mut block_len[1..])?;
+    let mut block = vec![0u8; u16::from_be_bytes(block_len) as usize];
+    reader.read_exact(&mut block)?;
+
+    let mut extensions = vec![];
+    let mut rest = block.as_slice();
+    while !rest.is_empty() {
+        let [type_high, type_low, len_high, len_low, ..] = *rest else {
+            return Err(Error::ErrBufferTooSmall);
+        };
+        let extension_len = 4 + u16::from_be_bytes([len_high, len_low]) as usize;
+        let Some((mut extension, others)) = rest.split_at_checked(extension_len) else {
+            return Err(Error::ErrBufferTooSmall);
+        };
+        rest = others;
+
+        let extension_type = u16::from_be_bytes([type_high, type_low]);
+        match ExtensionValue::from(extension_type) {
+            ExtensionValue::Unsupported => {
+                log::debug!("ignored unsupported extension {extension_type}");
+                continue;
+            }
+            // A server that used the name says so with an empty extension [RFC6066 Section-3].
+            ExtensionValue::ServerName
+                if hello == HandshakeType::ServerHello && [len_high, len_low] == [0, 0] =>
+            {
+                continue;
+            }
+            _ => {}
+        }
+        match Extension::unmarshal(&mut extension) {
+            Ok(extension) => extensions.push(extension),
+            // RFC 6066 leaves room for names that are not host names.
+            Err(Error::ErrInvalidSniFormat) => log::debug!("ignored unknown server name type"),
+            Err(err) => return Err(err),
+        }
+    }
+
+    Ok(extensions)
 }

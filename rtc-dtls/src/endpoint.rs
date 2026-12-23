@@ -933,6 +933,47 @@ mod tests {
         }
     }
 
+    /// The client ends the handshake if the server's Finished is not the one it expects.
+    #[cfg(feature = "crypto-ring")]
+    #[test]
+    fn a_wrong_server_finished_ends_the_handshake() -> Result<()> {
+        let provider: Arc<dyn RTCCryptoProvider> = Arc::new(crypto::providers::RingProvider::new());
+        let suites = [CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256];
+        let mut client = Endpoint::new(client_addr(), TransportProtocol::UDP, None);
+        let mut server = Endpoint::new(
+            server_addr(),
+            TransportProtocol::UDP,
+            Some(config(provider.clone(), false, &suites)?),
+        );
+        let client_config = config(provider, true, &suites)?;
+        client.connect(Instant::now(), server_addr(), client_config, None)?;
+
+        let mut server_complete = false;
+        for _ in 0..32 {
+            for event in transfer(&mut client, &mut server, client_addr())? {
+                server_complete |= matches!(event, EndpointEvent::HandshakeComplete);
+            }
+            if server_complete {
+                break;
+            }
+            transfer(&mut server, &mut client, server_addr())?;
+        }
+        assert!(server_complete, "the server side never completed");
+
+        // The record keys exist already, so the server's Finished still decrypts.
+        client
+            .connections
+            .get_mut(&server_addr())
+            .expect("the client is connecting")
+            .state
+            .master_secret[0] ^= 1;
+        assert!(matches!(
+            transfer(&mut server, &mut client, server_addr()),
+            Err(Error::ErrVerifyDataMismatch)
+        ));
+        Ok(())
+    }
+
     /// RFC 6347 4.2.4: the sender of the last flight has to retransmit it when the peer repeats its
     /// own final flight, because it cannot know its flight arrived. Here the server's last flight
     /// (ChangeCipherSpec + Finished) is lost in transit, the client retransmits Flight 5 on its own
