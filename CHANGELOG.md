@@ -171,6 +171,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** rtc-ice names the role of an agent with the new enum `Role` instead of a `bool`. This changes
+  `Agent::role`, `Agent::set_role`, `Agent::start_connectivity_checks` and `Event::RoleChange`.
+  `AgentConfig::role` and `with_role` replace `is_controlling` and `with_is_controlling`.
+- **BREAKING:** `Association::poll_transmit` of rtc-sctp returns the packets as `Vec<Bytes>`. The enum
+  `Payload` is removed.
+- **BREAKING:** the getters of `AssociationStats` of rtc-sctp take `&self` and are named without `get_`, such as
+  `num_datas`. Only the association changes the counters now.
+- **BREAKING:** `DataChannel::poll_write` of rtc-datachannel returns the new enum `DataChannelOutput`: a message
+  to send, a stream to reset, or a threshold to set. A close and a threshold were messages with the types 0x00
+  and 0x01 before, which RFC 8832 reserves. `Message`, `MessageType` and the modules
+  `message_channel_close` and `message_channel_threshold` no longer have them. The two setters of thresholds
+  return nothing.
 - **BREAKING:** The TURN client does no DNS lookup any more. `stun_serv_addr` and `turn_serv_addr` of its
   `ClientConfig` are `Option<SocketAddr>` instead of strings, so the application looks up the name. `rto:
   Option<Duration>` replaces `rto_in_ms`. `Client::new` returns the new `Error::ErrAddressFamilyMismatch` if a
@@ -398,6 +410,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
 see `docs/crypto-provider-migration.md` for before/after examples.
 
+- **BREAKING:** The modules `rand` and `stats` of rtc-ice. `CandidatePairStats` and `CandidateStats` stay at the root
+  of the crate. The methods and types for SPED are hidden from the docs, and the stability policy does not cover them.
 - **BREAKING:** 286 variants of `shared::error::Error` that nothing in rtc or webrtc used, such as
   `ErrVnetDisabled` and `ErrListenerUnset`.
 - **BREAKING:** The module `uri` of rtc-stun, which nothing used. `ice::url::Url` parses `stun:` and `turn:` URLs.
