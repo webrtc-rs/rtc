@@ -1,3 +1,7 @@
+chrome_test!(dtls12_refused_by_browser_browser);
+chrome_test!(dtls12_refused_by_browser_rtc);
+chrome_test!(dtls12_refused_by_rtc_browser);
+chrome_test!(dtls12_refused_by_rtc_rtc);
 chrome_test!(dtls12_sped_channel_browser);
 chrome_test!(dtls12_sped_channel_rtc);
 chrome_test!(dtls13_channel_browser);
@@ -14,6 +18,10 @@ chrome_test!(dtls13_only_channel_browser);
 chrome_test!(dtls13_only_channel_rtc);
 chrome_test!(dtls13_reflect_browser);
 chrome_test!(dtls13_reflect_rtc);
+chrome_test!(dtls13_refused_by_browser_browser);
+chrome_test!(dtls13_refused_by_browser_rtc);
+chrome_test!(dtls13_refused_by_rtc_browser);
+chrome_test!(dtls13_refused_by_rtc_rtc);
 chrome_test!(dtls13_restart_rtc);
 chrome_test!(dtls13_sped_channel_browser);
 chrome_test!(dtls13_sped_channel_rtc);

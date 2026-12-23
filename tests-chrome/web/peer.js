@@ -156,6 +156,40 @@ async function channelTest(mode) {
     }
 }
 
+// `refused_by_<who>_<offerer>`: one side gets a wrong fingerprint for the certificate of the other,
+// and refuses it with an alert. Both must report that DTLS has failed.
+async function refusedTest(mode) {
+    const [, , by, offerer] = mode.split("_");
+    const wrong = sdp => {
+        const changed = sdp.replace(/(a=fingerprint:sha-256 )(..)/gi,
+                                    (_, name, byte) => name + (byte === "00" ? "11" : "00"));
+        check(changed !== sdp, "no fingerprint to change");
+        return changed;
+    };
+    const toChrome = by === "browser" ? wrong : sdp => sdp;
+    const toRtc = by === "rtc" ? wrong : sdp => sdp;
+    const gathered = () => waitFor(() => pc.iceGatheringState === "complete", "ICE gathering");
+    if (offerer === "rtc") {
+        await pc.setRemoteDescription({type: "offer", sdp: toChrome(await call("offer"))});
+        await pc.setLocalDescription(await pc.createAnswer());
+        await gathered();
+        await call("answer", toRtc(pc.localDescription.sdp));
+    } else {
+        pc.createDataChannel("data");
+        await pc.setLocalDescription(await pc.createOffer());
+        await gathered();
+        const sdp = await call("remote", toRtc(pc.localDescription.sdp));
+        await pc.setRemoteDescription({type: "answer", sdp: toChrome(sdp)});
+    }
+    await waitFor(async () => (await snapshot()).state === "failed", "rtc has not failed");
+    await waitFor(() => pc.sctp.transport.state === "failed" && pc.connectionState === "failed",
+                  "Chrome has not failed");
+    const {opened, errors, closed} = await snapshot();
+    // Only the channel that rtc creates is there before the handshake.
+    const ended = offerer === "rtc" ? 1 : 0;
+    check(!opened && errors === ended && closed === ended, `channels ${opened} ${errors} ${closed}`);
+}
+
 async function stopTest(mode) {
     const videos = [];
     let ended = 0;
@@ -225,6 +259,7 @@ ws.onopen = async () => {
             await channelTest(scenario);
         else if (["before","single","hold","recycle","reverse","tag","tag_reverse"].includes(scenario))
             await stopTest(scenario);
+        else if (scenario.startsWith("refused_")) await refusedTest(scenario);
         else if (scenario === "prefs_reoffer") await preferenceChangeTest();
         else if (scenario === "prefs_answer") await answeredPreferencesTest();
         else if (scenario === "prefs_formats") await preferredFormatsTest();

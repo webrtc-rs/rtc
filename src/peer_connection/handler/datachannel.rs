@@ -189,6 +189,15 @@ impl<'a> DataChannelHandler<'a> {
         });
     }
 
+    fn emit_error(&mut self, now: Instant, id: RTCDataChannelId) {
+        self.ctx.event_outs.push_back(TaggedRTCEventInternal {
+            now,
+            event: RTCEventInternal::RTCPeerConnectionEvent(RTCPeerConnectionEvent::OnDataChannel(
+                RTCDataChannelEvent::OnError(id),
+            )),
+        });
+    }
+
     /// W3C §6.1.1.3, the connected procedure: a channel that could not be given a stream id,
     /// or whose id is not below `[[MaxChannels]]`, is closed due to a failure, with an
     /// `OnError` and then an `OnClose`. The other channels are opened all the same.
@@ -211,12 +220,7 @@ impl<'a> DataChannelHandler<'a> {
             };
             warn!("closing data channel {id}: no stream id below the {max} streams negotiated");
             dc.ready_state = RTCDataChannelState::Closed;
-            self.ctx.event_outs.push_back(TaggedRTCEventInternal {
-                now,
-                event: RTCEventInternal::RTCPeerConnectionEvent(
-                    RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnError(id)),
-                ),
-            });
+            self.emit_error(now, id);
             self.announce_closed(now, dc);
         }
     }
@@ -655,17 +659,20 @@ impl<'a>
                 }
             }
 
-            // The peer closed the DTLS transport, and with it the SCTP transport every channel
-            // runs over: every channel is closed now (rtc#255).
-            RTCEventInternal::DTLSClosed => {
+            // The DTLS transport has ended, and with it the SCTP transport every channel runs
+            // over: every channel is closed now (rtc#255). If that was an error, `OnError` comes
+            // first (W3C webrtc-pc, "announcing a data channel as closed").
+            event @ (RTCEventInternal::DTLSClosed | RTCEventInternal::DTLSFailed) => {
                 self.ctx.connected_association = None;
                 for dc in self.data_channels.drain() {
+                    if matches!(event, RTCEventInternal::DTLSFailed) && !dc.close_emitted {
+                        self.emit_error(now, dc.id);
+                    }
                     self.announce_closed(now, dc);
                 }
-                self.ctx.event_outs.push_back(TaggedRTCEventInternal {
-                    now,
-                    event: RTCEventInternal::DTLSClosed,
-                });
+                self.ctx
+                    .event_outs
+                    .push_back(TaggedRTCEventInternal { now, event });
             }
 
             RTCEventInternal::SCTPBufferReleased(_association_handle, stream_id, n_bytes) => {

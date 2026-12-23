@@ -192,7 +192,10 @@ pub(super) struct Peer {
     seq: u32,
     connected: bool,
     channel: Option<RTCDataChannelId>,
+    state: RTCPeerConnectionState,
     opened: usize,
+    /// The errors of the channels.
+    errors: usize,
     closed: usize,
     messages: Vec<String>,
     responder: Option<Mdns>,
@@ -398,8 +401,15 @@ impl Peer {
                     pc.rtp_transceiver(video).unwrap().stop()?;
                 }
             }
-            "channel_rtc" | "close_rtc" | "close_browser" | "trickle_rtc" | "restart_rtc"
-            | "query_rtc" | "gather_rtc" => {
+            "channel_rtc"
+            | "close_rtc"
+            | "close_browser"
+            | "trickle_rtc"
+            | "restart_rtc"
+            | "query_rtc"
+            | "gather_rtc"
+            | "refused_by_browser_rtc"
+            | "refused_by_rtc_rtc" => {
                 pc.create_data_channel("data", None)?;
             }
             _ => {}
@@ -412,7 +422,9 @@ impl Peer {
             seq: 0,
             connected: false,
             channel: None,
+            state: RTCPeerConnectionState::New,
             opened: 0,
+            errors: 0,
             closed: 0,
             messages: vec![],
             responder: None,
@@ -544,7 +556,7 @@ impl Peer {
             "tracks":self.receivers.len(),"opens":self.opens,"sources":self.sources,"rids":self.rids,"sent":self.sent,"rtp":self.rtp,
             "dropped":self.dropped.len(),"recovered":counts.recovered.len(),"nacks":counts.nacks,"lateNacks":counts.late_nacks,
             "sr":counts.sr,"rr":counts.rr,"inboundSR":counts.inbound_sr,"requests":counts.requests,
-            "connected":self.connected,"opened":self.opened,"closed":self.closed,"messages":self.messages,"resolved":self.resolved})
+            "connected":self.connected,"state":self.state.to_string(),"opened":self.opened,"errors":self.errors,"closed":self.closed,"messages":self.messages,"resolved":self.resolved})
     }
 
     pub fn finish(&mut self) -> Result<()> {
@@ -601,12 +613,16 @@ impl Peer {
                     RTCPeerConnectionEvent::OnConnectionStateChangeEvent(state) => {
                         eprintln!("rtc {state:?}");
                         self.connected = state == RTCPeerConnectionState::Connected;
+                        self.state = state;
                     }
                     RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(id)) => {
                         let dc = self.pc.data_channel(id).context("missing channel")?;
                         ensure!(dc.label() == "data");
                         self.opened += 1;
                         self.channel = Some(id);
+                    }
+                    RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnError(_)) => {
+                        self.errors += 1
                     }
                     RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnClose(_)) => {
                         self.closed += 1

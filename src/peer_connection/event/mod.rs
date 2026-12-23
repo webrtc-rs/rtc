@@ -577,6 +577,12 @@ pub(crate) enum RTCEventInternal {
     /// the data channel handler closes every data channel.
     DTLSClosed,
 
+    /// An error has ended the DTLS transport, such as a fatal alert of the peer.
+    ///
+    /// Everything that runs over it ends as with [`Self::DTLSClosed`], but data channels report
+    /// an error first.
+    DTLSFailed,
+
     /// SCTP handshake completed successfully
     ///
     /// Parameter: Association handle

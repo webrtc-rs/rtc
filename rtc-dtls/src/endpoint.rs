@@ -121,6 +121,18 @@ impl Endpoint {
         }
     }
 
+    /// Whether an error has ended the association with `remote`: a fatal alert of the peer, or a
+    /// handshake that cannot go on or was not answered. The peer's `close_notify` is not one; see
+    /// [`EndpointEvent::PeerClosed`].
+    ///
+    /// It stays until [`Self::stop`], and ignores what `remote` still sends.
+    #[must_use]
+    pub fn has_failed(&self, remote: SocketAddr) -> bool {
+        self.connections
+            .get(&remote)
+            .is_some_and(DTLSConn::has_failed)
+    }
+
     /// Initiate an Association
     pub fn connect(
         &mut self,
@@ -950,6 +962,94 @@ mod tests {
         Ok(())
     }
 
+    /// A client and a server with a complete DTLS 1.2 handshake.
+    #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+    fn connected_pair() -> Result<(Endpoint, Endpoint)> {
+        let provider =
+            crypto::default_provider().map_err(|error| Error::Crypto(error.to_string()))?;
+        let suites = [CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256];
+        let client_config = config(provider.clone(), true, &suites)?;
+        let server_config = config(provider, false, &suites)?;
+        let mut client = Endpoint::new(client_addr(), TransportProtocol::UDP, None);
+        let mut server = Endpoint::new(server_addr(), TransportProtocol::UDP, Some(server_config));
+        client.connect(Instant::now(), server_addr(), client_config, None)?;
+        for _ in 0..4 {
+            transfer(&mut client, &mut server, client_addr())?;
+            transfer(&mut server, &mut client, server_addr())?;
+        }
+        assert!(client.connections[&server_addr()].is_handshake_completed());
+        assert!(server.connections[&client_addr()].is_handshake_completed());
+        Ok((client, server))
+    }
+
+    /// RFC 5246 section 7.2.2: a fatal alert ends the connection at once. It has no reply.
+    #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+    #[test]
+    fn a_fatal_alert_ends_the_association() -> Result<()> {
+        let (mut client, mut server) = connected_pair()?;
+        let conn = server.connections.get_mut(&client_addr()).expect("server");
+        conn.v12_mut()
+            .notify(AlertLevel::Fatal, AlertDescription::InternalError);
+        // The next write sends it as well.
+        server.write(Instant::now(), client_addr(), b"after")?;
+        assert!(!client.has_failed(server_addr()));
+        assert!(matches!(
+            transfer(&mut server, &mut client, server_addr()),
+            Err(Error::ErrAlertFatalOrClose)
+        ));
+        assert!(client.has_failed(server_addr()));
+        assert!(client.poll_transmit().is_none(), "an alert has no reply");
+        assert_eq!(client.poll_timeout(&server_addr()), None);
+        assert!(matches!(
+            client.write(Instant::now(), server_addr(), b"data"),
+            Err(Error::ErrConnClosed)
+        ));
+        // What still arrives is ignored.
+        server.write(Instant::now(), client_addr(), b"later")?;
+        assert!(transfer(&mut server, &mut client, server_addr())?.is_empty());
+        // Neither is there a close_notify after an error.
+        client.close(Instant::now())?;
+        assert!(client.poll_transmit().is_none());
+        Ok(())
+    }
+
+    /// RFC 5246 section 7.2.2: the connection can go on after a warning.
+    #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+    #[test]
+    fn a_warning_alert_is_ignored() -> Result<()> {
+        let (mut client, mut server) = connected_pair()?;
+        let conn = server.connections.get_mut(&client_addr()).expect("server");
+        conn.v12_mut()
+            .notify(AlertLevel::Warning, AlertDescription::UserCanceled);
+        server.write(Instant::now(), client_addr(), b"after")?;
+        let events = transfer(&mut server, &mut client, server_addr())?;
+        assert!(
+            matches!(&events[..], [EndpointEvent::ApplicationData(data)] if data[..] == *b"after")
+        );
+        assert!(!client.has_failed(server_addr()));
+        assert!(client.poll_transmit().is_none(), "an alert has no reply");
+        Ok(())
+    }
+
+    /// A datagram that is not made of records does not end the handshake, as anyone can send it.
+    #[test]
+    fn a_malformed_datagram_does_not_end_the_handshake() -> Result<()> {
+        let provider =
+            crypto::default_provider().map_err(|error| Error::Crypto(error.to_string()))?;
+        let config = ConfigBuilder::default()
+            .with_crypto_provider(provider)
+            .with_insecure_skip_verify(true)
+            .build(true, None)?;
+        let mut client = Endpoint::new(client_addr(), TransportProtocol::UDP, None);
+        client.connect(Instant::now(), server_addr(), Arc::new(config), None)?;
+        let garbage = BytesMut::from(&[22u8; 5][..]);
+        let result = client.read(Instant::now(), server_addr(), None, garbage);
+        assert!(result.is_err());
+        assert!(!client.has_failed(server_addr()));
+        assert!(client.poll_timeout(&server_addr()).is_some());
+        Ok(())
+    }
+
     /// A handshake that ends by a timeout can have an alert for the peer, which has to go out even
     /// though the timeout is reported as an error.
     #[test]
@@ -975,6 +1075,7 @@ mod tests {
             .poll_timeout(&server_addr())
             .expect("the ClientHello is waiting for an answer");
         assert!(client.handle_timeout(server_addr(), deadline).is_err());
+        assert!(client.has_failed(server_addr()));
         let alert = client.poll_transmit().expect("the alert is sent");
         assert_eq!(alert.message[0], 21);
         assert_eq!(client.poll_timeout(&server_addr()), None);

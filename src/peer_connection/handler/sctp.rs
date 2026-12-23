@@ -919,11 +919,14 @@ impl<'a>
             }
         }
 
-        // The peer closed the DTLS transport the associations run over, so they are over too.
+        // The DTLS transport the associations run over has ended, so they are over too.
         // Nothing is sent: there is no transport left to send it on. The data channel handler,
         // next in line for this event, closes the channels themselves.
-        if matches!(&evt.event, RTCEventInternal::DTLSClosed) {
-            debug!("sctp closing associations: dtls closed by peer");
+        if matches!(
+            &evt.event,
+            RTCEventInternal::DTLSClosed | RTCEventInternal::DTLSFailed
+        ) {
+            debug!("sctp closing associations: dtls has ended");
             for association in self.ctx.sctp_transport.sctp_associations.values_mut() {
                 if let Err(err) = association.close(AssociationError::ApplicationClosed) {
                     warn!("failed to close sctp association: {}", err);

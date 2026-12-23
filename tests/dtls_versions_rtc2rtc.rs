@@ -1,4 +1,5 @@
-//! Which DTLS version and key exchange two peers use, by `SettingEngineBuilder::with_dtls_*`.
+//! Which DTLS version and key exchange two peers use, by `SettingEngineBuilder::with_dtls_*`, and
+//! what they report when the handshake fails.
 //!
 //! The peers exchange datagrams in memory, on a virtual clock.
 
@@ -13,8 +14,11 @@ use rtc::peer_connection::configuration::RTCConfigurationBuilder;
 use rtc::peer_connection::configuration::setting_engine::{IceSpedMode, SettingEngineBuilder};
 use rtc::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
 use rtc::peer_connection::message::RTCMessage;
+use rtc::peer_connection::sdp::{RTCSdpType, RTCSessionDescription};
+use rtc::peer_connection::state::RTCPeerConnectionState;
 use rtc::peer_connection::transport::{
-    CandidateConfig, CandidateHostConfig, RTCDtlsRole, RTCIceCandidate, RTCIceSpedOutcome,
+    CandidateConfig, CandidateHostConfig, RTCDtlsRole, RTCDtlsTransportState, RTCIceCandidate,
+    RTCIceSpedOutcome,
 };
 use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
 use rtc::sansio::Protocol;
@@ -38,8 +42,9 @@ struct Peer {
     addr: SocketAddr,
     opened: bool,
     received: Vec<Vec<u8>>,
-    /// When a call returned an error.
-    errors: Vec<Instant>,
+    states: Vec<(Instant, RTCPeerConnectionState)>,
+    /// What ended the data channel.
+    channel_ends: Vec<&'static str>,
 }
 
 impl Peer {
@@ -85,16 +90,29 @@ impl Peer {
             addr,
             opened: false,
             received: vec![],
-            errors: vec![],
+            states: vec![],
+            channel_ends: vec![],
         })
     }
 
     fn poll(&mut self, now: Instant) -> Result<Vec<TaggedBytesMut>> {
         while let Some(event) = self.pc.poll_event() {
-            if let RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(id)) = event {
-                self.opened = true;
-                let mut channel = self.pc.data_channel(id).expect("it is open");
-                channel.send_text(now, self.addr.port().to_string())?;
+            match event {
+                RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(id)) => {
+                    self.opened = true;
+                    let mut channel = self.pc.data_channel(id).expect("it is open");
+                    channel.send_text(now, self.addr.port().to_string())?;
+                }
+                RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnError(_)) => {
+                    self.channel_ends.push("error");
+                }
+                RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnClose(_)) => {
+                    self.channel_ends.push("close");
+                }
+                RTCPeerConnectionEvent::OnConnectionStateChangeEvent(state) => {
+                    self.states.push((now, state));
+                }
+                _ => {}
             }
         }
         while let Some(read) = self.pc.poll_read() {
@@ -108,6 +126,20 @@ impl Peer {
     fn sped_outcome(&self) -> RTCIceSpedOutcome {
         let sctp = self.pc.sctp().expect("there is a data channel");
         sctp.transport().ice_sped_outcome()
+    }
+
+    /// Checks that the DTLS transport has failed, and that everything says so. Gives when.
+    fn assert_failed(&mut self, now: Instant, case: &str) -> Instant {
+        let sctp = self.pc.sctp().expect("there is a data channel");
+        let state = sctp.transport().state();
+        assert_eq!(state, RTCDtlsTransportState::Failed, "{case}");
+        let report = self.pc.get_stats(now, StatsSelector::None);
+        let transport = report.transport().expect("transport statistics");
+        assert_eq!(transport.dtls_state, state, "{case}");
+        assert_eq!(self.channel_ends, ["error", "close"], "{case}");
+        let &(when, state) = self.states.last().expect("a state");
+        assert_eq!(state, RTCPeerConnectionState::Failed, "{case}");
+        when
     }
 
     /// The version and the cipher suite in the statistics.
@@ -129,6 +161,21 @@ fn rsa_certificate() -> Result<RTCCertificate> {
     )?)
 }
 
+fn with_wrong_fingerprint(description: RTCSessionDescription) -> Result<RTCSessionDescription> {
+    let (before, fingerprint) = description.sdp.split_once("sha-256 ").expect("one");
+    let other = if fingerprint.starts_with("00") {
+        "11"
+    } else {
+        "00"
+    };
+    let sdp = format!("{before}sha-256 {other}{}", &fingerprint[2..]);
+    assert!(!fingerprint.contains("sha-256 "), "there is only one");
+    Ok(match description.sdp_type {
+        RTCSdpType::Offer => RTCSessionDescription::offer(sdp)?,
+        _ => RTCSessionDescription::answer(sdp)?,
+    })
+}
+
 struct Options {
     start: Instant,
     rsa: bool,
@@ -138,6 +185,8 @@ struct Options {
     groups: [Vec<NamedCurve>; 2],
     /// Whether both carry the handshake in connectivity checks.
     sped: bool,
+    /// The peer whose certificate does not match the fingerprint that the other one gets.
+    wrong_fingerprint_of: Option<usize>,
 }
 
 impl Default for Options {
@@ -148,6 +197,7 @@ impl Default for Options {
             suites: vec![],
             groups: [vec![], vec![]],
             sped: false,
+            wrong_fingerprint_of: None,
         }
     }
 }
@@ -165,14 +215,21 @@ struct Call {
 impl Call {
     fn new(ranges: [Range; 2], answerer_role: RTCDtlsRole, options: Options) -> Result<Self> {
         let now = options.start;
+        let signal = |from: usize, description: RTCSessionDescription| {
+            if options.wrong_fingerprint_of == Some(from) {
+                with_wrong_fingerprint(description)
+            } else {
+                Ok(description)
+            }
+        };
         let mut offerer = Peer::new(0, RTCDtlsRole::Auto, ranges[0], &options)?;
         let mut answerer = Peer::new(1, answerer_role, ranges[1], &options)?;
         let offer = offerer.pc.create_offer(None)?;
         offerer.pc.set_local_description(now, offer.clone())?;
-        answerer.pc.set_remote_description(now, offer)?;
+        answerer.pc.set_remote_description(now, signal(0, offer)?)?;
         let answer = answerer.pc.create_answer(None)?;
         answerer.pc.set_local_description(now, answer.clone())?;
-        offerer.pc.set_remote_description(now, answer)?;
+        offerer.pc.set_remote_description(now, signal(1, answer)?)?;
         Ok(Self {
             peers: [offerer, answerer],
             start: now,
@@ -200,9 +257,7 @@ impl Call {
                     let to = &mut self.peers[1 - from];
                     let transport = TransportContext::new(to.addr, source, TransportProtocol::UDP);
                     let datagram = TaggedBytesMut::new(self.now, transport, datagram.message);
-                    if to.pc.handle_read(datagram).is_err() {
-                        to.errors.push(self.now);
-                    }
+                    to.pc.handle_read(datagram)?;
                 }
             }
             if self.peers.iter().all(|peer| !peer.received.is_empty()) {
@@ -215,9 +270,7 @@ impl Call {
                 };
                 self.now = self.now.max(next);
                 for peer in &mut self.peers {
-                    if peer.pc.handle_timeout(self.now).is_err() {
-                        peer.errors.push(self.now);
-                    }
+                    peer.pc.handle_timeout(self.now)?;
                 }
             }
         }
@@ -347,6 +400,42 @@ fn peers_without_a_common_version_fail_with_an_alert() -> Result<()> {
                 [2, description],
                 "{ranges:?}, answerer is {role}"
             );
+            for peer in &mut call.peers {
+                peer.assert_failed(call.now, &format!("{ranges:?}, answerer is {role}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The peer that refuses the certificate sends an alert. In DTLS 1.3, a client is connected by then
+/// if it is the server that refuses.
+#[test]
+fn a_wrong_fingerprint_fails_both_peers() -> Result<()> {
+    for range in [ONLY_12, BOTH] {
+        for role in ROLES {
+            for wrong in 0..2 {
+                for sped in [false, true] {
+                    let case = format!("{range:?}, answerer is {role}, {wrong}, SPED {sped}");
+                    let options = Options {
+                        sped,
+                        wrong_fingerprint_of: Some(wrong),
+                        ..Options::default()
+                    };
+                    let mut call = Call::new([range, range], role, options)?;
+                    assert!(!call.run(Duration::from_secs(3))?, "{case}");
+                    for peer in &mut call.peers {
+                        let when = peer.assert_failed(call.now, &case);
+                        assert!(when - call.start < Duration::from_secs(2), "{case}");
+                    }
+                    let refusing = &call.peers[1 - wrong];
+                    let was_connected = |peer: &Peer| {
+                        let mut states = peer.states.iter();
+                        states.any(|(_, state)| *state == RTCPeerConnectionState::Connected)
+                    };
+                    assert!(!was_connected(refusing), "{case}");
+                }
+            }
         }
     }
     Ok(())
@@ -377,7 +466,8 @@ fn a_dtls13_handshake_starts_quickly() -> Result<()> {
     Ok(())
 }
 
-/// The timeout that ends a handshake returns an error, and the alert for the peer goes out with it.
+/// The timeout that ends a handshake is not an error of the call, which would keep the caller from
+/// getting the state. The alert for the peer goes out with it.
 #[test]
 fn a_handshake_that_times_out_ends_with_an_alert() -> Result<()> {
     let options = Options::default();
@@ -391,6 +481,17 @@ fn a_handshake_that_times_out_ends_with_an_alert() -> Result<()> {
     };
     assert_eq!(alert[13..], handshake_failure);
     // Not only with the next packet or timeout of ICE.
-    assert_eq!(call.peers[1].errors.first(), Some(sent));
+    let when = call.peers[1].assert_failed(call.now, "timeout");
+    assert_eq!(when, *sent);
+    Ok(())
+}
+
+#[test]
+fn a_dtls12_handshake_without_an_answer_fails() -> Result<()> {
+    let options = Options::default();
+    let mut call = Call::new([ONLY_12, ONLY_12], RTCDtlsRole::Client, options)?;
+    call.loses = |from, datagram| from == 0 && (20..64).contains(&datagram[0]);
+    assert!(!call.run(Duration::from_secs(400))?);
+    call.peers[1].assert_failed(call.now, "timeout");
     Ok(())
 }

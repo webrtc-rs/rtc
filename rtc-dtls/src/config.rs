@@ -673,7 +673,7 @@ impl ConfigBuilder {
         //
         // That is exactly what a loaded CI machine produces: under `-Cinstrument-coverage` on a
         // two-vCPU runner, a round trip between two in-process peers can easily exceed the 1 s
-        // interval, and the connection dies with the misleading `ErrInvalidFsmTransition`.
+        // interval, and the connection ends with `ErrDeadlineExceeded`.
         let maximum_retransmit_number = self
             .maximum_retransmit_number
             .unwrap_or(DEFAULT_MAXIMUM_RETRANSMIT_NUMBER);

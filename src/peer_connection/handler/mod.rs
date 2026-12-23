@@ -412,7 +412,8 @@ impl RTCPeerConnection {
                     RTCPeerConnectionEvent::OnIceConnectionStateChangeEvent(_),
                 )
                 | RTCEventInternal::DTLSHandshakeComplete(_, _)
-                | RTCEventInternal::DTLSClosed => {
+                | RTCEventInternal::DTLSClosed
+                | RTCEventInternal::DTLSFailed => {
                     self.update_connection_state(false);
                 }
                 _ => {}
@@ -535,9 +536,7 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
             // events stay queued until the driver polls them.
             self.get_ice_handler().drain_agent_events();
             let now = self.pipeline_context.now;
-            if let Err(err) = self.get_dtls_handler().start_client(now) {
-                warn!("DTLS client failed to start: {err}");
-            }
+            self.get_dtls_handler().start_client(now);
         }
         self.flush_writes();
         self.pipeline_context.write_outs.pop_front()
