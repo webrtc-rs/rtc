@@ -10,6 +10,7 @@
 #[cfg(test)]
 mod crypto_test;
 
+mod chain;
 /// AES-CBC with a separate HMAC, for the older CBC suites.
 pub mod crypto_cbc;
 /// AES-CCM authenticated encryption.
@@ -20,21 +21,19 @@ pub mod crypto_chacha20;
 pub mod crypto_gcm;
 mod self_signed;
 
-use std::convert::TryFrom;
 use std::sync::Arc;
 
 use der_parser::oid;
 use der_parser::oid::Oid;
 use x509_parser::x509::SubjectPublicKeyInfo;
 
-use rustls::client::danger::ServerCertVerifier;
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::server::danger::ClientCertVerifier;
+use rustls::pki_types::CertificateDer;
 
 use crypto::{
     PublicKey, PublicKeyEncoding, RTCCrypto, SignatureScheme as CryptoSignatureScheme, SigningKey,
 };
 
+pub(crate) use self::chain::{verify_client_cert, verify_server_cert};
 use self::self_signed::{complete_params, self_sign};
 use crate::curve::named_curve::*;
 use crate::record_layer::record_layer_header::*;
@@ -423,56 +422,6 @@ pub(crate) fn load_certs(raw_certificates: &[Vec<u8>]) -> Result<Vec<Certificate
     }
 
     Ok(certs)
-}
-
-pub(crate) fn verify_client_cert(
-    raw_certificates: &[Vec<u8>],
-    cert_verifier: &Arc<dyn ClientCertVerifier>,
-) -> Result<Vec<CertificateDer<'static>>> {
-    let chains = load_certs(raw_certificates)?;
-
-    let (end_entity, intermediates) = chains
-        .split_first()
-        .ok_or(Error::ErrClientCertificateRequired)?;
-
-    match cert_verifier.verify_client_cert(
-        end_entity,
-        intermediates,
-        rustls::pki_types::UnixTime::now(),
-    ) {
-        Ok(_) => {}
-        Err(err) => return Err(Error::Other(err.to_string())),
-    };
-
-    Ok(chains)
-}
-
-pub(crate) fn verify_server_cert(
-    raw_certificates: &[Vec<u8>],
-    cert_verifier: &Arc<dyn ServerCertVerifier>,
-    server_name: &str,
-) -> Result<Vec<CertificateDer<'static>>> {
-    let chains = load_certs(raw_certificates)?;
-    let server_name = match ServerName::try_from(server_name) {
-        Ok(server_name) => server_name,
-        Err(err) => return Err(Error::Other(err.to_string())),
-    };
-
-    let (end_entity, intermediates) = chains
-        .split_first()
-        .ok_or(Error::ErrServerMustHaveCertificate)?;
-    match cert_verifier.verify_server_cert(
-        end_entity,
-        intermediates,
-        &server_name,
-        &[],
-        rustls::pki_types::UnixTime::now(),
-    ) {
-        Ok(_) => {}
-        Err(err) => return Err(Error::Other(err.to_string())),
-    };
-
-    Ok(chains)
 }
 
 /// The 64-bit record number, which in DTLS is the epoch followed by the 48-bit sequence number.

@@ -29,6 +29,7 @@ x509-parser.workspace = true
 der-parser.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
+webpki.workspace = true
 rkyv.workspace = true
 bytecheck.workspace = true
 log.workspace = true

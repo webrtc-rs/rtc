@@ -10,7 +10,7 @@ use shared::error::*;
 use crate::crypto::crypto_error;
 
 /// The length of a serial number and of a key identifier made from a hash. RFC 5280 section
-/// 4.1.2.2 allows a serial number no more, and RFC 7093 section 2 takes as much for an identifier.
+/// 4.1.2.2 allows a serial number no more.
 const HASH_ID_LEN: usize = 20;
 
 /// Writes the certificate that `params` describes and signs it with `signing_key`.

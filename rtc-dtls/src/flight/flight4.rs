@@ -226,29 +226,22 @@ impl Flight4 {
             let mut chains = vec![];
             let mut verified = false;
             if cfg.client_auth as u8 >= ClientAuthType::VerifyClientCertIfGiven as u8 {
-                if let Some(client_cert_verifier) = &cfg.client_cert_verifier {
-                    chains =
-                        match verify_client_cert(&state.peer_certificates, client_cert_verifier) {
-                            Ok(chains) => chains,
-                            Err(err) => {
-                                return Err((
-                                    Some(Alert {
-                                        alert_level: AlertLevel::Fatal,
-                                        alert_description: AlertDescription::BadCertificate,
-                                    }),
-                                    Some(err),
-                                ));
-                            }
-                        };
-                } else {
-                    return Err((
-                        Some(Alert {
-                            alert_level: AlertLevel::Fatal,
-                            alert_description: AlertDescription::BadCertificate,
-                        }),
-                        Some(Error::ErrInvalidCertificate),
-                    ));
-                }
+                chains = match verify_client_cert(
+                    &state.peer_certificates,
+                    &cfg.client_cas,
+                    cfg.provider().crypto(),
+                ) {
+                    Ok(chains) => chains,
+                    Err(err) => {
+                        return Err((
+                            Some(Alert {
+                                alert_level: AlertLevel::Fatal,
+                                alert_description: AlertDescription::BadCertificate,
+                            }),
+                            Some(err),
+                        ));
+                    }
+                };
 
                 verified = true
             }

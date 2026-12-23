@@ -282,10 +282,10 @@ fn client_refuses_a_chain_it_cannot_check() {
         (p256_root("other").roots(), good(), "UnknownIssuer"),
         (RootCertStore::empty(), good(), "UnknownIssuer"),
         (root.roots(), without_intermediate, "UnknownIssuer"),
-        (impostor.roots(), good(), "BadSignature"),
-        (root.roots(), expired, "expired"),
-        (root.roots(), other_host, "not valid for name"),
-        (root.roots(), client_only, "extended key usage"),
+        (impostor.roots(), good(), "InvalidSignatureForPublicKey"),
+        (root.roots(), expired, "CertExpired"),
+        (root.roots(), other_host, "CertNotValidForName"),
+        (root.roots(), client_only, "RequiredEkuNotFound"),
     ] {
         let error = client_error(roots, certificate);
         assert!(error.contains(expected), "{expected}: {error}");
