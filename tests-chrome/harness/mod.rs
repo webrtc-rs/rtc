@@ -56,13 +56,15 @@ struct RequestFrame {
 }
 
 /// How DTLS runs in a case, which a prefix of its name says: `dtls13_`, `dtls13_only_`,
-/// `dtls13_lossy_`, `dtls13_sped_` or `dtls12_sped_`. The rest is the scenario.
+/// `dtls13_lossy_`, `dtls13_hybrid_`, `dtls13_sped_` or `dtls12_sped_`. The rest is the scenario.
 #[derive(Clone, Copy, Default)]
 struct Dtls {
     /// The lowest and the highest version of rtc; Chrome allows both.
     versions: Option<(DtlsVersion, DtlsVersion)>,
     /// Loses datagrams of the handshake in both directions.
     lossy: bool,
+    /// rtc allows only the key exchange X25519MLKEM768, so that Chrome has to use it.
+    hybrid: bool,
     /// Both sides carry the handshake in connectivity checks.
     sped: bool,
 }
@@ -84,6 +86,10 @@ impl Dtls {
             Some(rest) => (true, rest),
             None => (false, rest),
         };
+        let (hybrid, rest) = match rest.strip_prefix("hybrid_") {
+            Some(rest) => (true, rest),
+            None => (false, rest),
+        };
         let (sped, scenario) = match rest.strip_prefix("sped_") {
             Some(rest) => (true, rest),
             None => (false, rest),
@@ -91,6 +97,7 @@ impl Dtls {
         let dtls = Self {
             versions,
             lossy,
+            hybrid,
             sped,
         };
         (dtls, scenario)
