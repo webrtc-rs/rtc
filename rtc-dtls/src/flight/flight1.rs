@@ -89,13 +89,8 @@ impl Flight for Flight1 {
             state.handshake_recv_sequence = seq;
             Ok(Box::new(Flight3 {}))
         } else {
-            Err((
-                Some(Alert {
-                    alert_level: AlertLevel::Fatal,
-                    alert_description: AlertDescription::InternalError,
-                }),
-                None,
-            ))
+            // Only a part of the answer is there, or what follows it. Keep reading.
+            Err((None, None))
         }
     }
 
