@@ -2128,6 +2128,9 @@ pub enum Error {
     /// Add_transceiver_from_kind currently only supports recvonly.
     #[error("add_transceiver_from_kind currently only supports recvonly")]
     ErrPeerConnAddTransceiverFromKindSupport,
+    /// Add_transceiver_from_kind needs at least one entry in send_encodings to send.
+    #[error("add_transceiver_from_kind needs at least one entry in send_encodings to send")]
+    ErrPeerConnAddTransceiverFromKindNoSendEncodings,
     /// Add_transceiver_from_track currently only supports sendonly and sendrecv.
     #[error("add_transceiver_from_track currently only supports sendonly and sendrecv")]
     ErrPeerConnAddTransceiverFromTrackSupport,

@@ -2269,12 +2269,15 @@ impl RTCPeerConnection {
     /// # Parameters
     ///
     /// - `kind`: Audio or video.
-    /// - `init`: Optional direction and encoding parameters; defaults are used when `None`.
+    /// - `init`: Optional direction and encoding parameters; `None` means `Recvonly`. To send, give
+    ///   at least one entry in `send_encodings`, such as `RTCRtpEncodingParameters::default()`.
     ///
     /// # Errors
     ///
     /// Returns an error if:
     /// - The peer connection is closed (`ErrConnectionClosed`)
+    /// - The direction is `Sendonly` or `Sendrecv` and `send_encodings` is empty
+    ///   (`ErrPeerConnAddTransceiverFromKindNoSendEncodings`)
     /// - The requested direction is not supported for a transceiver created this way
     /// - No codec is registered in the media engine for `kind`
     ///
@@ -2292,7 +2295,7 @@ impl RTCPeerConnection {
 
         let init = if let Some(init) = init {
             if init.direction.has_send() && init.send_encodings.is_empty() {
-                return Err(Error::ErrInvalidDirection);
+                return Err(Error::ErrPeerConnAddTransceiverFromKindNoSendEncodings);
             }
 
             init
