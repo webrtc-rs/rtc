@@ -8,14 +8,16 @@ use crate::peer_connection::transport::dtls::state::RTCDtlsTransportState;
 use crate::peer_connection::transport::ice::role::RTCIceRole;
 use crypto::{HashAlgorithm, RTCCryptoProvider};
 use dtls::cipher_suite::CipherSuiteId;
-use dtls::config::{ClientAuthType, SrtpProfileSelection, VerifyPeerCertificateFn};
+use dtls::config::{
+    ClientAuthType, CookieExchange, DtlsVersion, SrtpProfileSelection, VerifyPeerCertificateFn,
+};
 use dtls::extension::extension_use_srtp::SrtpProtectionProfile;
 use rcgen::CertificateParams;
 use rustls::pki_types::CertificateDer;
 use shared::error::{Error, Result};
 use shared::{TransportContext, TransportProtocol};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 pub(crate) mod client_start;
 pub(crate) mod fingerprint;
@@ -31,6 +33,10 @@ pub(crate) fn default_srtp_protection_profiles() -> Vec<SrtpProtectionProfile> {
         SrtpProtectionProfile::Srtp_Aes128_Cm_Hmac_Sha1_32,
     ]
 }
+
+/// The first retransmission timeout if DTLS 1.3 is allowed. RFC 9147 §5.8.2 recommends it for
+/// DTLS-SRTP; the default of `rtc-dtls` is the general one of 1 second.
+const DTLS13_FLIGHT_INTERVAL: Duration = Duration::from_millis(400);
 
 /// DTLSTransport allows an application access to information about the DTLS
 /// transport over which RTP and RTCP packets are sent and received by
@@ -62,7 +68,8 @@ pub(crate) struct DtlsTransport {
     /// Empty means "use the `dtls` crate's default set" (see
     /// [`SettingEngineBuilder::with_dtls_cipher_suites`](crate::peer_connection::configuration::setting_engine::SettingEngineBuilder::with_dtls_cipher_suites)).
     pub(crate) dtls_cipher_suites: Vec<CipherSuiteId>,
-    pub(crate) dtls_flight_interval: Option<std::time::Duration>,
+    pub(crate) dtls_version_range: Option<(DtlsVersion, DtlsVersion)>,
+    pub(crate) dtls_flight_interval: Option<Duration>,
     pub(crate) dtls_maximum_retransmit_number: Option<usize>,
     pub(crate) allow_insecure_verification_algorithm: bool,
     pub(crate) disable_certificate_fingerprint_verification: bool,
@@ -77,7 +84,8 @@ pub(crate) struct RTCDtlsTransportConfig {
     pub(crate) srtp_protection_profiles: Vec<SrtpProtectionProfile>,
     pub(crate) srtp_profile_selection: SrtpProfileSelection,
     pub(crate) dtls_cipher_suites: Vec<CipherSuiteId>,
-    pub(crate) dtls_flight_interval: Option<std::time::Duration>,
+    pub(crate) dtls_version_range: Option<(DtlsVersion, DtlsVersion)>,
+    pub(crate) dtls_flight_interval: Option<Duration>,
     pub(crate) dtls_maximum_retransmit_number: Option<usize>,
     pub(crate) allow_insecure_verification_algorithm: bool,
     pub(crate) disable_certificate_fingerprint_verification: bool,
@@ -95,6 +103,7 @@ impl DtlsTransport {
             srtp_protection_profiles,
             srtp_profile_selection,
             dtls_cipher_suites,
+            dtls_version_range,
             dtls_flight_interval,
             dtls_maximum_retransmit_number,
             allow_insecure_verification_algorithm,
@@ -134,6 +143,7 @@ impl DtlsTransport {
             srtp_protection_profiles,
             srtp_profile_selection,
             dtls_cipher_suites,
+            dtls_version_range,
             dtls_flight_interval,
             dtls_maximum_retransmit_number,
             allow_insecure_verification_algorithm,
@@ -262,7 +272,11 @@ impl DtlsTransport {
             Some(mtu) => builder.with_mtu(mtu),
             None => builder,
         };
-        let builder = match self.dtls_flight_interval {
+        let builder = match self.dtls_version_range {
+            Some((min, max)) => builder.with_version_range(min, max),
+            None => builder,
+        };
+        let builder = match self.flight_interval() {
             Some(interval) => builder.with_flight_interval(interval),
             None => builder,
         };
@@ -272,6 +286,8 @@ impl DtlsTransport {
         };
         let config = builder
             .with_crypto_provider(self.crypto_provider.clone())
+            // ICE has verified the peer's address (RFC 9147 §5.1).
+            .with_cookie_exchange(CookieExchange::Never)
             .with_certificates(vec![certificate])
             .with_srtp_protection_profiles(profiles)
             .with_srtp_profile_selection(self.srtp_profile_selection)
@@ -286,6 +302,22 @@ impl DtlsTransport {
             .build(self.dtls_role == RTCDtlsRole::Client, None)?;
         self.state_change(RTCDtlsTransportState::Connecting);
         Ok(Arc::new(config))
+    }
+
+    /// The first retransmission timeout; `None` keeps the DTLS default.
+    fn flight_interval(&self) -> Option<Duration> {
+        let configured = self.dtls_flight_interval.filter(|it| !it.is_zero());
+        let allows_dtls13 = matches!(self.dtls_version_range, Some((_, DtlsVersion::V1_3)));
+        configured.or(allows_dtls13.then_some(DTLS13_FLIGHT_INTERVAL))
+    }
+
+    /// The version that the handshake has selected.
+    pub(crate) fn version(&self) -> Option<DtlsVersion> {
+        // ICE tunnels DTLS, so its peer always has the default address.
+        self.dtls_endpoint
+            .as_ref()?
+            .get_connection_state(TransportContext::default().peer_addr)?
+            .version()
     }
 
     fn supported_srtp_protection_profiles(&self) -> Result<Vec<SrtpProtectionProfile>> {
@@ -422,6 +454,7 @@ mod tests {
             srtp_protection_profiles: vec![],
             srtp_profile_selection: SrtpProfileSelection::default(),
             dtls_cipher_suites,
+            dtls_version_range: None,
             dtls_flight_interval: None,
             dtls_maximum_retransmit_number: None,
             allow_insecure_verification_algorithm: false,
@@ -523,6 +556,39 @@ mod tests {
     }
 
     #[test]
+    fn the_first_timeout_depends_on_the_versions() {
+        use DtlsVersion::{V1_2, V1_3};
+        let short = Some(DTLS13_FLIGHT_INTERVAL);
+        let own = Some(Duration::from_millis(700));
+        for (range, configured, expected) in [
+            (None, None, None),
+            (Some((V1_2, V1_2)), None, None),
+            (Some((V1_2, V1_3)), None, short),
+            (Some((V1_3, V1_3)), None, short),
+            (Some((V1_3, V1_3)), Some(Duration::ZERO), short),
+            (Some((V1_3, V1_3)), own, own),
+            (None, own, own),
+        ] {
+            let mut transport = transport(vec![]);
+            transport.dtls_version_range = range;
+            transport.dtls_flight_interval = configured;
+            assert_eq!(transport.flight_interval(), expected, "{range:?}");
+        }
+    }
+
+    #[test]
+    fn a_reversed_version_range_is_an_error() {
+        let mut transport = transport(vec![]);
+        transport.dtls_version_range = Some((DtlsVersion::V1_3, DtlsVersion::V1_2));
+        let result = transport.prepare_transport(
+            RTCIceRole::Controlling,
+            remote_params(),
+            DtlsClientStart::OnSelectedPair,
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn filters_srtp_profiles_by_provider_capabilities() -> Result<()> {
         let default_provider = crypto::default_provider().expect("test crypto provider");
         let certificate = RTCCertificate::generate(
@@ -545,6 +611,7 @@ mod tests {
                 srtp_protection_profiles: profiles,
                 srtp_profile_selection: SrtpProfileSelection::default(),
                 dtls_cipher_suites: vec![],
+                dtls_version_range: None,
                 dtls_flight_interval: None,
                 dtls_maximum_retransmit_number: None,
                 allow_insecure_verification_algorithm: false,

@@ -110,7 +110,7 @@ use std::sync::Arc;
 
 use crypto::RTCCryptoProvider;
 use dtls::cipher_suite::CipherSuiteId;
-use dtls::config::SrtpProfileSelection;
+use dtls::config::{DtlsVersion, SrtpProfileSelection};
 use dtls::extension::extension_use_srtp::SrtpProtectionProfile;
 //TODO: use ice::mdns::MulticastDnsMode;
 use ice::network_type::NetworkType;
@@ -481,8 +481,10 @@ pub struct SettingEngine {
     pub(crate) srtp_protection_profiles: Vec<SrtpProtectionProfile>,
     pub(crate) srtp_profile_selection: SrtpProfileSelection,
     pub(crate) dtls_cipher_suites: Vec<CipherSuiteId>,
+    /// The lowest and the highest DTLS version. `None` uses the `rtc-dtls` default (1.2 only).
+    pub(crate) dtls_version_range: Option<(DtlsVersion, DtlsVersion)>,
     /// Initial DTLS handshake retransmission timeout.
-    /// `None` (or `Duration::ZERO`) uses the `rtc-dtls` default (1 s).
+    /// `None` (or `Duration::ZERO`) is 1 s, or 400 ms if DTLS 1.3 is allowed.
     pub(crate) dtls_flight_interval: Option<Duration>,
     /// Maximum number of DTLS handshake flight retransmissions before failing.
     /// `None` uses the `rtc-dtls` default (7).
@@ -701,11 +703,37 @@ impl SettingEngineBuilder {
         self
     }
 
+    /// Sets the lowest and the highest DTLS version. The default is DTLS 1.2 only.
+    ///
+    /// When both are allowed, the connection uses DTLS 1.3 (RFC 9147) if the peer has it too, and
+    /// DTLS 1.2 otherwise. [`with_dtls_cipher_suites`](Self::with_dtls_cipher_suites) has to leave a
+    /// suite for a version, or that version is left out.
+    ///
+    /// [`RTCTransportStats::tls_version`](crate::statistics::stats::transport::RTCTransportStats::tls_version)
+    /// tells which version a connection uses.
+    ///
+    /// ```
+    /// use dtls::config::DtlsVersion;
+    /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+    ///
+    /// let setting_engine = SettingEngineBuilder::new()
+    ///     .with_dtls_version_range(DtlsVersion::V1_2, DtlsVersion::V1_3)
+    ///     .build();
+    /// ```
+    ///
+    /// Creating the transport fails if `min` is higher than `max`.
+    pub fn with_dtls_version_range(mut self, min: DtlsVersion, max: DtlsVersion) -> Self {
+        self.0.dtls_version_range = Some((min, max));
+        self
+    }
+
     /// Sets the initial DTLS handshake retransmission timeout.
     /// Each retry doubles the timeout up to 60 seconds, or the initial value if
     /// higher. A loss-free exchange restores the initial value (RFC 6347 §4.2.4.1).
     ///
-    /// When unset (or `Duration::ZERO`), `rtc-dtls` uses its default of 1 second.
+    /// When unset (or `Duration::ZERO`), it is 1 second, or 400 milliseconds if
+    /// [`with_dtls_version_range`](Self::with_dtls_version_range) allows DTLS 1.3, as RFC 9147
+    /// §5.8.2 recommends for DTLS-SRTP.
     /// Transport preparation rejects intervals larger than `u64::MAX` nanoseconds.
     ///
     /// ```
