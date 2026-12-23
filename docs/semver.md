@@ -28,6 +28,15 @@ The subcrates are in scope for this policy, not an afterthought.
 A struct with a private field needs no attribute: code outside its crate already cannot build it
 with a literal or match it without `..`.
 
+One exception: **the `rustls` types that the feature `turn-tls` brings in are not covered**. These are the
+`rustls` module of `rtc_turn::tls` and what names a type of it there, such as `TurnTlsTrust::Verifier`,
+`TurnTlsConfig::with_crypto_provider`, and the errors. `rustls` is at 0.x, and a minor release of `rtc` may
+move to a new version of it. `TurnTlsConfig::new` with `TurnTlsTrust::Roots` names no such type, and is
+covered.
+
+No other public item names a type of `rustls` or `rcgen`. `CertificateDer` is from `rustls-pki-types`, which is
+at 1.x.
+
 ## The check
 
 Clippy's `exhaustive_structs` and `exhaustive_enums` lints are set to `deny` in the workspace's
