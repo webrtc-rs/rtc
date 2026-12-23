@@ -181,7 +181,7 @@ impl HandshakeMessageClientHello {
         }
 
         let compression_methods = CompressionMethods::unmarshal(reader)?;
-        let extensions = unmarshal_extensions(reader)?;
+        let extensions = unmarshal_extensions(reader, HandshakeType::ClientHello)?;
 
         Ok(HandshakeMessageClientHello {
             version: ProtocolVersion { major, minor },

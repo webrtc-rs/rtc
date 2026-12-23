@@ -2645,20 +2645,23 @@ fn test_handshake_rx_set_after_queue_processing() {
     // A well-formed epoch-0 handshake record with a complete fragment
     // (ClientHello stub) that the fragment_buffer will accept, causing
     // handle_incoming_packet to return hs=true.
-    let fake_handshake_packet: Vec<u8> = vec![
+    let mut fake_handshake_packet: Vec<u8> = vec![
         0x16, // content_type: Handshake
         0xfe, 0xfd, // protocol_version: DTLS 1.2
         0x00, 0x00, // epoch: 0
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // sequence_number: 0
-        0x00, 0x10, // content_len: 16
+        0x00, 0x34, // content_len: 52
         // Minimal handshake header
         0x01, // handshake_type: ClientHello
-        0x00, 0x00, 0x04, // length: 4
+        0x00, 0x00, 0x28, // length: 40
         0x00, 0x00, // message_sequence: 0
         0x00, 0x00, 0x00, // fragment_offset: 0
-        0x00, 0x00, 0x04, // fragment_length: 4
-        0xfe, 0xfd, 0x00, 0x00, // body (version + dummy)
+        0x00, 0x00, 0x28, // fragment_length: 40
+        0xfe, 0xfd, // version
     ];
+    fake_handshake_packet.extend_from_slice(&[0x11; 32]); // random
+    // No session ID, cookie or cipher suites; null compression.
+    fake_handshake_packet.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x01, 0x00]);
     conn.incoming_encrypted_packets
         .push_back(fake_handshake_packet);
 
@@ -2883,4 +2886,33 @@ fn test_last_epoch_does_not_overflow() -> Result<()> {
         assert_eq!(conn.state.remote_epoch, u16::MAX);
     }
     Ok(())
+}
+
+/// RFC 5246 Section 7.2.2: a message that cannot be decoded ends the handshake with a fatal
+/// decode_error, instead of leaving the peer to repeat it until it gives up.
+#[test]
+fn test_malformed_client_hello_is_answered_by_decode_error() {
+    let mut hello = vec![0xfe, 0xfd];
+    hello.extend_from_slice(&[0x11; 32]);
+    hello.extend_from_slice(&[0, 0, 0, 2, 0xc0, 0x2b, 1, 0]);
+    hello.extend_from_slice(&[0, 4, 0, 14, 0, 0]); // an empty use_srtp
+    let length = (hello.len() as u32).to_be_bytes();
+    let mut message = vec![0x01];
+    message.extend_from_slice(&length[1..]);
+    message.extend_from_slice(&[0, 0, 0, 0, 0]);
+    message.extend_from_slice(&length[1..]);
+    message.extend_from_slice(&hello);
+
+    let mut conn = server_conn();
+    assert!(matches!(
+        conn.read(&plaintext_record(0x16, 0, &message)),
+        Err(Error::ErrAlertFatalOrClose)
+    ));
+    assert!(matches!(
+        conn.outgoing_packets.pop_front().map(|p| p.record.content),
+        Some(Content::Alert(Alert {
+            alert_level: AlertLevel::Fatal,
+            alert_description: AlertDescription::DecodeError,
+        }))
+    ));
 }

@@ -826,6 +826,20 @@ impl DTLSConn {
                             srv_cli_str(self.is_client),
                             err
                         );
+                        // The handshake cannot go on without its Hello [RFC5246 Section-7.2.2].
+                        if matches!(
+                            out.first().copied().map(HandshakeType::from),
+                            Some(HandshakeType::ClientHello | HandshakeType::ServerHello)
+                        ) {
+                            return (
+                                false,
+                                Some(Alert {
+                                    alert_level: AlertLevel::Fatal,
+                                    alert_description: AlertDescription::DecodeError,
+                                }),
+                                Some(err),
+                            );
+                        }
                         continue;
                     }
                 };

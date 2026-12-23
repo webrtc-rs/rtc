@@ -126,7 +126,7 @@ impl HandshakeMessageServerHello {
         let cipher_suite: CipherSuiteId = reader.read_u16::<BigEndian>()?.into();
 
         let compression_method = reader.read_u8()?.into();
-        let extensions = unmarshal_extensions(reader)?;
+        let extensions = unmarshal_extensions(reader, HandshakeType::ServerHello)?;
 
         Ok(HandshakeMessageServerHello {
             version: ProtocolVersion { major, minor },

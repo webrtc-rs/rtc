@@ -71,3 +71,12 @@ fn hello_without_extensions_is_accepted() -> Result<()> {
     assert!(hello.extensions.is_empty());
     Ok(())
 }
+
+/// RFC 6066 Section 3: a server that used the name answers with an empty extension.
+#[test]
+fn empty_server_name_is_accepted() -> Result<()> {
+    let raw = server_hello(&[0, 8, 0, 0, 0, 0, 0, 23, 0, 0]);
+    let hello = HandshakeMessageServerHello::unmarshal(&mut raw.as_slice())?;
+    assert_eq!(hello.extensions.len(), 1);
+    Ok(())
+}

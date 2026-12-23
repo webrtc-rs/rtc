@@ -134,3 +134,32 @@ fn extension_longer_than_its_block_is_refused() {
         Err(Error::ErrBufferTooSmall)
     );
 }
+
+#[test]
+fn malformed_known_extension_is_refused() {
+    for extension in [
+        &[0, 10, 0, 4, 0, 4, 0, 0x1d][..], // supported groups: 4 bytes of groups, but only 2 follow
+        &[0, 14, 0, 0],                    // use_srtp: empty
+        &[0, 0, 0, 0],                     // server_name: empty, which only a server may send
+    ] {
+        let mut block = (extension.len() as u16).to_be_bytes().to_vec();
+        block.extend_from_slice(extension);
+        let raw = client_hello(&[], &[0xc0, 0x2b], &block);
+        assert!(
+            HandshakeMessageClientHello::unmarshal(&mut raw.as_slice()).is_err(),
+            "{extension:?}"
+        );
+    }
+}
+
+#[test]
+fn unknown_extension_is_ignored() -> Result<()> {
+    let raw = client_hello(
+        &[],
+        &[0xc0, 0x2b],
+        &[0, 13, 0xaa, 0xaa, 0, 1, 0, 0, 10, 0, 4, 0, 2, 0, 0x1d],
+    );
+    let hello = HandshakeMessageClientHello::unmarshal(&mut raw.as_slice())?;
+    assert_eq!(hello.extensions.len(), 1);
+    Ok(())
+}
