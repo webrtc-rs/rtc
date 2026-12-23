@@ -113,7 +113,7 @@ fn test_answer_direction_follows_remote_offer() -> Result<(), Box<dyn std::error
     );
     assert_eq!(
         transceiver.current_direction(),
-        RTCRtpTransceiverDirection::Sendrecv
+        Some(RTCRtpTransceiverDirection::Sendrecv)
     );
 
     // Settled after the initial exchange: drain the events that requested it.
@@ -150,7 +150,7 @@ fn test_answer_direction_follows_remote_offer() -> Result<(), Box<dyn std::error
     );
     assert_eq!(
         transceiver.current_direction(),
-        RTCRtpTransceiverDirection::Recvonly
+        Some(RTCRtpTransceiverDirection::Recvonly)
     );
 
     // Both sides are settled: nothing may ask for renegotiation, otherwise an
@@ -196,7 +196,7 @@ fn test_answer_direction_follows_remote_offer() -> Result<(), Box<dyn std::error
     );
     assert_eq!(
         transceiver.current_direction(),
-        RTCRtpTransceiverDirection::Inactive
+        Some(RTCRtpTransceiverDirection::Inactive)
     );
 
     // The remote peer takes the call off hold again. Because the local
@@ -224,7 +224,7 @@ fn test_answer_direction_follows_remote_offer() -> Result<(), Box<dyn std::error
     );
     assert_eq!(
         transceiver.current_direction(),
-        RTCRtpTransceiverDirection::Sendrecv
+        Some(RTCRtpTransceiverDirection::Sendrecv)
     );
 
     assert_eq!(
@@ -297,7 +297,7 @@ fn test_remote_offer_preserves_local_preference() -> Result<(), Box<dyn std::err
     );
     assert_eq!(
         transceiver.current_direction(),
-        RTCRtpTransceiverDirection::Sendonly
+        Some(RTCRtpTransceiverDirection::Sendonly)
     );
 
     // The local application puts the call on hold. A subsequent sendrecv offer
@@ -330,7 +330,7 @@ fn test_remote_offer_preserves_local_preference() -> Result<(), Box<dyn std::err
     );
     assert_eq!(
         transceiver.current_direction(),
-        RTCRtpTransceiverDirection::Inactive
+        Some(RTCRtpTransceiverDirection::Inactive)
     );
 
     // Taking the call off hold re-advertises the restored preference.
@@ -407,7 +407,7 @@ fn test_rejected_offer_section_stops_the_transceiver() -> Result<(), Box<dyn std
         assert!(transceiver.stopped(), "{case}: a rejected section stops it");
         assert_eq!(
             transceiver.current_direction(),
-            RTCRtpTransceiverDirection::Inactive,
+            Some(RTCRtpTransceiverDirection::Stopped),
             "{case}"
         );
 

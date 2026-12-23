@@ -344,14 +344,11 @@ impl<'a> InterceptorHandler<'a> {
             return false;
         }
 
-        let is_track_codec_empty = receiver
-            .track()
-            .get_codec_by_ssrc(ssrc)
-            .is_some_and(|codec| codec.mime_type.is_empty());
+        let is_codec_unknown = receiver.track().codec(ssrc).is_none();
 
         // `payload_type` is the *primary* codec's: an RTX packet was resolved back to the stream it
         // repairs before we got here. FEC de-encapsulation is still TODO (see #12).
-        let track_codec = if is_track_codec_empty
+        let track_codec = if is_codec_unknown
             && let Some(codec) = receiver
                 .get_codec_preferences()
                 .iter()
@@ -1494,7 +1491,7 @@ mod stream_binding_tests {
 
     fn coding(primary_ssrc: u32, rtx_ssrc: Option<u32>) -> RTCRtpCodingParameters {
         RTCRtpCodingParameters {
-            rid: String::new(),
+            rid: None,
             ssrc: Some(primary_ssrc),
             rtx: rtx_ssrc.map(|ssrc| RTCRtpRtxParameters { ssrc }),
             fec: None,
@@ -1607,9 +1604,9 @@ mod stream_binding_tests {
             vec![RTCRtpEncodingParameters {
                 rtp_coding_parameters: coding(ssrc, rtx.map(|(rtx_ssrc, _)| rtx_ssrc)),
                 active: true,
-                // Empty: not known until a packet arrives. This is the whole point.
-                codec: RTCRtpCodec::default(),
-                max_bitrate: 0,
+                // Not known until a packet arrives. This is the whole point.
+                codec: None,
+                max_bitrate: None,
                 max_framerate: None,
                 scale_resolution_down_by: None,
             }],
@@ -1829,7 +1826,7 @@ mod stream_binding_tests {
         {
             let receiver = transceiver.receiver_mut().as_mut().unwrap();
             receiver.set_coding_parameters(vec![RTCRtpCodingParameters {
-                rid: "h".to_owned(),
+                rid: Some("h".to_owned()),
                 ssrc: None,
                 rtx: Some(RTCRtpRtxParameters { ssrc: rtx_ssrc }),
                 fec: None,
@@ -1852,14 +1849,14 @@ mod stream_binding_tests {
                 RtpCodecKind::Video,
                 vec![RTCRtpEncodingParameters {
                     rtp_coding_parameters: RTCRtpCodingParameters {
-                        rid: "h".to_owned(),
+                        rid: Some("h".to_owned()),
                         ssrc: None,
                         rtx: Some(RTCRtpRtxParameters { ssrc: rtx_ssrc }),
                         fec: None,
                     },
                     active: true,
-                    codec: RTCRtpCodec::default(),
-                    max_bitrate: 0,
+                    codec: None,
+                    max_bitrate: None,
                     max_framerate: None,
                     scale_resolution_down_by: None,
                 }],

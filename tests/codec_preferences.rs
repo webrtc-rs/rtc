@@ -855,7 +855,7 @@ fn capabilities_are_the_media_engines_codecs() {
 fn without_preferences_a_tracks_codec_keeps_its_rtx() {
     let (mut pc, mut other) = (peer(), other_peer());
     let mut encoding = track(RtpCodecKind::Video).codings()[0].clone();
-    encoding.codec = vp8(96).rtp_codec;
+    encoding.codec = Some(vp8(96).rtp_codec);
     pc.add_transceiver_from_kind(
         RtpCodecKind::Video,
         Some(

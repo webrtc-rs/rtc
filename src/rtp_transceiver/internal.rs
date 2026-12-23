@@ -230,8 +230,9 @@ impl RTCRtpTransceiverInternal {
     /// Returns the negotiated direction of the transceiver.
     ///
     /// This indicates the current direction as established by the most recent session description
-    /// exchange. If this transceiver has never been negotiated or if it's stopped, this returns
-    /// [`RTCRtpTransceiverDirection::Unspecified`].
+    /// exchange. If this transceiver has never been negotiated, this returns
+    /// [`RTCRtpTransceiverDirection::Unspecified`], and if it is stopped,
+    /// [`RTCRtpTransceiverDirection::Inactive`]: `Stopped` is only for the application.
     ///
     /// # Specification
     ///
@@ -544,6 +545,11 @@ impl RTCRtpTransceiverInternal {
 
     pub(crate) fn retired(&self) -> bool {
         self.stop_state == StopState::Retired
+    }
+
+    /// Whether the stop is complete: a negotiation has rejected the section.
+    pub(crate) fn stop_completed(&self) -> bool {
+        matches!(self.stop_state, StopState::Stopped | StopState::Retired)
     }
 
     pub(crate) fn stopping(&self) -> bool {

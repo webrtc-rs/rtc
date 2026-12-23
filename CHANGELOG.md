@@ -169,6 +169,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** optional members and nullable attributes of W3C webrtc-pc are `Option`s:
+  `RTCRtpEncodingParameters::codec` and `max_bitrate`, `RTCRtpCodingParameters::rid`, and
+  `RTCRtpContributingSource::audio_level`. An encoding without a codec has `None` instead of an empty
+  `RTCRtpCodec`, which is an error now, like an empty RID (RFC 8851 §10). The `with_` methods take
+  the same values as before.
+- **BREAKING:** `RTCRtpEncodingParameters::active` is `true` by default, as in W3C webrtc-pc.
+- **BREAKING:** `RTCRtpTransceiverDirection::Stopped`: `RTCRtpTransceiver::direction` returns it from `stop`
+  on, and `current_direction` once a negotiation has rejected the media section. It cannot be set.
+- **BREAKING:** `RTCRtpTransceiver::current_direction` returns an `Option`, which is `None` if the
+  transceiver was never negotiated, and `RTCRtpTransceiver::mid` returns `Option<&str>`.
 - **BREAKING:** `ReceptionReport::total_lost` and `with_total_lost` of `rtc-rtcp` are `i32`, as the loss
   is negative if a receiver got more duplicates than it lost packets (RFC 3550 §6.4.1). A number that
   does not fit into the 24 bits of the packet is written as the nearest one that does, and
@@ -362,6 +372,10 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- A sender whose encoding names no codec answers NACKs, sends sender reports, and takes part in
+  congestion control and FlexFEC. The interceptors did not know its stream.
+- A sender takes over `active`, `max_bitrate`, `max_framerate` and `scale_resolution_down_by` from the
+  encodings of its track. They were lost.
 - A remote that reports a loss of -1 no longer appears with 16,777,215 lost packets in the statistics.
 - `ReceiverReportInterceptor` reports at most 8,388,607 lost packets, the most that fits. A stream that
   lost more reported a negative number.

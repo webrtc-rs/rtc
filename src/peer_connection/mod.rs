@@ -3700,11 +3700,11 @@ mod tests {
                     .iter()
                     .map(|(rid, ssrc)| RTCRtpEncodingParameters {
                         rtp_coding_parameters: RTCRtpCodingParameters {
-                            rid: (*rid).to_owned(),
+                            rid: Some((*rid).to_owned()),
                             ssrc: Some(*ssrc),
                             ..Default::default()
                         },
-                        codec: vp8(),
+                        codec: Some(vp8()),
                         ..Default::default()
                     })
                     .collect(),
@@ -3788,7 +3788,7 @@ mod tests {
             let coding = receiver
                 .get_coding_parameters()
                 .iter()
-                .find(|coding| coding.rid == rid)
+                .find(|coding| coding.rid.as_deref() == Some(rid))
                 .expect("coding for rid");
             assert_eq!(
                 coding.ssrc,

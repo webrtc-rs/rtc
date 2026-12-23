@@ -6,7 +6,7 @@ use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
 use crate::rtp_transceiver::rtp_sender::rtp_capabilities::RTCRtpCapabilities;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     CodecMatch, RtpCodecKind, codec_parameters_fuzzy_search, find_fec_payload_type,
-    find_rtx_payload_type,
+    find_rtx_payload_type, is_repair_codec,
 };
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
 use crate::rtp_transceiver::rtp_sender::rtp_encoding_parameters::RTCRtpEncodingParameters;
@@ -434,10 +434,20 @@ impl RTCRtpSenderInternal {
         let mut bound_streams = vec![];
 
         for coding in self.track().codings() {
-            let (codec, match_type) =
-                codec_parameters_fuzzy_search(&coding.codec, &parameters.rtp_parameters.codecs);
+            let codecs = &parameters.rtp_parameters.codecs;
+            let codec = match &coding.codec {
+                Some(codec) => {
+                    let (codec, match_type) = codec_parameters_fuzzy_search(codec, codecs);
+                    (match_type != CodecMatch::None).then_some(codec)
+                }
+                // Any negotiated codec may be used. Packets name theirs with the payload type.
+                None => codecs
+                    .iter()
+                    .find(|codec| !is_repair_codec(&codec.rtp_codec))
+                    .cloned(),
+            };
             if let Some(&ssrc) = coding.rtp_coding_parameters.ssrc.as_ref()
-                && match_type != CodecMatch::None
+                && let Some(codec) = codec
             {
                 let stream_info = create_stream_info(
                     ssrc,

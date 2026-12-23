@@ -148,7 +148,7 @@ fn a_new_transceiver_recycles_only_a_previously_rejected_slot() -> Result<()> {
     let new = a.add_transceiver_from_kind(RtpCodecKind::Video, None)?;
     a.create_data_channel("chat", None)?;
     let answer = exchange(&mut a, &mut b)?;
-    assert_eq!(a.rtp_transceiver(new).unwrap().mid().as_deref(), Some("2"));
+    assert_eq!(a.rtp_transceiver(new).unwrap().mid(), Some("2"));
     for sdp in [
         answer.sdp,
         a.create_offer(None)?.sdp,

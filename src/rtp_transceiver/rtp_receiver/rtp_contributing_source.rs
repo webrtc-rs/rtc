@@ -29,12 +29,13 @@ pub struct RTCRtpContributingSource {
     pub source: u32,
 
     /// The audio level of the contributing source, ranging from 0 to 1.
-    /// A value of 0 indicates silence, and 1 indicates the maximum audio level.
+    /// A value of 0 indicates silence, and 1 indicates the maximum audio level. `None` if the packets
+    /// do not tell it: they do in a header extension (RFC 6464, RFC 6465).
     ///
     /// # Specification
     /// Corresponds to the `audioLevel` attribute in
     /// [RTCRtpContributingSource](https://www.w3.org/TR/webrtc/#dom-rtcrtpcontributingsource-audiolevel).
-    pub audio_level: f64,
+    pub audio_level: Option<f64>,
 
     /// The RTP timestamp of the media. This is the timestamp at which the media was sampled,
     /// as defined in RFC 3550 section 5.1.

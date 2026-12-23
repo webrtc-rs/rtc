@@ -33,7 +33,7 @@ target_count = 37
 "save-to-disk-vpx" = "db0d78bef861d1689d3b06fcc4bbe53d472762099068e1933f5d10a4b163a265"
 "signal" = "d0b72589661d3a24c97a232a77f5a8e190bc88acb7d3ac2fd69b5f2cb128ca15"
 "simulcast" = "27e62587aa43963d744811d1306748d030de32885560f33c7d28f13705d3aed2"
-"simulcast_bidirection" = "5ecb5121233e3365910cae59f04e3b4a423522600b823033f9c7fbccd91d334d"
+"simulcast_bidirection" = "30a0702fde0d16253e151409072a8c0d475eeb1a5e69ee7f4f7b5dbc67850dc6"
 "stats" = "bc9749457b34a92413ddacda401b41881f9dc1a5ccf9d00c8af5aa7748f21570"
 "swap-tracks" = "58f681d583eeab4a3416b926719add4f84c038ef18eb861d9faddc436656cd0a"
 "test-data" = "7d2d77cc4271336436789e469a9ad15909e5a74999a3f28c58681137fa4d481c"
@@ -139,6 +139,7 @@ evidence = "scenario assertions in the named integration function"
 "chrome_msid_without_appdata::msid_reordered" = { id = "api/chrome_msid_without_appdata/msid_reordered", capabilities = [], risk = false }
 "chrome_packet_loss::loss_browser" = { id = "api/chrome_packet_loss/loss_browser", capabilities = [], risk = false }
 "chrome_packet_loss::loss_rtc" = { id = "api/chrome_packet_loss/loss_rtc", capabilities = [], risk = false }
+"chrome_packet_loss::nack_rtc" = { id = "api/chrome_packet_loss/nack_rtc", capabilities = [], risk = false }
 "chrome_play_from_disk_remote_first::disk_after" = { id = "api/chrome_play_from_disk_remote_first/disk_after", capabilities = [], risk = false }
 "chrome_play_from_disk_vpx::disk_before" = { id = "api/chrome_play_from_disk_vpx/disk_before", capabilities = [], risk = false }
 "chrome_reflect_browser_to_rtc::reflect_browser" = { id = "api/chrome_reflect_browser_to_rtc/reflect_browser", capabilities = [], risk = false }

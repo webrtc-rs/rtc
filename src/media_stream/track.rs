@@ -42,7 +42,7 @@ pub type MediaStreamTrackId = String;
 ///
 /// ```
 /// use rtc::media_stream::MediaStreamTrack;
-/// use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+/// use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 /// use rtc::rtp_transceiver::rtp_sender::{RTCRtpEncodingParameters, RTCRtpCodingParameters};
 ///
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -52,8 +52,7 @@ pub type MediaStreamTrackId = String;
 ///     "Microphone".to_string(),
 ///     RtpCodecKind::Audio,
 ///     vec![RTCRtpEncodingParameters::default()
-///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
-///         .with_codec(RTCRtpCodec::default())],
+///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))],
 /// );
 ///
 /// assert_eq!(track.kind(), RtpCodecKind::Audio);
@@ -207,7 +206,7 @@ impl MediaStreamTrack {
     ///
     /// ```
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(track: MediaStreamTrack) {
     /// println!("Track label: {}", track.label());
     /// # }
@@ -229,7 +228,7 @@ impl MediaStreamTrack {
     ///
     /// ```
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(track: MediaStreamTrack) {
     /// match track.kind() {
     ///     RtpCodecKind::Audio => println!("This is an audio track"),
@@ -267,7 +266,7 @@ impl MediaStreamTrack {
     ///
     /// ```
     /// use rtc::media_stream::MediaStreamTrack;
-    /// use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// use rtc::rtp_transceiver::rtp_sender::{RTCRtpEncodingParameters, RTCRtpCodingParameters};
     ///
     /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -281,8 +280,7 @@ impl MediaStreamTrack {
     ///             RTCRtpCodingParameters::default()
     ///                 .with_rid("q".to_string()) // quarter resolution
     ///                 .with_ssrc(12345),
-    ///         )
-    ///         .with_codec(RTCRtpCodec::default())],
+    ///         )],
     /// );
     ///
     /// // Get the rid for a specific SSRC
@@ -296,13 +294,13 @@ impl MediaStreamTrack {
         self.codings
             .iter()
             .find(|coding| {
-                !coding.rtp_coding_parameters.rid.is_empty()
+                coding.rtp_coding_parameters.rid.is_some()
                     && coding
                         .rtp_coding_parameters
                         .ssrc
                         .is_some_and(|t_ssrc| t_ssrc == ssrc)
             })
-            .map(|coding| &coding.rtp_coding_parameters.rid)
+            .and_then(|coding| coding.rtp_coding_parameters.rid.as_ref())
     }
 
     /// Returns the RTP codec configuration for a specific SSRC.
@@ -318,7 +316,7 @@ impl MediaStreamTrack {
     ///
     /// Returns `Some(&RTCRtpCodec)` if a codec is found for the given SSRC, or `None` if:
     /// - No encoding with the given SSRC exists
-    /// - The encoding has no codec configured (empty MIME type)
+    /// - The encoding has no codec configured (`codec` is `None`)
     ///
     /// # Examples
     ///
@@ -359,13 +357,13 @@ impl MediaStreamTrack {
         self.codings
             .iter()
             .find(|coding| {
-                !coding.codec.mime_type.is_empty()
+                coding.codec.is_some()
                     && coding
                         .rtp_coding_parameters
                         .ssrc
                         .is_some_and(|track_ssrc| track_ssrc == ssrc)
             })
-            .map(|coding| &coding.codec)
+            .and_then(|coding| coding.codec.as_ref())
     }
 
     /// Returns an iterator over the Synchronization Source (SSRC) identifiers for this track.
@@ -385,7 +383,7 @@ impl MediaStreamTrack {
     ///
     /// ```
     /// use rtc::media_stream::MediaStreamTrack;
-    /// use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// use rtc::rtp_transceiver::rtp_sender::{RTCRtpEncodingParameters, RTCRtpCodingParameters};
     ///
     /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -395,8 +393,7 @@ impl MediaStreamTrack {
     ///     "Video Track".to_string(),
     ///     RtpCodecKind::Video,
     ///     vec![RTCRtpEncodingParameters::default()
-    ///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
-    ///         .with_codec(RTCRtpCodec::default())],
+    ///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))],
     /// );
     ///
     /// // Get all SSRCs
@@ -426,7 +423,7 @@ impl MediaStreamTrack {
     ///
     /// ```
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(track: MediaStreamTrack) {
     /// if track.enabled() {
     ///     println!("Track is producing media");
@@ -456,7 +453,7 @@ impl MediaStreamTrack {
     ///
     /// ```
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(mut track: MediaStreamTrack) {
     /// // Temporarily disable the track
     /// track.set_enabled(false);
@@ -483,7 +480,7 @@ impl MediaStreamTrack {
     ///
     /// ```
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(track: MediaStreamTrack) {
     /// if track.muted() {
     ///     println!("Track is muted by the system");
@@ -518,7 +515,7 @@ impl MediaStreamTrack {
     ///
     /// ```
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(mut track: MediaStreamTrack) {
     /// // Stop the track when done
     /// track.stop();
@@ -544,7 +541,7 @@ impl MediaStreamTrack {
     ///
     /// ```
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(track: MediaStreamTrack) {
     /// let capabilities = track.get_capabilities();
     /// // Inspect supported capabilities
@@ -567,7 +564,7 @@ impl MediaStreamTrack {
     ///
     /// ```
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(track: MediaStreamTrack) {
     /// let constraints = track.get_constraints();
     /// // Examine current constraints
@@ -591,7 +588,7 @@ impl MediaStreamTrack {
     ///
     /// ```
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(track: MediaStreamTrack) {
     /// let settings = track.get_settings();
     /// // Check actual track settings
@@ -623,7 +620,7 @@ impl MediaStreamTrack {
     /// ```
     /// # use rtc::media_stream::MediaStreamTrack;
     /// # use rtc::media_stream::MediaTrackConstraints;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(mut track: MediaStreamTrack) {
     /// // Apply new constraints
     /// let constraints = MediaTrackConstraints::default();
@@ -674,17 +671,17 @@ impl MediaStreamTrack {
                 .ssrc
                 .is_some_and(|t_ssrc| t_ssrc == ssrc)
         }) {
-            coding.codec = codec;
+            coding.codec = Some(codec);
             false
         } else {
             self.codings.push(RTCRtpEncodingParameters {
                 rtp_coding_parameters: RTCRtpCodingParameters {
-                    rid: "".to_string(),
+                    rid: None,
                     ssrc: Some(ssrc),
                     rtx: None,
                     fec: None,
                 },
-                codec,
+                codec: Some(codec),
                 ..Default::default()
             });
             true
@@ -700,36 +697,24 @@ impl MediaStreamTrack {
         if let Some(coding) = self
             .codings
             .iter_mut()
-            .find(|coding| &coding.rtp_coding_parameters.rid == rid)
+            .find(|coding| coding.rtp_coding_parameters.rid.as_ref() == Some(rid))
         {
-            coding.codec = codec;
+            coding.codec = Some(codec);
             coding.rtp_coding_parameters.ssrc = Some(ssrc);
             false
         } else {
             self.codings.push(RTCRtpEncodingParameters {
                 rtp_coding_parameters: RTCRtpCodingParameters {
-                    rid: rid.to_string(),
+                    rid: Some(rid.to_owned()),
                     ssrc: Some(ssrc),
                     rtx: None,
                     fec: None,
                 },
-                codec,
+                codec: Some(codec),
                 ..Default::default()
             });
             true
         }
-    }
-
-    pub(crate) fn get_codec_by_ssrc(&self, ssrc: SSRC) -> Option<&RTCRtpCodec> {
-        self.codings
-            .iter()
-            .find(|coding| {
-                coding
-                    .rtp_coding_parameters
-                    .ssrc
-                    .is_some_and(|t_ssrc| t_ssrc == ssrc)
-            })
-            .map(|coding| &coding.codec)
     }
 
     /// Returns the RTP encoding parameters (codings) configured for this track.

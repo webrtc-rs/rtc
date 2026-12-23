@@ -178,7 +178,7 @@ impl Pair {
             .offerer
             .pc
             .rtp_transceiver(transceiver)
-            .and_then(|t| t.mid().clone())
+            .and_then(|t| t.mid().map(str::to_owned))
             .context("mid")?;
         self.send_with_mid(stream, with_mid.then_some(mid))
     }

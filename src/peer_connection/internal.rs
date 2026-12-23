@@ -1260,7 +1260,7 @@ impl RTCPeerConnection {
             u32,
             RtpCodecKind,
             String,
-            String,
+            Option<String>,
             u32,
             Option<u32>,
             RTCRtpTransceiverId,
@@ -1328,7 +1328,7 @@ impl RTCPeerConnection {
                     ssrc,
                     kind,
                     &mid,
-                    &rid,
+                    rid.as_deref().unwrap_or_default(),
                     encoding_index,
                     rtx_ssrc,
                     transceiver_id,
@@ -1386,7 +1386,7 @@ impl RTCPeerConnection {
                     let mut codings = vec![];
                     for rid in incoming_track.rids {
                         let rtp_coding_parameters = RTCRtpCodingParameters {
-                            rid,
+                            rid: Some(rid),
                             ssrc: None, // Defer receiver's track's ssrc until received the first RTP packet with mid/rid header extension in endpoint handler
                             rtx: None,
                             fec: None,
@@ -1394,7 +1394,7 @@ impl RTCPeerConnection {
                         receive_codings.push(rtp_coding_parameters.clone());
                         codings.push(RTCRtpEncodingParameters {
                             rtp_coding_parameters,
-                            codec: Default::default(),
+                            codec: None,
                             ..Default::default()
                         })
                     }
@@ -1408,7 +1408,7 @@ impl RTCPeerConnection {
                     ));
                 } else if let Some(ssrc) = incoming_track.ssrc {
                     let rtp_coding_parameters = RTCRtpCodingParameters {
-                        rid: "".to_string(),
+                        rid: None,
                         ssrc: Some(ssrc),
                         rtx: incoming_track
                             .rtx_ssrc
@@ -1427,14 +1427,14 @@ impl RTCPeerConnection {
                         incoming_track.kind,
                         vec![RTCRtpEncodingParameters {
                             rtp_coding_parameters,
-                            codec: Default::default(), // Defer receiver's track's codec until received the first RTP packet with payload_type in endpoint handler
+                            codec: None, // Defer receiver's track's codec until received the first RTP packet with payload_type in endpoint handler
                             ..Default::default()
                         }],
                     ));
 
                     // Deliberately no `interceptor_remote_streams_op` here. It bound nothing: that
                     // walks the track's codings and skips any whose codec does not resolve, and the
-                    // codec above is `Default::default()` — deferred until the first RTP packet
+                    // codec above is `None` — deferred until the first RTP packet
                     // names a payload type. So the call read as "bound", always did nothing, and
                     // the streams stayed unbound for the life of the connection.
                     //
@@ -1451,7 +1451,7 @@ impl RTCPeerConnection {
                     // left to the next packet, which opens the track and binds it anew.
                     let mut codings = vec![];
                     if let [coding] = receiver.get_coding_parameters()
-                        && coding.rid.is_empty()
+                        && coding.rid.is_none()
                         && coding.ssrc.is_some()
                     {
                         receive_codings.push(coding.clone());
@@ -1813,7 +1813,10 @@ impl RTCPeerConnection {
         track: MediaStreamTrack,
         mut init: RTCRtpTransceiverInit,
     ) -> Result<RTCRtpTransceiverInternal> {
-        if init.direction == RTCRtpTransceiverDirection::Unspecified {
+        if matches!(
+            init.direction,
+            RTCRtpTransceiverDirection::Unspecified | RTCRtpTransceiverDirection::Stopped
+        ) {
             Err(Error::ErrPeerConnAddTransceiverFromTrackSupport)
         } else {
             if init.send_encodings.is_empty() {
@@ -1837,6 +1840,8 @@ impl RTCPeerConnection {
             self.media_engine
                 .is_fec_enabled(track.kind(), RTCRtpTransceiverDirection::Sendonly),
         );
+
+        let is_video = track.kind() == RtpCodecKind::Video;
 
         track
             .codings()
@@ -1867,8 +1872,10 @@ impl RTCPeerConnection {
                         })
                     }),
                 },
-                codec: coding.codec.clone(),
-                ..Default::default()
+                // Only video has a resolution and a framerate (W3C webrtc-pc, addTransceiver).
+                max_framerate: coding.max_framerate.filter(|_| is_video),
+                scale_resolution_down_by: coding.scale_resolution_down_by.filter(|_| is_video),
+                ..coding.clone()
             })
             .collect()
     }
@@ -2159,8 +2166,7 @@ impl RTCPeerConnection {
                 for coding in track.codings() {
                     if let Some(ssrc) = coding.rtp_coding_parameters.ssrc {
                         // Find the codec for this encoding
-                        if let Some(codec) = track.get_codec_by_ssrc(ssrc)
-                            && !codec.mime_type.is_empty()
+                        if let Some(codec) = track.codec(ssrc)
                                 // Find matching payload type from codec preferences
                                 && let Some(codec_params) = codec_prefs.iter().find(|cp| {
                                     cp.rtp_codec.mime_type == codec.mime_type
@@ -2181,22 +2187,16 @@ impl RTCPeerConnection {
                 let track = sender.track();
                 let send_codecs = sender.get_send_codecs();
                 for coding in track.codings() {
-                    if let Some(ssrc) = coding.rtp_coding_parameters.ssrc {
-                        let codec = &coding.codec;
-                        if !codec.mime_type.is_empty() {
-                            // Find matching payload type from send codecs
-                            if let Some(codec_params) = send_codecs.iter().find(|cp| {
-                                cp.rtp_codec.mime_type == codec.mime_type
-                                    && (cp.rtp_codec.sdp_fmtp_line.is_empty()
-                                        || cp.rtp_codec.sdp_fmtp_line == codec.sdp_fmtp_line)
-                            }) {
-                                outbound_codecs.push((
-                                    ssrc,
-                                    codec.clone(),
-                                    codec_params.payload_type,
-                                ));
-                            }
-                        }
+                    if let Some(ssrc) = coding.rtp_coding_parameters.ssrc
+                        && let Some(codec) = &coding.codec
+                        // Find matching payload type from send codecs
+                        && let Some(codec_params) = send_codecs.iter().find(|cp| {
+                            cp.rtp_codec.mime_type == codec.mime_type
+                                && (cp.rtp_codec.sdp_fmtp_line.is_empty()
+                                    || cp.rtp_codec.sdp_fmtp_line == codec.sdp_fmtp_line)
+                        })
+                    {
+                        outbound_codecs.push((ssrc, codec.clone(), codec_params.payload_type));
                     }
                 }
             }
@@ -2229,12 +2229,11 @@ impl RTCPeerConnection {
         let mut codec_preferences = vec![];
 
         for encoding in encodings {
-            if encoding.codec.mime_type.is_empty() {
+            let Some(codec) = &encoding.codec else {
                 continue;
-            }
+            };
 
-            let (codec, match_type) =
-                codec_parameters_fuzzy_search(&encoding.codec, &media_engine_codecs);
+            let (codec, match_type) = codec_parameters_fuzzy_search(codec, &media_engine_codecs);
             if match_type == CodecMatch::None {
                 return Err(Error::ErrRTPTransceiverCodecUnsupported);
             }
@@ -2269,12 +2268,17 @@ impl RTCPeerConnection {
 
         let codec_preferences =
             self.codec_preferences_from_encodings(track.kind(), &send_encodings)?;
-        let has_rid = send_encodings
-            .iter()
-            .any(|encoding| !encoding.rtp_coding_parameters.rid.is_empty());
-        let all_have_rid = send_encodings
-            .iter()
-            .all(|encoding| !encoding.rtp_coding_parameters.rid.is_empty());
+        let rids = || {
+            send_encodings
+                .iter()
+                .map(|encoding| encoding.rtp_coding_parameters.rid.as_deref())
+        };
+        // An empty RID is not a valid one (RFC 8851 section 10).
+        if rids().any(|rid| rid == Some("")) {
+            return Err(Error::ErrRTPSenderRidNil);
+        }
+        let has_rid = rids().any(|rid| rid.is_some());
+        let all_have_rid = rids().all(|rid| rid.is_some());
         if send_encodings.len() > 1 && has_rid && !all_have_rid {
             return Err(Error::ErrRTPSenderRidNil);
         }
@@ -2307,8 +2311,12 @@ fn is_same_remote_track(
 
     let codings = receiver.get_coding_parameters();
     if !incoming_track.rids.is_empty() {
-        let mut current: Vec<&str> = codings.iter().map(|c| c.rid.as_str()).collect();
-        let mut remote: Vec<&str> = incoming_track.rids.iter().map(String::as_str).collect();
+        let mut current: Vec<Option<&str>> = codings.iter().map(|c| c.rid.as_deref()).collect();
+        let mut remote: Vec<Option<&str>> = incoming_track
+            .rids
+            .iter()
+            .map(|rid| Some(rid.as_str()))
+            .collect();
         current.sort_unstable();
         remote.sort_unstable();
         return current == remote;
@@ -2316,14 +2324,14 @@ fn is_same_remote_track(
 
     match (codings, incoming_track.ssrc) {
         ([coding], Some(ssrc)) => {
-            coding.rid.is_empty()
+            coding.rid.is_none()
                 && coding.ssrc == Some(ssrc)
                 && coding.rtx.as_ref().map(|r| r.ssrc) == incoming_track.rtx_ssrc
                 && coding.fec.as_ref().map(|f| f.ssrc) == incoming_track.fec_ssrc
         }
         // A section declaring neither SSRC nor RID: whatever stream was learned from RTP for it,
         // if any yet, is still this track's.
-        (codings, None) => codings.iter().all(|coding| coding.rid.is_empty()),
+        (codings, None) => codings.iter().all(|coding| coding.rid.is_none()),
         _ => false,
     }
 }

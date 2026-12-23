@@ -47,7 +47,7 @@
 //!
 //!     // Modify encoding parameters
 //!     for encoding in &mut params.encodings {
-//!         encoding.max_bitrate = 1_000_000; // 1 Mbps
+//!         encoding.max_bitrate = Some(1_000_000); // 1 Mbps
 //!         encoding.max_framerate = Some(30.0);
 //!     }
 //!

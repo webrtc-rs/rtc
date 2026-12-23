@@ -242,15 +242,17 @@ impl RTCRtpTransceiver<'_> {
     /// Returns the media stream identification tag (mid) for this transceiver.
     ///
     /// The mid uniquely identifies the media description in the SDP. When not already set,
-    /// this value will be assigned during `create_offer` or `create_answer`.
+    /// this value will be assigned during `create_offer` or `create_answer`. It is `None` before.
     ///
     /// # Specification
     ///
     /// See [RTCRtpTransceiver.mid](https://www.w3.org/TR/webrtc/#dom-rtptransceiver-mid).
-    pub fn mid(&self) -> &Option<String> {
+    pub fn mid(&self) -> Option<&str> {
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
-        self.peer_connection.rtp_transceivers[self.id].mid()
+        self.peer_connection.rtp_transceivers[self.id]
+            .mid()
+            .as_deref()
     }
 
     /// Returns the id of this transceiver's [`RTCRtpSender`], if it has one.
@@ -287,7 +289,8 @@ impl RTCRtpTransceiver<'_> {
 
     /// Returns the preferred direction of the transceiver.
     ///
-    /// This indicates the direction that the application prefers for media flow.
+    /// This indicates the direction that the application prefers for media flow. It is
+    /// [`RTCRtpTransceiverDirection::Stopped`] from [`stop`](Self::stop) on.
     ///
     /// # Specification
     ///
@@ -295,17 +298,27 @@ impl RTCRtpTransceiver<'_> {
     pub fn direction(&self) -> RTCRtpTransceiverDirection {
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
-        self.peer_connection.rtp_transceivers[self.id].direction()
+        let transceiver = &self.peer_connection.rtp_transceivers[self.id];
+        if transceiver.stopped() {
+            return RTCRtpTransceiverDirection::Stopped;
+        }
+        transceiver.direction()
     }
 
     /// Sets the preferred direction of this transceiver.
     ///
     /// Changing the direction may trigger renegotiation to update the session description.
     ///
+    /// Does nothing if the transceiver is stopped, or if `direction` is
+    /// [`RTCRtpTransceiverDirection::Stopped`]: use [`stop`](Self::stop).
+    ///
     /// # Specification
     ///
     /// See [RTCRtpTransceiver.direction](https://www.w3.org/TR/webrtc/#dom-rtcrtptransceiver-direction).
     pub fn set_direction(&mut self, direction: RTCRtpTransceiverDirection) {
+        if direction == RTCRtpTransceiverDirection::Stopped {
+            return;
+        }
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
         let previous_direction = self.peer_connection.rtp_transceivers[self.id].direction();
@@ -329,16 +342,26 @@ impl RTCRtpTransceiver<'_> {
     /// Returns the negotiated direction of the transceiver.
     ///
     /// This indicates the current direction as established by the most recent session description
-    /// exchange. If this transceiver has never been negotiated or if it's stopped, this returns
-    /// [`RTCRtpTransceiverDirection::Unspecified`].
+    /// exchange. It is `None` if this transceiver has never been negotiated, also after a rollback.
+    ///
+    /// Once a negotiation has rejected the media section of a stopped transceiver, it is
+    /// [`RTCRtpTransceiverDirection::Stopped`], and between [`stop`](Self::stop) and that
+    /// [`RTCRtpTransceiverDirection::Inactive`].
     ///
     /// # Specification
     ///
     /// See [RTCRtpTransceiver.currentDirection](https://www.w3.org/TR/webrtc/#dom-rtcrtptransceiver-currentdirection).
-    pub fn current_direction(&self) -> RTCRtpTransceiverDirection {
+    pub fn current_direction(&self) -> Option<RTCRtpTransceiverDirection> {
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
-        self.peer_connection.rtp_transceivers[self.id].current_direction()
+        let transceiver = &self.peer_connection.rtp_transceivers[self.id];
+        if transceiver.stop_completed() {
+            return Some(RTCRtpTransceiverDirection::Stopped);
+        }
+        match transceiver.current_direction() {
+            RTCRtpTransceiverDirection::Unspecified => None,
+            direction => Some(direction),
+        }
     }
 
     /// Irreversibly stops the transceiver.

@@ -649,7 +649,7 @@ impl MediaEngine {
     /// # Errors
     ///
     /// - [`Error::ErrRegisterHeaderExtensionInvalidDirection`] if `allowed_direction` is
-    ///   `Unspecified`.
+    ///   `Unspecified`, `Inactive` or `Stopped`.
     /// - [`Error::ErrRegisterHeaderExtensionNoFreeID`] if every valid one-byte extension id
     ///   (RFC 8285) is already taken.
     pub fn register_header_extension(
@@ -659,8 +659,8 @@ impl MediaEngine {
         allowed_direction: Option<RTCRtpTransceiverDirection>,
     ) -> Result<()> {
         if let Some(direction) = &allowed_direction
-            && (direction == &RTCRtpTransceiverDirection::Unspecified
-                || direction == &RTCRtpTransceiverDirection::Inactive)
+            && !direction.has_send()
+            && !direction.has_recv()
         {
             return Err(Error::ErrRegisterHeaderExtensionInvalidDirection);
         }

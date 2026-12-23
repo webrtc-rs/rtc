@@ -39,15 +39,26 @@ pub enum RTCRtpTransceiverDirection {
     ///
     /// Neither the RTP sender nor receiver will be active.
     Inactive,
+
+    /// The transceiver is stopped, for good.
+    ///
+    /// Only [`RTCRtpTransceiver::direction`](super::RTCRtpTransceiver::direction) and
+    /// [`RTCRtpTransceiver::current_direction`](super::RTCRtpTransceiver::current_direction) return
+    /// it. It cannot be set: use [`RTCRtpTransceiver::stop`](super::RTCRtpTransceiver::stop).
+    Stopped,
 }
 
 const RTP_TRANSCEIVER_DIRECTION_SENDRECV_STR: &str = "sendrecv";
 const RTP_TRANSCEIVER_DIRECTION_SENDONLY_STR: &str = "sendonly";
 const RTP_TRANSCEIVER_DIRECTION_RECVONLY_STR: &str = "recvonly";
 const RTP_TRANSCEIVER_DIRECTION_INACTIVE_STR: &str = "inactive";
+const RTP_TRANSCEIVER_DIRECTION_STOPPED_STR: &str = "stopped";
 
 /// defines a procedure for creating a new
 /// RTPTransceiverDirection from a raw string naming the transceiver direction.
+///
+/// These are the direction attributes of SDP (RFC 8866 section 6.7). `stopped` is none of them, so it
+/// gives `Unspecified`, like any other string.
 impl From<&str> for RTCRtpTransceiverDirection {
     fn from(raw: &str) -> Self {
         match raw {
@@ -67,6 +78,7 @@ impl From<u8> for RTCRtpTransceiverDirection {
             2 => RTCRtpTransceiverDirection::Sendonly,
             3 => RTCRtpTransceiverDirection::Recvonly,
             4 => RTCRtpTransceiverDirection::Inactive,
+            5 => RTCRtpTransceiverDirection::Stopped,
             _ => RTCRtpTransceiverDirection::Unspecified,
         }
     }
@@ -87,6 +99,9 @@ impl fmt::Display for RTCRtpTransceiverDirection {
             RTCRtpTransceiverDirection::Inactive => {
                 write!(f, "{RTP_TRANSCEIVER_DIRECTION_INACTIVE_STR}")
             }
+            RTCRtpTransceiverDirection::Stopped => {
+                write!(f, "{RTP_TRANSCEIVER_DIRECTION_STOPPED_STR}")
+            }
             _ => write!(f, "{}", UNSPECIFIED_STR),
         }
     }
@@ -95,7 +110,7 @@ impl fmt::Display for RTCRtpTransceiverDirection {
 impl RTCRtpTransceiverDirection {
     /// Returns the opposite direction.
     ///
-    /// Swaps send-only with receive-only. Sendrecv and Inactive remain unchanged.
+    /// Swaps send-only with receive-only. The others remain unchanged.
     pub fn reverse(&self) -> RTCRtpTransceiverDirection {
         match *self {
             RTCRtpTransceiverDirection::Sendonly => RTCRtpTransceiverDirection::Recvonly,
@@ -139,6 +154,19 @@ impl RTCRtpTransceiverDirection {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn stopped_is_no_sdp_direction() {
+        let stopped = RTCRtpTransceiverDirection::Stopped;
+        assert_eq!(stopped.to_string(), "stopped");
+        assert_eq!(RTCRtpTransceiverDirection::from(stopped as u8), stopped);
+        assert_eq!(
+            RTCRtpTransceiverDirection::from("stopped"),
+            RTCRtpTransceiverDirection::Unspecified
+        );
+        assert!(!stopped.has_send() && !stopped.has_recv());
+        assert_eq!(stopped.reverse(), stopped);
+    }
 
     #[test]
     fn test_new_rtp_transceiver_direction() {

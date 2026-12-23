@@ -512,7 +512,7 @@ mod rtx_test {
 
     fn coding(primary_ssrc: u32, rtx_ssrc: Option<u32>) -> RTCRtpCodingParameters {
         RTCRtpCodingParameters {
-            rid: String::new(),
+            rid: None,
             ssrc: Some(primary_ssrc),
             rtx: rtx_ssrc.map(|ssrc| RTCRtpRtxParameters { ssrc }),
             fec: None,
@@ -681,14 +681,14 @@ mod rtx_test {
             vec![RTCRtpEncodingParameters {
                 rtp_coding_parameters: coding(primary_ssrc, Some(rtx_ssrc)),
                 active: true,
-                codec: RTCRtpCodec {
+                codec: Some(RTCRtpCodec {
                     mime_type: "video/VP8".to_owned(),
                     clock_rate: 90000,
                     channels: 0,
                     sdp_fmtp_line: String::new(),
                     rtcp_feedback: vec![],
-                },
-                max_bitrate: 0,
+                }),
+                max_bitrate: None,
                 max_framerate: None,
                 scale_resolution_down_by: None,
             }],
