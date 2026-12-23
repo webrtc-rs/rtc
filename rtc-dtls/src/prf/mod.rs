@@ -3,12 +3,10 @@ mod prf_test;
 
 use std::fmt;
 
-use crypto::{HashAlgorithm as CryptoHashAlgorithm, Mac, RTCCrypto, SecretVec};
+use crypto::{HashAlgorithm as CryptoHashAlgorithm, RTCCrypto, SecretVec};
 
 use crate::cipher_suite::CipherSuiteHash;
-use crate::content::ContentType;
 use crate::curve::named_curve::*;
-use crate::record_layer::record_layer_header::ProtocolVersion;
 use shared::error::*;
 
 pub(crate) const PRF_MASTER_SECRET_LABEL: &str = "master secret";
@@ -212,31 +210,4 @@ pub(crate) fn prf_verify_data_server(
         PRF_VERIFY_DATA_SERVER_LABEL,
         h,
     )
-}
-
-// compute the MAC using HMAC-SHA1
-/// Computes the TLS 1.2 record MAC (RFC 5246 section 6.2.3.1) with an already-keyed MAC.
-///
-/// Takes `&mut dyn Mac` rather than a crypto handle plus raw key bytes so the caller keys once
-/// per epoch. Re-deriving the HMAC key schedule per record measured ~2x on the CBC record path.
-pub(crate) fn prf_mac(
-    mac: &mut dyn Mac,
-    epoch: u16,
-    sequence_number: u64,
-    content_type: ContentType,
-    protocol_version: ProtocolVersion,
-    payload: &[u8],
-) -> Result<Vec<u8>> {
-    let mut msg = vec![0u8; 13];
-    msg[..2].copy_from_slice(&epoch.to_be_bytes());
-    msg[2..8].copy_from_slice(&sequence_number.to_be_bytes()[2..]);
-    msg[8] = content_type as u8;
-    msg[9] = protocol_version.major;
-    msg[10] = protocol_version.minor;
-    msg[11..].copy_from_slice(&(payload.len() as u16).to_be_bytes());
-
-    let mut output = vec![0; mac.output_len()];
-    mac.sign(&[&msg, payload], &mut output)
-        .map_err(|error| Error::Crypto(error.to_string()))?;
-    Ok(output)
 }

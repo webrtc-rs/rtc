@@ -476,25 +476,34 @@ pub(crate) fn verify_server_cert(
     Ok(chains)
 }
 
-/// The explicit nonce of an AES-GCM or AES-CCM record: the record's 64-bit sequence number, which
-/// in DTLS is the epoch followed by the 48-bit sequence number (RFC 6655 section 3).
+/// The 64-bit record number, which in DTLS is the epoch followed by the 48-bit sequence number.
+pub(crate) fn record_number(h: &RecordLayerHeader) -> u64 {
+    (u64::from(h.epoch) << 48) | (h.sequence_number & 0x0000_ffff_ffff_ffff)
+}
+
+/// The explicit nonce of an AES-GCM or AES-CCM record: its record number (RFC 6655 section 3).
 ///
 /// RFC 5288 and RFC 6655 section 3 require it to be distinct for every record under one key, and
 /// RFC 9325 section 7.2.1 recommends the sequence number. A record's epoch and sequence number never
 /// repeat under one key, so neither does this; a random value would repeat by chance.
 pub(crate) fn aead_explicit_nonce(h: &RecordLayerHeader) -> [u8; 8] {
-    ((u64::from(h.epoch) << 48) | (h.sequence_number & 0x0000_ffff_ffff_ffff)).to_be_bytes()
+    record_number(h).to_be_bytes()
+}
+
+/// What the MAC of a record and the additional data of an AEAD record cover before the length of
+/// the content (RFC 5246 sections 6.2.3.1 and 6.2.3.3).
+pub(crate) fn record_header_prefix(h: &RecordLayerHeader) -> [u8; 11] {
+    let mut prefix = [0u8; 11];
+    prefix[..8].copy_from_slice(&record_number(h).to_be_bytes());
+    prefix[8] = h.content_type as u8;
+    prefix[9] = h.protocol_version.major;
+    prefix[10] = h.protocol_version.minor;
+    prefix
 }
 
 pub(crate) fn generate_aead_additional_data(h: &RecordLayerHeader, payload_len: usize) -> [u8; 13] {
     let mut additional_data = [0u8; 13];
-    // SequenceNumber MUST be set first
-    // we only want uint48, clobbering an extra 2 (using uint64, rust doesn't have uint48)
-    additional_data[..8].copy_from_slice(&h.sequence_number.to_be_bytes());
-    additional_data[..2].copy_from_slice(&h.epoch.to_be_bytes());
-    additional_data[8] = h.content_type as u8;
-    additional_data[9] = h.protocol_version.major;
-    additional_data[10] = h.protocol_version.minor;
+    additional_data[..11].copy_from_slice(&record_header_prefix(h));
     additional_data[11..].copy_from_slice(&(payload_len as u16).to_be_bytes());
 
     additional_data
