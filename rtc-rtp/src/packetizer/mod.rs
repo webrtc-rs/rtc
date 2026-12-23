@@ -112,7 +112,7 @@ impl Clone for Box<dyn Packetizer> {
 }
 
 /// Depacketizer depacketizes a RTP payload, removing any RTP specific data from the payload
-pub trait Depacketizer {
+pub trait Depacketizer: Send + Sync + fmt::Debug {
     /// Reassembles a frame from one RTP payload, buffering fragments as needed.
     ///
     /// # Errors
