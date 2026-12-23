@@ -58,9 +58,6 @@
 //! [`rtc-ice`]: https://docs.rs/rtc-ice
 //! [`rtc-turn`]: https://docs.rs/rtc-turn
 
-#[macro_use]
-extern crate lazy_static;
-
 /// The crypto provider API.
 ///
 /// Re-exported because this crate's public constructors take an

@@ -75,3 +75,18 @@ fn a_class_or_number_outside_the_stun_range_is_refused() {
         assert_eq!(attr.reason, b"untouched");
     }
 }
+
+/// A code can be set by itself if it has a reason phrase.
+#[test]
+fn known_codes_have_a_reason() {
+    let mut m = Message::new();
+    CODE_STALE_NONCE.add_to(&mut m).unwrap();
+    let mut attr = ErrorCodeAttribute::default();
+    attr.get_from(&m).unwrap();
+    assert_eq!(attr.to_string(), "438: Stale Nonce");
+    assert_eq!(CODE_STALE_NONCE.reason(), Some("Stale Nonce"));
+
+    let unknown = ErrorCode(499);
+    assert_eq!(unknown.reason(), None);
+    assert_eq!(unknown.add_to(&mut m), Err(Error::ErrNoDefaultReason));
+}

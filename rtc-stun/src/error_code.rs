@@ -4,7 +4,7 @@
 //! three specs — STUN's own (400, 401, 420, 500), ICE's role conflict (487), and TURN's
 //! allocation failures (437, 441, 486, 508) — because all three share this attribute.
 //!
-//! [`ERROR_REASONS`](crate::error_code::ERROR_REASONS) maps each known code to the phrase it is normally sent with, so a responder
+//! [`ErrorCode::reason`](crate::error_code::ErrorCode::reason) gives the phrase a known code is normally sent with, so a responder
 //! does not have to invent one.
 #[cfg(test)]
 mod error_code_test;
@@ -14,7 +14,6 @@ use crate::checks::*;
 use crate::message::*;
 use shared::error::*;
 
-use std::collections::HashMap;
 use std::fmt;
 
 // ErrorCodeAttribute represents ERROR-CODE attribute.
@@ -125,16 +124,46 @@ impl ErrorCode {
     pub const fn new(value: u16) -> Self {
         Self(value)
     }
+
+    /// The reason phrase this code is normally sent with, if it is a known one.
+    pub fn reason(&self) -> Option<&'static str> {
+        Some(match *self {
+            CODE_TRY_ALTERNATE => "Try Alternate",
+            CODE_BAD_REQUEST => "Bad Request",
+            CODE_UNAUTHORIZED => "Unauthorized",
+            CODE_UNKNOWN_ATTRIBUTE => "Unknown Attribute",
+            CODE_STALE_NONCE => "Stale Nonce",
+            CODE_SERVER_ERROR => "Server Error",
+            CODE_ROLE_CONFLICT => "Role Conflict",
+
+            // RFC 5766.
+            CODE_FORBIDDEN => "Forbidden",
+            CODE_ALLOC_MISMATCH => "Allocation Mismatch",
+            CODE_WRONG_CREDENTIALS => "Wrong Credentials",
+            CODE_UNSUPPORTED_TRANS_PROTO => "Unsupported Transport Protocol",
+            CODE_ALLOC_QUOTA_REACHED => "Allocation Quota Reached",
+            CODE_INSUFFICIENT_CAPACITY => "Insufficient Capacity",
+
+            // RFC 6062.
+            CODE_CONN_ALREADY_EXISTS => "Connection Already Exists",
+            CODE_CONN_TIMEOUT_OR_FAILURE => "Connection Timeout or Failure",
+
+            // RFC 6156.
+            CODE_ADDR_FAMILY_NOT_SUPPORTED => "Address Family not Supported",
+            CODE_PEER_ADDR_FAMILY_MISMATCH => "Peer Address Family Mismatch",
+            _ => return None,
+        })
+    }
 }
 
 impl Setter for ErrorCode {
     // add_to adds ERROR-CODE with default reason to m. If there
     // is no default reason, returns ErrNoDefaultReason.
     fn add_to(&self, m: &mut Message) -> Result<()> {
-        if let Some(reason) = ERROR_REASONS.get(self) {
+        if let Some(reason) = self.reason() {
             let a = ErrorCodeAttribute {
                 code: *self,
-                reason: reason.clone(),
+                reason: reason.into(),
             };
             a.add_to(m)
         } else {
@@ -193,34 +222,3 @@ pub const CODE_CONN_TIMEOUT_OR_FAILURE: ErrorCode = ErrorCode(447);
 pub const CODE_ADDR_FAMILY_NOT_SUPPORTED: ErrorCode = ErrorCode(440);
 /// Peer Address Family Mismatch.
 pub const CODE_PEER_ADDR_FAMILY_MISMATCH: ErrorCode = ErrorCode(443);
-
-lazy_static! {
-    /// The reason phrase each known [`ErrorCode`] is sent with.
-    pub static ref ERROR_REASONS:HashMap<ErrorCode, Vec<u8>> =
-        [
-            (CODE_TRY_ALTERNATE,     b"Try Alternate".to_vec()),
-            (CODE_BAD_REQUEST,       b"Bad Request".to_vec()),
-            (CODE_UNAUTHORIZED,     b"Unauthorized".to_vec()),
-            (CODE_UNKNOWN_ATTRIBUTE, b"Unknown Attribute".to_vec()),
-            (CODE_STALE_NONCE,       b"Stale Nonce".to_vec()),
-            (CODE_SERVER_ERROR,      b"Server Error".to_vec()),
-            (CODE_ROLE_CONFLICT,     b"Role Conflict".to_vec()),
-
-            // RFC 5766.
-            (CODE_FORBIDDEN,             b"Forbidden".to_vec()),
-            (CODE_ALLOC_MISMATCH,         b"Allocation Mismatch".to_vec()),
-            (CODE_WRONG_CREDENTIALS,      b"Wrong Credentials".to_vec()),
-            (CODE_UNSUPPORTED_TRANS_PROTO, b"Unsupported Transport Protocol".to_vec()),
-            (CODE_ALLOC_QUOTA_REACHED,     b"Allocation Quota Reached".to_vec()),
-            (CODE_INSUFFICIENT_CAPACITY,  b"Insufficient Capacity".to_vec()),
-
-            // RFC 6062.
-            (CODE_CONN_ALREADY_EXISTS,    b"Connection Already Exists".to_vec()),
-            (CODE_CONN_TIMEOUT_OR_FAILURE, b"Connection Timeout or Failure".to_vec()),
-
-            // RFC 6156.
-            (CODE_ADDR_FAMILY_NOT_SUPPORTED, b"Address Family not Supported".to_vec()),
-            (CODE_PEER_ADDR_FAMILY_MISMATCH, b"Peer Address Family Mismatch".to_vec()),
-        ].iter().cloned().collect();
-
-}
