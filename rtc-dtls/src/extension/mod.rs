@@ -4,7 +4,7 @@ pub mod extension_server_name;
 pub mod extension_supported_elliptic_curves;
 /// The EC point formats a client will accept; WebRTC uses uncompressed.
 pub mod extension_supported_point_formats;
-/// The signature and hash algorithm pairs a client will accept.
+/// The signature schemes a client will accept.
 pub mod extension_supported_signature_algorithms;
 /// The extended master secret extension ([RFC 7627]), which binds the master secret to the
 /// whole handshake.
@@ -77,7 +77,7 @@ pub enum Extension {
     SupportedEllipticCurves(ExtensionSupportedEllipticCurves),
     /// The EC point formats the sender accepts.
     SupportedPointFormats(ExtensionSupportedPointFormats),
-    /// The signature and hash pairs the sender accepts.
+    /// The signature schemes the sender accepts.
     SupportedSignatureAlgorithms(ExtensionSupportedSignatureAlgorithms),
     /// The SRTP protection profiles offered or selected.
     UseSrtp(ExtensionUseSrtp),

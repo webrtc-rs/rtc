@@ -115,7 +115,7 @@ impl ConfigBuilder {
         self
     }
 
-    /// signature_schemes contains the signature and hash schemes that the peer requests to verify.
+    /// signature_schemes contains the signature schemes that the peer requests to verify.
     pub fn with_signature_schemes(mut self, signature_schemes: Vec<SignatureScheme>) -> Self {
         self.signature_schemes = signature_schemes;
         self

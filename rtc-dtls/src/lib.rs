@@ -102,7 +102,7 @@ mod negotiation;
 pub mod prf;
 /// The record layer: framing, sequence numbers and epochs.
 pub mod record_layer;
-/// Signature and hash algorithm pairs, as negotiated for certificate verification.
+/// Signature schemes, as negotiated for certificate verification.
 pub mod signature_hash_algorithm;
 /// The negotiated connection state: keys, sequence numbers and peer identity.
 pub mod state;

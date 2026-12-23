@@ -149,6 +149,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `rtc-dtls` names a signature scheme by its 16-bit code point, as DTLS 1.3 does
+  ([#149](https://github.com/webrtc-rs/rtc/issues/149)). `SignatureScheme` has `Unknown` for others
+  and converts from and to `u16`. RSA-PSS now works when `with_signature_schemes` names it; it is not
+  offered by default. `State::cipher_suite_id` replaces `State::cipher_suite`, and
+  `DTLSConn::read` takes the time.
 - **BREAKING:** `rtc-dtls` leaves all cryptography to the crypto provider. A self-signed certificate
   is made with a key of the provider, and a certificate chain is checked with the provider's
   signature verification, where rcgen and rustls used ring or aws-lc-rs whatever the provider was.
@@ -297,6 +302,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
 see `docs/crypto-provider-migration.md` for before/after examples.
 
+- **BREAKING:** `SignatureHashAlgorithm`, `HashAlgorithm` and `SignatureAlgorithm` of `rtc-dtls`. Use
+  `SignatureScheme`.
 - **BREAKING:** `Slot::Custom`, `Slot::slot`, and the conversions between `Slot` and `usize`.
 - **BREAKING:** `rtc_dtls::config::RustlsVerifierAdapter`,
   `ConfigBuilder::with_rustls_verifier_adapter` and `gen_self_signed_root_cert`. Chains are checked
