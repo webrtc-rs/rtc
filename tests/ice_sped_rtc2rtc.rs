@@ -11,6 +11,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use rtc::crypto::{self, SignatureScheme};
 use rtc::data_channel::{RTCDataChannelId, RTCDataChannelInit};
+use rtc::dtls::config::DtlsVersion;
 use rtc::dtls::content::ContentType;
 use rtc::dtls::handshake::HandshakeType;
 use rtc::dtls::record_layer::record_layer_header::RECORD_LAYER_HEADER_SIZE;
@@ -42,6 +43,10 @@ const DEADLINE: Duration = Duration::from_secs(30);
 
 /// A bound on the turns, should a timer keep firing without the clock moving.
 const MAX_TURNS: usize = 10_000;
+
+const ONLY_12: (DtlsVersion, DtlsVersion) = (DtlsVersion::V1_2, DtlsVersion::V1_2);
+const ONLY_13: (DtlsVersion, DtlsVersion) = (DtlsVersion::V1_3, DtlsVersion::V1_3);
+const BOTH: (DtlsVersion, DtlsVersion) = (DtlsVersion::V1_2, DtlsVersion::V1_3);
 
 /// The handshake MTU while SPED may embed (draft-hancke-webrtc-sped-01 §6.1).
 const SPED_DTLS_MTU: usize = 900;
@@ -100,6 +105,8 @@ impl Wire {
             Some(ContentType::ChangeCipherSpec | ContentType::Handshake) => {
                 Self::BareHandshake(datagram.to_vec())
             }
+            // DTLS 1.3 with the handshake keys, epoch 2 (RFC 9147 §4 and §6.1).
+            _ if datagram[0] & 0b1110_0011 == 0b0010_0010 => Self::BareHandshake(datagram.to_vec()),
             _ => Self::Other,
         }
     }
@@ -157,6 +164,28 @@ enum Loss {
     /// DTLS the answerer sends once its handshake completed: an offerer that is the DTLS server
     /// completes before it selects a pair and never learns its last flight arrived.
     NominationResponsesAndAnswerersAcknowledgements,
+    /// Any datagram of either side, with a probability of a quarter, for this seed, until both
+    /// handshakes have completed.
+    Random(u32),
+}
+
+impl Loss {
+    fn stop_at_random(&mut self) {
+        if matches!(self, Self::Random(_)) {
+            *self = Self::None;
+        }
+    }
+
+    /// Whether the next datagram is lost at random.
+    fn hits(&mut self) -> bool {
+        let Self::Random(state) = self else {
+            return false;
+        };
+        *state ^= *state << 13;
+        *state ^= *state >> 17;
+        *state ^= *state << 5;
+        (*state >> 8).is_multiple_of(4)
+    }
 }
 
 /// The transaction id of a STUN message, and whether it nominates.
@@ -193,6 +222,7 @@ impl Peer {
         sped: Option<IceSpedMode>,
         answering_dtls_role: RTCDtlsRole,
         certificate: Option<RTCCertificate>,
+        (min, max): (DtlsVersion, DtlsVersion),
         now: Instant,
     ) -> Result<Self> {
         let configuration = RTCConfigurationBuilder::new();
@@ -200,8 +230,9 @@ impl Peer {
             Some(certificate) => configuration.with_certificates(vec![certificate]),
             None => configuration,
         };
-        let setting_engine =
-            SettingEngineBuilder::new().with_answering_dtls_role(answering_dtls_role);
+        let setting_engine = SettingEngineBuilder::new()
+            .with_answering_dtls_role(answering_dtls_role)
+            .with_dtls_version_range(min, max);
         // `None` leaves the setting untouched, as a caller that has never heard of SPED does.
         let setting_engine = match sped {
             Some(mode) => setting_engine.with_ice_sped(mode),
@@ -337,6 +368,13 @@ impl Peer {
             .state()
     }
 
+    /// The version in the statistics, after some handshake.
+    fn version(&mut self, now: Instant) -> String {
+        let report = self.pc.get_stats(now, StatsSelector::None);
+        let transport = report.transport().expect("transport statistics");
+        transport.tls_version.clone()
+    }
+
     /// The handshake datagrams this peer sent outside STUN while it had no selected pair.
     fn bare_handshakes_before_selection(&self) -> usize {
         self.sent
@@ -438,7 +476,33 @@ impl Call {
         offerer_sped: Option<IceSpedMode>,
         answerer_sped: Option<IceSpedMode>,
         answering_dtls_role: RTCDtlsRole,
+        certificates: [Option<RTCCertificate>; 2],
+    ) -> Result<Self> {
+        Self::with_versions(
+            offerer_sped,
+            answerer_sped,
+            answering_dtls_role,
+            certificates,
+            [ONLY_12; 2],
+        )
+    }
+
+    /// A call between peers that negotiate SPED and allow these versions (the offerer's, then the
+    /// answerer's).
+    fn embedding(
+        answering_dtls_role: RTCDtlsRole,
+        versions: [(DtlsVersion, DtlsVersion); 2],
+    ) -> Result<Self> {
+        let mode = Some(IceSpedMode::Negotiated);
+        Self::with_versions(mode, mode, answering_dtls_role, [None, None], versions)
+    }
+
+    fn with_versions(
+        offerer_sped: Option<IceSpedMode>,
+        answerer_sped: Option<IceSpedMode>,
+        answering_dtls_role: RTCDtlsRole,
         [offerer_certificate, answerer_certificate]: [Option<RTCCertificate>; 2],
+        [offerer_versions, answerer_versions]: [(DtlsVersion, DtlsVersion); 2],
     ) -> Result<Self> {
         let start = Instant::now();
         let mut offerer = Peer::new(
@@ -448,6 +512,7 @@ impl Call {
             // Unused: only the answerer picks a role.
             RTCDtlsRole::Server,
             offerer_certificate,
+            offerer_versions,
             start,
         )?;
         offerer.greeting = Some("ping");
@@ -457,6 +522,7 @@ impl Call {
             answerer_sped,
             answering_dtls_role,
             answerer_certificate,
+            answerer_versions,
             start,
         )?;
         answerer.reply = Some("pong");
@@ -516,15 +582,20 @@ impl Call {
         let mut nominations = Vec::new();
         while more(offerer, now) && now.duration_since(self.start) < DEADLINE && turns < MAX_TURNS {
             turns += 1;
-            let written = offerer.turn(now)?;
+            let mut written = offerer.turn(now)?;
+            if offerer.handshake_completed() && answerer.handshake_completed() {
+                self.loss.stop_at_random();
+            }
             nominations.extend(
                 written
                     .iter()
                     .filter_map(|datagram| stun_transaction(&datagram.message))
                     .filter_map(|(id, nominates)| nominates.then_some(id)),
             );
+            written.retain(|_| !self.loss.hits());
             answerer.deliver(offerer.addr, written, now);
             let mut written = answerer.turn(now)?;
+            written.retain(|_| !self.loss.hits());
             if self.loss == Loss::NominationResponsesAndAnswerersAcknowledgements
                 && answerer.handshake_completed()
             {
@@ -1284,6 +1355,118 @@ fn only_in_band_probes_when_the_answer_omits_sped() -> Result<()> {
                 call.offerer.sped_outcome(),
                 RTCIceSpedOutcome::NotUsed(RTCIceSpedUnusedReason::PeerDidNotAdvertise)
             );
+        }
+    }
+    Ok(())
+}
+
+/// With DTLS 1.3 the whole server flight answers the ClientHello, without a cookie, and the
+/// client sends the last flight. All of it rides connectivity checks until there is a pair.
+#[test]
+fn dtls13_rides_connectivity_checks() -> Result<()> {
+    for (versions, expected) in [
+        ([ONLY_13, ONLY_13], "FEFC"),
+        ([BOTH, BOTH], "FEFC"),
+        ([BOTH, ONLY_13], "FEFC"),
+        ([ONLY_13, BOTH], "FEFC"),
+        ([BOTH, ONLY_12], "FEFD"),
+        ([ONLY_12, BOTH], "FEFD"),
+    ] {
+        for role in [RTCDtlsRole::Client, RTCDtlsRole::Server] {
+            let case = format!("{versions:?}, answerer is DTLS {role}");
+            let mut call = Call::embedding(role, versions)?;
+            call.negotiate()?;
+            call.run()?;
+            call.assert_connected(&case);
+
+            let (client, server) = call.dtls_client_and_server(role);
+            assert_eq!(
+                client.first_handshake_flight(),
+                Some((Carried::InStun, HandshakeType::ClientHello)),
+                "{case}"
+            );
+            let (carried, reply) = server.first_handshake_flight().expect("a reply");
+            assert_eq!(carried, Carried::InStun, "{case}");
+            if expected == "FEFC" {
+                assert_eq!(reply, HandshakeType::ServerHello, "{case}");
+            }
+            for peer in [&call.offerer, &call.answerer] {
+                assert_eq!(peer.bare_handshakes_before_selection(), 0, "{case}");
+                assert_eq!(peer.sped_outcome(), RTCIceSpedOutcome::Embedded, "{case}");
+            }
+
+            call.run_on(Duration::from_secs(10))?;
+            let trailing =
+                [&call.offerer, &call.answerer].map(Peer::sped_attributes_after_completion);
+            call.run_on(Duration::from_secs(10))?;
+            assert_eq!(
+                [&call.offerer, &call.answerer].map(Peer::sped_attributes_after_completion),
+                trailing,
+                "{case}: SPED attributes stop"
+            );
+            let now = call.now;
+            for peer in [&mut call.offerer, &mut call.answerer] {
+                assert_eq!(peer.version(now), expected, "{case}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A DTLS 1.3 client completes when it sends its last flight, here before it has a pair. The
+/// server still needs that flight, so it goes on riding checks, and the server completes.
+#[test]
+fn the_last_flight_of_a_dtls13_client_is_delivered_after_it_has_completed() -> Result<()> {
+    let mut call = Call::embedding(RTCDtlsRole::Server, [ONLY_13; 2])?;
+    call.loss = Loss::NominationResponsesUntilBothConnected;
+    call.negotiate()?;
+
+    call.run_while(|offerer, _| !offerer.has_selected_pair())?;
+    let selected_at = call.now;
+    assert!(call.answerer.handshake_completed());
+    let after_completion = |sent: &&Sent| sent.connected && !sent.selected;
+    let last_flight = call.offerer.sent.iter().filter(after_completion);
+    assert!(
+        last_flight
+            .into_iter()
+            .any(|sent| matches!(sent.wire, Wire::Stun { data: Some(_), .. })),
+        "the client's last flight rides STUN"
+    );
+    call.run_while(|offerer, _| !offerer.opened)?;
+    assert!(call.now - selected_at < Duration::from_millis(100));
+
+    call.run()?;
+    call.assert_connected("completed before selection");
+    Ok(())
+}
+
+/// The encrypted flight that a DTLS 1.3 client sends outside STUN to a peer without a pair is
+/// accepted, and acknowledged like a plaintext one (draft -01 §4.4).
+#[test]
+fn an_encrypted_flight_arriving_before_selection_is_acknowledged() -> Result<()> {
+    let mut call = Call::embedding(RTCDtlsRole::Client, [ONLY_13; 2])?;
+    call.loss = Loss::StunBesideAnswerersFirstBareHandshake;
+    call.negotiate()?;
+    call.run()?;
+    call.assert_connected("early encrypted flight");
+
+    let bare = call.answerer.bare_handshakes();
+    assert_eq!(bare[0][0] & 0b1110_0011, 0b0010_0010, "it is encrypted");
+    assert!(call.offerer.acknowledged().contains(&digest(bare[0])));
+    Ok(())
+}
+
+#[test]
+fn a_bad_network_does_not_stop_the_handshake() -> Result<()> {
+    for versions in [ONLY_13, BOTH] {
+        for role in [RTCDtlsRole::Client, RTCDtlsRole::Server] {
+            for seed in 1..=40u32 {
+                let mut call = Call::embedding(role, [versions; 2])?;
+                call.loss = Loss::Random(seed.wrapping_mul(0x9E37_79B9) | 1);
+                call.negotiate()?;
+                call.run()?;
+                call.assert_connected(&format!("{versions:?}, {role}, seed {seed}"));
+            }
         }
     }
     Ok(())

@@ -11,6 +11,7 @@ use crate::peer_connection::transport::dtls::role::RTCDtlsRole;
 use crate::peer_connection::transport::ice::IceTransport;
 use crate::peer_connection::transport::ice::ice_options::{IceOption, IceOptions};
 use crate::peer_connection::transport::ice::sped::{RTCIceSpedOutcome, RTCIceSpedUnusedReason};
+use dtls::config::DtlsVersion;
 use ice::sped::{PendingAtConclusion, SpedMode, SpedStatus};
 use sdp::description::session::SessionDescription;
 
@@ -40,14 +41,19 @@ pub(crate) enum Decision {
 }
 
 /// What the agent does, once our handshake completes as `role`, with our packets the peer has
-/// not acknowledged: a DTLS 1.2 client's last flight was answered by the server's, so it is
-/// dropped; anyone else's is delivered.
-pub(crate) fn pending_at_conclusion(role: RTCDtlsRole) -> PendingAtConclusion {
-    match role {
-        RTCDtlsRole::Client => PendingAtConclusion::Discard,
-        RTCDtlsRole::Auto | RTCDtlsRole::Server | RTCDtlsRole::Unspecified => {
-            PendingAtConclusion::Deliver
-        }
+/// not acknowledged. The last flight has no answer that completes a handshake, so it is still
+/// delivered: the server's in DTLS 1.2, and the client's in DTLS 1.3. The other side completes
+/// with the answer to its own last flight, which shows that it has arrived.
+pub(crate) fn pending_at_conclusion(
+    role: RTCDtlsRole,
+    version: Option<DtlsVersion>,
+) -> PendingAtConclusion {
+    let is_client = role == RTCDtlsRole::Client;
+    let client_is_last = version == Some(DtlsVersion::V1_3);
+    if is_client == client_is_last {
+        PendingAtConclusion::Deliver
+    } else {
+        PendingAtConclusion::Discard
     }
 }
 
