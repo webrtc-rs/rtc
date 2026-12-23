@@ -19,7 +19,6 @@
 //!   (CRC-32), the two attributes whose values depend on the encoded message.
 //! * [`agent`], [`client`] — transaction tracking and a Sans-I/O client for talking to a
 //!   STUN server.
-//! * [`uri`] — parsing `stun:`/`stuns:` URLs.
 //! * [`checks`] — validation helpers for received messages.
 //!
 //! # Example
@@ -89,8 +88,6 @@ pub mod message;
 pub mod textattrs;
 /// The `UNKNOWN-ATTRIBUTES` attribute, listing attributes a server could not process.
 pub mod uattrs;
-/// Parsing `stun:` and `stuns:` URIs.
-pub mod uri;
 /// The `XOR-MAPPED-ADDRESS` attribute, whose value is masked with the magic cookie.
 pub mod xoraddr;
 
