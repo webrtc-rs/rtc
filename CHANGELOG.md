@@ -815,6 +815,10 @@ tables and methodology.
 
 ### Security
 
+- `Debug` no longer prints secrets: the keys and salts of `SessionKeys` in `rtc-srtp`, the credential of
+  `RTCIceServer`, and so of `RTCConfiguration`, and the passwords of `RTCIceParameters` and of `Url` in
+  `rtc-ice`. Logs of an application that printed one of them with an earlier version contain the
+  secrets.
 - An SCTP receiver counts at most its receive buffer plus two `max_message_size` of incomplete
   messages against the receive buffer, each chunk at least 256 bytes. A message that would take
   more aborts the association with an Out of Resource cause (`ErrOutOfResource`). Received DATA

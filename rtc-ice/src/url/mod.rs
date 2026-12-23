@@ -97,7 +97,7 @@ impl fmt::Display for ProtoType {
 }
 
 /// Represents a STUN (rfc7064) or TURN (rfc7065) URL.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct Url {
     /// The URL scheme: `stun`, `stuns`, `turn` or `turns`.
@@ -112,6 +112,33 @@ pub struct Url {
     pub password: String,
     /// The transport to reach the server over, from the URL's `?transport=` parameter.
     pub proto: ProtoType,
+}
+
+/// Prints `[REDACTED]` for the password, so that it does not end up in a log.
+impl fmt::Debug for Url {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            scheme,
+            host,
+            port,
+            username,
+            password,
+            proto,
+        } = self;
+        let password = if password.is_empty() {
+            ""
+        } else {
+            "[REDACTED]"
+        };
+        f.debug_struct("Url")
+            .field("scheme", scheme)
+            .field("host", host)
+            .field("port", port)
+            .field("username", username)
+            .field("password", &password)
+            .field("proto", proto)
+            .finish()
+    }
 }
 
 impl fmt::Display for Url {

@@ -693,6 +693,18 @@ mod test {
     use super::*;
 
     #[test]
+    fn debug_does_not_print_turn_credentials() {
+        let configuration = RTCConfigurationBuilder::new()
+            .with_ice_servers(vec![
+                RTCIceServer::default().with_credential("wonderland".to_owned()),
+            ])
+            .build();
+        let text = format!("{configuration:?}");
+        assert!(!text.contains("wonderland"), "{text}");
+        assert!(text.contains("[REDACTED]"));
+    }
+
+    #[test]
     fn test_configuration_get_iceservers() {
         {
             let expected_server_str = "stun:stun.l.google.com:19302";
