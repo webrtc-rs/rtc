@@ -1,4 +1,4 @@
-//! DTLS 1.3 with OpenSSL as the peer, in both roles.
+//! DTLS 1.3 with OpenSSL as the peer, in both roles, and the choice between 1.2 and 1.3.
 //!
 //! OpenSSL has it since version 4.1, which is not everywhere yet, so these tests only run when asked:
 //! `cargo test -p rtc-dtls --test openssl_dtls13 -- --ignored`. `OPENSSL` names another executable.
@@ -68,7 +68,7 @@ impl OpenSsl {
     fn start(args: &[&str]) -> Self {
         let mut child = Self::command()
             .args(args)
-            .args(["-dtls1_3", "-keymatexport", LABEL, "-keymatexportlen", "32"])
+            .args(["-keymatexport", LABEL, "-keymatexportlen", "32"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -239,7 +239,7 @@ impl Peer {
     }
 
     /// Data both ways, and the same exported key on both sides.
-    fn check(&mut self, openssl: &mut OpenSsl, what: &str) {
+    fn check(&mut self, openssl: &mut OpenSsl, what: &str, version: DtlsVersion) {
         self.run_until(openssl, what, |peer, _| peer.is_complete);
         self.exchange(openssl, what, "one");
 
@@ -247,7 +247,7 @@ impl Peer {
             .endpoint
             .get_connection_state(self.remote.unwrap())
             .unwrap();
-        assert_eq!(state.version(), Some(DtlsVersion::V1_3));
+        assert_eq!(state.version(), Some(version), "{what}");
         let key = state.export_keying_material(LABEL, &[], 32).unwrap();
         let hex: String = key.as_ref().iter().map(|b| format!("{b:02X}")).collect();
         self.run_until(openssl, what, |_, output| output.contains(&hex));
@@ -290,6 +290,17 @@ impl Peer {
 
 /// We connect to `openssl s_server`.
 fn as_client(what: &str, config: ConfigBuilder, files: &PemFiles, args: &[&str]) {
+    let args = [&["-dtls1_3"], args].concat();
+    connect(what, config, files, &args, DtlsVersion::V1_3);
+}
+
+fn connect(
+    what: &str,
+    config: ConfigBuilder,
+    files: &PemFiles,
+    args: &[&str],
+    version: DtlsVersion,
+) {
     // Another program could take the port in between, but hardly does.
     let port = UdpSocket::bind(("127.0.0.1", 0))
         .unwrap()
@@ -304,19 +315,28 @@ fn as_client(what: &str, config: ConfigBuilder, files: &PemFiles, args: &[&str])
     let mut peer = Peer::new(None);
     peer.run_until(&mut openssl, what, |_, output| output.contains("ACCEPT"));
     peer.connect(config, accept.parse().unwrap());
-    peer.check(&mut openssl, what);
-    peer.update_keys(&mut openssl, what);
+    peer.check(&mut openssl, what, version);
+    if version == DtlsVersion::V1_3 {
+        peer.update_keys(&mut openssl, what);
+    }
 }
 
 /// `openssl s_client` connects to us.
 fn as_server(what: &str, config: ConfigBuilder, args: &[&str]) {
+    let args = [&["-dtls1_3"], args].concat();
+    accept(what, config, &args, DtlsVersion::V1_3);
+}
+
+fn accept(what: &str, config: ConfigBuilder, args: &[&str], version: DtlsVersion) {
     let mut peer = Peer::new(Some(config));
     let connect = format!("127.0.0.1:{}", peer.port());
     let mut all = vec!["s_client", "-connect", &connect];
     all.extend(args);
     let mut openssl = OpenSsl::start(&all);
-    peer.check(&mut openssl, what);
-    peer.update_keys(&mut openssl, what);
+    peer.check(&mut openssl, what, version);
+    if version == DtlsVersion::V1_3 {
+        peer.update_keys(&mut openssl, what);
+    }
 }
 
 #[test]
@@ -397,4 +417,27 @@ fn every_suite_with_openssl() {
         as_client(name, ours(), &files, &["-ciphersuites", name]);
         as_server(name, ours(), &["-ciphersuites", name]);
     }
+}
+
+#[test]
+#[ignore = "needs OpenSSL 4.1 or later"]
+fn the_version_is_the_highest_in_common_with_openssl() {
+    use DtlsVersion::{V1_2, V1_3};
+
+    let files = PemFiles::ecdsa();
+    for (min, max, args, version) in [
+        (V1_2, V1_3, &["-dtls1_2"][..], V1_2),
+        (V1_2, V1_3, &["-dtls1_3"], V1_3),
+        (V1_2, V1_3, &["-dtls"], V1_3),
+        (V1_2, V1_2, &["-dtls"], V1_2),
+        (V1_3, V1_3, &["-dtls"], V1_3),
+    ] {
+        let ours = || config().with_version_range(min, max);
+        let what = format!("{min:?} to {max:?}, {args:?}");
+        connect(&what, ours(), &files, args, version);
+        accept(&what, ours(), args, version);
+    }
+    // With a HelloVerifyRequest.
+    let both = config().with_version_range(V1_2, V1_3);
+    connect("cookie", both, &files, &["-dtls1_2", "-listen"], V1_2);
 }
