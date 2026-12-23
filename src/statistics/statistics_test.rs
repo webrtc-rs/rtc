@@ -127,7 +127,7 @@ fn test_video_call_statistics_flow() {
     transport_acc.on_ice_state_changed(RTCIceTransportState::Connected);
     transport_acc.on_dtls_state_changed(RTCDtlsTransportState::Connected);
     transport_acc.on_dtls_handshake_complete(
-        "DTLS 1.2".to_string(),
+        "FEFD".to_string(),
         "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256".to_string(),
         "SRTP_AES128_CM_HMAC_SHA1_80".to_string(),
         RTCDtlsRole::Client,
@@ -194,7 +194,7 @@ fn test_video_call_statistics_flow() {
     assert_eq!(transport.packets_received, 30);
     assert_eq!(transport.ice_state, RTCIceTransportState::Connected);
     assert_eq!(transport.dtls_state, RTCDtlsTransportState::Connected);
-    assert_eq!(transport.tls_version, "DTLS 1.2");
+    assert_eq!(transport.tls_version, "FEFD");
 
     // Verify candidate pair stats
     let pair = report.candidate_pairs().next().unwrap();
@@ -707,7 +707,7 @@ fn test_transport_json_snapshot() {
     transport_acc.on_ice_state_changed(RTCIceTransportState::Connected);
     transport_acc.on_dtls_state_changed(RTCDtlsTransportState::Connected);
     transport_acc.on_dtls_handshake_complete(
-        "DTLS 1.2".to_string(),
+        "FEFD".to_string(),
         "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".to_string(),
         "SRTP_AES128_CM_HMAC_SHA1_80".to_string(),
         RTCDtlsRole::Server,
@@ -725,7 +725,7 @@ fn test_transport_json_snapshot() {
     assert_eq!(normalized["bytesReceived"], 800);
     assert_eq!(normalized["iceState"], "connected");
     assert_eq!(normalized["dtlsState"], "connected");
-    assert_eq!(normalized["tlsVersion"], "DTLS 1.2");
+    assert_eq!(normalized["tlsVersion"], "FEFD");
     assert_eq!(normalized["dtlsRole"], "server");
 }
 

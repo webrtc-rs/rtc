@@ -149,6 +149,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`RTCTransportStats::tls_version` is `FEFD` for DTLS 1.2**, where it was `DTLS 1.2`. W3C
+  webrtc-stats has the version as four upper case hexadecimal digits.
 - `NackGeneratorInterceptor` requests a packet as soon as it is missed, and again after about one
   round-trip time, measured from the answers over RTX, instead of every 100 ms (RFC 4588 §6.3;
   [#444](https://github.com/webrtc-rs/rtc/issues/444)). It gives up after 100 requests, where it had
@@ -317,6 +319,13 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- DTLS accepts a ClientHello with a session ID, which a client sends to resume a session, and a Hello
+  without extensions (RFC 5246 §7.4.1.2). Such a client could not connect.
+- DTLS answers a Hello that cannot be decoded with a `decode_error` alert. It ignored a malformed
+  extension, and left the peer to time out over other errors.
+- DTLS handshake datagrams stay within the MTU set with `ConfigBuilder::with_mtu`. A long certificate
+  chain gave datagrams 25 bytes over it.
+- The DTLS client compares the server's Finished in constant time.
 - `NackGeneratorInterceptor` no longer requests a packet that RTX has already recovered, nor lost
   RTX and FEC packets (RFC 4588 §6.3; [#436](https://github.com/webrtc-rs/rtc/issues/436)). A very
   old packet no longer hides the loss of a newer one.

@@ -151,7 +151,7 @@ impl Flight for Flight5 {
                     }
                 };
 
-                if expected_verify_data != finished.verify_data {
+                if !::crypto::constant_time_eq(&expected_verify_data, &finished.verify_data) {
                     return Err((
                         Some(Alert {
                             alert_level: AlertLevel::Fatal,

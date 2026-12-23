@@ -63,9 +63,9 @@ pub struct RTCTransportStats {
     /// Either "client" or "server".
     pub dtls_role: RTCDtlsRole,
 
-    /// The negotiated TLS version.
+    /// The negotiated TLS version, as four upper case hexadecimal digits.
     ///
-    /// Typically "DTLS 1.2" for WebRTC.
+    /// `FEFD` is DTLS 1.2. Empty until the DTLS handshake is complete.
     pub tls_version: String,
 
     /// The negotiated DTLS cipher suite.
