@@ -220,9 +220,10 @@ pub enum CipherSuiteHash {
 }
 
 impl CipherSuiteHash {
-    pub(crate) fn size(&self) -> usize {
+    /// The HMAC the PRF of the suite is built on.
+    pub(crate) fn hmac_algorithm(&self) -> HmacAlgorithm {
         match *self {
-            CipherSuiteHash::Sha256 => 32,
+            CipherSuiteHash::Sha256 => HmacAlgorithm::Sha256,
         }
     }
 }

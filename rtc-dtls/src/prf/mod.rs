@@ -3,7 +3,7 @@ mod prf_test;
 
 use std::fmt;
 
-use crypto::{HashAlgorithm as CryptoHashAlgorithm, HmacAlgorithm, Mac, RTCCrypto};
+use crypto::{HashAlgorithm as CryptoHashAlgorithm, Mac, RTCCrypto, SecretVec};
 
 use crate::cipher_suite::CipherSuiteHash;
 use crate::content::ContentType;
@@ -73,65 +73,19 @@ pub(crate) fn prf_pre_master_secret(
     keypair.complete(public_key)
 }
 
-//  This PRF with the SHA-256 hash function is used for all cipher suites
-//  defined in this document and in TLS documents published prior to this
-//  document when TLS 1.2 is negotiated.  New cipher suites MUST explicitly
-//  specify a PRF and, in general, SHOULD use the TLS PRF with SHA-256 or a
-//  stronger standard hash function.
-//
-//     P_hash(secret, seed) = HMAC_hash(secret, A(1) + seed) +
-//                            HMAC_hash(secret, A(2) + seed) +
-//                            HMAC_hash(secret, A(3) + seed) + ...
-//
-//  A() is defined as:
-//
-//     A(0) = seed
-//     A(i) = HMAC_hash(secret, A(i-1))
-//
-//  P_hash can be iterated as many times as necessary to produce the
-//  required quantity of data.  For example, if P_SHA256 is being used to
-//  create 80 bytes of data, it will have to be iterated three times
-//  (through A(3)), creating 96 bytes of output data; the last 16 bytes
-//  of the final iteration will then be discarded, leaving 80 bytes of
-//  output data.
-//
-// https://tools.ietf.org/html/rfc4346w
-fn hmac_sha(
+/// The TLS 1.2 PRF (RFC 5246 section 5), which the provider computes. The parts of `seed` are
+/// joined.
+pub(crate) fn prf(
     crypto: &dyn RTCCrypto,
     h: CipherSuiteHash,
-    key: &[u8],
-    input: &[&[u8]],
-) -> Result<Vec<u8>> {
-    let algorithm = match h {
-        CipherSuiteHash::Sha256 => HmacAlgorithm::Sha256,
-    };
-    let mut output = vec![0; algorithm.output_len()];
-    crypto
-        .new_hmac(algorithm, key)
-        .and_then(|mut mac| mac.sign(input, &mut output))
-        .map_err(|error| Error::Crypto(error.to_string()))?;
-    Ok(output)
-}
-
-pub(crate) fn prf_p_hash(
-    crypto: &dyn RTCCrypto,
     secret: &[u8],
-    seed: &[u8],
-    requested_length: usize,
-    h: CipherSuiteHash,
-) -> Result<Vec<u8>> {
-    let mut last_round = seed.to_vec();
-    let mut out = vec![];
-
-    let iterations = ((requested_length as f64) / (h.size() as f64)).ceil() as usize;
-    for _ in 0..iterations {
-        last_round = hmac_sha(crypto, h, secret, &[&last_round])?;
-        let with_secret = hmac_sha(crypto, h, secret, &[&last_round, seed])?;
-
-        out.extend_from_slice(&with_secret);
-    }
-
-    Ok(out[..requested_length].to_vec())
+    label: &str,
+    seed: &[&[u8]],
+    length: usize,
+) -> Result<SecretVec> {
+    crypto
+        .tls12_prf(h.hmac_algorithm(), secret, label.as_bytes(), seed, length)
+        .map_err(|error| Error::Crypto(error.to_string()))
 }
 
 pub(crate) fn prf_extended_master_secret(
@@ -140,9 +94,8 @@ pub(crate) fn prf_extended_master_secret(
     session_hash: &[u8],
     h: CipherSuiteHash,
 ) -> Result<Vec<u8>> {
-    let mut seed = PRF_EXTENDED_MASTER_SECRET_LABEL.as_bytes().to_vec();
-    seed.extend_from_slice(session_hash);
-    prf_p_hash(crypto, pre_master_secret, &seed, 48, h)
+    let label = PRF_EXTENDED_MASTER_SECRET_LABEL;
+    prf(crypto, h, pre_master_secret, label, &[session_hash], 48).map(SecretVec::into_bytes)
 }
 
 pub(crate) fn prf_master_secret(
@@ -152,10 +105,16 @@ pub(crate) fn prf_master_secret(
     server_random: &[u8],
     h: CipherSuiteHash,
 ) -> Result<Vec<u8>> {
-    let mut seed = PRF_MASTER_SECRET_LABEL.as_bytes().to_vec();
-    seed.extend_from_slice(client_random);
-    seed.extend_from_slice(server_random);
-    prf_p_hash(crypto, pre_master_secret, &seed, 48, h)
+    let seed = [client_random, server_random];
+    prf(
+        crypto,
+        h,
+        pre_master_secret,
+        PRF_MASTER_SECRET_LABEL,
+        &seed,
+        48,
+    )
+    .map(SecretVec::into_bytes)
 }
 
 pub(crate) struct EncryptionKeyLengths {
@@ -172,18 +131,15 @@ pub(crate) fn prf_encryption_keys(
     lengths: EncryptionKeyLengths,
     h: CipherSuiteHash,
 ) -> Result<EncryptionKeys> {
-    let mut seed = PRF_KEY_EXPANSION_LABEL.as_bytes().to_vec();
-    seed.extend_from_slice(server_random);
-    seed.extend_from_slice(client_random);
-
-    let material = prf_p_hash(
+    let material = prf(
         crypto,
-        master_secret,
-        &seed,
-        (2 * lengths.mac) + (2 * lengths.key) + (2 * lengths.iv),
         h,
+        master_secret,
+        PRF_KEY_EXPANSION_LABEL,
+        &[server_random, client_random],
+        (2 * lengths.mac) + (2 * lengths.key) + (2 * lengths.iv),
     )?;
-    let mut key_material = &material[..];
+    let mut key_material = material.as_ref();
 
     let client_mac_key = key_material[..lengths.mac].to_vec();
     key_material = &key_material[lengths.mac..];
@@ -225,10 +181,7 @@ pub(crate) fn prf_verify_data(
             .hash(CryptoHashAlgorithm::Sha256, handshake_bodies)
             .map_err(|error| Error::Crypto(error.to_string()))?,
     };
-    let mut seed = label.as_bytes().to_vec();
-    seed.extend_from_slice(&result);
-
-    prf_p_hash(crypto, master_secret, &seed, 12, h)
+    prf(crypto, h, master_secret, label, &[&result], 12).map(SecretVec::into_bytes)
 }
 
 pub(crate) fn prf_verify_data_client(
