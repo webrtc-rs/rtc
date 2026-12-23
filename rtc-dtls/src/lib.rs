@@ -95,13 +95,16 @@ pub mod flight;
 pub mod fragment_buffer;
 /// The handshake message types and the cache that hashes them for `Finished`.
 pub mod handshake;
+mod handshake13;
 /// Handshake orchestration: state, roles and the verification callbacks.
 pub mod handshaker;
 mod negotiation;
 /// The pseudo-random function that expands the master secret into keys.
 pub mod prf;
+mod record13;
 /// The record layer: framing, sequence numbers and epochs.
 pub mod record_layer;
+mod reliability;
 /// Signature schemes, as negotiated for certificate verification.
 pub mod signature_hash_algorithm;
 /// The negotiated connection state: keys, sequence numbers and peer identity.

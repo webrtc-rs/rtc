@@ -62,7 +62,7 @@ impl ReplayDetector for SlidingWindowDetector {
         }
 
         if seq <= self.latest_seq {
-            if self.latest_seq >= self.window_size as u64 + seq {
+            if self.latest_seq - seq >= self.window_size as u64 {
                 return false;
             }
             if self.mask.bit((self.latest_seq - seq) as usize) != 0 {
