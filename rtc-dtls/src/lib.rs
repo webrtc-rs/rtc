@@ -95,6 +95,7 @@ pub mod flight;
 pub mod fragment_buffer;
 /// The handshake message types and the cache that hashes them for `Finished`.
 pub mod handshake;
+mod handshake13;
 /// Handshake orchestration: state, roles and the verification callbacks.
 pub mod handshaker;
 mod negotiation;

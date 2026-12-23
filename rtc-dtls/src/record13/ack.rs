@@ -4,7 +4,7 @@
 mod ack_test;
 
 use super::RecordNumber;
-use crate::alert::{AlertDescription, ProtocolError};
+use crate::alert::{AlertDescription, ProtocolError, ProtocolResult};
 
 /// Length of the list's own length.
 const LIST_HEADER_SIZE: usize = 2;
@@ -37,7 +37,7 @@ pub(crate) fn encode(numbers: &[RecordNumber]) -> Vec<u8> {
 /// # Errors
 ///
 /// Fails with `decode_error` if the content is malformed.
-pub(crate) fn decode(content: &[u8]) -> Result<Vec<RecordNumber>, ProtocolError> {
+pub(crate) fn decode(content: &[u8]) -> ProtocolResult<Vec<RecordNumber>> {
     let malformed = ProtocolError::new(AlertDescription::DecodeError, "malformed ACK");
     let Some((len, list)) = content.split_first_chunk::<LIST_HEADER_SIZE>() else {
         return Err(malformed);

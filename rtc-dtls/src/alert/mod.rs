@@ -164,6 +164,8 @@ pub(crate) struct ProtocolError {
     pub(crate) reason: &'static str,
 }
 
+pub(crate) type ProtocolResult<T> = std::result::Result<T, ProtocolError>;
+
 impl ProtocolError {
     pub(crate) const fn new(description: AlertDescription, reason: &'static str) -> Self {
         Self {
