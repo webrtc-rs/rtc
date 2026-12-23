@@ -18,7 +18,7 @@ use rtc::{
             media_engine::MediaEngine,
             setting_engine::{IceSpedMode, SettingEngineBuilder},
         },
-        event::{RTCDataChannelEvent, RTCPeerConnectionEvent, RTCTrackEvent},
+        event::{RTCDataChannelEvent, RTCErrorDetailType, RTCPeerConnectionEvent, RTCTrackEvent},
         message::RTCMessage,
         sdp::RTCSessionDescription,
         state::RTCPeerConnectionState,
@@ -665,7 +665,9 @@ impl Peer {
                         self.opened += 1;
                         self.channel = Some(id);
                     }
-                    RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnError(_)) => {
+                    RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnError(event)) => {
+                        let detail = event.error.error_detail;
+                        ensure!(detail == RTCErrorDetailType::SctpFailure, "{}", event.error);
                         self.errors += 1
                     }
                     RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnClose(_)) => {

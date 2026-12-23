@@ -310,7 +310,7 @@ async fn run_broadcaster(
                             );
                         }
                     }
-                    RTCTrackEvent::OnClose(_track_id) => {}
+                    RTCTrackEvent::OnEnded(_track_id) => {}
                     _ => {}
                 },
                 _ => {}

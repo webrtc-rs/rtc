@@ -343,7 +343,7 @@ async fn run(
                             println!("Track Open with rid: {}", rid);
                         }
                     }
-                    RTCTrackEvent::OnClose(track_id) => {
+                    RTCTrackEvent::OnEnded(track_id) => {
                         println!("Track closed: {}", track_id);
                         track_id2_receiver_id.remove(&track_id);
                     }

@@ -391,7 +391,7 @@ async fn run_peer_connection(
                         );
                     }
                 }
-                RTCPeerConnectionEvent::OnTrack(RTCTrackEvent::OnClose(_track_id)) => {}
+                RTCPeerConnectionEvent::OnTrack(RTCTrackEvent::OnEnded(_track_id)) => {}
                 _ => {}
             }
         }

@@ -335,7 +335,7 @@ async fn run(input_sdp_file: String, dtls: signal::DtlsVersions) -> Result<()> {
                     }
                     println!();
                 }
-                RTCPeerConnectionEvent::OnTrack(RTCTrackEvent::OnClose(track_id)) => {
+                RTCPeerConnectionEvent::OnTrack(RTCTrackEvent::OnEnded(track_id)) => {
                     println!("Track closed: {}", track_id);
                 }
                 _ => {}

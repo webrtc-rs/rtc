@@ -12,7 +12,9 @@ use rtc::dtls::curve::named_curve::NamedCurve::{self, X25519, X25519MlKem768};
 use rtc::peer_connection::certificate::{CertificateParams, RTCCertificate};
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
 use rtc::peer_connection::configuration::setting_engine::{IceSpedMode, SettingEngineBuilder};
-use rtc::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
+use rtc::peer_connection::event::{
+    RTCDataChannelEvent, RTCErrorDetailType, RTCPeerConnectionEvent,
+};
 use rtc::peer_connection::message::RTCMessage;
 use rtc::peer_connection::sdp::{RTCSdpType, RTCSessionDescription};
 use rtc::peer_connection::state::RTCPeerConnectionState;
@@ -103,7 +105,10 @@ impl Peer {
                     let mut channel = self.pc.data_channel(id).expect("it is open");
                     channel.send_text(now, self.addr.port().to_string())?;
                 }
-                RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnError(_)) => {
+                RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnError(event)) => {
+                    // The transport of the channel was closed with an error.
+                    assert_eq!(event.error.error_detail, RTCErrorDetailType::SctpFailure);
+                    assert!(!event.error.message.is_empty());
                     self.channel_ends.push("error");
                 }
                 RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnClose(_)) => {

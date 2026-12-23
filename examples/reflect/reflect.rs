@@ -341,7 +341,7 @@ async fn run(
                     RTCTrackEvent::OnOpen(init) => {
                         track_id2_receiver_id.insert(init.track_id, init.receiver_id);
                     }
-                    RTCTrackEvent::OnClose(_track_id) => {}
+                    RTCTrackEvent::OnEnded(_track_id) => {}
                     _ => {}
                 },
                 _ => {}

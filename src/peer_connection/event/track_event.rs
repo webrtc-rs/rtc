@@ -93,9 +93,8 @@ pub struct RTCTrackEventInit {
 /// # Lifecycle
 ///
 /// 1. `OnOpen` - Track is ready, contains initialization data
-/// 2. `OnError` - An error occurred with the track
-/// 3. `OnClosing` - Track is starting to close
-/// 4. `OnClose` - Track is fully closed
+/// 2. `OnMute` and `OnUnmute` - The remote peer pauses and resumes sending, any number of times
+/// 3. `OnEnded` - Track has ended, for good
 ///
 /// # Examples
 ///
@@ -112,11 +111,8 @@ pub struct RTCTrackEventInit {
 ///                 println!("Track opened: {:?}", init.track_id);
 ///                 // Start reading RTP packets
 ///             }
-///             RTCTrackEvent::OnError(track_id) => {
-///                 eprintln!("Track error: {:?}", track_id);
-///             }
-///             RTCTrackEvent::OnClose(track_id) => {
-///                 println!("Track closed: {:?}", track_id);
+///             RTCTrackEvent::OnEnded(track_id) => {
+///                 println!("Track ended: {:?}", track_id);
 ///                 // Clean up resources
 ///             }
 ///             _ => {}
@@ -176,23 +172,13 @@ pub enum RTCTrackEvent {
     /// the track, receiver, transceiver, and associated streams.
     OnOpen(RTCTrackEventInit),
 
-    /// An error occurred with the track.
-    ///
-    /// The track may still be usable depending on the error type.
-    OnError(MediaStreamTrackId),
-
-    /// Track is starting to close.
-    ///
-    /// The track is transitioning to the closing state.
-    OnClosing(MediaStreamTrackId),
-
-    /// Track has closed.
+    /// Track has ended.
     ///
     /// The track is no longer usable and resources should be cleaned up. It ends when its
     /// transceiver stops: through [`RTCRtpTransceiver::stop`](crate::rtp_transceiver::RTCRtpTransceiver::stop),
     /// a session description that rejects its media section, or closing the peer connection
     /// (W3C webrtc-pc, "stop sending and receiving").
-    OnClose(MediaStreamTrackId),
+    OnEnded(MediaStreamTrackId),
 
     /// Track is muted: the remote peer stopped sending on it, but may resume.
     ///
