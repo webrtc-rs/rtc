@@ -559,6 +559,38 @@ fn test_add_transceiver_from_kind_rejects_invalid_rid_mix() {
     assert!(matches!(result, Err(Error::ErrRTPSenderRidNil)));
 }
 
+/// The error names what is missing, as the direction is fine (rtc#445).
+#[test]
+fn test_add_transceiver_from_kind_needs_an_encoding_to_send() {
+    let mut pc = RTCPeerConnectionBuilder::new()
+        .with_media_engine(default_media_engine())
+        .build(Instant::now())
+        .expect("build peer connection");
+
+    for kind in [RtpCodecKind::Audio, RtpCodecKind::Video] {
+        for direction in [
+            RTCRtpTransceiverDirection::Sendonly,
+            RTCRtpTransceiverDirection::Sendrecv,
+        ] {
+            let init = RTCRtpTransceiverInit::default().with_direction(direction);
+            let error = pc
+                .add_transceiver_from_kind(kind, Some(init.clone()))
+                .expect_err("no encodings");
+            assert_eq!(
+                error,
+                Error::ErrPeerConnAddTransceiverFromKindNoSendEncodings
+            );
+            assert!(error.to_string().contains("send_encodings"), "{error}");
+
+            pc.add_transceiver_from_kind(
+                kind,
+                Some(init.with_send_encodings(vec![RTCRtpEncodingParameters::default()])),
+            )
+            .expect("one default encoding is enough");
+        }
+    }
+}
+
 #[test]
 fn test_add_transceiver_from_track_rejects_invalid_rid_mix() {
     let vp8 = video_codec(MIME_TYPE_VP8, 96);

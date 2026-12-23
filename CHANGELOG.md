@@ -269,6 +269,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   public API. A downstream graph no longer builds a second RustCrypto stack, `pem`, `bitflags`,
   `thiserror` 1 or `rand_core` 0.6 because of rtc. SRTP AES-CM/HMAC-SHA1 protect and unprotect
   run 35-49% faster on Apple silicon.
+- `add_transceiver_from_kind` with a sending direction and no `send_encodings` returns
+  `ErrPeerConnAddTransceiverFromKindNoSendEncodings`, and no longer `ErrInvalidDirection`
+  ([#445](https://github.com/webrtc-rs/rtc/issues/445)).
 
 ### Deprecated
 
