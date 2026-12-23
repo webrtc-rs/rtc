@@ -29,8 +29,8 @@ pub struct HandshakeMessageClientHello {
     pub(crate) cipher_suites: Vec<CipherSuiteId>,
     pub(crate) compression_methods: CompressionMethods,
     pub(crate) extensions: Vec<Extension>,
-    /// All extensions as received, for what `extensions` leaves out. Not used to send a hello, and
-    /// not compared.
+    /// All extensions as received, for what `extensions` leaves out. They are not compared, and only
+    /// sent if `extensions` is empty: in the second ClientHello of a client that offered DTLS 1.3.
     pub(crate) raw_extensions: Vec<RawExtension>,
 }
 
@@ -85,6 +85,14 @@ impl HandshakeMessageClientHello {
         HandshakeType::ClientHello
     }
 
+    fn raw_extensions_to_send(&self) -> &[RawExtension] {
+        if self.extensions.is_empty() {
+            &self.raw_extensions
+        } else {
+            &[]
+        }
+    }
+
     /// The encoded size of this message in bytes.
     pub fn size(&self) -> usize {
         let mut len = 0;
@@ -104,6 +112,9 @@ impl HandshakeMessageClientHello {
         len += 2;
         for extension in &self.extensions {
             len += extension.size();
+        }
+        for extension in self.raw_extensions_to_send() {
+            len += 4 + extension.data.len();
         }
 
         len
@@ -141,6 +152,11 @@ impl HandshakeMessageClientHello {
             let mut extension_writer = BufWriter::<&mut Vec<u8>>::new(extension_buffer.as_mut());
             for extension in &self.extensions {
                 extension.marshal(&mut extension_writer)?;
+            }
+            for extension in self.raw_extensions_to_send() {
+                extension_writer.write_u16::<BigEndian>(extension.extension_type)?;
+                extension_writer.write_u16::<BigEndian>(extension.data.len() as u16)?;
+                extension_writer.write_all(&extension.data)?;
             }
         }
 

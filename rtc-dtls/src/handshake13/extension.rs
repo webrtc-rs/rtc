@@ -27,6 +27,29 @@ pub(crate) const COOKIE: u16 = 44;
 pub(crate) const KEY_SHARE: u16 = 51;
 pub(crate) const RENEGOTIATION_INFO: u16 = 65281;
 
+/// What DTLS 1.2 needs in a ClientHello, besides the extensions of DTLS 1.3.
+pub(crate) fn only_for_dtls12(extended_master_secret: bool) -> Vec<RawExtension> {
+    let mut extensions = vec![
+        // Only the uncompressed format (RFC 8422 section 5.1.2).
+        RawExtension {
+            extension_type: EC_POINT_FORMATS,
+            data: vec![1, 0],
+        },
+        // It is not a renegotiation (RFC 5746 section 3.4).
+        RawExtension {
+            extension_type: RENEGOTIATION_INFO,
+            data: vec![0],
+        },
+    ];
+    if extended_master_secret {
+        extensions.push(RawExtension {
+            extension_type: EXTENDED_MASTER_SECRET,
+            data: vec![],
+        });
+    }
+    extensions
+}
+
 /// The message that extensions are in. An answer comes with the types of the extensions in the
 /// message it answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -14,7 +14,9 @@ use crate::extension::extension_use_srtp::ExtensionUseSrtp;
 use crate::extension::renegotiation_info::ExtensionRenegotiationInfo;
 use crate::handshake::handshake_message_client_hello::HandshakeMessageClientHello;
 use crate::handshake::handshake_random::HandshakeRandom;
+use crate::handshake13::message::ClientHello;
 use crate::record_layer::record_layer_header::PROTOCOL_VERSION1_2;
+use shared::error::Result;
 
 /// The first ClientHello of a client, kept for the second.
 ///
@@ -37,6 +39,23 @@ impl ClientOffer {
                 raw_extensions: vec![],
             },
         }
+    }
+
+    /// The offer of a ClientHello for both versions, which has been sent.
+    ///
+    /// # Errors
+    ///
+    /// Fails if DTLS 1.2 cannot send the same again.
+    pub(crate) fn from_sent(hello: &ClientHello) -> Result<Self> {
+        let body = hello.encode()?;
+        let mut hello = HandshakeMessageClientHello::unmarshal(&mut body.as_slice())?;
+        // It writes only what it knows otherwise.
+        hello.extensions.clear();
+        Ok(Self { hello })
+    }
+
+    pub(crate) fn random(&self) -> &HandshakeRandom {
+        &self.hello.random
     }
 
     /// The ClientHello to send, with `cookie` empty in the first one.

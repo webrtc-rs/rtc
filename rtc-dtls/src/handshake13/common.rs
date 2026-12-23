@@ -78,6 +78,8 @@ pub(crate) enum Action {
         handshake_type: HandshakeType,
         body: Vec<u8>,
     },
+    /// Go on with DTLS 1.2, which the server has selected.
+    UseDtls12,
     /// Send a HelloRetryRequest. It is sent again only if the client asks again.
     SendRetry { body: Vec<u8> },
     /// Write with new keys.

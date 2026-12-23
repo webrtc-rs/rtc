@@ -258,6 +258,11 @@ impl TrafficKeys {
         }
     }
 
+    /// The number of the next plaintext record.
+    pub(crate) fn next_plaintext_number(&self) -> u64 {
+        self.next_plaintext_number
+    }
+
     /// Makes a record with the next number of `epoch`.
     ///
     /// # Errors

@@ -268,8 +268,8 @@ mod dtls13 {
 
     #[test]
     fn what_does_not_work_is_an_error() {
-        let mixed = config().with_version_range(DtlsVersion::V1_2, DtlsVersion::V1_3);
-        assert!(mixed.build(true, None).is_err());
+        let reversed = config().with_version_range(DtlsVersion::V1_3, DtlsVersion::V1_2);
+        assert!(reversed.build(true, None).is_err());
         let psk = config().with_psk(Some(Arc::new(|_: &[u8]| Ok(vec![1]))));
         assert!(psk.build(true, None).is_err());
         // The only scheme is one for certificates.
@@ -280,6 +280,46 @@ mod dtls13 {
         let p384 = vec![SignatureScheme::EcdsaWithP384AndSha384];
         let server = config().with_signature_schemes(p384).build(false, None);
         assert_eq!(server.err(), Some(Error::ErrNoAvailableSignatureSchemes));
+    }
+
+    #[test]
+    fn a_range_keeps_the_versions_that_work() {
+        use DtlsVersion::{V1_2, V1_3};
+        let both = || config().with_version_range(V1_2, V1_3);
+        let range = |builder: ConfigBuilder, is_client| {
+            let config = builder.build(is_client, None).unwrap();
+            assert_eq!(
+                config.local_cipher_suites.is_empty(),
+                config.min_version == V1_3
+            );
+            assert_eq!(
+                config.local_cipher_suites13.is_empty(),
+                config.max_version == V1_2
+            );
+            (config.min_version, config.max_version)
+        };
+        let dtls12 = CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256;
+        let dtls13 = CipherSuiteId::Tls_Aes_256_Gcm_Sha384;
+        for is_client in [true, false] {
+            let suites = |ids| range(both().with_cipher_suites(ids), is_client);
+            assert_eq!(range(both(), is_client), (V1_2, V1_3));
+            assert_eq!(suites(vec![dtls12, dtls13]), (V1_2, V1_3));
+            assert_eq!(suites(vec![dtls12]), (V1_2, V1_2));
+            assert_eq!(suites(vec![dtls13]), (V1_3, V1_3));
+        }
+
+        let psk = both()
+            .with_certificates(vec![])
+            .with_cipher_suites(vec![CipherSuiteId::Tls_Psk_With_Aes_128_Gcm_Sha256])
+            .with_psk(Some(Arc::new(|_: &[u8]| Ok(vec![1]))))
+            .with_psk_identity_hint(Some(vec![1]));
+        assert_eq!(range(psk, true), (V1_2, V1_2));
+        // This suite needs an RSA key, which the server does not have.
+        let rsa = CipherSuiteId::Tls_Ecdhe_Rsa_With_Aes_128_Gcm_Sha256;
+        let server = both().with_cipher_suites(vec![rsa, dtls13]);
+        assert_eq!(range(server, false), (V1_3, V1_3));
+        let nothing = both().with_cipher_suites(vec![rsa]).build(false, None);
+        assert_eq!(nothing.err(), Some(Error::ErrNoAvailableCipherSuites));
     }
 
     #[test]

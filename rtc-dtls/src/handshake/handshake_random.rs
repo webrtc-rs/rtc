@@ -30,7 +30,22 @@ impl Default for HandshakeRandom {
     }
 }
 
+/// The end of the random of a server that selects DTLS 1.2 (`DOWNGRD`, 1) or an older version
+/// (`DOWNGRD`, 0) although it has DTLS 1.3 (RFC 9846 section 4.2.3).
+const DOWNGRADE_TO_DTLS12: [u8; 8] = *b"DOWNGRD\x01";
+const DOWNGRADE_TO_OLDER: [u8; 8] = *b"DOWNGRD\x00";
+
 impl HandshakeRandom {
+    pub(crate) fn mark_downgrade(&mut self) {
+        let start = RANDOM_BYTES_LENGTH - DOWNGRADE_TO_DTLS12.len();
+        self.random_bytes[start..].copy_from_slice(&DOWNGRADE_TO_DTLS12);
+    }
+
+    pub(crate) fn is_downgrade(&self) -> bool {
+        self.random_bytes.ends_with(&DOWNGRADE_TO_DTLS12)
+            || self.random_bytes.ends_with(&DOWNGRADE_TO_OLDER)
+    }
+
     /// The encoded size of this message in bytes.
     pub fn size(&self) -> usize {
         4 + RANDOM_BYTES_LENGTH

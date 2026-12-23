@@ -14,6 +14,10 @@ rand = "0.10.0"
 [dependencies.rtc-dtls]
 path = ".."
 
+[dependencies.shared]
+package = "rtc-shared"
+path = "../../rtc-shared"
+
 # Prevent this from interfering with workspaces
 [workspace]
 members = ["."]
@@ -217,6 +221,13 @@ bench = false
 [[bin]]
 name = "state_unmarshal_binary"
 path = "fuzz_targets/state_unmarshal_binary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "endpoint_read"
+path = "fuzz_targets/endpoint_read.rs"
 test = false
 doc = false
 bench = false

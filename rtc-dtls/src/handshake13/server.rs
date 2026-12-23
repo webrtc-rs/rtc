@@ -12,7 +12,7 @@ use super::extension::{
 use super::message::{
     CertificateRequest, ClientHello, HELLO_RETRY_REQUEST_RANDOM, Message, ServerHello,
 };
-use crate::alert::AlertDescription;
+use crate::alert::{AlertDescription, ProtocolResult};
 use crate::config::{ClientAuthType, CookieExchange, HandshakeConfig};
 use crate::conn::COOKIE_LENGTH;
 use crate::curve::named_curve::NamedCurve;
@@ -409,6 +409,18 @@ impl ServerHandshake {
     }
 }
 
+/// The versions in `supported_versions`, if it is there. Then only these count (RFC 9846 section
+/// 4.3.1).
+pub(crate) fn offered_versions(hello: &ClientHello) -> ProtocolResult<Option<Vec<u16>>> {
+    let versions: Vec<RawExtension> = hello
+        .extensions
+        .iter()
+        .filter(|extension| extension.extension_type == SUPPORTED_VERSIONS)
+        .cloned()
+        .collect();
+    Ok(Extensions::parse(&versions, Context::ClientHello)?.supported_versions)
+}
+
 /// Whether the client offers DTLS 1.3. This has to be the first check, as the other rules are
 /// those of that version.
 fn check_version(hello: &ClientHello) -> StepResult<()> {
@@ -421,14 +433,7 @@ fn check_version(hello: &ClientHello) -> StepResult<()> {
     if hello.legacy_version != LEGACY_VERSION {
         return Err(unsupported());
     }
-    let versions: Vec<RawExtension> = hello
-        .extensions
-        .iter()
-        .filter(|extension| extension.extension_type == SUPPORTED_VERSIONS)
-        .cloned()
-        .collect();
-    let versions = Extensions::parse(&versions, Context::ClientHello)?.supported_versions;
-    if versions.is_some_and(|versions| versions.contains(&VERSION_DTLS13)) {
+    if offered_versions(hello)?.is_some_and(|versions| versions.contains(&VERSION_DTLS13)) {
         Ok(())
     } else {
         Err(unsupported())
