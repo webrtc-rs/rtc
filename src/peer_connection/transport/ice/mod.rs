@@ -193,16 +193,12 @@ impl IceTransport {
 
     /// Role indicates the current role of the ICE transport.
     pub(crate) fn role(&self) -> RTCIceRole {
-        if self.agent.role() {
-            RTCIceRole::Controlling
-        } else {
-            RTCIceRole::Controlled
-        }
+        self.agent.role().into()
     }
 
     /// set current role of the ICE transport.
     pub(crate) fn set_role(&mut self, role: RTCIceRole) {
-        self.agent.set_role(role == RTCIceRole::Controlling);
+        self.agent.set_role(role.into());
     }
 
     pub(crate) fn state(&self) -> RTCIceTransportState {
@@ -259,7 +255,7 @@ impl IceTransport {
         self.agent.set_remote_lite(remote_ice_parameters.ice_lite);
         self.agent.start_connectivity_checks(
             now,
-            local_ice_role == RTCIceRole::Controlling,
+            local_ice_role.into(),
             remote_ice_parameters.username_fragment,
             remote_ice_parameters.password,
         )?;

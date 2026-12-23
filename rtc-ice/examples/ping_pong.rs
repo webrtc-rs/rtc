@@ -9,7 +9,7 @@ use rtc_ice::candidate::candidate_host::CandidateHostConfig;
 use rtc_ice::candidate::*;
 use rtc_ice::crypto;
 use rtc_ice::state::*;
-use rtc_ice::{Credentials, Event};
+use rtc_ice::{Credentials, Event, Role};
 use sansio::Protocol;
 use shared::error::Error;
 use shared::{TransportContext, TransportMessage, TransportProtocol};
@@ -269,7 +269,11 @@ async fn main() -> Result<(), Error> {
 
     ice_agent.start_connectivity_checks(
         Instant::now(),
-        cli.controlling,
+        if cli.controlling {
+            Role::Controlling
+        } else {
+            Role::Controlled
+        },
         remote_ufrag,
         remote_pwd,
     )?;

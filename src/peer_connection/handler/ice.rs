@@ -127,8 +127,8 @@ impl<'a> IceHandler<'a> {
                     // Update transport stats for selected candidate pair change
                     self.stats.transport.on_selected_candidate_pair_changed(key);
                 }
-                ::ice::Event::RoleChange(is_controlling) => {
-                    self.stats.transport.on_ice_role_changed(is_controlling);
+                ::ice::Event::RoleChange(role) => {
+                    self.stats.transport.on_ice_role_changed(role.into());
                 }
                 _ => {}
             }

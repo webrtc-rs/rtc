@@ -132,6 +132,27 @@ fn assert_inbound_message_integrity(
     Ok(())
 }
 
+/// Which of the two agents chooses the pair that is used (RFC 8445 section 6.1.1).
+#[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Role {
+    /// The agent nominates the pair.
+    Controlling,
+    /// The agent waits for the other one to nominate the pair.
+    #[default]
+    Controlled,
+}
+
+impl Role {
+    fn from_controlling(is_controlling: bool) -> Self {
+        if is_controlling {
+            Self::Controlling
+        } else {
+            Self::Controlled
+        }
+    }
+}
+
 /// What the agent reports to its caller.
 #[non_exhaustive]
 pub enum Event {
@@ -142,14 +163,15 @@ pub enum Event {
     /// Media should be sent on this pair from now on.
     SelectedCandidatePairChange(Box<Candidate>, Box<Candidate>),
     /// Emitted when the ICE role switches due to a role conflict (RFC 8445 §7.3.1.1).
-    /// The bool is `true` if the agent is now controlling, `false` if now controlled.
-    RoleChange(bool),
+    /// It carries the new role of this agent.
+    RoleChange(Role),
     /// A DTLS packet arrived embedded in an authenticated connectivity check
     /// (see [`crate::sped`]).
     ///
     /// If it arrived in a request, the success response to that request is withheld until
     /// this event is taken; hand the reply flight to [`Agent::send_handshake_flight`] before
     /// the next `poll_write`, so that the response carries it.
+    #[doc(hidden)]
     EmbeddedDtlsPacket(DtlsPacket),
 }
 
@@ -359,7 +381,7 @@ impl Agent {
         let mut agent = Self {
             crypto_provider,
             tie_breaker,
-            is_controlling: config.is_controlling,
+            is_controlling: config.role == Role::Controlling,
             lite: config.lite,
             remote_lite: false,
 
@@ -765,16 +787,16 @@ impl Agent {
             .unwrap_or(&self.ufrag_pwd.local_credentials)
     }
 
-    /// Whether this agent is the controlling one, which decides nomination.
-    pub fn role(&self) -> bool {
-        self.is_controlling
+    /// The role of this agent, which decides nomination.
+    pub fn role(&self) -> Role {
+        Role::from_controlling(self.is_controlling)
     }
 
-    /// Sets the controlling role.
+    /// Sets the role.
     ///
     /// Determined by which side offered; the two agents must not agree, or nomination stalls.
-    pub fn set_role(&mut self, is_controlling: bool) {
-        self.is_controlling = is_controlling;
+    pub fn set_role(&mut self, role: Role) {
+        self.is_controlling = role == Role::Controlling;
     }
 
     /// The agent's current connection state.
@@ -894,16 +916,16 @@ impl Agent {
     pub fn start_connectivity_checks(
         &mut self,
         now: Instant,
-        is_controlling: bool,
+        role: Role,
         remote_ufrag: String,
         remote_pwd: String,
     ) -> Result<()> {
         debug!(
-            "Started agent: isControlling? {}, remoteUfrag: {}, remotePwd: {}",
-            is_controlling, remote_ufrag, remote_pwd
+            "Started agent: role: {:?}, remoteUfrag: {}",
+            role, remote_ufrag
         );
         self.set_remote_credentials(remote_ufrag, remote_pwd)?;
-        self.is_controlling = is_controlling;
+        self.set_role(role);
         self.start(now);
 
         self.update_connection_state(now, ConnectionState::Checking);
@@ -1508,7 +1530,7 @@ impl Agent {
 
         self.event_outs.push_back(TaggedEvent {
             now,
-            event: Event::RoleChange(self.is_controlling),
+            event: Event::RoleChange(self.role()),
         });
     }
 

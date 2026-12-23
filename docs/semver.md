@@ -34,6 +34,12 @@ One exception: **the `rustls` types that the feature `turn-tls` brings in are no
 move to a new version of it. `TurnTlsConfig::new` with `TurnTlsTrust::Roots` names no such type, and is
 covered.
 
+Items with `#[doc(hidden)]` are not covered either. They are public only because `rtc` needs them from
+another crate of this workspace. In `rtc-ice` these are the `sped` module, `Event::EmbeddedDtlsPacket` and the
+six methods of `Agent` for SPED: `start_sped`, `send_handshake_flight`, `conclude_sped`,
+`discard_handshake_flight`, `acknowledge_direct_dtls_packet` and `sped_status`. An application turns SPED on
+with `SettingEngineBuilder::with_ice_sped`, which is covered.
+
 No other public item names a type of `rustls` or `rcgen`. `CertificateDer` is from `rustls-pki-types`, which is
 at 1.x.
 
