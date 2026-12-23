@@ -33,18 +33,26 @@ fn hosts_that_are_not_names_are_rejected() {
 
 #[test]
 fn trust_debug_names_only_the_variant() {
-    let trust = TurnTlsTrust::Roots(Arc::new(rustls::RootCertStore::empty()));
+    let trust = TurnTlsTrust::Roots(vec![]);
     assert_eq!(format!("{trust:?}"), "Roots");
 }
 
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
 #[test]
-fn an_empty_root_store_is_refused() {
-    let trust = TurnTlsTrust::Roots(Arc::new(rustls::RootCertStore::empty()));
+fn a_list_without_trust_anchors_is_refused() {
     assert!(matches!(
-        TurnTlsConfig::new(trust),
+        TurnTlsConfig::new(TurnTlsTrust::Roots(vec![])),
         Err(TurnTlsConfigError::NoTrustAnchors)
     ));
+}
+
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+#[test]
+fn a_trust_anchor_that_cannot_be_parsed_is_refused() {
+    let anchor = CertificateDer::from(vec![0x30, 0x03, 0x02, 0x01, 0x00]);
+    let error = TurnTlsConfig::new(TurnTlsTrust::Roots(vec![anchor])).unwrap_err();
+    assert!(matches!(error, TurnTlsConfigError::InvalidTrustAnchor(_)));
+    assert!(std::error::Error::source(&error).is_some());
 }
 
 #[test]
@@ -228,10 +236,7 @@ mod with_test_server {
             Err(TurnTlsConfigError::Rustls(_))
         ));
         assert!(matches!(
-            TurnTlsConfig::with_crypto_provider(
-                TurnTlsTrust::Roots(Arc::new(rustls::RootCertStore::empty())),
-                built_in_provider(),
-            ),
+            TurnTlsConfig::with_crypto_provider(TurnTlsTrust::Roots(vec![]), built_in_provider(),),
             Err(TurnTlsConfigError::NoTrustAnchors)
         ));
     }
@@ -331,13 +336,12 @@ mod with_test_server {
     #[test]
     fn a_verifier_can_replace_the_root_store() {
         let ca = TestCa::generate();
-        let TurnTlsTrust::Roots(roots) = ca.trust() else {
-            panic!("the test CA trusts by root store");
-        };
-        let verifier =
-            rustls::client::WebPkiServerVerifier::builder_with_provider(roots, built_in_provider())
-                .build()
-                .unwrap();
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            ca.roots(),
+            built_in_provider(),
+        )
+        .build()
+        .unwrap();
         let config = TurnTlsConfig::new(TurnTlsTrust::Verifier(verifier)).unwrap();
         let mut server = ca.server(&["turn.example.com"]);
         assert!(handshake(&config, "turn.example.com", &mut server).is_ok());
