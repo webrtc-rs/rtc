@@ -297,20 +297,20 @@ impl MediaDescription {
 #[non_exhaustive]
 pub struct RangedPort {
     /// The first port number.
-    pub value: isize,
+    pub value: u16,
     /// How many consecutive ports the media uses, for `<port>/<count>` form.
-    pub range: Option<isize>,
+    pub range: Option<u32>,
 }
 
 impl RangedPort {
     /// Sets [`value`](Self::value).
-    pub fn with_value(mut self, value: isize) -> Self {
+    pub fn with_value(mut self, value: u16) -> Self {
         self.value = value;
         self
     }
 
     /// Sets [`range`](Self::range).
-    pub fn with_range(mut self, range: isize) -> Self {
+    pub fn with_range(mut self, range: u32) -> Self {
         self.range = Some(range);
         self
     }

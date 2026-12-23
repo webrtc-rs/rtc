@@ -64,9 +64,9 @@ pub struct Address {
     /// The address itself: a host name, IPv4/IPv6 literal, or multicast group.
     pub address: String,
     /// The multicast TTL, for multicast addresses.
-    pub ttl: Option<isize>,
+    pub ttl: Option<u8>,
     /// The number of consecutive multicast addresses in the range.
-    pub range: Option<isize>,
+    pub range: Option<u32>,
 }
 
 impl Address {
@@ -77,13 +77,13 @@ impl Address {
     }
 
     /// Sets [`ttl`](Self::ttl).
-    pub fn with_ttl(mut self, ttl: isize) -> Self {
+    pub fn with_ttl(mut self, ttl: u8) -> Self {
         self.ttl = Some(ttl);
         self
     }
 
     /// Sets [`range`](Self::range).
-    pub fn with_range(mut self, range: isize) -> Self {
+    pub fn with_range(mut self, range: u32) -> Self {
         self.range = Some(range);
         self
     }

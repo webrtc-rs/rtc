@@ -723,3 +723,82 @@ fn test_unmarshal_real_safari_offer() -> Result<()> {
     );
     Ok(())
 }
+
+/// `sdp` with `o` as its `o=` line and `m` as its only `m=` line.
+fn sdp_with(o: &str, m: &str) -> String {
+    format!("v=0\r\no={o}\r\ns=-\r\nt=0 0\r\nm={m}\r\n")
+}
+
+fn parse(sdp: &str) -> Result<SessionDescription> {
+    SessionDescription::unmarshal(&mut Cursor::new(sdp.as_bytes()))
+}
+
+#[test]
+fn test_unmarshal_port_limits() -> Result<()> {
+    let origin = "- 1 2 IN IP4 127.0.0.1";
+    let sdp = sdp_with(origin, "audio 65535/4294967295 RTP/AVP 0");
+    let parsed = parse(&sdp)?;
+    let port = &parsed.media_descriptions[0].media_name.port;
+    assert_eq!((port.value, port.range), (u16::MAX, Some(u32::MAX)));
+    assert_eq!(parsed.marshal(), sdp);
+
+    for port in ["65536", "-1", "9/4294967296", "9/-1"] {
+        let sdp = sdp_with(origin, &format!("audio {port} RTP/AVP 0"));
+        assert!(parse(&sdp).is_err(), "{port}");
+    }
+    Ok(())
+}
+
+#[test]
+fn test_unmarshal_origin_limits() -> Result<()> {
+    let media = "audio 9 RTP/AVP 0";
+    let max = u64::MAX;
+    let sdp = sdp_with(&format!("- {max} {max} IN IP4 127.0.0.1"), media);
+    let parsed = parse(&sdp)?;
+    assert_eq!(parsed.origin.session_id, max);
+    assert_eq!(parsed.origin.session_version, max);
+    assert_eq!(parsed.marshal(), sdp);
+
+    let too_large = "18446744073709551616";
+    for origin in [format!("- {too_large} 1"), format!("- 1 {too_large}")] {
+        let sdp = sdp_with(&format!("{origin} IN IP4 127.0.0.1"), media);
+        assert!(parse(&sdp).is_err(), "{origin}");
+    }
+    Ok(())
+}
+
+/// The lines with numbers as Chrome and Firefox write them.
+#[test]
+fn test_unmarshal_numbers_of_browsers() -> Result<()> {
+    let media = "video 9 UDP/TLS/RTP/SAVPF 96 97";
+    for (origin, id, version) in [
+        (
+            "- 4215775240449105457 2 IN IP4 127.0.0.1",
+            4215775240449105457,
+            2,
+        ),
+        (
+            "mozilla...THIS_IS_SDPARTA-99.0 8847547619928269125 0 IN IP4 0.0.0.0",
+            8847547619928269125,
+            0,
+        ),
+    ] {
+        let sdp = sdp_with(origin, media);
+        let parsed = parse(&sdp)?;
+        assert_eq!(parsed.origin.session_id, id);
+        assert_eq!(parsed.origin.session_version, version);
+        assert_eq!(parsed.media_descriptions[0].media_name.port.value, 9);
+        assert_eq!(parsed.marshal(), sdp);
+    }
+    Ok(())
+}
+
+/// A TTL is 0 to 255 (RFC 8866 section 5.7).
+#[test]
+fn test_marshal_multicast_address() {
+    let address = Address::default()
+        .with_address("233.252.0.1".to_owned())
+        .with_ttl(u8::MAX)
+        .with_range(u32::MAX);
+    assert_eq!(address.to_string(), "233.252.0.1/255/4294967295");
+}
