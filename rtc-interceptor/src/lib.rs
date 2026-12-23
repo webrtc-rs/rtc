@@ -288,42 +288,17 @@ pub use cc::interceptor::{
     DEFAULT_PRUNE_HORIZON as CONGESTION_CONTROL_DEFAULT_PRUNE_HORIZON,
 };
 pub use event::{InterceptorEvent, TaggedInterceptorEvent};
-pub use flexfec::bit_array::BitArray;
-pub use flexfec::coverage::{MAX_FEC_PACKETS, MAX_MEDIA_PACKETS, ProtectionCoverage};
-pub use flexfec::draft03::decoder::{FlexFec03Decoder, ParseError as FlexFecParseError};
-pub use flexfec::draft03::encoder::FlexFec03Encoder;
 pub use flexfec::draft03::receiver::{FlexFec03ReceiveBuilder, FlexFec03ReceiveInterceptor};
 pub use flexfec::draft03::sender::{
     DEFAULT_NUM_FEC_PACKETS, DEFAULT_NUM_MEDIA_PACKETS, FlexFec03SendBuilder,
     FlexFec03SendInterceptor,
 };
-pub use gcc::arrival_group::{
-    ArrivalGroup, ArrivalGroupAccumulator, DEFAULT_BURST_INTERVAL as GCC_DEFAULT_BURST_INTERVAL,
-    InterGroupDelay,
-};
 pub use gcc::estimator::{
     DEFAULT_INITIAL_BITRATE as GCC_INITIAL_BITRATE, DEFAULT_MAX_BITRATE as GCC_MAX_BITRATE,
     DEFAULT_MIN_BITRATE as GCC_MIN_BITRATE, Gcc,
 };
-pub use gcc::kalman::Kalman;
-pub use gcc::loss::{
-    DEFAULT_HIGH_LOSS as GCC_HIGH_LOSS, DEFAULT_LOSS_INTERVAL as GCC_LOSS_INTERVAL,
-    DEFAULT_LOW_LOSS as GCC_LOW_LOSS, LossController,
-};
-pub use gcc::overuse::{DEFAULT_OVERUSE_TIME as GCC_DEFAULT_OVERUSE_TIME, OveruseDetector, Usage};
-pub use gcc::rate_calc::{DEFAULT_WINDOW as GCC_RATE_WINDOW, RateCalculator};
-pub use gcc::rate_control::{
-    DEFAULT_DECREASE_FACTOR as GCC_DECREASE_FACTOR, DEFAULT_INCREASE_FACTOR as GCC_INCREASE_FACTOR,
-    DEFAULT_RATE_CONTROL_INTERVAL as GCC_RATE_CONTROL_INTERVAL, RateController,
-};
-pub use gcc::slope::{DelayTrend, SlopeEstimator};
-pub use gcc::state::RateControlState;
-pub use gcc::threshold::{AdaptiveThreshold, DEFAULT_INITIAL_MS as GCC_THRESHOLD_INITIAL_MS};
 pub use intervalpli::generator::{
     DEFAULT_INTERVAL as INTERVAL_PLI_DEFAULT_INTERVAL, IntervalPliInterceptor,
-};
-pub use jitterbuffer::buffer::{
-    JitterBuffer, JitterBufferStats, Rejected, State as JitterBufferState,
 };
 pub use jitterbuffer::receiver::{
     DEFAULT_CAPACITY as JITTER_BUFFER_DEFAULT_CAPACITY,
@@ -333,7 +308,6 @@ pub use nack::generator::{NackGeneratorBuilder, NackGeneratorInterceptor};
 pub use nack::responder::{NackResponderBuilder, NackResponderInterceptor};
 pub use nack::rtx::RtxReceiverInterceptor;
 pub use noop::NoopInterceptor;
-pub use pacing::pacer::{MIN_BURST_BITS as PACER_MIN_BURST_BITS, Pacer};
 pub use pacing::sender::{
     DEFAULT_BITRATE as PACER_DEFAULT_BITRATE, DEFAULT_QUEUE_LIMIT as PACER_DEFAULT_QUEUE_LIMIT,
     PacerBuilder, PacerInterceptor,
@@ -344,15 +318,12 @@ pub use packet::{
 pub use registry::Registry;
 pub use report::receiver::{ReceiverReportBuilder, ReceiverReportInterceptor};
 pub use report::sender::{SenderReportBuilder, SenderReportInterceptor};
-pub use rfc8888::recorder::CcFeedbackRecorder;
 pub use rfc8888::sender::{
     DEFAULT_INTERVAL as RFC8888_DEFAULT_INTERVAL,
     DEFAULT_MAX_REPORT_SIZE as RFC8888_DEFAULT_MAX_REPORT_SIZE, Rfc8888Builder, Rfc8888Interceptor,
 };
 pub use role::Role;
-pub use rtpfb::acknowledgement::{Acknowledgement, PacketReport, Report};
-pub use rtpfb::convert::{convert_ccfb, convert_twcc};
-pub use rtpfb::history::History;
+pub use rtpfb::acknowledgement::PacketReport;
 pub use slot::{Place, Slot};
 pub use stream_info::{RTCPFeedback, RTPHeaderExtension, StreamInfo};
 pub use twcc::receiver::{TwccReceiverBuilder, TwccReceiverInterceptor};

@@ -55,6 +55,8 @@ impl FlexFec03SendBuilder {
     ///
     /// Larger blocks cost less bandwidth per protected packet and recover later, since the block
     /// is only sent once it is full.
+    ///
+    /// The packet masks of FlexFEC have room for 110. With more than that there are no repair packets.
     pub fn with_num_media_packets(mut self, num_media_packets: u32) -> Self {
         self.num_media_packets = num_media_packets;
         self
@@ -63,7 +65,7 @@ impl FlexFec03SendBuilder {
     /// How many repair packets each block produces.
     ///
     /// This is what the block can survive: *n* repair packets recover up to *n* losses, spread
-    /// across the block by the interleaving.
+    /// across the block by the interleaving. There are at most 110.
     pub fn with_num_fec_packets(mut self, num_fec_packets: u32) -> Self {
         self.num_fec_packets = num_fec_packets;
         self

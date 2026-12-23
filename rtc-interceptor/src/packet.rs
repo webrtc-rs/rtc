@@ -95,7 +95,7 @@ pub enum Attribute {
     ///
     /// Rides inbound, on the feedback that produced it, so the pacer reads it on the way past. A
     /// bitrate is connection state rather than a property of the packet carrying it — it travels
-    /// this way because the chain hands on packets, and no events yet.
+    /// this way because there are no [`InterceptorEvent`](crate::InterceptorEvent)s yet.
     TargetBitrateChanged(TargetBitrate),
 
     /// The fraction of packets that the remote reported lost, from 0 to 1, as the congestion

@@ -76,7 +76,9 @@ pub struct PacketReport {
     /// enqueued it — see the chain contract's rule 3, since a pacer's queueing delay counted as
     /// network delay is exactly what corrupts a bandwidth estimate.
     pub departure: Instant,
-    /// When it arrived, on the receiver's clock. See [`Acknowledgement::arrival`].
+    /// When it arrived, on the receiver's clock. Only the differences between
+    /// arrivals mean something, since the clocks are not synchronised. `None` if it was lost, or if it
+    /// was received without a usable arrival time.
     pub arrival: Option<Duration>,
     /// The ECN marking the receiver observed.
     pub ecn: Ecn,

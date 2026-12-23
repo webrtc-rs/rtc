@@ -39,7 +39,8 @@ pub const DEFAULT_MAX_BITRATE: f64 = 100_000_000.0;
 /// - **D3 — one clamp.** Applied once, here, from configuration. Upstream clamps inside the loss
 ///   controller to a hard-coded 100 kb/s–100 Mb/s *and* again in the rate controller to the
 ///   configured range, and the two disagree.
-/// - **D4 — loss may move the target alone.** See [`LossController`].
+/// - **D4 — loss may move the target alone.** Upstream computes a target from the loss, but applies it
+///   only when the delay changes, so a path that loses without queueing is never slowed down.
 /// - **No hidden headroom.** [`target_bitrate`](Self::target_bitrate) is what the pacer is asked
 ///   for. Upstream's pacer silently multiplies by 1.5. Here a pacer empties its queue faster than
 ///   the target only if it is told to, with

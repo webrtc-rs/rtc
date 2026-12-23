@@ -166,16 +166,6 @@ impl PacerInterceptor {
         }
     }
 
-    /// The pacing bucket, for a bandwidth estimator to drive.
-    pub fn pacer(&self) -> &LeakyBucket {
-        &self.pacer
-    }
-
-    /// The pacing bucket, mutably — this is where `set_target_bitrate` is reached.
-    pub fn pacer_mut(&mut self) -> &mut LeakyBucket {
-        &mut self.pacer
-    }
-
     /// How many packets are waiting to be released.
     pub fn queued(&self) -> usize {
         self.queue.len()
