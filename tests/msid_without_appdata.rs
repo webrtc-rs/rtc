@@ -133,7 +133,7 @@ fn remote_tracks(pc: &mut RTCPeerConnection) -> Result<Vec<(String, String, Stri
     let mut tracks = vec![];
     for id in pc.get_transceivers().collect::<Vec<_>>() {
         let transceiver = pc.rtp_transceiver(id).context("transceiver")?;
-        let mid = transceiver.mid().clone().unwrap_or_default();
+        let mid = transceiver.mid().unwrap_or_default().to_owned();
         let Some(receiver) = transceiver.receiver() else {
             continue;
         };

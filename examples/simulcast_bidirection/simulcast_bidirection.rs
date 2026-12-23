@@ -278,7 +278,7 @@ async fn run(
     // section this sender was matched with (RFC 8843 section 15).
     let mid = peer_connection
         .rtp_transceiver(sender_id.into())
-        .and_then(|t| t.mid().clone())
+        .and_then(|t| t.mid().map(str::to_owned))
         .ok_or_else(|| anyhow::anyhow!("the video sender has no negotiated mid"))?;
 
     // Output the answer in base64 so we can paste it in browser

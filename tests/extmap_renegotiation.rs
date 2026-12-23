@@ -124,7 +124,7 @@ fn receiver_extensions(pc: &mut RTCPeerConnection, mid: &str) -> BTreeMap<u16, S
         .into_iter()
         .find_map(|id| {
             let transceiver = pc.rtp_transceiver(id).unwrap();
-            (transceiver.mid().as_deref() == Some(mid)).then(|| transceiver.receiver().unwrap())
+            (transceiver.mid() == Some(mid)).then(|| transceiver.receiver().unwrap())
         })
         .unwrap();
     pc.rtp_receiver(receiver)

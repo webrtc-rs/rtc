@@ -824,7 +824,7 @@ async fn a_refused_offer_changes_nothing() -> Result<()> {
         assert!(!transceiver.stopped(), "{what}");
         assert_eq!(
             transceiver.current_direction(),
-            RTCRtpTransceiverDirection::Sendrecv,
+            Some(RTCRtpTransceiverDirection::Sendrecv),
             "{what}"
         );
         media(&mut sides, [true, true]).await.context(what)?;
