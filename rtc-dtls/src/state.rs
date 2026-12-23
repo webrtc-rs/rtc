@@ -3,6 +3,7 @@ use super::conn::*;
 use super::curve::named_curve::*;
 use super::extension::extension_use_srtp::SrtpProtectionProfile;
 use super::handshake::handshake_random::*;
+use super::negotiation::ClientOffer;
 use super::prf::*;
 use crypto::RTCCryptoProvider;
 use crypto::SecretVec;
@@ -40,6 +41,8 @@ pub struct State {
     pub(crate) named_curve: NamedCurve,
     pub(crate) local_keypair: Option<NamedCurveKeypair>,
     pub(crate) cookie: Vec<u8>,
+    /// What this client offered, from its first ClientHello on.
+    pub(crate) client_offer: Option<ClientOffer>,
     pub(crate) handshake_send_sequence: isize,
     pub(crate) handshake_recv_sequence: isize,
     pub(crate) server_name: String,
@@ -98,6 +101,7 @@ impl State {
             named_curve: NamedCurve::Unsupported,
             local_keypair: None,
             cookie: vec![],
+            client_offer: None,
             handshake_send_sequence: 0,
             handshake_recv_sequence: 0,
             server_name: "".to_string(),

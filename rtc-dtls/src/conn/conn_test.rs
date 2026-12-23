@@ -150,8 +150,8 @@ async fn test_sequence_number_overflow_on_handshake() -> Result<()> {
 
                         cipher_suites: vec![CipherSuiteId::Tls_Psk_With_Aes_128_Gcm_Sha256],
                         compression_methods: default_compression_methods(),
-                        extensions: vec![],
-                    },
+                        extensions: vec![], raw_extensions: vec![],
+},
                 ))),
             ),
             should_encrypt: false,
@@ -1738,8 +1738,8 @@ async fn test_server_timeout() -> Result<()> {
                 random,
                 cipher_suites,
                 compression_methods: default_compression_methods(),
-                extensions,
-            },
+                extensions, raw_extensions: vec![],
+},
         ))),
     );
 
@@ -1866,8 +1866,8 @@ async fn test_protocol_version_validation() -> Result<()> {
                                 CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
                             ],
                             compression_methods: default_compression_methods(),
-                            extensions: vec![],
-                        },
+                            extensions: vec![], raw_extensions: vec![],
+},
                     ))),
                 )],
             ),
@@ -1886,8 +1886,8 @@ async fn test_protocol_version_validation() -> Result<()> {
                                     CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
                                 ],
                                 compression_methods: default_compression_methods(),
-                                extensions: vec![],
-                            },
+                                extensions: vec![], raw_extensions: vec![],
+},
                         ))),
                     ),
                     {
@@ -1903,8 +1903,8 @@ async fn test_protocol_version_validation() -> Result<()> {
                                     CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
                                 ],
                                 compression_methods: default_compression_methods(),
-                                extensions: vec![],
-                            },
+                                extensions: vec![], raw_extensions: vec![],
+},
                         ));
                         handshake.handshake_header.message_sequence = 1;
                         let mut record_layer =
@@ -2006,8 +2006,8 @@ async fn test_protocol_version_validation() -> Result<()> {
                             random: random.clone(),
                             cipher_suite: CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
                             compression_method: default_compression_methods().ids[0],
-                            extensions: vec![],
-                        },
+                            extensions: vec![], raw_extensions: vec![],
+},
                     ));
                     handshake.handshake_header.message_sequence = 1;
                     let mut record =
@@ -2249,8 +2249,8 @@ async fn send_client_hello(
 
         cipher_suites: vec![CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256],
         compression_methods: default_compression_methods(),
-        extensions,
-    }));
+        extensions, raw_extensions: vec![],
+}));
     h.handshake_header.message_sequence = sequence_number as u16;
 
     let mut record = RecordLayer::new(PROTOCOL_VERSION1_2, 0, Content::Handshake(h));

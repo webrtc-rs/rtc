@@ -52,6 +52,7 @@ fn test_handshake_message_client_hello() -> Result<()> {
                 elliptic_curves: vec![NamedCurve::X25519],
             },
         )],
+        raw_extensions: vec![],
     };
 
     let mut reader = BufReader::new(raw_client_hello.as_slice());
@@ -153,7 +154,7 @@ fn malformed_known_extension_is_refused() {
 }
 
 #[test]
-fn unknown_extension_is_ignored() -> Result<()> {
+fn unknown_extension_is_only_kept_raw() -> Result<()> {
     let raw = client_hello(
         &[],
         &[0xc0, 0x2b],
@@ -161,5 +162,18 @@ fn unknown_extension_is_ignored() -> Result<()> {
     );
     let hello = HandshakeMessageClientHello::unmarshal(&mut raw.as_slice())?;
     assert_eq!(hello.extensions.len(), 1);
+    assert_eq!(
+        hello.raw_extensions,
+        [
+            RawExtension {
+                extension_type: 0xaaaa,
+                data: vec![0],
+            },
+            RawExtension {
+                extension_type: 10,
+                data: vec![0, 2, 0, 0x1d],
+            },
+        ]
+    );
     Ok(())
 }

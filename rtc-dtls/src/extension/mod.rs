@@ -170,18 +170,20 @@ impl Extension {
     }
 }
 
+/// An extension as it was received, known to this crate or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RawExtension {
+    pub(crate) extension_type: u16,
+    pub(crate) data: Vec<u8>,
+}
+
 /// Reads the extension block at the end of a hello message. A hello may end without one
 /// [RFC5246 Section-7.4.1.2], which is the same as an empty block.
 ///
-/// Extensions this crate does not implement are left out.
-///
 /// # Errors
 ///
-/// Fails if the block, or an extension this crate implements, is malformed.
-pub(crate) fn unmarshal_extensions<R: Read>(
-    reader: &mut R,
-    hello: HandshakeType,
-) -> Result<Vec<Extension>> {
+/// Fails if the block is malformed.
+pub(crate) fn unmarshal_raw_extensions<R: Read>(reader: &mut R) -> Result<Vec<RawExtension>> {
     let mut block_len = [0u8; 2];
     if reader.read(&mut block_len[..1])? == 0 {
         return Ok(vec![]);
@@ -196,27 +198,48 @@ pub(crate) fn unmarshal_extensions<R: Read>(
         let [type_high, type_low, len_high, len_low, ..] = *rest else {
             return Err(Error::ErrBufferTooSmall);
         };
-        let extension_len = 4 + u16::from_be_bytes([len_high, len_low]) as usize;
-        let Some((mut extension, others)) = rest.split_at_checked(extension_len) else {
+        let extension_len = u16::from_be_bytes([len_high, len_low]) as usize;
+        let Some((data, others)) = rest[4..].split_at_checked(extension_len) else {
             return Err(Error::ErrBufferTooSmall);
         };
         rest = others;
+        extensions.push(RawExtension {
+            extension_type: u16::from_be_bytes([type_high, type_low]),
+            data: data.to_vec(),
+        });
+    }
 
-        let extension_type = u16::from_be_bytes([type_high, type_low]);
-        match ExtensionValue::from(extension_type) {
+    Ok(extensions)
+}
+
+/// Parses the extensions of a hello message. Those this crate does not implement are left out.
+///
+/// # Errors
+///
+/// Fails if an extension this crate implements is malformed.
+pub(crate) fn parse_extensions(
+    raw_extensions: &[RawExtension],
+    hello: HandshakeType,
+) -> Result<Vec<Extension>> {
+    let mut extensions = vec![];
+    for raw in raw_extensions {
+        match ExtensionValue::from(raw.extension_type) {
             ExtensionValue::Unsupported => {
-                log::debug!("ignored unsupported extension {extension_type}");
+                log::debug!("ignored unsupported extension {}", raw.extension_type);
                 continue;
             }
             // A server that used the name says so with an empty extension [RFC6066 Section-3].
             ExtensionValue::ServerName
-                if hello == HandshakeType::ServerHello && [len_high, len_low] == [0, 0] =>
+                if hello == HandshakeType::ServerHello && raw.data.is_empty() =>
             {
                 continue;
             }
             _ => {}
         }
-        match Extension::unmarshal(&mut extension) {
+        let mut encoded = raw.extension_type.to_be_bytes().to_vec();
+        encoded.extend((raw.data.len() as u16).to_be_bytes());
+        encoded.extend(&raw.data);
+        match Extension::unmarshal(&mut encoded.as_slice()) {
             Ok(extension) => extensions.push(extension),
             // RFC 6066 leaves room for names that are not host names.
             Err(Error::ErrInvalidSniFormat) => log::debug!("ignored unknown server name type"),

@@ -97,6 +97,7 @@ pub mod fragment_buffer;
 pub mod handshake;
 /// Handshake orchestration: state, roles and the verification callbacks.
 pub mod handshaker;
+mod negotiation;
 /// The pseudo-random function that expands the master secret into keys.
 pub mod prf;
 /// The record layer: framing, sequence numbers and epochs.

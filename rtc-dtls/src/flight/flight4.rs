@@ -682,6 +682,7 @@ impl Flight for Flight4 {
                         },
                         compression_method: default_compression_methods().ids[0],
                         extensions,
+                        raw_extensions: vec![],
                     },
                 ))),
             ),
