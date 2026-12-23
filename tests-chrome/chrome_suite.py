@@ -19,6 +19,10 @@ PAIR = "ice::b08_b09_ice_tcp_native_pair"
 GROUPS = "ABCDEF"
 API = "chrome_integration"
 EXAMPLES = "chrome_examples"
+# The values of the --dtls argument of the examples, and the tlsVersion that Chrome then reports.
+DTLS = {"dtls12": "FEFD", "dtls13": "FEFC", "both": "FEFC"}
+# Every case with dtls12, and those marked `all_dtls` in the manifest with all three values.
+PLANNED = "planned"
 
 
 def require(condition, message):
@@ -154,7 +158,7 @@ def prebuild(package, selected):
                         "--example", "turn_server_udp"], check=True)
 
 
-def classify(row, log, code):
+def classify(row, log, code, dtls=None):
     """A successful process alone is insufficient, e.g. an empty libtest filter."""
     starts = re.findall(r"^test ([\w:]+) \.\.\. ", log, re.M)
     if code or starts != [row["test"]] or log.count("test result: ok. 1 passed;") != 1:
@@ -165,15 +169,21 @@ def classify(row, log, code):
     limits = [line for line in log.splitlines() if "CHROME_UNSUPPORTED " in line]
     if row["proof"] != "native" and "CHROME_STARTED " not in log:
         return "failed", "Chrome launch evidence missing"
+    versions = re.findall(r"CHROME_DTLS (\w+)", log)
+    if dtls and row["proof"] == "browser" and not versions and not limits:
+        return "failed", "DTLS version evidence missing"
+    if dtls and any(v != DTLS[dtls] for v in versions):
+        return "failed", f"DTLS versions {versions} with --dtls {dtls}"
     if limits:
         return "unsupported", " ".join(limits)
     return row["proof"], ""
 
 
-def run_one(binary, row, seed, heavy):
+def run_one(binary, row, seed, heavy, dtls=None):
     cmd = [binary, row["test"], "--ignored", "--exact", "--nocapture",
            "--test-threads=1", "--format=pretty", "--color=never"]
-    env = dict(os.environ, CHROME_TEST_SEED=str(seed), CHROME_TEST_LOAD="extended" if heavy else "normal")
+    env = dict(os.environ, CHROME_TEST_SEED=str(seed), CHROME_TEST_LOAD="extended" if heavy else "normal",
+               CHROME_EXAMPLES_DTLS=dtls or "")
     with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, errors="replace", start_new_session=True) as process:
         try:
@@ -184,7 +194,7 @@ def run_one(binary, row, seed, heavy):
             print(log, flush=True)
             return "failed", "case exceeded 360 seconds", []
     print(log, flush=True)
-    status, reason = classify(row, log, process.returncode)
+    status, reason = classify(row, log, process.returncode, dtls)
     return status, reason, re.findall(r"CHROME_VARIANT ([a-z-]+)", log)
 
 
@@ -212,6 +222,19 @@ def select(cases, args):
         require(len({r["test"] for r in rows}) == len(args.only), "Duplicate selection")
     require(rows, "Empty scenario selection")
     return rows
+
+
+def dtls_modes(row, modes):
+    """The examples run once per value of --dtls. The API cases choose their versions themselves."""
+    if row["suite"] != EXAMPLES:
+        return [None]
+    if modes == [PLANNED]:
+        return list(DTLS) if row.get("all_dtls") else ["dtls12"]
+    return modes
+
+
+def label(result):
+    return result["id"] + (f" with --dtls {result['dtls']}" if result["dtls"] else "")
 
 
 def scenario_ids(row):
@@ -249,7 +272,7 @@ def summarize(rows, gaps):
              f"{sum(r['suite'] == EXAMPLES for r in rows)} example runs, "
              f"{sum(r['suite'] == API for r in rows)} API runs",
              ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))]
-    lines.extend(f"- {r['id']} ({r['outcome']}) {r['reason']}" for r in rows if r["reason"])
+    lines.extend(f"- {label(r)} ({r['outcome']}) {r['reason']}" for r in rows if r["reason"])
     lines.extend(f"- {key} through {gap['expires']} — {gap['reason']}" for key, gap in gaps.items())
     text = "\n\n".join(lines)
     print(text)
@@ -269,14 +292,14 @@ def execute(args, plan, cases):
                   artifacts=f"{url}/actions/runs/{run}#artifacts" if run else str(args.report.resolve()))
     rows = report["results"]
     for index in range(args.repeat):
-        order = selected.copy()
+        order = [(row, dtls) for row in selected for dtls in dtls_modes(row, args.dtls)]
         seed = args.seed + index
         if args.risk or args.repeat > 1:
             random.Random(seed).shuffle(order)
-        for row in order:
+        for row, dtls in order:
             pair = [row["paired"]["target"]] if "paired" in row else []
             rows.append(dict(id=row["id"], scenarios=scenario_ids(row), suite=row["suite"], test=row["test"], lane=row["lane"],
-                             targets=[row["target"], *pair], runtime=row["runtime"], seed=seed,
+                             targets=[row["target"], *pair], runtime=row["runtime"], seed=seed, dtls=dtls,
                              variants={v: "blocked" for v in row.get("variants", [])},
                              started=False, completed=False, seconds=0, outcome="blocked",
                              reason="Not started"))
@@ -295,25 +318,25 @@ def execute(args, plan, cases):
         raise
     for result in rows:
         row = cases[result["test"]]
-        print(f"Starting {row['id']} with seed {result['seed']}", flush=True)
+        print(f"Starting {label(result)} with seed {result['seed']}", flush=True)
         result.update(started=True, reason="Interrupted")
         save(path, report)
         start = time.monotonic()
-        status, reason, observed = run_one(binaries[row["suite"]], row, result["seed"], extended)
+        status, reason, observed = run_one(binaries[row["suite"]], row, result["seed"], extended, result["dtls"])
         for variant in result["variants"]:
             result["variants"][variant] = "passed" if observed.count(variant) == 1 else "failed"
         result.update(outcome=status, reason=reason, completed=True,
                       seconds=round(time.monotonic() - start, 3))
         save(path, report)
     summarize(rows, plan["gaps"])
-    validate_results(cases, selected, rows, args.repeat, strict)
+    validate_results(cases, selected, rows, args.dtls, args.repeat, strict)
 
 
-def validate_results(cases, selected, rows, repeat=1, strict=False):
-    expected = Counter({r["id"]: repeat for r in selected})
-    require(rows and Counter(r["id"] for r in rows) == expected, "Missing, duplicate or extra results")
-    keys = [(r["id"], r["seed"]) for r in rows]
-    require(len(set(keys)) == len(keys), "Duplicate scenario and seed")
+def validate_results(cases, selected, rows, modes, repeat=1, strict=False):
+    expected = Counter({(r["id"], dtls): repeat for r in selected for dtls in dtls_modes(r, modes)})
+    require(rows and Counter((r["id"], r["dtls"]) for r in rows) == expected, "Missing, duplicate or extra results")
+    keys = [(r["id"], r["dtls"], r["seed"]) for r in rows]
+    require(len(set(keys)) == len(keys), "Duplicate scenario, DTLS versions and seed")
     for result in rows:
         row = cases[result["test"]]
         require(row["id"] == result["id"] and result["suite"] == row["suite"]
@@ -322,10 +345,10 @@ def validate_results(cases, selected, rows, repeat=1, strict=False):
         require(result["scenarios"] == scenario_ids(row), "Missing paired scenario")
         require(result["targets"] == targets and result["runtime"] == row["runtime"], "Wrong target or runtime")
         require(result["variants"] == {v: "passed" for v in row.get("variants", [])},
-                f"Incomplete variant evidence for {row['id']}")
-        require(result["started"] and result["completed"], f"Incomplete {row['id']}")
+                f"Incomplete variant evidence for {label(result)}")
+        require(result["started"] and result["completed"], f"Incomplete {label(result)}")
         require(not mandatory_failure(row, result["outcome"], strict),
-                f"{row['id']} {result['outcome']} {result['reason']}")
+                f"{label(result)} {result['outcome']} {result['reason']}")
 
 
 def aggregate(directory, plan, cases):
@@ -337,9 +360,9 @@ def aggregate(directory, plan, cases):
         require(all(report[k] == v for k, v in expected.items()), f"Wrong revision for {lane}")
         require(report["browser"] and report["os"] and report["provider"] == "ring", "Missing environment")
         rows = report["results"]
-        validate_results(cases, [r for r in cases.values() if r["lane"] == lane], rows)
+        validate_results(cases, [r for r in cases.values() if r["lane"] == lane], rows, [PLANNED])
         combined.extend(rows)
-    validate_results(cases, list(cases.values()), combined)
+    validate_results(cases, list(cases.values()), combined, [PLANNED])
     summarize(combined, plan["gaps"])
 
 
@@ -357,11 +380,16 @@ def main(root):
     mode.add_argument("--sources", action="store_true")
     parser.add_argument("--seed", type=int, default=417)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--dtls", nargs="+", choices=[*DTLS, PLANNED], default=["dtls12"],
+                        help="run every example case with each of these values of --dtls. planned: "
+                             "dtls12, and all three for the cases that the manifest marks")
     parser.add_argument("--extended", action="store_true", help="use the scheduled load profile")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--report", type=Path, default=Path("target/chrome/report.json"))
     args = parser.parse_args()
     require(args.repeat >= 1, "Repeat count must be positive")
+    require(len(set(args.dtls)) == len(args.dtls), "Duplicate DTLS versions")
+    require(PLANNED not in args.dtls or len(args.dtls) == 1, "planned stands alone")
     if args.sources:
         for name, digest in source_hashes().items():
             print(f'"{name}" = "{digest}"')

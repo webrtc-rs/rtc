@@ -194,6 +194,16 @@ impl Chrome {
                         "dialog: {}",
                         params["message"].as_str().unwrap_or_default()
                     )),
+                    // The init script reports the version of every connection.
+                    Some("Runtime.consoleAPICalled")
+                        if params["args"][0]["value"] == "CHROME_DTLS" =>
+                    {
+                        let version = params["args"][1]["value"].as_str().unwrap_or("none");
+                        eprintln!("CHROME_DTLS {version}");
+                        let expected = crate::process::expected_tls_version();
+                        (version != expected)
+                            .then(|| format!("DTLS version {version}, expected {expected}"))
+                    }
                     _ => None,
                 };
                 if let Some(problem) = problem {

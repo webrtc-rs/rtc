@@ -60,6 +60,17 @@ class GateTests(unittest.TestCase):
         self.assertEqual(suite.classify(row, log, 0)[0], "failed")
         self.assertEqual(suite.classify(row, log + "CHROME_VARIANT layer-b\n", 0)[0], "browser")
 
+    def test_wrong_or_missing_dtls_version(self):
+        row = dict(test="x::demo", proof="browser")
+        log = "test x::demo ... CHROME_STARTED x\nok\ntest result: ok. 1 passed;"
+        for dtls, version in suite.DTLS.items():
+            seen = log + f"\nCHROME_DTLS {version}\n"
+            other = {"FEFD": "FEFC", "FEFC": "FEFD"}[version]
+            with self.subTest(dtls=dtls):
+                self.assertEqual(suite.classify(row, seen, 0, dtls)[0], "browser")
+                self.assertEqual(suite.classify(row, log, 0, dtls)[0], "failed")
+                self.assertEqual(suite.classify(row, seen + f"CHROME_DTLS {other}\n", 0, dtls)[0], "failed")
+
     def test_hardware_and_native_exceptions_are_narrow(self):
         hevc = dict(proof="browser", gap="hevc")
         self.assertFalse(suite.mandatory_failure(hevc, "unsupported", False))
@@ -80,22 +91,26 @@ class GateTests(unittest.TestCase):
                     targets = [row["target"]]
                     if "paired" in row:
                         targets.append(row["paired"]["target"])
-                    report["results"].append(dict(
+                    report["results"].extend(dict(
                         test=row["test"], id=row["id"], suite=row["suite"], scenarios=suite.scenario_ids(row), targets=targets,
-                        runtime=row["runtime"], seed=417, lane=lane, started=True, completed=True,
+                        runtime=row["runtime"], seed=417, dtls=dtls, lane=lane, started=True, completed=True,
                         variants={v: "passed" for v in row.get("variants", [])},
-                        outcome=row["proof"], reason=""))
+                        outcome=row["proof"], reason="")
+                        for dtls in suite.dtls_modes(row, [suite.PLANNED]))
                 suite.save(directory / f"{lane}.json", report)
             suite.aggregate(directory, self.plan, self.cases)
             path = directory / "A.json"
             original = json.loads(path.read_text())
-            for issue in ("sha", "rtc_sha", "missing", "duplicate", "failed", "blocked", "interrupted"):
+            for issue in ("sha", "rtc_sha", "missing", "duplicate", "failed", "blocked", "interrupted", "dtls13", "both"):
                 bad = deepcopy(original)
                 rows = bad["results"]
                 if issue in revision:
                     bad[issue] = "wrong"
                 elif issue == "missing":
                     rows.pop()
+                elif issue in ("dtls13", "both"):
+                    self.assertTrue(any(r["dtls"] == issue for r in rows))
+                    bad["results"] = [r for r in rows if r["dtls"] != issue]
                 elif issue == "duplicate":
                     rows.append(rows[0])
                 elif issue == "interrupted":

@@ -61,7 +61,7 @@ jobs:
       - uses: ./.github/actions/chrome
         with:
           lane: ${{ matrix.group }}
-          selection: --run ${{ matrix.group }}
+          selection: --run ${{ matrix.group }} --dtls planned
 
   chrome_coverage:
     name: Chrome coverage
