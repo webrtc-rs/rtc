@@ -50,15 +50,16 @@ impl CipherSuite13 {
         max_sealed: u64::MAX,
     };
 
+    /// All of them. The favourite is the one that RFC 9846 section 9.1 requires.
+    pub(crate) const DEFAULT: [Self; 3] = [
+        Self::AES_128_GCM_SHA256,
+        Self::AES_256_GCM_SHA384,
+        Self::CHACHA20_POLY1305_SHA256,
+    ];
+
     /// The suite with this ID, or `None` if it is not one of DTLS 1.3.
     pub(crate) fn from_id(id: CipherSuiteId) -> Option<Self> {
-        [
-            Self::AES_128_GCM_SHA256,
-            Self::AES_256_GCM_SHA384,
-            Self::CHACHA20_POLY1305_SHA256,
-        ]
-        .into_iter()
-        .find(|suite| suite.id == id)
+        Self::DEFAULT.into_iter().find(|suite| suite.id == id)
     }
 
     pub(crate) fn supported_by(self, crypto: &dyn RTCCrypto) -> bool {

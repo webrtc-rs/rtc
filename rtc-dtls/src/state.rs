@@ -1,10 +1,12 @@
 use super::cipher_suite::*;
+use super::config::DtlsVersion;
 use super::conn::*;
 use super::curve::named_curve::*;
 use super::extension::extension_use_srtp::SrtpProtectionProfile;
 use super::handshake::handshake_random::*;
 use super::negotiation::ClientOffer;
 use super::prf::*;
+use super::record13::cipher_suite::CipherSuite13;
 use crypto::RTCCryptoProvider;
 use crypto::SecretVec;
 use rkyv::{Archive, Deserialize, Serialize};
@@ -54,7 +56,16 @@ pub struct State {
     /// Set by the server once it has verified the client's Certificate, ClientKeyExchange and
     /// CertificateVerify: the handshake sequence that follows them.
     pub(crate) client_flight_seq: Option<isize>,
+    /// Set once a DTLS 1.3 handshake is complete.
+    pub(crate) established13: Option<Established13>,
     //pub(crate) replay_detector: Vec<Box<dyn ReplayDetector>>,
+}
+
+/// What DTLS 1.3 keeps of a handshake. The fields of [`State`] for keys, sequence numbers and random
+/// values are those of DTLS 1.2.
+pub(crate) struct Established13 {
+    pub(crate) suite: CipherSuite13,
+    pub(crate) exporter_secret: SecretVec,
 }
 
 #[derive(Archive, Serialize, Deserialize, PartialEq, Debug)]
@@ -111,12 +122,16 @@ impl State {
             local_key_signature: vec![],
             peer_certificates_verified: false,
             client_flight_seq: None,
+            established13: None,
         }
     }
 }
 
 impl State {
     fn serialize(&self) -> Result<SerializedState> {
+        if self.established13.is_some() {
+            return Err(Error::ErrUnsupportedProtocolVersion);
+        }
         let mut local_rand = vec![];
         {
             let mut writer = BufWriter::<&mut Vec<u8>>::new(local_rand.as_mut());
@@ -245,7 +260,7 @@ impl State {
     ///
     /// # Errors
     ///
-    /// Fails if the state is incomplete.
+    /// Fails if the state is incomplete, or is that of a DTLS 1.3 connection.
     pub fn marshal_binary(&self) -> Result<Vec<u8>> {
         let serialized = self.serialize()?;
 
@@ -289,8 +304,20 @@ impl State {
         self.is_client
     }
 
+    /// The protocol version, once the cipher suite has been negotiated.
+    pub fn version(&self) -> Option<DtlsVersion> {
+        if self.established13.is_some() {
+            Some(DtlsVersion::V1_3)
+        } else {
+            self.cipher_suite.as_ref().map(|_| DtlsVersion::V1_2)
+        }
+    }
+
     /// The active cipher suite, once one has been negotiated.
     pub fn cipher_suite_id(&self) -> Option<CipherSuiteId> {
+        if let Some(established) = &self.established13 {
+            return Some(established.suite.id);
+        }
         self.cipher_suite
             .as_ref()
             .map(|cipher_suite| cipher_suite.id())
@@ -304,18 +331,31 @@ impl State {
     }
 
     /// Exports `length` bytes of keying material from an established session, as defined in
-    /// RFC 5705.
+    /// RFC 5705, and for DTLS 1.3 in RFC 9846 section 7.5.
     ///
     /// # Errors
     ///
-    /// Returns an error before the handshake completes, when `context` is non-empty, when the
-    /// label is reserved by TLS, or when the negotiated cipher suite is unavailable.
+    /// Returns an error before the handshake completes, when `context` is non-empty with DTLS 1.2,
+    /// when the label is reserved by TLS, or when the negotiated cipher suite is unavailable.
     pub fn export_keying_material(
         &self,
         label: &str,
         context: &[u8],
         length: usize,
     ) -> Result<SecretVec> {
+        if let Some(established) = &self.established13 {
+            if INVALID_KEYING_LABELS.contains(&label) {
+                return Err(Error::ReservedExportKeyingMaterial);
+            }
+            return established.suite.kdf.export(
+                self.crypto_provider.crypto(),
+                &established.exporter_secret,
+                label.as_bytes(),
+                context,
+                length,
+            );
+        }
+
         if self.local_epoch == 0 {
             return Err(Error::HandshakeInProgress);
         } else if !context.is_empty() {

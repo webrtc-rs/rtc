@@ -23,8 +23,9 @@ use crate::conn::{
 use crate::crypto::*;
 use crate::curve::named_curve::NamedCurve;
 use crate::extension::extension_use_srtp::SrtpProtectionProfile;
-use crate::signature_hash_algorithm::{SignatureScheme, parse_signature_schemes};
-use crypto::RTCCryptoProvider;
+use crate::record13::cipher_suite::CipherSuite13;
+use crate::signature_hash_algorithm::{RSA_PSS_SCHEMES, SignatureScheme, parse_signature_schemes};
+use crypto::{RTCCrypto, RTCCryptoProvider};
 use log::warn;
 use shared::error::*;
 use std::collections::HashMap;
@@ -60,6 +61,10 @@ pub struct ConfigBuilder {
     server_name: String,
     mtu: usize,
     replay_protection_window: usize,
+    min_version: DtlsVersion,
+    max_version: DtlsVersion,
+    cookie_exchange: CookieExchange,
+    named_curves: Vec<NamedCurve>,
 }
 
 impl Default for ConfigBuilder {
@@ -86,6 +91,10 @@ impl Default for ConfigBuilder {
             server_name: String::default(),
             mtu: 0,
             replay_protection_window: 0,
+            min_version: DtlsVersion::V1_2,
+            max_version: DtlsVersion::V1_2,
+            cookie_exchange: CookieExchange::default(),
+            named_curves: vec![],
         }
     }
 }
@@ -110,6 +119,9 @@ impl ConfigBuilder {
 
     /// cipher_suites is a list of supported cipher suites.
     /// If cipher_suites is nil, a default list is used
+    ///
+    /// The suites of DTLS 1.2 and 1.3 are different ones. When 1.3 is allowed, suites of 1.2 do not
+    /// limit it: the default list is used unless there is one of 1.3 as well.
     pub fn with_cipher_suites(mut self, cipher_suites: Vec<CipherSuiteId>) -> Self {
         self.cipher_suites = cipher_suites;
         self
@@ -280,6 +292,52 @@ impl ConfigBuilder {
         self.replay_protection_window = replay_protection_window;
         self
     }
+
+    /// The protocol versions to allow. The default is DTLS 1.2 only.
+    ///
+    /// For now, both have to be the same: a connection cannot choose between them yet.
+    pub fn with_version_range(mut self, min: DtlsVersion, max: DtlsVersion) -> Self {
+        self.min_version = min;
+        self.max_version = max;
+        self
+    }
+
+    /// Whether a DTLS 1.3 server makes every client prove its address. It does by default.
+    pub fn with_cookie_exchange(mut self, cookie_exchange: CookieExchange) -> Self {
+        self.cookie_exchange = cookie_exchange;
+        self
+    }
+
+    /// The groups for the key exchange, the favourite first. A DTLS 1.3 client sends a key for the
+    /// first one, so a server that supports others only costs a round trip.
+    pub fn with_named_curves(mut self, named_curves: Vec<NamedCurve>) -> Self {
+        self.named_curves = named_curves;
+        self
+    }
+}
+
+/// A version of the protocol.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum DtlsVersion {
+    /// DTLS 1.2 (RFC 6347).
+    V1_2,
+    /// DTLS 1.3 (RFC 9147).
+    V1_3,
+}
+
+/// Whether a DTLS 1.3 server sends a cookie that the client has to repeat (RFC 9147 section 5.1).
+///
+/// It costs a round trip. A server that sends its flight without it can be made to send a lot to
+/// a forged address. DTLS 1.2 is not affected by this.
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CookieExchange {
+    /// Every client has to repeat a cookie.
+    #[default]
+    Always,
+    /// The address was verified by other means, such as ICE.
+    Never,
 }
 
 pub(crate) const DEFAULT_MTU: usize = 1200; // bytes
@@ -354,6 +412,17 @@ impl ConfigBuilder {
     }
 
     fn validate(&self, is_client: bool) -> Result<()> {
+        if self.min_version != self.max_version {
+            return Err(Error::Other(
+                "choosing between DTLS versions is not supported yet".to_owned(),
+            ));
+        }
+        if self.max_version == DtlsVersion::V1_3 && self.psk.is_some() {
+            return Err(Error::Other(
+                "pre-shared keys are only supported with DTLS 1.2".to_owned(),
+            ));
+        }
+
         if is_client && self.psk.is_some() && self.psk_identity_hint.is_none() {
             return Err(Error::ErrPskAndIdentityMustBeSetForClient);
         }
@@ -379,9 +448,31 @@ impl ConfigBuilder {
             ));
         }
 
-        self.offered_cipher_suites(is_client)?;
+        if self.min_version == DtlsVersion::V1_2 {
+            self.offered_cipher_suites(is_client)?;
+        }
 
         Ok(())
+    }
+
+    /// The suites for DTLS 1.3.
+    fn cipher_suites13(&self, crypto: &dyn RTCCrypto) -> Result<Vec<CipherSuite13>> {
+        if self.max_version < DtlsVersion::V1_3 {
+            return Ok(vec![]);
+        }
+        let mut suites: Vec<CipherSuite13> = self
+            .cipher_suites
+            .iter()
+            .filter_map(|id| CipherSuite13::from_id(*id))
+            .collect();
+        if suites.is_empty() {
+            suites = CipherSuite13::DEFAULT.to_vec();
+        }
+        suites.retain(|suite| suite.supported_by(crypto));
+        if suites.is_empty() {
+            return Err(Error::ErrNoAvailableCipherSuites);
+        }
+        Ok(suites)
     }
 
     /// build handshake config
@@ -402,34 +493,50 @@ impl ConfigBuilder {
 
         // Each id is paired with the suite's own `is_psk`, so the checks below can tell the two
         // families apart without a second definition of which suites are psk.
-        let mut local_cipher_suites: Vec<(CipherSuiteId, bool)> = self
-            .offered_cipher_suites(is_client)?
-            .iter()
-            .map(|cs| (cs.id(), cs.is_psk()))
-            .filter(|(id, _)| id.supported_by(crypto_provider.crypto()))
-            .collect();
-        if local_cipher_suites.is_empty() {
-            return Err(Error::ErrNoAvailableCipherSuites);
-        }
-
-        let local_signature_schemes: Vec<_> =
-            parse_signature_schemes(&self.signature_schemes, self.insecure_hashes)?
-                .into_iter()
-                .filter(|algorithm| {
-                    algorithm.crypto_scheme().is_ok_and(|scheme| {
-                        crypto_provider
-                            .crypto()
-                            .supports(crypto::CryptoAlgorithm::Signature(scheme))
-                    })
-                })
+        let mut local_cipher_suites: Vec<(CipherSuiteId, bool)> = vec![];
+        if self.min_version == DtlsVersion::V1_2 {
+            local_cipher_suites = self
+                .offered_cipher_suites(is_client)?
+                .iter()
+                .map(|cs| (cs.id(), cs.is_psk()))
+                .filter(|(id, _)| id.supported_by(crypto_provider.crypto()))
                 .collect();
+            if local_cipher_suites.is_empty() {
+                return Err(Error::ErrNoAvailableCipherSuites);
+            }
+        }
+        let local_cipher_suites13 = self.cipher_suites13(crypto_provider.crypto())?;
 
-        let has_non_psk_suites = local_cipher_suites.iter().any(|(_, is_psk)| !is_psk);
+        let mut signature_schemes =
+            parse_signature_schemes(&self.signature_schemes, self.insecure_hashes)?;
+        if self.signature_schemes.is_empty() && self.max_version == DtlsVersion::V1_3 {
+            signature_schemes.extend(RSA_PSS_SCHEMES);
+        }
+        let local_signature_schemes: Vec<_> = signature_schemes
+            .into_iter()
+            .filter(|algorithm| {
+                algorithm.crypto_scheme().is_ok_and(|scheme| {
+                    crypto_provider
+                        .crypto()
+                        .supports(crypto::CryptoAlgorithm::Signature(scheme))
+                })
+            })
+            .collect();
+
+        let has_non_psk_suites = !local_cipher_suites13.is_empty()
+            || local_cipher_suites.iter().any(|(_, is_psk)| !is_psk);
         if has_non_psk_suites && local_signature_schemes.is_empty() {
             return Err(Error::ErrNoAvailableSignatureSchemes);
         }
 
-        let local_named_curves: Vec<_> = [NamedCurve::P256, NamedCurve::X25519, NamedCurve::P384]
+        let named_curves = if !self.named_curves.is_empty() {
+            std::mem::take(&mut self.named_curves)
+        } else if self.max_version == DtlsVersion::V1_3 {
+            vec![NamedCurve::X25519, NamedCurve::P256, NamedCurve::P384]
+        } else {
+            vec![NamedCurve::P256, NamedCurve::X25519, NamedCurve::P384]
+        };
+        let local_named_curves: Vec<_> = named_curves
             .into_iter()
             .filter(|curve| {
                 curve.crypto_algorithm().is_ok_and(|algorithm| {
@@ -443,7 +550,18 @@ impl ConfigBuilder {
             return Err(Error::ErrNoAvailableCipherSuites);
         }
 
-        if !is_client && has_non_psk_suites {
+        if !is_client && !local_cipher_suites13.is_empty() {
+            let can_sign = |certificate: &Certificate| {
+                local_signature_schemes.iter().any(|scheme| {
+                    scheme.is_for_dtls13() && scheme.is_compatible(&certificate.private_key)
+                })
+            };
+            if !self.certificates.iter().any(can_sign) {
+                return Err(Error::ErrNoAvailableSignatureSchemes);
+            }
+        }
+
+        if !is_client && !local_cipher_suites.is_empty() && has_non_psk_suites {
             let signing_key = &self.certificates[0].private_key.signing_key;
             local_cipher_suites.retain(|(id, is_psk)| {
                 *is_psk
@@ -528,7 +646,10 @@ impl ConfigBuilder {
             crypto_provider,
             local_psk_callback: self.psk.take(),
             local_psk_identity_hint: self.psk_identity_hint.take(),
+            min_version: self.min_version,
+            cookie_exchange: self.cookie_exchange,
             local_cipher_suites,
+            local_cipher_suites13,
             local_named_curves,
             local_signature_schemes,
             extended_master_secret: self.extended_master_secret,
@@ -565,7 +686,10 @@ pub struct HandshakeConfig {
     pub(crate) crypto_provider: Arc<dyn RTCCryptoProvider>,
     pub(crate) local_psk_callback: Option<PskCallback>,
     pub(crate) local_psk_identity_hint: Option<Vec<u8>>,
+    pub(crate) min_version: DtlsVersion, // The lowest allowed. For now, it is the only one
+    pub(crate) cookie_exchange: CookieExchange,
     pub(crate) local_cipher_suites: Vec<CipherSuiteId>, // Available CipherSuites
+    pub(crate) local_cipher_suites13: Vec<CipherSuite13>, // Available ones of DTLS 1.3, empty if that is not allowed
     pub(crate) local_named_curves: Vec<NamedCurve>,
     pub(crate) local_signature_schemes: Vec<SignatureScheme>, // Available signature schemes
     pub(crate) extended_master_secret: ExtendedMasterSecretType, // Policy for the Extended Master Support extension
@@ -592,7 +716,10 @@ impl fmt::Debug for HandshakeConfig {
         fmt.debug_struct("HandshakeConfig<T>")
             .field("crypto_provider", &self.crypto_provider.name())
             .field("local_psk_identity_hint", &self.local_psk_identity_hint)
+            .field("min_version", &self.min_version)
+            .field("cookie_exchange", &self.cookie_exchange)
             .field("local_cipher_suites", &self.local_cipher_suites)
+            .field("local_cipher_suites13", &self.local_cipher_suites13)
             .field("local_named_curves", &self.local_named_curves)
             .field("local_signature_schemes", &self.local_signature_schemes)
             .field("extended_master_secret", &self.extended_master_secret)
@@ -623,7 +750,10 @@ impl HandshakeConfig {
             crypto_provider,
             local_psk_callback: None,
             local_psk_identity_hint: None,
+            min_version: DtlsVersion::V1_2,
+            cookie_exchange: CookieExchange::default(),
             local_cipher_suites: vec![],
+            local_cipher_suites13: vec![],
             local_named_curves: vec![],
             local_signature_schemes: vec![],
             extended_master_secret: ExtendedMasterSecretType::Disable,
