@@ -4,9 +4,9 @@ use crate::data_channel::internal::{MAX_HELD_CHARGE, MIN_HELD_MESSAGE_CHARGE};
 use crate::data_channel::message::RTCDataChannelMessage;
 use crate::data_channel::registry::DataChannelRegistry;
 use crate::data_channel::state::RTCDataChannelState;
-use crate::peer_connection::event::data_channel_event::RTCDataChannelEvent;
 use crate::peer_connection::event::{
-    RTCEventInternal, RTCPeerConnectionEvent, TaggedRTCEventInternal,
+    RTCDataChannelErrorEvent, RTCDataChannelEvent, RTCError, RTCErrorDetailType, RTCEventInternal,
+    RTCPeerConnectionEvent, TaggedRTCEventInternal,
 };
 use crate::peer_connection::message::internal::{
     ApplicationMessage, DTLSMessage, DataChannelEvent, RTCMessageInternal, TaggedRTCMessageInternal,
@@ -189,11 +189,19 @@ impl<'a> DataChannelHandler<'a> {
         });
     }
 
-    fn emit_error(&mut self, now: Instant, id: RTCDataChannelId) {
+    /// Fires `OnError` for a channel, which has to be closed after it.
+    fn emit_error(
+        &mut self,
+        now: Instant,
+        id: RTCDataChannelId,
+        error_detail: RTCErrorDetailType,
+        message: impl Into<String>,
+    ) {
+        let error = RTCError::new(error_detail, message);
         self.ctx.event_outs.push_back(TaggedRTCEventInternal {
             now,
             event: RTCEventInternal::RTCPeerConnectionEvent(RTCPeerConnectionEvent::OnDataChannel(
-                RTCDataChannelEvent::OnError(id),
+                RTCDataChannelEvent::OnError(RTCDataChannelErrorEvent::new(id, error)),
             )),
         });
     }
@@ -218,9 +226,10 @@ impl<'a> DataChannelHandler<'a> {
             let Some(mut dc) = self.data_channels.remove(&id) else {
                 continue;
             };
-            warn!("closing data channel {id}: no stream id below the {max} streams negotiated");
+            let message = format!("no stream id below the {max} streams negotiated");
+            warn!("closing data channel {id}: {message}");
             dc.ready_state = RTCDataChannelState::Closed;
-            self.emit_error(now, id);
+            self.emit_error(now, id, RTCErrorDetailType::DataChannelFailure, message);
             self.announce_closed(now, dc);
         }
     }
@@ -666,7 +675,12 @@ impl<'a>
                 self.ctx.connected_association = None;
                 for dc in self.data_channels.drain() {
                     if matches!(event, RTCEventInternal::DTLSFailed) && !dc.close_emitted {
-                        self.emit_error(now, dc.id);
+                        self.emit_error(
+                            now,
+                            dc.id,
+                            RTCErrorDetailType::SctpFailure,
+                            "the DTLS transport has failed",
+                        );
                     }
                     self.announce_closed(now, dc);
                 }
@@ -1316,19 +1330,25 @@ mod tests {
             .filter_map(|e| match &e.event {
                 RTCEventInternal::RTCPeerConnectionEvent(
                     RTCPeerConnectionEvent::OnDataChannel(event),
-                ) => Some(format!("{event:?}")),
+                ) => Some(event.clone()),
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            events,
-            [
-                format!("OnError({})", failed[0]),
-                format!("OnClose({})", failed[0]),
-                format!("OnError({})", failed[1]),
-                format!("OnClose({})", failed[1]),
-            ]
-        );
+        assert_eq!(events.len(), 4, "{events:?}");
+        for (handle, events) in failed.into_iter().zip(events.chunks(2)) {
+            let [
+                RTCDataChannelEvent::OnError(event),
+                RTCDataChannelEvent::OnClose(closed),
+            ] = events
+            else {
+                panic!("{handle} had {events:?}");
+            };
+            assert_eq!((event.channel_id, *closed), (handle, handle));
+            assert_eq!(
+                event.error.to_string(),
+                "data-channel-failure: no stream id below the 4 streams negotiated"
+            );
+        }
     }
 
     /// The handler forgets its connected association once SCTP removes it, and only that one:

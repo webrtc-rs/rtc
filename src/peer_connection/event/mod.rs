@@ -154,11 +154,13 @@ use std::time::Instant;
 pub(crate) mod data_channel_event;
 pub(crate) mod ice_error_event;
 pub(crate) mod ice_event;
+pub(crate) mod rtc_error;
 pub(crate) mod track_event;
 
-pub use data_channel_event::RTCDataChannelEvent;
+pub use data_channel_event::{RTCDataChannelErrorEvent, RTCDataChannelEvent};
 pub use ice_error_event::{RTCIceCandidateErrorCause, RTCPeerConnectionIceErrorEvent};
 pub use ice_event::RTCPeerConnectionIceEvent;
+pub use rtc_error::{RTCError, RTCErrorDetailType};
 pub use track_event::{RTCTrackEvent, RTCTrackEventInit};
 
 /// Events that can be emitted by an `RTCPeerConnection`.

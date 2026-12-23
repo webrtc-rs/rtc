@@ -3,6 +3,30 @@
 //! Events related to RTCDataChannel lifecycle and buffering state changes.
 
 use crate::data_channel::RTCDataChannelId;
+use crate::peer_connection::event::RTCError;
+
+/// A data channel that has failed, and why.
+///
+/// # Specification
+///
+/// See [RTCErrorEvent](https://www.w3.org/TR/webrtc/#rtcerrorevent-interface). `channel_id` is what
+/// the target of the event is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RTCDataChannelErrorEvent {
+    /// The data channel.
+    pub channel_id: RTCDataChannelId,
+
+    /// What went wrong.
+    pub error: RTCError,
+}
+
+impl RTCDataChannelErrorEvent {
+    /// Creates the event for a data channel.
+    pub fn new(channel_id: RTCDataChannelId, error: RTCError) -> Self {
+        Self { channel_id, error }
+    }
+}
 
 /// Events that can be emitted by an RTCDataChannel.
 ///
@@ -16,7 +40,8 @@ use crate::data_channel::RTCDataChannelId;
 /// 1. `OnOpen` - Channel is ready for data transmission
 /// 2. `OnClosing` - Channel is starting to close
 /// 3. `OnClose` - Channel is fully closed
-/// 4. `OnError` - An error occurred
+///
+/// If the channel closes because of an error, `OnError` comes right before `OnClose`.
 ///
 /// # Buffer Events
 ///
@@ -40,8 +65,8 @@ use crate::data_channel::RTCDataChannelId;
 ///             RTCDataChannelEvent::OnClose(channel_id) => {
 ///                 println!("Data channel closed: {:?}", channel_id);
 ///             }
-///             RTCDataChannelEvent::OnError(channel_id) => {
-///                 eprintln!("Data channel error: {:?}", channel_id);
+///             RTCDataChannelEvent::OnError(event) => {
+///                 eprintln!("Data channel {:?} failed: {}", event.channel_id, event.error);
 ///             }
 ///             _ => {}
 ///         }
@@ -89,11 +114,16 @@ pub enum RTCDataChannelEvent {
     /// Data can now be sent through the channel.
     OnOpen(RTCDataChannelId),
 
-    /// An error occurred on the data channel.
+    /// The data channel has failed.
     ///
-    /// This event is fired when an error is encountered. The channel may still
-    /// be usable depending on the error type.
-    OnError(RTCDataChannelId),
+    /// The channel is not usable any more, and `OnClose` follows. The error has one of these details:
+    ///
+    /// - [`SctpFailure`](crate::peer_connection::event::RTCErrorDetailType::SctpFailure): the
+    ///   transport of the channel was closed with an error, as when the DTLS handshake fails (W3C
+    ///   webrtc-pc, "announcing a data channel as closed").
+    /// - [`DataChannelFailure`](crate::peer_connection::event::RTCErrorDetailType::DataChannelFailure):
+    ///   there is no SCTP stream for the channel.
+    OnError(RTCDataChannelErrorEvent),
 
     /// Data channel is closing.
     ///
