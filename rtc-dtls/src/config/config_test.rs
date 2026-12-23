@@ -206,6 +206,7 @@ fn test_config_build_custom_maximum_retransmit_number() -> Result<()> {
 
 mod dtls13 {
     use super::super::*;
+    use crate::curve::named_curve::NamedCurve::*;
     use crypto::SignatureScheme as KeyScheme;
 
     fn config() -> ConfigBuilder {
@@ -232,7 +233,8 @@ mod dtls13 {
             .unwrap();
         assert!(config.local_cipher_suites13.is_empty());
         assert!(!config.local_cipher_suites.is_empty());
-        assert_eq!(config.local_named_curves[0], NamedCurve::P256);
+        assert_eq!(config.local_named_curves, [P256, X25519, P384]);
+        assert!(config.local_named_curves13.is_empty());
         assert!(!config.local_signature_schemes.contains(&RSA_PSS_SCHEMES[0]));
         assert_eq!(ConfigBuilder::default().max_version, DtlsVersion::V1_2);
     }
@@ -244,14 +246,36 @@ mod dtls13 {
             assert!(config.local_cipher_suites.is_empty());
             assert_eq!(config.local_cipher_suites13, CipherSuite13::DEFAULT);
             assert_eq!(
-                config.local_named_curves,
-                [NamedCurve::X25519, NamedCurve::P256, NamedCurve::P384]
+                config.local_named_curves13,
+                [X25519, X25519MlKem768, P256, P384]
             );
             assert_eq!(config.cookie_exchange, CookieExchange::Always);
             for scheme in RSA_PSS_SCHEMES {
                 assert!(config.local_signature_schemes.contains(&scheme));
             }
         }
+    }
+
+    #[test]
+    fn dtls12_does_not_have_the_hybrid_group() {
+        let build = |max, curves: Vec<NamedCurve>| {
+            let config = config().with_version_range(DtlsVersion::V1_2, max);
+            config.with_named_curves(curves).build(false, None)
+        };
+        let both = build(DtlsVersion::V1_3, vec![X25519MlKem768, P384]).unwrap();
+        assert_eq!(both.local_named_curves, [P384]);
+        assert_eq!(both.local_named_curves13, [X25519MlKem768, P384]);
+        let defaults = build(DtlsVersion::V1_3, vec![]).unwrap();
+        assert_eq!(defaults.local_named_curves, [X25519, P256, P384]);
+
+        // Without another group, that version is left out.
+        let hybrid = build(DtlsVersion::V1_3, vec![X25519MlKem768]).unwrap();
+        assert_eq!(hybrid.min_version, DtlsVersion::V1_3);
+        assert_eq!(hybrid.local_named_curves13, [X25519MlKem768]);
+        assert!(matches!(
+            build(DtlsVersion::V1_2, vec![X25519MlKem768]),
+            Err(Error::ErrNoAvailableCipherSuites)
+        ));
     }
 
     #[test]

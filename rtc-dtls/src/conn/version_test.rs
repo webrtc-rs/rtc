@@ -4,6 +4,7 @@ use super::*;
 use crate::cipher_suite::CipherSuiteId;
 use crate::config::{ClientAuthType, ConfigBuilder, CookieExchange};
 use crate::crypto::Certificate;
+use crate::curve::named_curve::NamedCurve;
 use crate::extension::extension_use_srtp::SrtpProtectionProfile;
 use crate::handshake::HandshakeType;
 use crate::handshake::handshake_cache::HandshakeCachePullRule;
@@ -172,6 +173,60 @@ fn the_highest_version_in_common_is_used() {
                 pair.exchange(&what);
             }
         }
+    }
+}
+
+/// The group is in the ClientHello, which may also be answered with DTLS 1.2.
+#[test]
+fn the_hybrid_group_does_not_stop_dtls12() {
+    let hybrid = || vec![NamedCurve::X25519MlKem768, NamedCurve::X25519];
+    for (client, server, version) in PAIRS {
+        let what = format!("{client:?} {server:?}");
+        let client = config(client).with_named_curves(hybrid());
+        let server = config(server).with_named_curves(hybrid());
+        let mut pair = Pair::new(client, server);
+        pair.connect(version, &what);
+        assert!(pair.now < pair.started + INTERVAL, "{what}");
+        pair.exchange(&what);
+    }
+}
+
+/// Changes the group in the ServerKeyExchange of DTLS 1.2.
+fn replace_group(datagram: &mut [u8], group: NamedCurve) -> bool {
+    const HEADERS: usize = 13 + 12;
+    let mut start = 0;
+    while let Some(record) = datagram.get_mut(start..).filter(|it| it.len() > HEADERS) {
+        if (record[0], record[13]) == (22, HandshakeType::ServerKeyExchange as u8) {
+            // It comes after the type of the curve.
+            record[HEADERS + 1..HEADERS + 3].copy_from_slice(&(group as u16).to_be_bytes());
+            return true;
+        }
+        start += 13 + usize::from(u16::from_be_bytes([record[11], record[12]]));
+    }
+    false
+}
+
+/// The second is a group that we have, but have not offered.
+#[test]
+fn a_server_of_dtls12_has_to_use_a_group_for_it() {
+    for (group, others) in [
+        (NamedCurve::X25519MlKem768, vec![]),
+        (NamedCurve::P384, vec![NamedCurve::X25519]),
+    ] {
+        let client = config(BOTH).with_named_curves(others);
+        let mut pair = Pair::new(client, config(ONLY_12));
+        pair.fate = Box::new(move |is_client, _, data| {
+            if !is_client {
+                replace_group(data, group);
+            }
+            1
+        });
+        while pair.errors.is_empty() && pair.step() {}
+        assert_eq!(pair.errors[0], (true, Error::ErrInvalidNamedCurve));
+        while pair.errors.len() < 2 && pair.step() {}
+        let (is_client, alert) = pair.datagrams.last().unwrap();
+        assert!(is_client);
+        assert_eq!(alert[13..], [2, 47], "illegal_parameter");
     }
 }
 

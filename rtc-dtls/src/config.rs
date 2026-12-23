@@ -312,6 +312,15 @@ impl ConfigBuilder {
 
     /// The groups for the key exchange, the favourite first. A DTLS 1.3 client sends a key for the
     /// first one, so a server that supports others only costs a round trip.
+    ///
+    /// The default for DTLS 1.3 is X25519, X25519MLKEM768, P-256, P-384. DTLS 1.2 does not have
+    /// [`NamedCurve::X25519MlKem768`], and leaves it out. As its keys are big, it is only used if
+    /// that costs no round trip:
+    ///
+    /// - A server uses it if the client has sent a key for it, wherever it is in this list.
+    /// - If it comes first, a client sends keys for it and for X25519 if that is in the list too.
+    ///   Its ClientHello then takes two datagrams. A server asks every client that supports it for
+    ///   a key.
     pub fn with_named_curves(mut self, named_curves: Vec<NamedCurve>) -> Self {
         self.named_curves = named_curves;
         self
@@ -343,6 +352,15 @@ pub enum CookieExchange {
 }
 
 pub(crate) const DEFAULT_MTU: usize = 1200; // bytes
+
+const DEFAULT_NAMED_CURVES12: [NamedCurve; 3] =
+    [NamedCurve::P256, NamedCurve::X25519, NamedCurve::P384];
+const DEFAULT_NAMED_CURVES13: [NamedCurve; 4] = [
+    NamedCurve::X25519,
+    NamedCurve::X25519MlKem768,
+    NamedCurve::P256,
+    NamedCurve::P384,
+];
 
 /// PSKCallback is called once we have the remote's psk_identity_hint.
 /// If the remote provided none it will be nil
@@ -476,6 +494,18 @@ impl ConfigBuilder {
         if suites.is_empty() {
             return Err(Error::ErrNoAvailableCipherSuites);
         }
+        let named_curves = if self.named_curves.is_empty() {
+            &DEFAULT_NAMED_CURVES12
+        } else {
+            self.named_curves.as_slice()
+        };
+        let is_usable = |curve: &NamedCurve| curve.is_for_dtls12() && curve.supported_by(crypto);
+        if !named_curves.iter().any(is_usable) {
+            suites.retain(|(_, is_psk)| *is_psk);
+            if suites.is_empty() {
+                return Err(Error::ErrNoAvailableCipherSuites);
+            }
+        }
         if is_client || suites.iter().all(|(_, is_psk)| *is_psk) {
             return Ok(suites);
         }
@@ -604,24 +634,22 @@ impl ConfigBuilder {
             return Err(Error::ErrNoAvailableSignatureSchemes);
         }
 
-        let named_curves = if !self.named_curves.is_empty() {
+        let mut named_curves = if !self.named_curves.is_empty() {
             std::mem::take(&mut self.named_curves)
         } else if max_version == DtlsVersion::V1_3 {
-            vec![NamedCurve::X25519, NamedCurve::P256, NamedCurve::P384]
+            DEFAULT_NAMED_CURVES13.to_vec()
         } else {
-            vec![NamedCurve::P256, NamedCurve::X25519, NamedCurve::P384]
+            DEFAULT_NAMED_CURVES12.to_vec()
         };
-        let local_named_curves: Vec<_> = named_curves
-            .into_iter()
-            .filter(|curve| {
-                curve.crypto_algorithm().is_ok_and(|algorithm| {
-                    crypto_provider
-                        .crypto()
-                        .supports(crypto::CryptoAlgorithm::KeyExchange(algorithm))
-                })
-            })
-            .collect();
-        if has_non_psk_suites && local_named_curves.is_empty() {
+        named_curves.retain(|curve| curve.supported_by(crypto));
+        let mut local_named_curves = named_curves.clone();
+        local_named_curves.retain(|curve| curve.is_for_dtls12());
+        let local_named_curves13 = if max_version == DtlsVersion::V1_3 {
+            named_curves
+        } else {
+            vec![]
+        };
+        if has_non_psk_suites && local_named_curves.is_empty() && local_named_curves13.is_empty() {
             return Err(Error::ErrNoAvailableCipherSuites);
         }
 
@@ -689,6 +717,7 @@ impl ConfigBuilder {
             local_cipher_suites,
             local_cipher_suites13,
             local_named_curves,
+            local_named_curves13,
             local_signature_schemes,
             extended_master_secret: self.extended_master_secret,
             local_srtp_protection_profiles: self.srtp_protection_profiles,
@@ -729,7 +758,8 @@ pub struct HandshakeConfig {
     pub(crate) cookie_exchange: CookieExchange,
     pub(crate) local_cipher_suites: Vec<CipherSuiteId>, // Available CipherSuites
     pub(crate) local_cipher_suites13: Vec<CipherSuite13>, // Available ones of DTLS 1.3, empty if that is not allowed
-    pub(crate) local_named_curves: Vec<NamedCurve>,
+    pub(crate) local_named_curves: Vec<NamedCurve>,       // Available groups for DTLS 1.2
+    pub(crate) local_named_curves13: Vec<NamedCurve>, // Available ones for DTLS 1.3, empty if that is not allowed
     pub(crate) local_signature_schemes: Vec<SignatureScheme>, // Available signature schemes
     pub(crate) extended_master_secret: ExtendedMasterSecretType, // Policy for the Extended Master Support extension
     pub(crate) local_srtp_protection_profiles: Vec<SrtpProtectionProfile>, // Available SRTPProtectionProfiles, if empty no SRTP support
@@ -761,6 +791,7 @@ impl fmt::Debug for HandshakeConfig {
             .field("local_cipher_suites", &self.local_cipher_suites)
             .field("local_cipher_suites13", &self.local_cipher_suites13)
             .field("local_named_curves", &self.local_named_curves)
+            .field("local_named_curves13", &self.local_named_curves13)
             .field("local_signature_schemes", &self.local_signature_schemes)
             .field("extended_master_secret", &self.extended_master_secret)
             .field(
@@ -796,6 +827,7 @@ impl HandshakeConfig {
             local_cipher_suites: vec![],
             local_cipher_suites13: vec![],
             local_named_curves: vec![],
+            local_named_curves13: vec![],
             local_signature_schemes: vec![],
             extended_master_secret: ExtendedMasterSecretType::Disable,
             local_srtp_protection_profiles: vec![],

@@ -7,12 +7,13 @@ use std::{
 };
 
 /// Crates that implement cryptography, as a manifest names them.
-const IMPLEMENTATIONS: [&str; 24] = [
+const IMPLEMENTATIONS: [&str; 25] = [
     "aes",
     "aes-gcm",
     "aws-lc-rs",
     "cbc",
     "ccm",
+    "ml-kem",
     "chacha20",
     "chacha20poly1305",
     "ctr",
