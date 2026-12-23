@@ -56,8 +56,8 @@ pub struct ConfigBuilder {
     insecure_hashes: bool,
     insecure_verification: bool,
     verify_peer_certificate: Option<VerifyPeerCertificateFn>,
-    roots_cas: rustls::RootCertStore,
-    client_cas: rustls::RootCertStore,
+    roots_cas: Vec<CertificateDer<'static>>,
+    client_cas: Vec<CertificateDer<'static>>,
     server_name: String,
     mtu: usize,
     replay_protection_window: usize,
@@ -86,8 +86,8 @@ impl Default for ConfigBuilder {
             insecure_hashes: false,
             insecure_verification: false,
             verify_peer_certificate: None,
-            roots_cas: rustls::RootCertStore::empty(),
-            client_cas: rustls::RootCertStore::empty(),
+            roots_cas: vec![],
+            client_cas: vec![],
             server_name: String::default(),
             mtu: 0,
             replay_protection_window: 0,
@@ -253,20 +253,20 @@ impl ConfigBuilder {
         self
     }
 
-    /// roots_cas defines the set of root certificate authorities
-    /// that one peer uses when verifying the other peer's certificates.
-    /// If RootCAs is nil, TLS uses the host's root CA set.
-    /// Used by Client to verify server's certificate
-    pub fn with_roots_cas(mut self, roots_cas: rustls::RootCertStore) -> Self {
+    /// The certificate authorities with which a client checks the certificate of the server. Without
+    /// any, no certificate passes the check.
+    ///
+    /// [`build`](Self::build) returns an error if one of them cannot be parsed.
+    pub fn with_roots_cas(mut self, roots_cas: Vec<CertificateDer<'static>>) -> Self {
         self.roots_cas = roots_cas;
         self
     }
 
-    /// client_cas defines the set of root certificate authorities
-    /// that servers use if required to verify a client certificate
-    /// by the policy in client_auth.
-    /// Used by Server to verify client's certificate
-    pub fn with_client_cas(mut self, client_cas: rustls::RootCertStore) -> Self {
+    /// The certificate authorities with which a server checks the certificate of a client, if
+    /// [`with_client_auth`](Self::with_client_auth) asks for that check.
+    ///
+    /// [`build`](Self::build) returns an error if one of them cannot be parsed.
+    pub fn with_client_cas(mut self, client_cas: Vec<CertificateDer<'static>>) -> Self {
         self.client_cas = client_cas;
         self
     }
@@ -730,8 +730,8 @@ impl ConfigBuilder {
             insecure_skip_verify: self.insecure_skip_verify,
             insecure_verification: self.insecure_verification,
             verify_peer_certificate: self.verify_peer_certificate.take(),
-            roots_cas: self.roots_cas,
-            client_cas: self.client_cas,
+            roots_cas: root_cert_store("roots_cas", self.roots_cas)?,
+            client_cas: root_cert_store("client_cas", self.client_cas)?,
             retransmit_interval,
             initial_epoch: 0,
             maximum_transmission_unit,
@@ -739,6 +739,19 @@ impl ConfigBuilder {
             replay_protection_window,
         })
     }
+}
+
+fn root_cert_store(
+    name: &str,
+    certificates: Vec<CertificateDer<'static>>,
+) -> Result<rustls::RootCertStore> {
+    let mut store = rustls::RootCertStore::empty();
+    for (i, certificate) in certificates.into_iter().enumerate() {
+        store.add(certificate).map_err(|error| {
+            Error::Other(format!("certificate {i} of {name} is not valid: {error}"))
+        })?;
+    }
+    Ok(store)
 }
 
 /// A callback that decides whether a peer's certificate chain is acceptable.

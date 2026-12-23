@@ -10,7 +10,7 @@ use rtc_dtls::{
     crypto::Certificate,
     endpoint::{Endpoint, EndpointEvent},
 };
-use rustls::{RootCertStore, pki_types::CertificateDer};
+use rustls::pki_types::CertificateDer;
 use shared::TransportProtocol;
 use std::{
     net::SocketAddr,
@@ -134,10 +134,8 @@ impl Authority {
         Certificate::from_signing_key(chain, key.key)
     }
 
-    fn roots(&self) -> RootCertStore {
-        let mut roots = RootCertStore::empty();
-        roots.add(self.certificate.clone()).unwrap();
-        roots
+    fn roots(&self) -> Vec<CertificateDer<'static>> {
+        vec![self.certificate.clone()]
     }
 }
 
@@ -185,7 +183,7 @@ fn handshake(client: ConfigBuilder, server: ConfigBuilder) -> TestResult {
 }
 
 /// The error of a client that trusts `roots` and connects to a server with `certificate`.
-fn client_error(roots: RootCertStore, certificate: Certificate) -> String {
+fn client_error(roots: Vec<CertificateDer<'static>>, certificate: Certificate) -> String {
     handshake(
         config().with_roots_cas(roots),
         config().with_certificates(vec![certificate]),
@@ -280,7 +278,7 @@ fn client_refuses_a_chain_it_cannot_check() {
 
     for (roots, certificate, expected) in [
         (p256_root("other").roots(), good(), "UnknownIssuer"),
-        (RootCertStore::empty(), good(), "UnknownIssuer"),
+        (vec![], good(), "UnknownIssuer"),
         (root.roots(), without_intermediate, "UnknownIssuer"),
         (impostor.roots(), good(), "InvalidSignatureForPublicKey"),
         (root.roots(), expired, "CertExpired"),
@@ -324,11 +322,32 @@ fn server_checks_the_chain_of_the_client() -> TestResult {
         assert!(error.contains("UnknownIssuer"), "{error}");
         // Without an authority no certificate can be right, which is a mistake in the
         // configuration.
-        assert!(
-            server(client_auth, RootCertStore::empty())
-                .build(false, None)
-                .is_err()
-        );
+        assert!(server(client_auth, vec![]).build(false, None).is_err());
     }
     Ok(())
+}
+
+#[test]
+fn an_authority_that_cannot_be_parsed_is_an_error() {
+    let roots = || {
+        vec![
+            p256_root("root").certificate,
+            CertificateDer::from(vec![0x30, 0x03, 0x02, 0x01, 0x00]),
+        ]
+    };
+    for (name, config, is_client) in [
+        ("roots_cas", config().with_roots_cas(roots()), true),
+        ("client_cas", config().with_client_cas(roots()), false),
+    ] {
+        let certificate = Certificate::generate_self_signed(
+            vec![HOST.into()],
+            default_provider().unwrap().crypto(),
+        );
+        let config = config.with_certificates(vec![certificate.unwrap()]);
+        let error = config.build(is_client, None).err().unwrap().to_string();
+        assert!(
+            error.contains(&format!("certificate 1 of {name}")),
+            "{error}"
+        );
+    }
 }
