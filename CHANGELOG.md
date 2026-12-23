@@ -171,6 +171,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** The TURN client does no DNS lookup any more. `stun_serv_addr` and `turn_serv_addr` of its
+  `ClientConfig` are `Option<SocketAddr>` instead of strings, so the application looks up the name. `rto:
+  Option<Duration>` replaces `rto_in_ms`. `Client::new` returns the new `Error::ErrAddressFamilyMismatch` if a
+  server is not of the address family of `local_addr`. `shared::util::lookup_host` is removed.
+- **BREAKING:** `Attributes::get` of rtc-stun returns an `Option<RawAttribute>` instead of
+  `(RawAttribute, bool)`.
 - **BREAKING:** `SettingEngineBuilder::with_ice_timeouts` is replaced by `with_ice_disconnected_timeout`,
   `with_ice_failed_timeout` and `with_ice_keepalive_interval`. The three arguments were easy to swap. The
   docs of all setters that take an `Option` say what `None` means.
@@ -392,6 +398,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
 see `docs/crypto-provider-migration.md` for before/after examples.
 
+- **BREAKING:** 286 variants of `shared::error::Error` that nothing in rtc or webrtc used, such as
+  `ErrVnetDisabled` and `ErrListenerUnset`.
+- **BREAKING:** The module `uri` of rtc-stun, which nothing used. `ice::url::Url` parses `stun:` and `turn:` URLs.
 - **BREAKING:** types that nothing used: `RTCSdpSemantics`, `ICEGatherPolicy` (an alias of
   `RTCIceTransportPolicy`), `MediaTrackSupportConstraints`, `RepairedStreamId`, and
   `Error::ErrNatRequriesMapping` of `rtc-shared`.
