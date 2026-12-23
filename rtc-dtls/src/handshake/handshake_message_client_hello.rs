@@ -10,7 +10,7 @@ use crate::record_layer::record_layer_header::*;
 
 use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use std::fmt;
-use std::io::{BufReader, BufWriter};
+use std::io::BufWriter;
 
 /*
 When a client first connects to a server it is required to send
@@ -181,34 +181,7 @@ impl HandshakeMessageClientHello {
         }
 
         let compression_methods = CompressionMethods::unmarshal(reader)?;
-        let mut extensions = vec![];
-
-        let extension_buffer_len = reader.read_u16::<BigEndian>()? as usize;
-        let mut extension_buffer = vec![0u8; extension_buffer_len];
-        reader.read_exact(&mut extension_buffer)?;
-
-        let mut offset = 0;
-        while offset < extension_buffer_len {
-            if offset + 4 > extension_buffer_len {
-                return Err(Error::ErrBufferTooSmall);
-            }
-
-            let mut extension_reader = BufReader::new(&extension_buffer[offset..]);
-            if let Ok(extension) = Extension::unmarshal(&mut extension_reader) {
-                extensions.push(extension);
-            } else {
-                log::warn!(
-                    "Unsupported Extension Type {} {}",
-                    extension_buffer[offset],
-                    extension_buffer[offset + 1]
-                );
-            }
-
-            let extension_len =
-                u16::from_be_bytes([extension_buffer[offset + 2], extension_buffer[offset + 3]])
-                    as usize;
-            offset += 4 + extension_len;
-        }
+        let extensions = unmarshal_extensions(reader)?;
 
         Ok(HandshakeMessageClientHello {
             version: ProtocolVersion { major, minor },

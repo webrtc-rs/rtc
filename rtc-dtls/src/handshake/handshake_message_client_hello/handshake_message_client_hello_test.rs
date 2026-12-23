@@ -116,3 +116,11 @@ fn odd_cipher_suite_length_is_refused() {
         Err(Error::ErrLengthMismatch)
     );
 }
+
+#[test]
+fn hello_without_extensions_is_accepted() -> Result<()> {
+    let raw = client_hello(&[], &[0xc0, 0x2b], &[]);
+    let hello = HandshakeMessageClientHello::unmarshal(&mut raw.as_slice())?;
+    assert!(hello.extensions.is_empty());
+    Ok(())
+}

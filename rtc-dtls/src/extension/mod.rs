@@ -168,3 +168,38 @@ impl Extension {
         }
     }
 }
+
+/// Reads the extension block at the end of a hello message. A hello may end without one
+/// [RFC5246 Section-7.4.1.2], which is the same as an empty block.
+pub(crate) fn unmarshal_extensions<R: Read>(reader: &mut R) -> Result<Vec<Extension>> {
+    let mut block_len = [0u8; 2];
+    if reader.read(&mut block_len[..1])? == 0 {
+        return Ok(vec![]);
+    }
+    reader.read_exact(&mut block_len[1..])?;
+    let mut block = vec![0u8; u16::from_be_bytes(block_len) as usize];
+    reader.read_exact(&mut block)?;
+
+    let mut extensions = vec![];
+    let mut offset = 0;
+    while offset < block.len() {
+        if offset + 4 > block.len() {
+            return Err(Error::ErrBufferTooSmall);
+        }
+
+        if let Ok(extension) = Extension::unmarshal(&mut &block[offset..]) {
+            extensions.push(extension);
+        } else {
+            log::warn!(
+                "Unsupported Extension Type {} {}",
+                block[offset],
+                block[offset + 1]
+            );
+        }
+
+        let extension_len = u16::from_be_bytes([block[offset + 2], block[offset + 3]]) as usize;
+        offset += 4 + extension_len;
+    }
+
+    Ok(extensions)
+}
