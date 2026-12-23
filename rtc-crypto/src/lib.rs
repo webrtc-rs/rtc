@@ -9,6 +9,7 @@ mod kdf;
 mod provider;
 mod record;
 mod secret;
+mod tls12_cbc;
 mod traits;
 
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
@@ -44,6 +45,7 @@ const _: () = {
         _stream: &dyn StreamCipher,
         _aead: &dyn AeadCipher,
         _cbc: &dyn CbcCipher,
+        _tls12_cbc: &dyn Tls12CbcCipher,
         _mask: &dyn RecordNumberMask,
         _exchange: &dyn ActiveKeyExchange,
         _signing_key: &dyn SigningKey,

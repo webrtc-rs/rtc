@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::{
     AeadAlgorithm, BlockCipherAlgorithm, CbcAlgorithm, CryptoAlgorithm, CryptoError, HashAlgorithm,
     HmacAlgorithm, KeyExchangeAlgorithm, PublicKey, RecordNumberMaskAlgorithm, SecretVec,
-    SignatureScheme, StreamCipherAlgorithm, kdf,
+    SignatureScheme, StreamCipherAlgorithm, kdf, tls12_cbc,
 };
 
 /// A bundle of cryptographic operations and cryptographically secure randomness.
@@ -145,6 +145,20 @@ pub trait RTCCrypto: Send + Sync {
         )))
     }
 
+    /// Creates the keyed record protection of a TLS 1.2 CBC cipher suite.
+    ///
+    /// The provided implementation is built on [`new_cbc`](Self::new_cbc) and
+    /// [`new_hmac`](Self::new_hmac).
+    fn new_tls12_cbc(
+        &self,
+        cipher: CbcAlgorithm,
+        mac: HmacAlgorithm,
+        key: &[u8],
+        mac_key: &[u8],
+    ) -> Result<Box<dyn Tls12CbcCipher>, CryptoError> {
+        tls12_cbc::new_tls12_cbc(self, cipher, mac, key, mac_key)
+    }
+
     /// Creates a keyed record number mask.
     fn new_record_number_mask(
         &self,
@@ -265,6 +279,38 @@ pub trait CbcCipher: Send {
 
     /// Decrypts whole blocks in place without removing padding.
     fn decrypt_blocks(&mut self, iv: &[u8], blocks: &mut [u8]) -> Result<(), CryptoError>;
+}
+
+/// The record protection of a TLS 1.2 CBC cipher suite: HMAC, padding and encryption as one
+/// operation (RFC 5246 §6.2.3.2), for one direction.
+///
+/// It is one operation because a caller that did the steps itself could tell a sender whether the
+/// padding or the MAC was wrong, by its error or by its timing, which is enough to decrypt records.
+///
+/// `header_prefix` is what the MAC covers before the length of the content: the record number,
+/// which for DTLS is the epoch and the 48-bit sequence number, the content type and the protocol
+/// version. The implementation adds the length.
+pub trait Tls12CbcCipher: Send {
+    /// Adds the MAC and the padding to the content in `data` and encrypts it. `iv` must be
+    /// unpredictable.
+    fn seal(
+        &mut self,
+        iv: &[u8],
+        header_prefix: &[u8; 11],
+        data: &mut Vec<u8>,
+    ) -> Result<(), CryptoError>;
+
+    /// Decrypts `data`, checks the padding and the MAC, and leaves the content in it.
+    ///
+    /// A wrong length, wrong padding and a wrong MAC all give
+    /// [`CryptoError::AuthenticationFailed`]. The padding must be checked in constant time, and the
+    /// MAC must be computed whether or not the padding is valid.
+    fn open(
+        &mut self,
+        iv: &[u8],
+        header_prefix: &[u8; 11],
+        data: &mut Vec<u8>,
+    ) -> Result<(), CryptoError>;
 }
 
 /// Hides and reveals the record numbers of DTLS 1.3 (RFC 9147 §4.2.3) with a reusable key.

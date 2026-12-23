@@ -16,6 +16,7 @@ pub fn assert_provider(provider: &dyn RTCCryptoProvider) {
     assert_key_derivation(provider.crypto());
     assert_block_and_stream_ciphers(provider.crypto());
     assert_cbc(provider.crypto());
+    assert_tls12_cbc(provider.crypto());
     assert_aead(provider.crypto());
     assert_record_number_mask(provider.crypto());
     assert_key_exchange(provider.crypto());
@@ -423,6 +424,135 @@ pub fn assert_cbc(crypto: &dyn RTCCrypto) {
     assert!(matches!(
         cipher.decrypt_blocks(&[0; 16], &mut [0; 15]),
         Err(CryptoError::OutputTooSmall { .. })
+    ));
+}
+
+/// Checks the TLS 1.2 CBC record protection: a known-answer vector, every length of padding, and
+/// that all that is wrong with a record gives the same error.
+pub fn assert_tls12_cbc(crypto: &dyn RTCCrypto) {
+    let key = bytes("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
+    let mac_key = [0x0b; 20];
+    let iv = bytes("000102030405060708090a0b0c0d0e0f");
+    // Epoch 1, sequence number 7, application data, DTLS 1.2.
+    let header: [u8; 11] = bytes("000100000000000717fefd").try_into().unwrap();
+    let mut cipher = crypto
+        .new_tls12_cbc(CbcAlgorithm::Aes256Cbc, HmacAlgorithm::Sha1, &key, &mac_key)
+        .unwrap();
+
+    // Made by OpenSSL from its HMAC and AES-256-CBC.
+    let mut data = b"CBC record payload".to_vec();
+    cipher.seal(&iv, &header, &mut data).unwrap();
+    assert_eq!(
+        data,
+        bytes(concat!(
+            "cf2341bce77bd596b1cd56a5e410faeae9e8bcf5fe03b68e10912b28ef36f68a",
+            "9de8b9c1081563f8fb294a76af363ed9"
+        ))
+    );
+    let sealed = data.clone();
+    cipher.open(&iv, &header, &mut data).unwrap();
+    assert_eq!(data, b"CBC record payload");
+
+    for len in 0..64 {
+        let content = vec![0x61; len];
+        let mut data = content.clone();
+        cipher.seal(&iv, &header, &mut data).unwrap();
+        // The least padding that fills the last block.
+        assert_eq!(data.len(), (len + 20 + 1).next_multiple_of(16));
+        cipher.open(&iv, &header, &mut data).unwrap();
+        assert_eq!(data, content);
+    }
+
+    // What a peer can encrypt, of which `seal` makes only a part.
+    let encrypt = |mut plaintext: Vec<u8>| {
+        crypto
+            .new_cbc(CbcAlgorithm::Aes256Cbc, &key)
+            .unwrap()
+            .encrypt_blocks(&iv, &mut plaintext)
+            .unwrap();
+        plaintext
+    };
+    let mac_of = |content: &[u8]| {
+        let mut mac = vec![0; 20];
+        let len = (content.len() as u16).to_be_bytes();
+        crypto
+            .new_hmac(HmacAlgorithm::Sha1, &mac_key)
+            .unwrap()
+            .sign(&[&header, &len, content], &mut mac)
+            .unwrap();
+        mac
+    };
+    let mut assert_rejected = |mut record: Vec<u8>| {
+        assert_eq!(
+            cipher.open(&iv, &header, &mut record),
+            Err(CryptoError::AuthenticationFailed)
+        );
+    };
+
+    // Padding may be longer than necessary, up to 255 bytes and the byte with its length, and
+    // each of these bytes has to be right.
+    for value in 0..=u8::MAX {
+        let padding_len = usize::from(value) + 1;
+        let content = vec![0x62; (20 + padding_len).next_multiple_of(16) - 20 - padding_len];
+        let mut plaintext = content.clone();
+        plaintext.extend_from_slice(&mac_of(&content));
+        let padding_start = plaintext.len();
+        plaintext.resize(padding_start + padding_len, value);
+
+        let mut record = encrypt(plaintext.clone());
+        let mut opener = crypto
+            .new_tls12_cbc(CbcAlgorithm::Aes256Cbc, HmacAlgorithm::Sha1, &key, &mac_key)
+            .unwrap();
+        opener.open(&iv, &header, &mut record).unwrap();
+        assert_eq!(record, content);
+
+        for wrong in padding_start..plaintext.len() - 1 {
+            let mut plaintext = plaintext.clone();
+            plaintext[wrong] ^= 0x80;
+            assert_rejected(encrypt(plaintext));
+        }
+    }
+
+    // Padding that leaves no room for the MAC, or is longer than the record.
+    for value in [12, 27, 31, 32, 255] {
+        assert_rejected(encrypt(vec![value; 32]));
+    }
+    // A record as if without padding, whose length byte is wrong but whose MAC is right.
+    let mut plaintext = vec![0x63; 11];
+    plaintext.extend_from_slice(&mac_of(&plaintext));
+    plaintext.push(1);
+    assert_rejected(encrypt(plaintext));
+    // Too short for a MAC, empty, and not a whole number of blocks.
+    assert_rejected(encrypt(vec![0; 16]));
+    assert_rejected(Vec::new());
+    assert_rejected(sealed[..47].to_vec());
+    // A changed ciphertext and a changed header.
+    let mut changed = sealed.clone();
+    changed[0] ^= 1;
+    assert_rejected(changed);
+    let mut other_header = header;
+    other_header[7] ^= 1;
+    assert_eq!(
+        cipher.open(&iv, &other_header, &mut sealed.clone()),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    assert!(matches!(
+        cipher.seal(&iv, &header, &mut vec![0; 1 << 16]),
+        Err(CryptoError::LengthOutOfRange { .. })
+    ));
+    assert!(matches!(
+        cipher.seal(&iv[1..], &header, &mut Vec::new()),
+        Err(CryptoError::InvalidNonceLength { .. })
+    ));
+    assert!(matches!(
+        crypto.new_tls12_cbc(
+            CbcAlgorithm::Aes256Cbc,
+            HmacAlgorithm::Sha1,
+            &key[1..],
+            &mac_key
+        ),
+        Err(CryptoError::InvalidKeyLength { .. })
     ));
 }
 
