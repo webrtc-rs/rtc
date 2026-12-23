@@ -2916,3 +2916,37 @@ fn test_malformed_client_hello_is_answered_by_decode_error() {
         }))
     ));
 }
+
+/// RFC 6347 Section 4.2.3: the headers count too when a message is split to fit the MTU.
+#[test]
+fn test_handshake_datagrams_fit_the_mtu() -> Result<()> {
+    use crate::handshake::HandshakeMessage;
+    use crate::handshake::handshake_message_certificate::HandshakeMessageCertificate;
+
+    for mtu in [100, 900, 1200] {
+        let mut conn = server_conn();
+        conn.maximum_transmission_unit = mtu;
+        conn.write_packets(vec![Packet {
+            record: RecordLayer::new(
+                PROTOCOL_VERSION1_2,
+                0,
+                Content::Handshake(Handshake::new(HandshakeMessage::Certificate(
+                    HandshakeMessageCertificate {
+                        certificate: vec![vec![0xaa; 4000]],
+                    },
+                ))),
+            ),
+            should_encrypt: false,
+            reset_local_sequence_number: false,
+        }]);
+        conn.handle_outgoing_packets()?;
+
+        let mut sent = 0;
+        while let Some(datagram) = conn.outgoing_raw_packet() {
+            assert!(datagram.len() <= mtu, "{} bytes for {mtu}", datagram.len());
+            sent += datagram.len() - RECORD_LAYER_HEADER_SIZE - HANDSHAKE_HEADER_LENGTH;
+        }
+        assert_eq!(sent, 3 + 3 + 4000, "mtu {mtu}");
+    }
+    Ok(())
+}

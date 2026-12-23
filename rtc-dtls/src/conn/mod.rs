@@ -22,7 +22,7 @@ use crate::flight::flight6::*;
 use crate::flight::*;
 use crate::fragment_buffer::*;
 use crate::handshake::handshake_cache::*;
-use crate::handshake::handshake_header::HandshakeHeader;
+use crate::handshake::handshake_header::{HANDSHAKE_HEADER_LENGTH, HandshakeHeader};
 use crate::handshake::*;
 use crate::handshaker::*;
 use crate::record_layer::record_layer_header::*;
@@ -51,6 +51,9 @@ pub(crate) const DEFAULT_REPLAY_PROTECTION_WINDOW: usize = 64;
 pub(crate) const MAX_EARLY_RECORDS: usize = 64;
 /// Most bytes held in each of the queues [`MAX_EARLY_RECORDS`] describes.
 pub(crate) const MAX_EARLY_BYTES: usize = 128 * 1024;
+/// The shortest piece a handshake message is split into, however small the MTU. Without it, an MTU
+/// that barely holds the headers would need more pieces than a peer reassembles.
+const MIN_FRAGMENT_LENGTH: usize = 24;
 /// How many times a handshake flight may be retransmitted before the handshake fails.
 ///
 /// Zero means "no retries at all": the first firing of the retransmit timer ends the handshake,
@@ -450,7 +453,12 @@ impl DTLSConn {
 
         let mut fragmented_handshakes = vec![];
 
-        let mut content_fragments = split_bytes(&content, maximum_transmission_unit);
+        // Of the messages of a DTLS 1.2 handshake, only Finished is encrypted, and it is too short to
+        // be split. So no room is needed for what encryption adds.
+        let maximum_fragment_length = maximum_transmission_unit
+            .saturating_sub(RECORD_LAYER_HEADER_SIZE + HANDSHAKE_HEADER_LENGTH)
+            .max(MIN_FRAGMENT_LENGTH);
+        let mut content_fragments = split_bytes(&content, maximum_fragment_length);
         if content_fragments.is_empty() {
             content_fragments = vec![vec![]];
         }

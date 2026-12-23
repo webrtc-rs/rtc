@@ -347,8 +347,8 @@ impl ConfigBuilder {
         self
     }
 
-    /// mtu is the length at which handshake messages will be fragmented to
-    /// fit within the maximum transmission unit (default is 1200 bytes)
+    /// mtu is the most bytes a handshake datagram may have, headers included (default is 1200).
+    /// Longer handshake messages are split into fragments.
     pub fn with_mtu(mut self, mtu: usize) -> Self {
         self.mtu = mtu;
         self
