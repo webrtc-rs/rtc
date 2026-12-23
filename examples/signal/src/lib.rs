@@ -31,6 +31,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
+use clap::ValueEnum;
+use dtls::config::DtlsVersion;
 use hyper::service::{make_service_fn, service_fn};
 use hyper::{Body, Method, Request, Response, Server, StatusCode};
 use tokio::sync::{Mutex, mpsc};
@@ -41,6 +43,54 @@ extern crate lazy_static;
 lazy_static! {
     static ref SDP_CHAN_TX_MUTEX: Arc<Mutex<Option<mpsc::Sender<String>>>> =
         Arc::new(Mutex::new(None));
+}
+
+/// The value of the `--dtls` argument that every example has.
+///
+/// ```
+/// use clap::Parser;
+/// use rtc_signal::DtlsVersions;
+///
+/// #[derive(Parser)]
+/// struct Cli {
+///     /// The versions of DTLS to allow.
+///     #[arg(long, value_enum, default_value_t)]
+///     dtls: DtlsVersions,
+/// }
+///
+/// assert_eq!(Cli::parse_from(["example"]).dtls, DtlsVersions::Dtls12);
+/// assert_eq!(Cli::parse_from(["example", "--dtls", "both"]).dtls, DtlsVersions::Both);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+#[non_exhaustive]
+pub enum DtlsVersions {
+    /// Only DTLS 1.2.
+    #[default]
+    #[value(alias = "1.2")]
+    Dtls12,
+    /// Only DTLS 1.3.
+    #[value(alias = "1.3")]
+    Dtls13,
+    /// DTLS 1.3 if the other side has it, and DTLS 1.2 otherwise.
+    Both,
+}
+
+impl DtlsVersions {
+    /// The lowest version to allow.
+    pub fn min_version(self) -> DtlsVersion {
+        match self {
+            Self::Dtls12 | Self::Both => DtlsVersion::V1_2,
+            Self::Dtls13 => DtlsVersion::V1_3,
+        }
+    }
+
+    /// The highest version to allow.
+    pub fn max_version(self) -> DtlsVersion {
+        match self {
+            Self::Dtls12 => DtlsVersion::V1_2,
+            Self::Dtls13 | Self::Both => DtlsVersion::V1_3,
+        }
+    }
 }
 
 // HTTP Listener to get sdp

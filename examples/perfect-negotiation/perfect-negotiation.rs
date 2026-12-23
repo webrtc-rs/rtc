@@ -24,7 +24,7 @@ use hyper::{Body, Method, Response, Server, StatusCode};
 use log::{error, info, trace, warn};
 use rtc::data_channel::RTCDataChannelId;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
-use rtc::peer_connection::configuration::setting_engine::SettingEngine;
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::RTCDataChannelEvent;
 use rtc::peer_connection::event::RTCPeerConnectionEvent;
 use rtc::peer_connection::event::RTCPeerConnectionIceEvent;
@@ -61,6 +61,9 @@ struct Cli {
     /// Negotiate directly over one WebSocket instead of relaying between Rust peers.
     #[arg(long,value_parser=["polite","impolite"])]
     single_peer: Option<String>,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 static INDEX: &str = "examples/perfect-negotiation/index.html";
@@ -281,6 +284,7 @@ impl PerfectNegotiationHandler {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
 
     let log_level = if cli.debug { "trace" } else { "info" };
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(log_level)).init();
@@ -292,7 +296,7 @@ async fn main() -> Result<()> {
         let ws = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
         // In external mode the connected WebSocket owns all signaling.
         let (_tx, rx) = tokio::sync::mpsc::channel(1);
-        return run_peer(role == "polite", ws, rx, None).await;
+        return run_peer(role == "polite", ws, rx, None, dtls).await;
     }
     let http = cli.http_addr;
     println!(
@@ -301,7 +305,7 @@ async fn main() -> Result<()> {
     );
     tokio::select! {
         r = run_http_server(http, port) => r,
-        r = run_signaling_server(listener) => r,
+        r = run_signaling_server(listener, dtls) => r,
     }
 }
 
@@ -343,6 +347,7 @@ fn spawn_peer(
     ws: WebSocketStream<TcpStream>,
     peer_rx: tokio::sync::mpsc::Receiver<String>,
     peer_tx: tokio::sync::mpsc::Sender<String>,
+    dtls: signal::DtlsVersions,
 ) -> tokio::sync::oneshot::Receiver<()> {
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
@@ -351,7 +356,7 @@ fn spawn_peer(
             .build()
             .expect("peer runtime");
         rt.block_on(async move {
-            if let Err(e) = run_peer(polite, ws, peer_rx, Some(peer_tx)).await {
+            if let Err(e) = run_peer(polite, ws, peer_rx, Some(peer_tx), dtls).await {
                 let role = if polite { "Polite" } else { "Impolite" };
                 error!("{role} peer error: {e}");
             }
@@ -362,7 +367,7 @@ fn spawn_peer(
 }
 
 /// Run WebSocket signaling server that coordinates two peers
-async fn run_signaling_server(listener: TcpListener) -> Result<()> {
+async fn run_signaling_server(listener: TcpListener, dtls: signal::DtlsVersions) -> Result<()> {
     // Create channels for inter-peer communication
     let (polite_to_impolite_tx, polite_to_impolite_rx) = tokio::sync::mpsc::channel::<String>(100);
     let (impolite_to_polite_tx, impolite_to_polite_rx) = tokio::sync::mpsc::channel::<String>(100);
@@ -377,6 +382,7 @@ async fn run_signaling_server(listener: TcpListener) -> Result<()> {
         polite_ws,
         impolite_to_polite_rx,
         polite_to_impolite_tx,
+        dtls,
     );
 
     // Accept impolite peer and start processing immediately
@@ -389,6 +395,7 @@ async fn run_signaling_server(listener: TcpListener) -> Result<()> {
         impolite_ws,
         polite_to_impolite_rx,
         impolite_to_polite_tx,
+        dtls,
     );
 
     // Await the peers without blocking, so the HTTP server keeps serving. Plain
@@ -410,6 +417,7 @@ async fn run_peer(
     mut ws: WebSocketStream<TcpStream>,
     mut peer_rx: tokio::sync::mpsc::Receiver<String>,
     peer_tx: Option<tokio::sync::mpsc::Sender<String>>,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     let role = if polite { "POLITE" } else { "IMPOLITE" };
     info!("[{}] Starting peer", role);
@@ -420,7 +428,9 @@ async fn run_peer(
     info!("[{}] UDP socket bound to {}", role, local_addr);
 
     // Configure peer connection
-    let setting_engine = SettingEngine::default();
+    let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
+        .build();
     let config = RTCConfigurationBuilder::new().build();
 
     let pc = RTCPeerConnectionBuilder::new()

@@ -9,7 +9,7 @@ use rtc::peer_connection::RTCPeerConnectionBuilder;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
 use rtc::peer_connection::configuration::interceptor_registry::register_default_interceptors;
 use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_VP8, MediaEngine};
-use rtc::peer_connection::configuration::setting_engine::SettingEngine;
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::RTCPeerConnectionEvent;
 use rtc::peer_connection::message::TaggedRTCMessage;
 use rtc::peer_connection::sdp::RTCSessionDescription;
@@ -47,11 +47,15 @@ struct Cli {
     input_sdp_file: String,
     #[arg(short, long, default_value_t = format!(""))]
     output_log_file: String,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let input_sdp_file = cli.input_sdp_file;
     let output_log_file = cli.output_log_file;
     let log_level = log::LevelFilter::from_str(&cli.log_level)?;
@@ -100,13 +104,19 @@ async fn main() -> Result<()> {
     println!("Listening for RTP packets on 127.0.0.1:5004");
 
     // Run the peer connection with event loop
-    run_peer_connection(offer, rtp_listener).await?;
+    run_peer_connection(offer, rtp_listener, dtls).await?;
 
     Ok(())
 }
 
-async fn run_peer_connection(offer: RTCSessionDescription, rtp_listener: UdpSocket) -> Result<()> {
-    let setting_engine = SettingEngine::default();
+async fn run_peer_connection(
+    offer: RTCSessionDescription,
+    rtp_listener: UdpSocket,
+    dtls: signal::DtlsVersions,
+) -> Result<()> {
+    let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
+        .build();
 
     // Create a MediaEngine with VP8 support
     let mut media_engine = MediaEngine::default();

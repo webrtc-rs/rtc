@@ -3,44 +3,44 @@ package = "rtc"
 target_count = 37
 
 [sources]
-"_root" = "cf00a913686aa928477b860dbcac9959c9f47eac63d0870b7577b19a9be8540f"
-"bandwidth-estimation-from-disk" = "f5d4529481651ca06ef97eee99e6b6a8f7acd2df5354d7051e61b27318eac16e"
-"broadcast" = "95689ca4c3fc7dfccc4e26f87b8d34facb8ab1f6cec56c3cb7e4226bdddda44b"
-"data-channels" = "32661751eb5c497716596dbe896f7bd4ee6d93a098b408d82079d54338714fcc"
-"data-channels-close" = "2544673a51453db0b3046573a1cb6957ad3ae463a58141de6d8987feedef730f"
-"data-channels-create" = "a4e72df21e99881e27534530e0adebe017b3e65e0e2bae2848dc1cfd6fffae14"
-"data-channels-flow-control" = "3eaa8a9a24869afce98e1eb4b1de80e19a66f5e8692c28df14c28bbf66e9c031"
-"data-channels-offer-answer" = "6cbaf048b41419e02958f8e6730a3745de2013753bcea87775abe1a0d2e63cf7"
-"data-channels-simple" = "57af50bad0f6a382dbab56fe8fdc68172f83be60323fe00250d98fc04f7ed74e"
-"ice-restart" = "6da66659341dc5c0152a5c96d78a87b2be2fc87f9620c700c897dfcfe0ea8955"
-"ice-tcp" = "71acd4d422fffd1c49c5b8b90ac10859cedb6f954a3eb2e2f72f2935e900eb57"
-"ice-tcp-active-passive" = "29c5f3777e2b38e2c7f1a244ec673025bc7a1d198c7ecaf760b740277409ee72"
-"insertable-streams" = "6eb0573b150cc121a9c3bd826995378f73e1baac6f0174ea6df8b08d650f5ac7"
-"mdns-query-and-gather" = "8906ab47759a885cabd04edb40e59939fae67c9eb00d4a1325488803ff139e7a"
-"perfect-negotiation" = "21c8fbdb94cf58a8a0f14e3269cc304aafb25f9320a0f79b2e6cd76b24c2f21c"
-"play-from-disk-fec" = "be80e1fb4d3b023252e69ebb11534fd6c3c2c3eb34adebe70bad3f737c56ac81"
-"play-from-disk-h26x" = "1f58da5b332858face0f4938cbb6cc947e7708a141b8655c633c49ae38ff7711"
-"play-from-disk-playlist-control" = "9ee1f9d8566e8cf06c089e2679bf14659ee2eb071ea6d5b055a9c1fb3537ab22"
-"play-from-disk-renegotiation" = "428e8c3b7e9742463dc06c31291695a86abb1e24fa8f5777494651d99eb0608e"
-"play-from-disk-vpx" = "e35701745bd093eaf2dc58dec6712bb99b1d52e9c99dc688b475a99684e38838"
-"reflect" = "5df24549d790d47754060004f729b739260b3418aed845b244ae77ab61e38336"
-"rtcp-processing" = "92039cf67810516c1d5f052838db673f10af4fcfb77b2b51ff34bd68bf4edfe7"
-"rtp-forwarder" = "3a8230bce4be5ca26dd4c3881fafcd4bb5b05901773a23082ca6ebe2b60fd9af"
-"rtp-to-webrtc" = "c1c5d81180da3a322f3f7fd8eb9646e4fb74b15108a20510d1f031bfe2188974"
-"save-to-disk-av1" = "7687ded1745a47190833b8f15be1d858c0dbe855f1cdbea741aef41df3e803fc"
-"save-to-disk-fec" = "ec84467c5b98cf61aab079904b545630c825f72805b5eb7567f7518b7bb6a355"
-"save-to-disk-h26x" = "14ef5a59b95f182ee7369c140c306236219670811ff7ea0656b6c5eaf980b89c"
-"save-to-disk-vpx" = "87ba568916acbc3bce14de53c8c0ca9c669c8a0ca88df608f702ebae895d5de4"
-"signal" = "f069b75da6c0a91e173e7511d36970af1bc830fd63a8583cd0f3298641908ae9"
-"simulcast" = "253c497d6314bbf3fd2678b0703f5cbca0f9c9d66c242c0ef02e64e9d518c0fc"
-"simulcast_bidirection" = "3e9c59a4395022b2a19db667f23fe80fbf0c3666c0026367841accec38356360"
-"stats" = "558e36f638992306a448ff5d3488b4b8f82771afd5bf6e5629dd92c5792c8b51"
-"swap-tracks" = "c0ebf76015f6a7911d6522776b4fd6ae498bc89eadb2734eee7f628623a61dc2"
+"_root" = "2842ff0ec64d00a7d22eca5924819f55620d579f093bb32a24788a10ee9b1ee3"
+"bandwidth-estimation-from-disk" = "47d94077f81f96a197c3a579862397c4902861a5aa83c9b557a694d4b520c0cf"
+"broadcast" = "65739779773e4a8d9c4744a6e1e44e727a6eda42bac59bda3c2f649d55f44ddb"
+"data-channels" = "10039316ab284bfa2f605a4db9d583890010192c55992a0b36107d112e4ede60"
+"data-channels-close" = "a55fd2151d1b1a32708eb9b1bdf1be0ee6db8dd7305561421a5c080e4c214c7a"
+"data-channels-create" = "4073d1a1e0da94780abf14ecc0bef49c6e4e7ca4866978c1f02ded34bf8e066a"
+"data-channels-flow-control" = "f34ffd43241086918ed033038ad465401a5948a5d4b29798d8f6af7652018001"
+"data-channels-offer-answer" = "86c376e1d4cf081a2beff2285305e401ac603f7a20fa721be0c7ea5f3e7f9d2c"
+"data-channels-simple" = "170c6588e6a5024d92effaf592fc6bda21f1480d0be11af70573c2b576e04116"
+"ice-restart" = "5fb3ff897e242c4f007250f0183f5520acf1a15e96b93667c41c61852d44849a"
+"ice-tcp" = "b1c3878130de7c738b922f8cd4cd47aa5a10c25520ec4d2df8c6a7586aaac882"
+"ice-tcp-active-passive" = "86e2744e3a6f9cc2a0609b848a12e82e5078ba2b46e88f2b3871e608fdfcf147"
+"insertable-streams" = "168e8924befcee09ae493d362855ea1cd2df7f06642e19868ea00625d9bb93fa"
+"mdns-query-and-gather" = "c8b738e98ba3d0b789898cabc27b9aacbd0d909fc86fc67dc66a4b688253ed7c"
+"perfect-negotiation" = "0fcc11078959a363181e8e9b6045fbedadfd6f0eaa950b0c08173c62cfea749f"
+"play-from-disk-fec" = "9c7cc4165c0d7e9f82a3aab41baae0a24faad189a6ed9d0589f18a843480e41b"
+"play-from-disk-h26x" = "019c7211bd65265f5a2f2d1dc7137573dfb5f5f8b41a6625e5e756e4c43710b2"
+"play-from-disk-playlist-control" = "45987450e98a18955276eeaf3f0f3f0d8584e62ef0130e04181006bba33f55c2"
+"play-from-disk-renegotiation" = "80d6f8a2841ea61aca7954d3605df9bd0e8293af88116d02d10f570abb728ce9"
+"play-from-disk-vpx" = "0ee4870db0f60bdf981b1ab6351749fb22acb031d5793deb6bd0c123a45fcbc9"
+"reflect" = "ee778df78e5813c9025fda537c74e046a65bc36975405850ab1324ccbd4e3f0b"
+"rtcp-processing" = "9862f811f7ae02964b6ede965101d265b5cf1543e5ac43fce0e9c39311c618d6"
+"rtp-forwarder" = "142d9e92271aea1ca521aae38f5dead5be0e5aaeedc1305efe3fb019b14f38a5"
+"rtp-to-webrtc" = "19c0e31ba094fb7966cd95e43b69afa0550959aecae0711826c60941b89752fe"
+"save-to-disk-av1" = "e2b6dd4ee734eb35b5c38b0bf3f964cc8a99e370c1ecdcbd0047bb33343e76e2"
+"save-to-disk-fec" = "7663591fe46253c67f99731e3dc948ac827bc64793dd61693372e0cce0874c77"
+"save-to-disk-h26x" = "545a3b2fdbe4a026cd407312c4b315466a083494cdc85734b2f764d9d3d3a93b"
+"save-to-disk-vpx" = "db0d78bef861d1689d3b06fcc4bbe53d472762099068e1933f5d10a4b163a265"
+"signal" = "e9bfd9fea19d9a5b7133f6efa56f44c7193286e9c022769e4357f7df072cfde7"
+"simulcast" = "27e62587aa43963d744811d1306748d030de32885560f33c7d28f13705d3aed2"
+"simulcast_bidirection" = "5ecb5121233e3365910cae59f04e3b4a423522600b823033f9c7fbccd91d334d"
+"stats" = "bc9749457b34a92413ddacda401b41881f9dc1a5ccf9d00c8af5aa7748f21570"
+"swap-tracks" = "58f681d583eeab4a3416b926719add4f84c038ef18eb861d9faddc436656cd0a"
 "test-data" = "7d2d77cc4271336436789e469a9ad15909e5a74999a3f28c58681137fa4d481c"
-"trickle-ice" = "476d515910c93e63b3f2cd3f0a944d831f2f3991887e0758ea3abf0701b38c53"
-"trickle-ice-host" = "07b91eb83a2e16dc045bc22ca5fdbb7f328b1e73a7c8c593103ed89b73cbafb9"
-"trickle-ice-relay" = "02b2aa8243fb83f710812cef0c034c32f82f606811a371a2698c2b7e19f10f4a"
-"trickle-ice-srflx" = "0cbb14aa4d9dd21098db1175b3beecfc9d98186539d6a3b7b0115fb2f1a60948"
+"trickle-ice" = "67dcd751aa62062daf4b7d1b500969b1e4bc2b96f5550c6e7911dfdf0fada1ae"
+"trickle-ice-host" = "a576f813d78d9d10e5449287dde924f19ad1797f16eecc86675745d617520205"
+"trickle-ice-relay" = "0b51ff1f5647f2c3fbb604a58b1f67b2727f468a1269e135b8d993bf6a0b1517"
+"trickle-ice-srflx" = "cd24bc131ba860f525450351fed5396ab213b55515334cd00548cd352a16bb86"
 
 [gaps.hevc]
 expires = 2027-03-21
@@ -194,9 +194,9 @@ role = "answerer"
 fixture = "SCTP"
 evidence = "remotely created channel and bidirectional messages"
 cases = [
-    { id = "A02/data_channels_create", test = "data_channels::a02_data_channels_create", capabilities = [] },
+    { id = "A02/data_channels_create", test = "data_channels::a02_data_channels_create", capabilities = [], all_dtls = true },
     { id = "A02/data_channels_create_client", test = "data_channels::a02_data_channels_create_client", capabilities = [] },
-    { id = "A02/data_channels_create_passive_browser", test = "data_channels::a02_data_channels_create_passive_browser", capabilities = [] },
+    { id = "A02/data_channels_create_passive_browser", test = "data_channels::a02_data_channels_create_passive_browser", capabilities = [], all_dtls = true },
 ]
 
 [examples.A03]
@@ -552,7 +552,7 @@ fixture = "audio and video markers"
 evidence = "returned media and stream identity"
 cases = [
     { id = "D01/reflect_audio", test = "media_routing::d01_reflect_audio", capabilities = [] },
-    { id = "D01/reflect_av", test = "media_routing::d01_reflect_av", capabilities = [] },
+    { id = "D01/reflect_av", test = "media_routing::d01_reflect_av", capabilities = [], all_dtls = true },
     { id = "D01/reflect_av_client", test = "media_routing::d01_reflect_av_client", capabilities = [] },
     { id = "D01/reflect_fiddle", test = "media_routing::d01_reflect_fiddle", capabilities = [] },
     { id = "D01/reflect_nothing", test = "media_routing::d01_reflect_nothing", capabilities = [], proof = "negative", evidence = "Reject incompatible input or prevent media delivery" },

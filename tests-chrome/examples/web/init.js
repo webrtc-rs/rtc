@@ -33,6 +33,16 @@
             if (policy) c.iceTransportPolicy = policy;
             const pc = new Native(c, ...rest);
             window.__pcs.push(pc);
+            pc.addEventListener("connectionstatechange", async () => {
+                // Chrome can answer with a report from just before the handshake was complete.
+                while (pc.connectionState === "connected") {
+                    const versions = [...(await pc.getStats()).values()]
+                        .filter(s => s.type === "transport" && s.tlsVersion).map(s => s.tlsVersion);
+                    versions.forEach(v => console.debug("CHROME_DTLS", v));
+                    if (versions.length) return;
+                    await new Promise(r => setTimeout(r, 50));
+                }
+            });
             return pc;
         };
         Wrapped.prototype = Native.prototype;

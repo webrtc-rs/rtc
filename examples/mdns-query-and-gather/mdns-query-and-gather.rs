@@ -49,11 +49,15 @@ struct Cli {
     port: u16,
     #[arg(short, long)]
     query_only: bool,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let host = if cli.host.is_empty() {
         signal::get_local_ip().to_string()
     } else {
@@ -117,6 +121,7 @@ async fn main() -> Result<()> {
         input_sdp_file,
         is_client,
         query_only,
+        dtls,
     )
     .await
     {
@@ -135,6 +140,7 @@ async fn run(
     input_sdp_file: String,
     is_client: bool,
     query_only: bool,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     let mdns_udp_socket = UdpSocket::from_std(MulticastSocket::new().into_std()?)?;
 
@@ -142,6 +148,7 @@ async fn run(
     let pc_local_addr = pc_udp_socket.local_addr()?;
 
     let mut builder = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
         .with_answering_dtls_role(if is_client {
             RTCDtlsRole::Client
         } else {

@@ -46,11 +46,15 @@ struct Cli {
     host: String,
     #[arg(long, default_value_t = 0)]
     port: u16,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let host = cli.host;
     let port = cli.port;
     let is_client = cli.client;
@@ -108,6 +112,7 @@ async fn main() -> Result<()> {
         port,
         input_sdp_file,
         is_client,
+        dtls,
     )
     .await
     {
@@ -125,12 +130,14 @@ async fn run(
     port: u16,
     input_sdp_file: String,
     is_client: bool,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     // Everything below is the RTC API! Thanks for using it ❤️.
     let socket = UdpSocket::bind(format!("{host}:{port}")).await?;
     let local_addr = socket.local_addr()?;
 
     let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
         .with_answering_dtls_role(if is_client {
             RTCDtlsRole::Client
         } else {

@@ -41,6 +41,9 @@ struct Cli {
     /// HTTP address serving the demo page and signaling.
     #[arg(long, default_value_t = format!("0.0.0.0:8080"))]
     addr: String,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 static INDEX: &str = "examples/ice-restart/index.html";
@@ -172,6 +175,7 @@ async fn do_signaling(
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
 
     if cli.debug {
         env_logger::Builder::new()
@@ -362,6 +366,7 @@ async fn main() -> Result<()> {
                                         println!("Bound to {}", local);
 
                                         let setting_engine = SettingEngineBuilder::new()
+                                            .with_dtls_version_range(dtls.min_version(), dtls.max_version())
                                             .with_answering_dtls_role(RTCDtlsRole::Client)
                                             .build();
 

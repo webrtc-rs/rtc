@@ -113,6 +113,9 @@ struct Cli {
     video: String,
     #[command(flatten)]
     loss: Loss,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 #[derive(clap::Args)]
@@ -291,6 +294,7 @@ impl Interceptor for DropFilter {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let host = cli.host;
     let port = cli.port;
     let is_client = cli.client;
@@ -360,6 +364,7 @@ async fn main() -> Result<()> {
         is_client,
         video_file,
         cli.loss,
+        dtls,
     )
     .await
     {
@@ -382,12 +387,14 @@ async fn run(
         no_nack,
         burst,
     }: Loss,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     // Everything below is the RTC API! Thanks for using it ❤️.
     let socket = UdpSocket::bind(format!("{host}:{port}")).await?;
     let local_addr = socket.local_addr()?;
 
     let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
         .with_answering_dtls_role(if is_client {
             RTCDtlsRole::Client
         } else {

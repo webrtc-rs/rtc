@@ -159,11 +159,15 @@ struct Cli {
     input_sdp_file: String,
     #[arg(short, long, default_value_t = format!(""))]
     output_log_file: String,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     let input_sdp_file = cli.input_sdp_file;
     let output_log_file = cli.output_log_file;
     let log_level = log::LevelFilter::from_str(&cli.log_level)?;
@@ -217,7 +221,7 @@ async fn main() -> Result<()> {
     println!("Video will be forwarded to 127.0.0.1:4002");
 
     // Run the peer connection with event loop
-    run_peer_connection(offer, audio_socket, video_socket).await?;
+    run_peer_connection(offer, audio_socket, video_socket, dtls).await?;
 
     Ok(())
 }
@@ -226,11 +230,13 @@ async fn run_peer_connection(
     offer: RTCSessionDescription,
     audio_socket: UdpSocket,
     video_socket: UdpSocket,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     let socket = UdpSocket::bind("127.0.0.1:0").await?;
     let local_addr = socket.local_addr()?;
 
     let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
         .with_answering_dtls_role(RTCDtlsRole::Server)
         .build();
 

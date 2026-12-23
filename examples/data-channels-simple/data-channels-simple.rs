@@ -13,6 +13,7 @@ use hyper::service::{make_service_fn, service_fn};
 use hyper::{Body, Method, Request, Response, Server, StatusCode};
 use log::{error, info, trace};
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::RTCDataChannelEvent;
 use rtc::peer_connection::event::RTCPeerConnectionEvent;
 use rtc::peer_connection::message::{RTCMessage, TaggedRTCMessage};
@@ -48,11 +49,15 @@ struct Cli {
     /// HTTP address for the demo page and signaling routes.
     #[arg(long, default_value_t = format!("127.0.0.1:8080"))]
     addr: String,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     // Channels for communication between HTTP handlers and WebRTC event loop
@@ -87,7 +92,7 @@ async fn main() -> Result<()> {
     });
 
     // Run WebRTC event loop in main task (RTCPeerConnection is not Send)
-    run_webrtc(offer_rx, candidate_rx).await
+    run_webrtc(offer_rx, candidate_rx, dtls).await
 }
 
 /// Handle HTTP requests
@@ -195,6 +200,7 @@ async fn run_webrtc(
         mpsc::Sender<Result<RTCSessionDescription, String>>,
     )>,
     mut candidate_rx: mpsc::Receiver<RTCIceCandidateInit>,
+    dtls: signal::DtlsVersions,
 ) -> Result<()> {
     // Bind UDP socket for WebRTC traffic
     let socket = UdpSocket::bind("127.0.0.1:0").await?;
@@ -290,7 +296,7 @@ async fn run_webrtc(
             Some((offer, response_tx)) = offer_rx.recv() => {
                 info!("Received offer from browser");
 
-                match create_peer_connection(local_addr, offer) {
+                match create_peer_connection(local_addr, offer, dtls) {
                     Ok((pc, answer)) => {
                         peer_connection = Some(pc);
                         let _ = response_tx.send(Ok(answer)).await;
@@ -343,6 +349,7 @@ async fn run_webrtc(
 fn create_peer_connection(
     local_addr: SocketAddr,
     offer: RTCSessionDescription,
+    dtls: signal::DtlsVersions,
 ) -> Result<(RTCPeerConnection, RTCSessionDescription)> {
     let config = RTCConfigurationBuilder::new()
         .with_ice_servers(vec![
@@ -350,8 +357,12 @@ fn create_peer_connection(
         ])
         .build();
 
+    let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
+        .build();
     let mut peer_connection = RTCPeerConnectionBuilder::new()
         .with_configuration(config)
+        .with_setting_engine(setting_engine)
         .build(Instant::now())?;
 
     // Set remote description (the offer)

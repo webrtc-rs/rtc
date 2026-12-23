@@ -53,6 +53,9 @@ struct Cli {
     http_address: String,
     #[arg(long, default_value_t = format!("localhost:60000"))]
     answer_address: String,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 // Commands from HTTP server to event loop
@@ -158,6 +161,7 @@ async fn remote_handler(
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
 
     if cli.debug {
         env_logger::Builder::new()
@@ -180,6 +184,7 @@ async fn main() -> Result<()> {
 
     // Configure for TCP only
     let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
         .with_network_types(vec![
             ice::network_type::NetworkType::Tcp4,
             ice::network_type::NetworkType::Tcp6,

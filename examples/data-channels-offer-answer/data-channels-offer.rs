@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 
 use rtc::peer_connection::RTCPeerConnectionBuilder;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::RTCDataChannelEvent;
 use rtc::peer_connection::event::RTCPeerConnectionEvent;
 use rtc::peer_connection::message::{RTCMessage, TaggedRTCMessage};
@@ -39,6 +40,9 @@ struct Cli {
     offer_address: String,
     #[arg(long, default_value_t = format!("localhost:60000"))]
     answer_address: String,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 // Commands from HTTP server to event loop
@@ -128,6 +132,7 @@ async fn remote_handler(
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dtls = cli.dtls;
 
     if cli.debug {
         env_logger::Builder::new()
@@ -157,8 +162,12 @@ async fn main() -> Result<()> {
         .build();
 
     // Create a new RTCPeerConnection
+    let setting_engine = SettingEngineBuilder::new()
+        .with_dtls_version_range(dtls.min_version(), dtls.max_version())
+        .build();
     let mut peer_connection = RTCPeerConnectionBuilder::new()
         .with_configuration(config)
+        .with_setting_engine(setting_engine)
         .build(Instant::now())?;
 
     // Create a datachannel with label 'data'

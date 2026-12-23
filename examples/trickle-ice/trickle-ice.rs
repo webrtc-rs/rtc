@@ -98,6 +98,9 @@ struct Cli {
     enable_srflx: bool,
     #[arg(long, default_value_t = false)]
     enable_relay: bool,
+    /// The versions of DTLS to allow.
+    #[arg(long, value_enum, default_value_t)]
+    dtls: signal::DtlsVersions,
 }
 
 static INDEX: &str = "examples/trickle-ice/index.html";
@@ -827,6 +830,7 @@ async fn run_main_loop(cli: Cli, ws_addr: SocketAddr) -> Result<()> {
                                                     relay_candidate_added = false;
 
                                                     let setting_engine = SettingEngineBuilder::new()
+                                                        .with_dtls_version_range(cli.dtls.min_version(), cli.dtls.max_version())
                                                         .with_answering_dtls_role(RTCDtlsRole::Server)
                                                         .build();
 
