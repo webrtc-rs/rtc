@@ -46,6 +46,35 @@ pub(crate) static INVALID_KEYING_LABELS: &[&str] = &[
     "key expansion",
 ];
 
+/// A datagram to send, which knows where its handshake records are.
+///
+/// The records themselves do not always show it: DTLS 1.3 encrypts their type.
+#[derive(Default)]
+pub(crate) struct Datagram {
+    pub(crate) data: BytesMut,
+    /// The length of each part, and whether it is of the handshake.
+    parts: Vec<(bool, usize)>,
+}
+
+impl Datagram {
+    /// Adds a record. Adjacent records of the handshake make up one part.
+    pub(crate) fn push(&mut self, is_handshake: bool, record: &[u8]) {
+        self.data.extend_from_slice(record);
+        match self.parts.last_mut() {
+            Some((true, len)) if is_handshake => *len += record.len(),
+            _ => self.parts.push((is_handshake, record.len())),
+        }
+    }
+
+    /// Takes the datagram apart, with whether each part is of the handshake.
+    pub(crate) fn into_parts(self) -> impl Iterator<Item = (bool, BytesMut)> {
+        let Self { mut data, parts } = self;
+        parts
+            .into_iter()
+            .map(move |(is_handshake, len)| (is_handshake, data.split_to(len)))
+    }
+}
+
 /// One DTLS association. Which protocol it speaks is decided when it is created.
 pub struct DTLSConn {
     protocol: Protocol,
@@ -104,8 +133,13 @@ impl DTLSConn {
 
     /// Takes the next datagram the caller should send.
     pub fn outgoing_raw_packet(&mut self) -> Option<BytesMut> {
+        self.outgoing_datagram().map(|datagram| datagram.data)
+    }
+
+    /// As [`Self::outgoing_raw_packet`], with what the datagram is made of.
+    pub(crate) fn outgoing_datagram(&mut self) -> Option<Datagram> {
         match &mut self.protocol {
-            Protocol::V12(conn) => conn.outgoing_raw_packet(),
+            Protocol::V12(conn) => conn.outgoing_datagram(),
         }
     }
 

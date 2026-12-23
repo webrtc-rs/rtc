@@ -2945,7 +2945,7 @@ fn test_handshake_datagrams_fit_the_mtu() -> Result<()> {
         conn.handle_outgoing_packets()?;
 
         let mut sent = 0;
-        while let Some(datagram) = conn.outgoing_raw_packet() {
+        while let Some(Datagram { data: datagram, .. }) = conn.outgoing_datagram() {
             assert!(datagram.len() <= mtu, "{} bytes for {mtu}", datagram.len());
             sent += datagram.len() - RECORD_LAYER_HEADER_SIZE - HANDSHAKE_HEADER_LENGTH;
         }

@@ -555,6 +555,26 @@ fn a_carrier_takes_the_handshake() {
     wire.compare("carrier");
 }
 
+/// Data written early leaves in one datagram with the end of the handshake, unless a carrier takes
+/// the handshake.
+#[test]
+fn data_written_during_the_handshake() {
+    for (carrier, name) in [(false, "early_data"), (true, "early_data_carrier")] {
+        let (client, server) = webrtc();
+        let mut wire = Wire::connect(client, server, carrier);
+        wire.transfer(Side::Client);
+        let now = wire.now;
+        for data in [b"first", b"other"] {
+            wire.server.write(now, Wire::client_addr(), data).unwrap();
+            wire.client.write(now, Wire::server_addr(), data).unwrap();
+        }
+        handshake(&mut wire);
+        handshake(&mut wire);
+        wire.use_and_close();
+        wire.compare(name);
+    }
+}
+
 #[test]
 fn rsa_and_cbc_without_a_client_certificate() {
     let suites = vec![CipherSuiteId::Tls_Ecdhe_Rsa_With_Aes_256_Cbc_Sha];

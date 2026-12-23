@@ -24,7 +24,7 @@ use std::collections::VecDeque;
 
 use shared::{error::*, replay_detector::*};
 
-use super::{MAX_EARLY_BYTES, MAX_EARLY_RECORDS};
+use super::{Datagram, MAX_EARLY_BYTES, MAX_EARLY_RECORDS};
 use crate::config::HandshakeConfig;
 use bytes::BytesMut;
 use log::*;
@@ -49,7 +49,7 @@ pub(crate) struct Conn12 {
     pub(crate) cache: HandshakeCache, // caching of handshake messages for verifyData generation
     pub(crate) outgoing_packets: VecDeque<Packet>,
     outgoing_queued_packets: VecDeque<Packet>,
-    outgoing_compacted_raw_packets: VecDeque<BytesMut>,
+    outgoing_datagrams: VecDeque<Datagram>,
 
     pub(crate) state: State, // Internal state
 
@@ -135,7 +135,7 @@ impl Conn12 {
             fragment_buffer: FragmentBuffer::new(),
             outgoing_packets: VecDeque::new(),
             outgoing_queued_packets: VecDeque::new(),
-            outgoing_compacted_raw_packets: VecDeque::new(),
+            outgoing_datagrams: VecDeque::new(),
 
             cache: HandshakeCache::new(),
             state,
@@ -177,7 +177,7 @@ impl Conn12 {
     }
 
     /// Takes the next datagram the caller should send.
-    pub(crate) fn outgoing_raw_packet(&mut self) -> Option<BytesMut> {
+    pub(crate) fn outgoing_datagram(&mut self) -> Option<Datagram> {
         if let Err(err) = self.handle_outgoing_packets() {
             warn!(
                 "handle_outgoing_packets [{}] with error {}",
@@ -185,7 +185,7 @@ impl Conn12 {
                 err
             );
         }
-        self.outgoing_compacted_raw_packets.pop_front()
+        self.outgoing_datagrams.pop_front()
     }
 
     // Write writes p to the DTLS connection
@@ -274,7 +274,7 @@ impl Conn12 {
             }
         }
 
-        let mut raw_packets = vec![];
+        let mut records = vec![];
         while let Some(p) = self.outgoing_packets.pop_front() {
             if let Content::Handshake(h) = &p.record.content {
                 let mut handshake_raw = vec![];
@@ -297,8 +297,8 @@ impl Conn12 {
                     self.is_client,
                 );
 
-                let raw_handshake_packets = self.process_handshake_packet(&p, h)?;
-                raw_packets.extend_from_slice(&raw_handshake_packets);
+                let fragments = self.process_handshake_packet(&p, h)?;
+                records.extend(fragments.into_iter().map(|fragment| (true, fragment)));
             } else {
                 /*if let Content::Alert(a) = &p.record.content {
                     if a.alert_description == AlertDescription::CloseNotify {
@@ -306,20 +306,14 @@ impl Conn12 {
                     }
                 }*/
 
-                let raw_packet = self.process_packet(p)?;
-                raw_packets.push(raw_packet);
+                // It goes with the handshake message that follows it.
+                let is_handshake = matches!(p.record.content, Content::ChangeCipherSpec(_));
+                records.push((is_handshake, self.process_packet(p)?));
             }
         }
 
-        if !raw_packets.is_empty() {
-            let compacted_raw_packets =
-                compact_raw_packets(&raw_packets, self.maximum_transmission_unit);
-
-            for compacted_raw_packets in compacted_raw_packets {
-                self.outgoing_compacted_raw_packets
-                    .push_back(compacted_raw_packets);
-            }
-        }
+        self.outgoing_datagrams
+            .extend(compact_records(&records, self.maximum_transmission_unit));
 
         Ok(())
     }
@@ -472,7 +466,7 @@ impl Conn12 {
 
     /// Feeds one received datagram into the connection, and goes on with the handshake.
     ///
-    /// What there is to send, an alert included, comes from [`Self::outgoing_raw_packet`]
+    /// What there is to send, an alert included, comes from [`Self::outgoing_datagram`]
     /// whether or not this fails.
     ///
     /// # Errors
@@ -518,7 +512,7 @@ impl Conn12 {
     /// Does what is due at `now`: sends the last handshake flight again if the peer has not
     /// answered it in time.
     ///
-    /// What there is to send comes from [`Self::outgoing_raw_packet`] whether or not this fails.
+    /// What there is to send comes from [`Self::outgoing_datagram`] whether or not this fails.
     ///
     /// # Errors
     ///
@@ -1039,25 +1033,25 @@ fn early_queue_has_room(queued: impl ExactSizeIterator<Item = usize>, size: usiz
     queued.len() < MAX_EARLY_RECORDS && queued.sum::<usize>() + size <= MAX_EARLY_BYTES
 }
 
-fn compact_raw_packets(raw_packets: &[Vec<u8>], maximum_transmission_unit: usize) -> Vec<BytesMut> {
-    let mut combined_raw_packets = vec![];
-    let mut current_combined_raw_packet = BytesMut::new();
+/// Joins `records`, each with whether it belongs to the handshake, into datagrams of the MTU.
+fn compact_records(records: &[(bool, Vec<u8>)], maximum_transmission_unit: usize) -> Vec<Datagram> {
+    let mut datagrams = vec![];
+    let mut current = Datagram::default();
 
-    for raw_packet in raw_packets {
-        if !current_combined_raw_packet.is_empty()
-            && current_combined_raw_packet.len() + raw_packet.len() >= maximum_transmission_unit
+    for (is_handshake, record) in records {
+        if !current.data.is_empty()
+            && current.data.len() + record.len() >= maximum_transmission_unit
         {
-            combined_raw_packets.push(current_combined_raw_packet);
-            current_combined_raw_packet = BytesMut::new();
+            datagrams.push(std::mem::take(&mut current));
         }
-        current_combined_raw_packet.extend_from_slice(raw_packet);
+        current.push(*is_handshake, record);
     }
 
-    if !current_combined_raw_packet.is_empty() {
-        combined_raw_packets.push(current_combined_raw_packet);
+    if !current.data.is_empty() {
+        datagrams.push(current);
     }
 
-    combined_raw_packets
+    datagrams
 }
 
 fn split_bytes(bytes: &[u8], split_len: usize) -> Vec<Vec<u8>> {

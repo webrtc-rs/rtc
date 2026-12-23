@@ -138,7 +138,7 @@ impl Endpoint {
             conn.start(now)?;
 
             let transport = TransportContext::new(self.local_addr, remote, self.transport_protocol);
-            let datagrams = std::iter::from_fn(|| conn.outgoing_raw_packet()).collect();
+            let datagrams = std::iter::from_fn(|| conn.outgoing_datagram()).collect();
             self.retransmission
                 .route(&mut self.transmits, now, transport, datagrams);
 
@@ -221,7 +221,7 @@ impl Endpoint {
             let mut transport =
                 TransportContext::new(self.local_addr, remote, self.transport_protocol);
             transport.ecn = ecn;
-            let datagrams = std::iter::from_fn(|| conn.outgoing_raw_packet()).collect();
+            let datagrams = std::iter::from_fn(|| conn.outgoing_datagram()).collect();
             self.retransmission
                 .route(&mut self.transmits, now, transport, datagrams);
             // A peer's close_notify ends the connection gracefully: report it rather than the
