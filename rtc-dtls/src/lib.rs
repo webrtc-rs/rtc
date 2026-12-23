@@ -100,6 +100,7 @@ pub mod handshaker;
 mod negotiation;
 /// The pseudo-random function that expands the master secret into keys.
 pub mod prf;
+mod record13;
 /// The record layer: framing, sequence numbers and epochs.
 pub mod record_layer;
 /// Signature schemes, as negotiated for certificate verification.
