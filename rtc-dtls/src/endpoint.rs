@@ -135,7 +135,7 @@ impl Endpoint {
 
         if let Vacant(e) = self.connections.entry(remote) {
             let mut conn = DTLSConn::new(client_config, true, initial_state);
-            conn.handshake(now)?;
+            conn.start(now)?;
 
             let transport = TransportContext::new(self.local_addr, remote, self.transport_protocol);
             let datagrams = std::iter::from_fn(|| conn.outgoing_raw_packet()).collect();
@@ -226,7 +226,7 @@ impl Endpoint {
                 .route(&mut self.transmits, now, transport, datagrams);
             // A peer's close_notify ends the connection gracefully: report it rather than the
             // error the connection returns for it.
-            if conn.closed_by_peer {
+            if conn.is_closed_by_peer() {
                 self.connections.remove(&remote);
                 messages.push(EndpointEvent::PeerClosed);
                 return Ok(messages);
@@ -916,6 +916,7 @@ mod tests {
             .connections
             .get_mut(&server_addr())
             .expect("the client is connecting")
+            .v12_mut()
             .state
             .master_secret[0] ^= 1;
         assert!(matches!(
@@ -943,6 +944,7 @@ mod tests {
             .connections
             .get_mut(&server_addr())
             .expect("the client is connecting")
+            .v12_mut()
             .notify(AlertLevel::Fatal, AlertDescription::HandshakeFailure);
 
         let deadline = client
@@ -1061,7 +1063,7 @@ mod tests {
             .connections
             .get_mut(&peer)
             .expect("the peer is connected");
-        conn.handshake_timeout(Instant::now())?;
+        conn.v12_mut().handshake_timeout(Instant::now())?;
         let mut datagrams = vec![];
         while let Some(datagram) = conn.outgoing_raw_packet() {
             datagrams.push(datagram);
@@ -1147,7 +1149,9 @@ mod tests {
         }
         assert_eq!(answered, 0, "plaintext records must not provoke a flight");
         assert_eq!(
-            client.connections[&server_addr()].current_retransmit_count,
+            client.connections[&server_addr()]
+                .v12()
+                .current_retransmit_count,
             0
         );
         assert!(
@@ -1163,6 +1167,7 @@ mod tests {
         use std::time::Duration;
         let (mut client, mut server) = completed_client_and_server()?;
         let start = server.connections[&client_addr()]
+            .v12()
             .handshake_completed_at
             .unwrap();
         let repeats = DEFAULT_MAXIMUM_RETRANSMIT_NUMBER + 2;
@@ -1170,6 +1175,7 @@ mod tests {
             .connections
             .get_mut(&server_addr())
             .unwrap()
+            .v12_mut()
             .maximum_retransmit_number = repeats;
         for seconds in (1..=DEFAULT_MAXIMUM_RETRANSMIT_NUMBER as u64).chain([240, 241]) {
             let now = start + Duration::from_secs(seconds);
@@ -1218,6 +1224,7 @@ mod tests {
             optional: false,
         }];
         let before = client.connections[&server_addr()]
+            .v12()
             .cache
             .pull_and_merge(&rules);
         assert!(
@@ -1240,6 +1247,7 @@ mod tests {
         }
         assert_eq!(
             client.connections[&server_addr()]
+                .v12()
                 .cache
                 .pull_and_merge(&rules),
             before
@@ -1262,6 +1270,7 @@ mod tests {
             .connections
             .get_mut(&server_addr())
             .expect("the client holds the association")
+            .v12_mut()
             .handshake_rx = Some(());
 
         server.write(

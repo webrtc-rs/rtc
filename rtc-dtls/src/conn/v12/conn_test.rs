@@ -280,7 +280,7 @@ async fn test_export_keying_material() -> shared::error::Result<()> {
     let (handle_queue_tx, _handle_queue_rx) = mpsc::channel(1);
     let (ca, _cb) = pipe();
 
-    let mut c = DTLSConn {
+    let mut c = Conn12 {
         conn: Arc::new(ca),
         state: State {
             local_random: HandshakeRandom {
@@ -909,11 +909,11 @@ async fn test_client_certificate() -> Result<()> {
         let (ca, cb) = pipe();
         let client_cfg_clone = client_cfg.clone();
         tokio::spawn(async move {
-            let result = DTLSConn::new(Arc::new(ca), client_cfg_clone, true, None).await;
+            let result = Conn12::new(Arc::new(ca), client_cfg_clone, true, None).await;
             let _ = client_res_tx.send(result).await;
         });
 
-        let result = DTLSConn::new(Arc::new(cb), server_cfg.clone(), false, None).await;
+        let result = Conn12::new(Arc::new(cb), server_cfg.clone(), false, None).await;
         let client_result = client_res_rx.recv().await;
 
         if want_err {
@@ -1341,11 +1341,11 @@ async fn test_server_certificate() -> Result<()> {
         let (ca, cb) = pipe();
 
         tokio::spawn(async move {
-            let result = DTLSConn::new(Arc::new(cb), server_cfg, false, None).await;
+            let result = Conn12::new(Arc::new(cb), server_cfg, false, None).await;
             let _ = res_tx.send(result).await;
         });
 
-        let cli_result = DTLSConn::new(Arc::new(ca), client_cfg, true, None).await;
+        let cli_result = Conn12::new(Arc::new(ca), client_cfg, true, None).await;
 
         if !want_err && cli_result.is_err() {
             panic!("{}: Client failed({})", name, cli_result.err().unwrap());
@@ -2388,7 +2388,7 @@ fn test_read_does_not_enqueue_after_handshake_completed() {
     let config = Arc::new(HandshakeConfig::new(
         crypto::default_provider().expect("a built-in crypto provider is enabled for tests"),
     ));
-    let mut conn = DTLSConn::new(config, false, None);
+    let mut conn = Conn12::new(config, false, None);
 
     // Mark handshake as completed.
     conn.set_handshake_completed(Instant::now());
@@ -2421,7 +2421,7 @@ fn test_read_enqueues_during_handshake() {
     let config = Arc::new(HandshakeConfig::new(
         crypto::default_provider().expect("a built-in crypto provider is enabled for tests"),
     ));
-    let mut conn = DTLSConn::new(config, false, None);
+    let mut conn = Conn12::new(config, false, None);
 
     assert!(!conn.is_handshake_completed());
     assert!(conn.incoming_encrypted_packets.is_empty());
@@ -2456,7 +2456,7 @@ fn test_handle_incoming_queued_packets_drains_when_cipher_ready() {
     let config = Arc::new(HandshakeConfig::new(
         crypto::default_provider().expect("a built-in crypto provider is enabled for tests"),
     ));
-    let mut conn = DTLSConn::new(config, false, None);
+    let mut conn = Conn12::new(config, false, None);
 
     assert!(!conn.is_handshake_completed());
 
@@ -2514,7 +2514,7 @@ fn test_handle_incoming_queued_packets_sets_handshake_rx() {
     let config = Arc::new(HandshakeConfig::new(
         crypto::default_provider().expect("a built-in crypto provider is enabled for tests"),
     ));
-    let mut conn = DTLSConn::new(config, false, None);
+    let mut conn = Conn12::new(config, false, None);
 
     // Initialize cipher suite.
     let mut cs = Box::new(CipherSuiteAes128GcmSha256::new(false));
@@ -2557,12 +2557,12 @@ fn test_handle_incoming_queued_packets_sets_handshake_rx() {
     // key invariant is that the function runs without leaving packets behind.
 }
 
-fn setup_dtls_conn_server_handshake_in_progress() -> DTLSConn {
+fn setup_dtls_conn_server_handshake_in_progress() -> Conn12 {
     let handshake_config = Arc::new(HandshakeConfig::new(
         crypto::default_provider().expect("a built-in crypto provider is enabled for tests"),
     ));
     // is_client=false (server), no initial_state → handshake not completed
-    DTLSConn::new(handshake_config, false, None)
+    Conn12::new(handshake_config, false, None)
 }
 
 /// From issue #46 — verifies the fix for Bug 1:
@@ -2727,8 +2727,8 @@ fn record_with_epoch(content_type: u8, epoch: u16, sequence: u64, body: &[u8]) -
     record
 }
 
-fn server_conn() -> DTLSConn {
-    DTLSConn::new(
+fn server_conn() -> Conn12 {
+    Conn12::new(
         Arc::new(HandshakeConfig::new(
             crypto::default_provider().expect("a built-in crypto provider is enabled for tests"),
         )),
@@ -2799,7 +2799,7 @@ fn test_early_application_data_is_bounded() -> Result<()> {
     conn.state.cipher_suite = Some(suite(false)?);
     conn.state.remote_epoch = 1;
 
-    let mut send = |conn: &mut DTLSConn, sequence| -> Result<()> {
+    let mut send = |conn: &mut Conn12, sequence| -> Result<()> {
         let plain = record_with_epoch(0x17, 1, sequence, b"early");
         let header = RecordLayerHeader::unmarshal(&mut plain.as_slice())?;
         conn.read_records(&peer.encrypt(&header, &plain)?)
@@ -2822,7 +2822,7 @@ fn test_early_application_data_is_bounded() -> Result<()> {
 }
 
 /// A server whose cipher suite has got its keys.
-fn server_conn_with_keys() -> Result<DTLSConn> {
+fn server_conn_with_keys() -> Result<Conn12> {
     use crate::cipher_suite::CipherSuite;
     use crate::cipher_suite::cipher_suite_aes_128_gcm_sha256::CipherSuiteAes128GcmSha256;
 
