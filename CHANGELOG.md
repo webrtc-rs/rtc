@@ -171,6 +171,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `Context::new` of rtc-srtp takes four arguments. Set the replay protection of a context that
+  decrypts with the new methods `with_srtp_replay_protection` and `with_srtcp_replay_protection`.
+- **BREAKING:** the numbers of rtc-sdp have a fixed size instead of `isize`: `u64` for `Version`, `u16` for
+  `RangedPort::value`, `u8` for `Address::ttl`, and `u32` for the two `range` fields. A negative number of ports
+  in an `m=` line is a parse error now.
+- **BREAKING:** the four `with_donl` methods in `codec::h265` of rtc-rtp are named `set_donl`.
+- **BREAKING:** `H26xReader::new`, `H26xSampleReader::new` and `H26xWriter::new` of rtc-media take the new enum
+  `H26xCodec` instead of a `bool`.
+- **BREAKING:** `SignatureScheme` of rtc-dtls is named `SignatureSchemeId`. It is the number on the wire.
+  `SignatureScheme` of rtc-crypto keeps its name.
 - **BREAKING:** rtc-ice names the role of an agent with the new enum `Role` instead of a `bool`. This changes
   `Agent::role`, `Agent::set_role`, `Agent::start_connectivity_checks` and `Event::RoleChange`.
   `AgentConfig::role` and `with_role` replace `is_controlling` and `with_is_controlling`.
@@ -258,8 +268,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Error::InvalidTotalLost` is gone.
 - **BREAKING:** `DTLSConn::write` of `rtc-dtls` takes the time.
 - **BREAKING:** `rtc-dtls` names a signature scheme by its 16-bit code point, as DTLS 1.3 does
-  ([#149](https://github.com/webrtc-rs/rtc/issues/149)). `SignatureScheme` has `Unknown` for others
-  and converts from and to `u16`. RSA-PSS now works when `with_signature_schemes` names it; it is not
+  ([#149](https://github.com/webrtc-rs/rtc/issues/149)). `SignatureScheme`, now `SignatureSchemeId`,
+  has `Unknown` for others and converts from and to `u16`. RSA-PSS now works when `with_signature_schemes` names it; it is not
   offered by default. `State::cipher_suite_id` replaces `State::cipher_suite`, and
   `DTLSConn::read` takes the time.
 - **BREAKING:** `rtc-dtls` leaves all cryptography to the crypto provider. A self-signed certificate
