@@ -12,7 +12,6 @@ use std::{
 
 use rustc_hash::FxHashMap;
 
-use crate::Payload;
 use crate::association::Association;
 use crate::chunk::chunk_type::CT_INIT;
 use crate::config::{ClientConfig, EndpointConfig, ServerConfig, TransportConfig};
@@ -153,7 +152,7 @@ impl Endpoint {
             return Some((
                 ch,
                 DatagramEvent::AssociationEvent(AssociationEvent(AssociationEventInner::Datagram(
-                    TransportMessage::new(now, transport, Payload::PartialDecode(partial_decode)),
+                    TransportMessage::new(now, transport, partial_decode),
                 ))),
             ));
         }
@@ -290,7 +289,7 @@ impl Endpoint {
         let mut transport = TransportContext::new(self.local_addr, remote, self.transport_protocol);
         transport.ecn = ecn;
         conn.handle_event(AssociationEvent(AssociationEventInner::Datagram(
-            TransportMessage::new(now, transport, Payload::PartialDecode(partial_decode)),
+            TransportMessage::new(now, transport, partial_decode),
         )));
 
         Some((ch, conn))

@@ -254,7 +254,7 @@ impl RTCDataChannel<'_> {
             .unwrap();
         dc.buffered_amount_high_threshold = threshold;
         if let Some(data_channel) = dc.data_channel.as_mut() {
-            let _ = data_channel.set_buffered_amount_high_threshold(threshold);
+            data_channel.set_buffered_amount_high_threshold(threshold);
         }
     }
 
@@ -286,7 +286,7 @@ impl RTCDataChannel<'_> {
             .unwrap();
         dc.buffered_amount_low_threshold = threshold;
         if let Some(data_channel) = dc.data_channel.as_mut() {
-            let _ = data_channel.set_buffered_amount_low_threshold(threshold);
+            data_channel.set_buffered_amount_low_threshold(threshold);
         }
     }
 

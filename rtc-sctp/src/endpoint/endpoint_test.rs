@@ -51,16 +51,14 @@ fn min_opt<T: Ord>(x: Option<T>, y: Option<T>) -> Option<T> {
 /// The maximum of datagrams TestEndpoint will produce via `poll_transmit`
 const MAX_DATAGRAMS: usize = 10;
 
-fn split_transmit(transmit: TransportMessage<Payload>) -> Vec<TransportMessage<Payload>> {
+fn split_transmit(transmit: TransportMessage<Vec<Bytes>>) -> Vec<TransportMessage<Vec<Bytes>>> {
     let mut transmits = Vec::new();
-    if let Payload::RawEncode(contents) = transmit.message {
-        for content in contents {
-            transmits.push(TransportMessage::new(
-                transmit.now,
-                transmit.transport,
-                Payload::RawEncode(vec![content]),
-            ));
-        }
+    for content in transmit.message {
+        transmits.push(TransportMessage::new(
+            transmit.now,
+            transmit.transport,
+            vec![content],
+        ));
     }
 
     transmits
@@ -79,8 +77,8 @@ struct TestEndpoint {
     addr: SocketAddr,
     socket: Option<UdpSocket>,
     timeout: Option<Instant>,
-    outbound: VecDeque<TransportMessage<Payload>>,
-    delayed: VecDeque<TransportMessage<Payload>>,
+    outbound: VecDeque<TransportMessage<Vec<Bytes>>>,
+    delayed: VecDeque<TransportMessage<Vec<Bytes>>>,
     inbound: VecDeque<(Instant, Option<EcnCodepoint>, Bytes)>,
     accepted: Option<AssociationHandle>,
     associations: HashMap<AssociationHandle, Association>,
@@ -289,18 +287,16 @@ impl Pair {
     pub fn drive_client(&mut self) {
         self.client.drive(self.time, self.server.addr);
         for x in self.client.outbound.drain(..) {
-            if let Payload::RawEncode(contents) = x.message {
-                for content in contents {
-                    if let Some(ref socket) = self.client.socket {
-                        socket.send_to(&content, x.transport.peer_addr).unwrap();
-                    }
-                    if self.server.addr == x.transport.peer_addr {
-                        self.server.inbound.push_back((
-                            self.time + self.latency,
-                            x.transport.ecn,
-                            content,
-                        ));
-                    }
+            for content in x.message {
+                if let Some(ref socket) = self.client.socket {
+                    socket.send_to(&content, x.transport.peer_addr).unwrap();
+                }
+                if self.server.addr == x.transport.peer_addr {
+                    self.server.inbound.push_back((
+                        self.time + self.latency,
+                        x.transport.ecn,
+                        content,
+                    ));
                 }
             }
         }
@@ -309,18 +305,16 @@ impl Pair {
     pub fn drive_server(&mut self) {
         self.server.drive(self.time, self.client.addr);
         for x in self.server.outbound.drain(..) {
-            if let Payload::RawEncode(contents) = x.message {
-                for content in contents {
-                    if let Some(ref socket) = self.server.socket {
-                        socket.send_to(&content, x.transport.peer_addr).unwrap();
-                    }
-                    if self.client.addr == x.transport.peer_addr {
-                        self.client.inbound.push_back((
-                            self.time + self.latency,
-                            x.transport.ecn,
-                            content,
-                        ));
-                    }
+            for content in x.message {
+                if let Some(ref socket) = self.server.socket {
+                    socket.send_to(&content, x.transport.peer_addr).unwrap();
+                }
+                if self.client.addr == x.transport.peer_addr {
+                    self.client.inbound.push_back((
+                        self.time + self.latency,
+                        x.transport.ecn,
+                        content,
+                    ));
                 }
             }
         }
@@ -1669,7 +1663,7 @@ fn test_assoc_timed_reliability_does_not_retransmit_after_lifetime() -> Result<(
     pair.server.inbound.clear();
     assert_eq!(
         0,
-        pair.server_conn_mut(server_ch).stats.get_num_datas(),
+        pair.server_conn_mut(server_ch).stats.num_datas(),
         "the first transmission must have been lost for this test to mean anything"
     );
 
@@ -1682,7 +1676,7 @@ fn test_assoc_timed_reliability_does_not_retransmit_after_lifetime() -> Result<(
     pair.drive_client();
     pair.drive_server();
 
-    let redelivered = pair.server_conn_mut(server_ch).stats.get_num_datas();
+    let redelivered = pair.server_conn_mut(server_ch).stats.num_datas();
     assert_eq!(
         0, redelivered,
         "a message whose maxPacketLifeTime is {lifetime_ms}ms expired at t+{lifetime_ms}ms and \
@@ -1766,7 +1760,7 @@ fn test_assoc_timed_reliability_does_not_fast_retransmit_after_lifetime() -> Res
     );
     assert_eq!(
         0,
-        pair.client_conn_mut(client_ch).stats.get_num_fast_retrans(),
+        pair.client_conn_mut(client_ch).stats.num_fast_retrans(),
         "no fast retransmission should have been issued for an expired message"
     );
 
@@ -1841,7 +1835,7 @@ fn test_assoc_timed_reliability_forwards_past_expired_without_extra_backoff() ->
     );
     assert_eq!(
         1,
-        pair.client_conn_mut(client_ch).stats.get_num_t3timeouts(),
+        pair.client_conn_mut(client_ch).stats.num_t3timeouts(),
         "the ForwardTSN that unblocks the stream must be sent by the T3 that skipped \
          the expired message, not by the next one; the fresh message arrived at {at:?}"
     );
@@ -1897,7 +1891,7 @@ fn test_assoc_timed_reliability_stops_retransmission() -> Result<()> {
             );
             pair.drive_server();
             pair.drive_client();
-            assert_eq!(0, pair.server_conn_mut(server_ch).stats.get_num_datas());
+            assert_eq!(0, pair.server_conn_mut(server_ch).stats.num_datas());
             assert_eq!(0, pair.client_stream(client_ch, si)?.buffered_amount()?);
             assert!(pair.client_conn_mut(client_ch).is_idle());
 
@@ -2213,15 +2207,15 @@ fn test_assoc_congestion_control_fast_retransmission() -> Result<()> {
     {
         let a = pair.client_conn_mut(client_ch);
         assert!(!a.in_fast_recovery, "should not be in fast-recovery");
-        debug!("nSACKs      : {}", a.stats.get_num_sacks());
-        debug!("nFastRetrans: {}", a.stats.get_num_fast_retrans());
+        debug!("nSACKs      : {}", a.stats.num_sacks());
+        debug!("nFastRetrans: {}", a.stats.num_fast_retrans());
 
-        assert_eq!(1, a.stats.get_num_fast_retrans(), "should be 1");
+        assert_eq!(1, a.stats.num_fast_retrans(), "should be 1");
     }
     {
         let b = pair.server_conn_mut(server_ch);
-        debug!("nDATAs      : {}", b.stats.get_num_datas());
-        debug!("nAckTimeouts: {}", b.stats.get_num_ack_timeouts());
+        debug!("nDATAs      : {}", b.stats.num_datas());
+        debug!("nAckTimeouts: {}", b.stats.num_ack_timeouts());
     }
 
     close_association_pair(&mut pair, client_ch, server_ch, si);
@@ -2337,7 +2331,7 @@ fn exercise_congestion_avoidance(batched: bool) -> Result<()> {
             a.cwnd > a.ssthresh,
             "should be in congestion avoidance mode"
         );
-        assert_eq!(a.stats.get_num_cwnd_cuts(), 0);
+        assert_eq!(a.stats.num_cwnd_cuts(), 0);
         assert_eq!(a.ssthresh, max_receive_buffer_size / 4);
         let first = first_window_in_avoidance.expect("sender reached congestion avoidance");
         if batched {
@@ -2350,14 +2344,14 @@ fn exercise_congestion_avoidance(batched: bool) -> Result<()> {
         let pmdcs = a.mtu - crate::config::COMMON_HEADER_SIZE;
         assert!(a.cwnd <= max_receive_buffer_size + pmdcs);
 
-        debug!("nSACKs      : {}", a.stats.get_num_sacks());
-        debug!("nT3Timeouts: {}", a.stats.get_num_t3timeouts());
+        debug!("nSACKs      : {}", a.stats.num_sacks());
+        debug!("nT3Timeouts: {}", a.stats.num_t3timeouts());
 
         assert!(
-            a.stats.get_num_sacks() <= n_packets_to_send as u64 / 2,
+            a.stats.num_sacks() <= n_packets_to_send as u64 / 2,
             "too many sacks"
         );
-        assert_eq!(0, a.stats.get_num_t3timeouts(), "should be no retransmit");
+        assert_eq!(0, a.stats.num_t3timeouts(), "should be no retransmit");
     }
     {
         assert_eq!(
@@ -2372,11 +2366,11 @@ fn exercise_congestion_avoidance(batched: bool) -> Result<()> {
 
         let b = pair.server_conn_mut(server_ch);
 
-        debug!("nDATAs      : {}", b.stats.get_num_datas());
+        debug!("nDATAs      : {}", b.stats.num_datas());
 
         assert_eq!(
             n_packets_to_send as u64,
-            b.stats.get_num_datas(),
+            b.stats.num_datas(),
             "packet count mismatch"
         );
     }
@@ -2484,12 +2478,12 @@ fn test_assoc_congestion_control_slow_reader() -> Result<()> {
 
     {
         let a = pair.client_conn_mut(client_ch);
-        debug!("nSACKs      : {}", a.stats.get_num_sacks());
+        debug!("nSACKs      : {}", a.stats.num_sacks());
     }
     {
         let b = pair.server_conn_mut(server_ch);
-        debug!("nDATAs      : {}", b.stats.get_num_datas());
-        debug!("nAckTimeouts: {}", b.stats.get_num_ack_timeouts());
+        debug!("nDATAs      : {}", b.stats.num_datas());
+        debug!("nAckTimeouts: {}", b.stats.num_ack_timeouts());
     }
 
     close_association_pair(&mut pair, client_ch, server_ch, si);
@@ -2560,28 +2554,24 @@ fn test_assoc_delayed_ack() -> Result<()> {
 
     let a_num_sacks = {
         let a = pair.client_conn_mut(client_ch);
-        debug!("nSACKs      : {}", a.stats.get_num_sacks());
-        assert_eq!(0, a.stats.get_num_t3timeouts(), "should be no retransmit");
-        a.stats.get_num_sacks()
+        debug!("nSACKs      : {}", a.stats.num_sacks());
+        assert_eq!(0, a.stats.num_t3timeouts(), "should be no retransmit");
+        a.stats.num_sacks()
     };
 
     {
         let b = pair.server_conn_mut(server_ch);
 
-        debug!("nDATAs      : {}", b.stats.get_num_datas());
-        debug!("nAckTimeouts: {}", b.stats.get_num_ack_timeouts());
+        debug!("nDATAs      : {}", b.stats.num_datas());
+        debug!("nAckTimeouts: {}", b.stats.num_ack_timeouts());
 
-        assert_eq!(1, b.stats.get_num_datas(), "DATA chunk count mismatch");
+        assert_eq!(1, b.stats.num_datas(), "DATA chunk count mismatch");
         assert_eq!(
             a_num_sacks,
-            b.stats.get_num_datas(),
+            b.stats.num_datas(),
             "sack count should be equal to the number of data chunks"
         );
-        assert_eq!(
-            1,
-            b.stats.get_num_ack_timeouts(),
-            "ackTimeout count mismatch"
-        );
+        assert_eq!(1, b.stats.num_ack_timeouts(), "ackTimeout count mismatch");
     }
 
     close_association_pair(&mut pair, client_ch, server_ch, si);
@@ -2767,7 +2757,7 @@ fn test_assoc_abort() -> Result<()> {
         TransportMessage::new(
             pair.time,
             TransportContext::new(pair.client.addr, pair.server.addr, Default::default()),
-            Payload::RawEncode(vec![packet]),
+            vec![packet],
         )
     };
 
@@ -2806,7 +2796,7 @@ fn client_chunks_transmit(
     pair: &mut Pair,
     client_ch: AssociationHandle,
     chunks: Vec<Box<dyn Chunk>>,
-) -> Result<TransportMessage<Payload>> {
+) -> Result<TransportMessage<Vec<Bytes>>> {
     let packet = pair
         .client_conn_mut(client_ch)
         .create_packet(chunks)
@@ -2815,7 +2805,7 @@ fn client_chunks_transmit(
     Ok(TransportMessage::new(
         pair.time,
         TransportContext::new(pair.client.addr, pair.server.addr, Default::default()),
-        Payload::RawEncode(vec![packet]),
+        vec![packet],
     ))
 }
 
@@ -3128,7 +3118,7 @@ fn test_association_handle_packet_before_init() -> Result<()> {
             TransportMessage::new(
                 Instant::now(),
                 TransportContext::new(local, remote, Default::default()),
-                Payload::RawEncode(vec![packet]),
+                PartialDecode::unmarshal(&packet)?,
             ),
         )));
 
@@ -3182,7 +3172,7 @@ fn test_old_rtx_on_regular_acks() -> Result<()> {
     pair.drive_client();
     pair.drive_server();
     assert!(
-        pair.client_conn_mut(client_ch).stats.get_num_t3timeouts() >= 1,
+        pair.client_conn_mut(client_ch).stats.num_t3timeouts() >= 1,
         "the dropped messages come back on the T3-rtx timer"
     );
 

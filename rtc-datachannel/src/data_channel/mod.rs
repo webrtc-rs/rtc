@@ -13,11 +13,7 @@
 #[cfg(test)]
 mod data_channel_test;
 
-use crate::message::message_type::{MESSAGE_TYPE_CLOSE, MESSAGE_TYPE_THRESHOLD};
-use crate::message::{
-    message_channel_ack::*, message_channel_close::*, message_channel_open::*,
-    message_channel_threshold::*, *,
-};
+use crate::message::{message_channel_ack::*, message_channel_open::*, *};
 use bytes::{Buf, BytesMut};
 use log::debug;
 use sctp::{PayloadProtocolIdentifier, ReliabilityType};
@@ -141,6 +137,63 @@ impl DataChannelMessage {
     }
 }
 
+/// What a [`DataChannel`] asks of the SCTP association, in the order in which it is to be done.
+///
+/// [`DataChannel`] returns it from `poll_write`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum DataChannelOutput {
+    /// Send the message on its stream.
+    ///
+    /// A `DATA_CHANNEL_OPEN` also opens the stream, and is not sent if
+    /// [`negotiated`](DataChannelMessage::negotiated) is set.
+    Message(DataChannelMessage),
+    /// Reset the outgoing stream, which closes the channel (RFC 8831 section 6.7).
+    Close {
+        /// The association of the stream.
+        association_handle: usize,
+        /// The stream to reset.
+        stream_id: u16,
+    },
+    /// Set a threshold for the bytes that the stream buffers.
+    Threshold {
+        /// The association of the stream.
+        association_handle: usize,
+        /// The stream that buffers.
+        stream_id: u16,
+        /// The threshold to set.
+        threshold: BufferedAmountThreshold,
+    },
+}
+
+impl DataChannelOutput {
+    /// The association and the stream it is for.
+    pub fn stream(&self) -> (usize, u16) {
+        match self {
+            Self::Message(message) => (message.association_handle, message.stream_id),
+            Self::Close {
+                association_handle,
+                stream_id,
+            }
+            | Self::Threshold {
+                association_handle,
+                stream_id,
+                ..
+            } => (*association_handle, *stream_id),
+        }
+    }
+}
+
+/// A threshold for the bytes that a stream buffers.
+#[derive(Eq, PartialEq, Copy, Clone, Debug)]
+#[non_exhaustive]
+pub enum BufferedAmountThreshold {
+    /// Report when the buffered amount falls to this number of bytes or below.
+    Low(u32),
+    /// Report when the buffered amount rises above this number of bytes.
+    High(u32),
+}
+
 /// DataChannel represents a data channel
 #[derive(Debug, Default, Clone)]
 pub struct DataChannel {
@@ -149,7 +202,7 @@ pub struct DataChannel {
     stream_id: u16,
 
     read_outs: VecDeque<DataChannelMessage>,
-    write_outs: VecDeque<DataChannelMessage>,
+    write_outs: VecDeque<DataChannelOutput>,
 
     /// Whether the DCEP handshake for this channel has completed.
     handshake_complete: bool,
@@ -197,13 +250,15 @@ impl DataChannel {
         })
         .marshal()?;
 
-        data_channel.write_outs.push_back(DataChannelMessage {
-            association_handle,
-            stream_id,
-            ppi: PayloadProtocolIdentifier::Dcep,
-            payload: msg,
-            negotiated: config.negotiated,
-        });
+        data_channel
+            .write_outs
+            .push_back(DataChannelOutput::Message(DataChannelMessage {
+                association_handle,
+                stream_id,
+                ppi: PayloadProtocolIdentifier::Dcep,
+                payload: msg,
+                negotiated: config.negotiated,
+            }));
 
         // Out-of-band `negotiated` channels have no handshake, so they are
         // handshake-complete immediately. In-band channels stay incomplete until
@@ -226,7 +281,7 @@ impl DataChannel {
         }
 
         let mut read_buf = buf;
-        let msg = unmarshal_from_peer(&mut read_buf)?;
+        let msg = Message::unmarshal(&mut read_buf)?;
 
         if let Message::DataChannelOpen(dco) = msg {
             config.channel_type = dco.channel_type;
@@ -297,7 +352,7 @@ impl DataChannel {
     where
         B: Buf,
     {
-        let msg = unmarshal_from_peer(data)?;
+        let msg = Message::unmarshal(data)?;
 
         match msg {
             Message::DataChannelOpen(_) => {
@@ -311,9 +366,6 @@ impl DataChannel {
                 // The initiator's DCEP handshake is complete.
                 self.handshake_complete = true;
             }
-            _ => {
-                return Err(Error::InvalidMessageType(msg.message_type() as u8));
-            }
         };
 
         Ok(())
@@ -321,64 +373,35 @@ impl DataChannel {
 
     fn write_data_channel_ack(&mut self) -> Result<()> {
         let ack = Message::DataChannelAck(DataChannelAck {}).marshal()?;
-        self.write_outs.push_back(DataChannelMessage {
-            association_handle: self.association_handle,
-            stream_id: self.stream_id,
-            ppi: PayloadProtocolIdentifier::Dcep,
-            payload: ack,
-            negotiated: false,
-        });
+        self.write_outs
+            .push_back(DataChannelOutput::Message(DataChannelMessage {
+                association_handle: self.association_handle,
+                stream_id: self.stream_id,
+                ppi: PayloadProtocolIdentifier::Dcep,
+                payload: ack,
+                negotiated: false,
+            }));
         Ok(())
     }
 
-    fn write_data_channel_close(&mut self) -> Result<()> {
-        let close = Message::DataChannelClose(DataChannelClose {}).marshal()?;
-        self.write_outs.push_back(DataChannelMessage {
+    fn write_threshold(&mut self, threshold: BufferedAmountThreshold) {
+        self.write_outs.push_back(DataChannelOutput::Threshold {
             association_handle: self.association_handle,
             stream_id: self.stream_id,
-            ppi: PayloadProtocolIdentifier::Dcep,
-            payload: close,
-            negotiated: false,
+            threshold,
         });
-        Ok(())
-    }
-
-    fn write_data_channel_high_threshold(&mut self, threshold: u32) -> Result<()> {
-        let low_threshold =
-            Message::DataChannelThreshold(DataChannelThreshold::High(threshold)).marshal()?;
-        self.write_outs.push_back(DataChannelMessage {
-            association_handle: self.association_handle,
-            stream_id: self.stream_id,
-            ppi: PayloadProtocolIdentifier::Dcep,
-            payload: low_threshold,
-            negotiated: false,
-        });
-        Ok(())
-    }
-
-    fn write_data_channel_low_threshold(&mut self, threshold: u32) -> Result<()> {
-        let low_threshold =
-            Message::DataChannelThreshold(DataChannelThreshold::Low(threshold)).marshal()?;
-        self.write_outs.push_back(DataChannelMessage {
-            association_handle: self.association_handle,
-            stream_id: self.stream_id,
-            ppi: PayloadProtocolIdentifier::Dcep,
-            payload: low_threshold,
-            negotiated: false,
-        });
-        Ok(())
     }
 
     /// SetBufferedAmountHighThreshold is used to update the threshold.
     /// See BufferedAmountHighThreshold().
-    pub fn set_buffered_amount_high_threshold(&mut self, threshold: u32) -> Result<()> {
-        self.write_data_channel_high_threshold(threshold)
+    pub fn set_buffered_amount_high_threshold(&mut self, threshold: u32) {
+        self.write_threshold(BufferedAmountThreshold::High(threshold));
     }
 
     /// SetBufferedAmountLowThreshold is used to update the threshold.
     /// See BufferedAmountLowThreshold().
-    pub fn set_buffered_amount_low_threshold(&mut self, threshold: u32) -> Result<()> {
-        self.write_data_channel_low_threshold(threshold)
+    pub fn set_buffered_amount_low_threshold(&mut self, threshold: u32) {
+        self.write_threshold(BufferedAmountThreshold::Low(threshold));
     }
 
     /*
@@ -484,7 +507,7 @@ impl DataChannel {
 
 impl sansio::Protocol<DataChannelMessage, DataChannelMessage, ()> for DataChannel {
     type Rout = DataChannelMessage;
-    type Wout = DataChannelMessage;
+    type Wout = DataChannelOutput;
     type Eout = ();
     type Error = Error;
     type Time = ();
@@ -515,13 +538,13 @@ impl sansio::Protocol<DataChannelMessage, DataChannelMessage, ()> for DataChanne
 
         msg.association_handle = self.association_handle;
         msg.stream_id = self.stream_id;
-        self.write_outs.push_back(msg);
+        self.write_outs.push_back(DataChannelOutput::Message(msg));
 
         Ok(())
     }
 
-    /// Returns packets to transmit
-    fn poll_write(&mut self) -> Option<DataChannelMessage> {
+    /// Returns what to do on the SCTP association next
+    fn poll_write(&mut self) -> Option<DataChannelOutput> {
         self.write_outs.pop_front()
     }
 
@@ -540,19 +563,10 @@ impl sansio::Protocol<DataChannelMessage, DataChannelMessage, ()> for DataChanne
         // has been performed.
         // Closing resets the handshake-complete flag.
         self.handshake_complete = false;
-        self.write_data_channel_close()
+        self.write_outs.push_back(DataChannelOutput::Close {
+            association_handle: self.association_handle,
+            stream_id: self.stream_id,
+        });
+        Ok(())
     }
-}
-
-/// Parses a DCEP message from the peer.
-///
-/// Types 0x00 (threshold) and 0x01 (close) only pass between a data channel and the SCTP layer, and
-/// are never sent, so one from the peer is refused before any of it is parsed.
-fn unmarshal_from_peer<B: Buf>(buf: &mut B) -> Result<Message> {
-    if let Some(&message_type) = buf.chunk().first()
-        && (message_type == MESSAGE_TYPE_THRESHOLD || message_type == MESSAGE_TYPE_CLOSE)
-    {
-        return Err(Error::InvalidMessageType(message_type));
-    }
-    Message::unmarshal(buf)
 }

@@ -9,6 +9,14 @@ fn create_new_association_pair() -> Result<(usize, usize)> {
 
 fn close_association_pair(_client: usize, _server: usize) {}
 
+/// The next output of `dc`, which has to be a message.
+fn written_message(dc: &mut DataChannel) -> Result<DataChannelMessage> {
+    match dc.poll_write() {
+        Some(DataChannelOutput::Message(message)) => Ok(message),
+        output => panic!("expected a message, got {output:?}"),
+    }
+}
+
 //use std::io::Write;
 
 /*
@@ -129,7 +137,7 @@ fn test_data_channel_channel_type_reliable_ordered() -> Result<()> {
 
     let mut dc0 = DataChannel::dial(cfg.clone(), a0, 100)?;
 
-    let msg = dc0.poll_write().ok_or(Error::ErrAssociationNotExisted)?;
+    let msg = written_message(&mut dc0)?;
     let mut dc1 = DataChannel::accept(
         DataChannelConfig::default(),
         a1,
@@ -153,7 +161,7 @@ fn test_data_channel_channel_type_reliable_ordered() -> Result<()> {
     dc0.handle_write(data_channel_message)?;
     assert_eq!(dc0.bytes_sent(), 8, "data length should match");
 
-    let msg = dc0.poll_write().ok_or(Error::ErrAssociationNotExisted)?;
+    let msg = written_message(&mut dc0)?;
     dc1.handle_read(msg)?;
     assert_eq!(dc1.bytes_received(), 4, "data length should match");
     let data_channel_message = dc1.poll_read().ok_or(Error::ErrAssociationNotExisted)?;
@@ -177,7 +185,7 @@ fn test_data_channel_channel_type_reliable_ordered() -> Result<()> {
         "data should match"
     );
 
-    let msg = dc0.poll_write().ok_or(Error::ErrAssociationNotExisted)?;
+    let msg = written_message(&mut dc0)?;
     dc1.handle_read(msg)?;
     assert_eq!(dc1.bytes_received(), 8, "data length should match");
     let data_channel_message = dc1.poll_read().ok_or(Error::ErrAssociationNotExisted)?;
@@ -230,7 +238,7 @@ fn test_data_channel_negotiated_opens_stream_without_dcep_handshake() -> Result<
     let mut dc = DataChannel::dial(cfg, a0, 100)?;
 
     // A single DATA_CHANNEL_OPEN must be queued so the stream gets opened.
-    let msg = dc.poll_write().ok_or(Error::ErrStreamNotExisted)?;
+    let msg = written_message(&mut dc)?;
     assert_eq!(
         msg.ppi,
         PayloadProtocolIdentifier::Dcep,
@@ -271,7 +279,7 @@ fn test_data_channel_in_band_open_is_transmitted() -> Result<()> {
     };
 
     let mut dc = DataChannel::dial(cfg, a0, 100)?;
-    let msg = dc.poll_write().ok_or(Error::ErrStreamNotExisted)?;
+    let msg = written_message(&mut dc)?;
     assert_eq!(msg.ppi, PayloadProtocolIdentifier::Dcep);
     assert!(
         !msg.negotiated,
@@ -731,14 +739,13 @@ async fn test_poll_data_channel() -> Result<()> {
 }
 */
 
-/// DCEP types 0x00 (threshold) and 0x01 (close) are internal to this stack and never sent on
-/// the wire. From the peer they are refused, whether they would open a channel or arrive on
-/// one, and they cause no write.
+/// DCEP reserves the types 0x00 and 0x01 (RFC 8832 section 8.2.1). They are refused, whether they
+/// would open a channel or arrive on one, and they cause no write.
 #[test]
-fn test_internal_dcep_types_from_the_peer_are_refused() -> Result<()> {
+fn test_reserved_dcep_types_are_refused() -> Result<()> {
     let (a0, _a1) = create_new_association_pair()?;
-    let internal: [&[u8]; 3] = [&[0x00, 0x00, 0x00, 0x00, 0x10, 0x00], &[0x00], &[0x01]];
-    for payload in internal {
+    let reserved: [&[u8]; 3] = [&[0x00, 0x00, 0x00, 0x00, 0x10, 0x00], &[0x00], &[0x01]];
+    for payload in reserved {
         assert!(
             DataChannel::accept(
                 DataChannelConfig::default(),
@@ -775,5 +782,43 @@ fn test_internal_dcep_types_from_the_peer_are_refused() -> Result<()> {
         assert!(dc.poll_read().is_none());
         assert!(!dc.is_handshake_complete());
     }
+    Ok(())
+}
+
+/// The error names the type byte of the message on the wire.
+#[test]
+fn test_accept_names_the_type_of_a_message_that_opens_nothing() {
+    let refused = DataChannel::accept(
+        DataChannelConfig::default(),
+        0,
+        100,
+        PayloadProtocolIdentifier::Dcep,
+        &[0x02],
+    );
+    assert_eq!(refused.err(), Some(Error::InvalidMessageType(0x02)));
+}
+
+/// The close comes after the messages written before it, and the thresholds in their order.
+#[test]
+fn test_writes_keep_their_order() -> Result<()> {
+    let mut dc = DataChannel::dial(DataChannelConfig::default(), 7, 100)?;
+    dc.set_buffered_amount_low_threshold(1);
+    dc.set_buffered_amount_high_threshold(2);
+    dc.handle_write(DataChannel::get_data_channel_message(
+        false,
+        BytesMut::from(&b"last"[..]),
+    ))?;
+    dc.close(())?;
+
+    let mut written = vec![];
+    while let Some(output) = dc.poll_write() {
+        assert_eq!(output.stream(), (7, 100));
+        written.push(match output {
+            DataChannelOutput::Message(message) => format!("{:?}", message.ppi),
+            DataChannelOutput::Threshold { threshold, .. } => format!("{threshold:?}"),
+            DataChannelOutput::Close { .. } => "Close".to_string(),
+        });
+    }
+    assert_eq!(written, ["Dcep", "Low(1)", "High(2)", "Binary", "Close"]);
     Ok(())
 }

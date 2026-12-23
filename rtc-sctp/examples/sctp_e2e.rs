@@ -17,7 +17,7 @@ use std::time::Instant;
 use bytes::Bytes;
 use rtc_sctp::{
     Association, AssociationHandle, ClientConfig, DatagramEvent, Endpoint, EndpointConfig, Event,
-    Payload, PayloadProtocolIdentifier, ServerConfig, TransportConfig,
+    PayloadProtocolIdentifier, ServerConfig, TransportConfig,
 };
 use shared::TransportProtocol;
 
@@ -98,11 +98,9 @@ impl Node {
         }
 
         while let Some(transmit) = assoc.poll_transmit(now) {
-            if let Payload::RawEncode(contents) = transmit.message {
-                for content in contents {
-                    outbound.push_back(content);
-                    did_work = true;
-                }
+            for content in transmit.message {
+                outbound.push_back(content);
+                did_work = true;
             }
         }
         self.timeout = assoc.poll_timeout();

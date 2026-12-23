@@ -3,15 +3,13 @@ use crate::peer_connection::message::internal::{
     DTLSMessage, RTCMessageInternal, TaggedRTCMessageInternal,
 };
 use crate::peer_connection::transport::sctp::SctpTransport;
-use bytes::BytesMut;
-use datachannel::data_channel::DataChannelMessage;
+use bytes::{Bytes, BytesMut};
+use datachannel::data_channel::{BufferedAmountThreshold, DataChannelMessage, DataChannelOutput};
 use datachannel::message::Message;
-use datachannel::message::message_channel_threshold::DataChannelThreshold;
 use log::{debug, warn};
 use sctp::{
     Association, AssociationError, AssociationEvent, AssociationHandle, ClientConfig,
-    DatagramEvent, EndpointEvent, Event, Payload, PayloadProtocolIdentifier, Stream, StreamEvent,
-    StreamId,
+    DatagramEvent, EndpointEvent, Event, PayloadProtocolIdentifier, Stream, StreamEvent, StreamId,
 };
 use shared::error::{Error, Result};
 use shared::marshal::Unmarshal;
@@ -425,7 +423,7 @@ impl<'a> SctpHandler<'a> {
                     self.ctx.read_outs.push_back(TaggedRTCMessageInternal {
                         now,
                         transport,
-                        message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(message)),
+                        message: RTCMessageInternal::Dtls(DTLSMessage::SctpRead(message)),
                     });
                 }
             }
@@ -479,19 +477,7 @@ impl<'a> SctpHandler<'a> {
     fn flush_transmits(&mut self, now: Instant) {
         for conn in self.ctx.sctp_transport.sctp_associations.values_mut() {
             while let Some(x) = conn.poll_transmit(now) {
-                for transmit in split_transmit(x) {
-                    if let Payload::RawEncode(raw_data) = transmit.message {
-                        for raw in raw_data {
-                            self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
-                                now: transmit.now,
-                                transport: transmit.transport,
-                                message: RTCMessageInternal::Dtls(DTLSMessage::Raw(
-                                    BytesMut::from(&raw[..]),
-                                )),
-                            });
-                        }
-                    }
-                }
+                self.ctx.write_outs.extend(datagrams(x));
             }
         }
     }
@@ -499,7 +485,7 @@ impl<'a> SctpHandler<'a> {
 
 enum SctpMessage {
     Inbound(DataChannelMessage),
-    Outbound(TransportMessage<Payload>),
+    Outbound(TransportMessage<Vec<Bytes>>),
 }
 
 impl<'a>
@@ -629,9 +615,7 @@ impl<'a>
                 for (drained_ch, _event) in &endpoint_events {
                     if let Some(conn) = sctp_associations.get_mut(drained_ch) {
                         while let Some(x) = conn.poll_transmit(now) {
-                            for transmit in split_transmit(x) {
-                                messages.push(SctpMessage::Outbound(transmit));
-                            }
+                            messages.push(SctpMessage::Outbound(x));
                         }
                     }
                 }
@@ -664,21 +648,11 @@ impl<'a>
                         self.ctx.read_outs.push_back(TaggedRTCMessageInternal {
                             now: msg.now,
                             transport: msg.transport,
-                            message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(message)),
+                            message: RTCMessageInternal::Dtls(DTLSMessage::SctpRead(message)),
                         })
                     }
                     SctpMessage::Outbound(transmit) => {
-                        if let Payload::RawEncode(raw_data) = transmit.message {
-                            for raw in raw_data {
-                                self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
-                                    now: transmit.now,
-                                    transport: transmit.transport,
-                                    message: RTCMessageInternal::Dtls(DTLSMessage::Raw(
-                                        BytesMut::from(&raw[..]),
-                                    )),
-                                });
-                            }
-                        }
+                        self.ctx.write_outs.extend(datagrams(transmit));
                     }
                 }
             }
@@ -725,132 +699,111 @@ impl<'a>
 
     fn handle_write(&mut self, msg: TaggedRTCMessageInternal) -> Result<()> {
         let now = msg.now;
-        if let RTCMessageInternal::Dtls(DTLSMessage::Sctp(mut message)) = msg.message {
+        if let RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output)) = msg.message {
             debug!(
                 "send sctp data channel message to {:?}",
                 msg.transport.peer_addr
             );
 
-            if message.payload.len() > self.ctx.sctp_transport.internal_buffer.len() {
+            if let DataChannelOutput::Message(message) = &output
+                && message.payload.len() > self.ctx.sctp_transport.internal_buffer.len()
+            {
                 return Err(Error::ErrOutboundPacketTooLarge);
             }
+
+            let (association_handle, stream_id) = output.stream();
+            let stream_key = (AssociationHandle::new(association_handle), stream_id);
 
             // SCTP has removed the stream, and the data channel handler wrote this before it heard
             // of that (see `SctpHandlerContext::retiring`). It belongs to the channel that closed:
             // a DCEP OPEN would open the stream again with no channel behind it, and a close would
             // reset it once more, closing whatever the peer opens next on the id.
-            if self.ctx.retiring.contains(&(
-                AssociationHandle::new(message.association_handle),
-                message.stream_id,
-            )) {
-                debug!(
-                    "dropped a write to stream {}, which closed",
-                    message.stream_id
-                );
+            if self.ctx.retiring.contains(&stream_key) {
+                debug!("dropped a write to stream {stream_id}, which closed");
                 return Ok(());
             }
 
-            if let Some(conn) = self
+            let conn = self
                 .ctx
                 .sctp_transport
                 .sctp_associations
-                .get_mut(&AssociationHandle::new(message.association_handle))
-            {
-                let mut is_dcep_internal_control_message = false;
-                if message.ppi == PayloadProtocolIdentifier::Dcep {
-                    let mut data_buf = &message.payload[..];
-                    let dcep_message = Message::unmarshal(&mut data_buf)?;
-                    match dcep_message {
-                        Message::DataChannelOpen(data_channel_open) => {
-                            debug!(
-                                "sctp data channel open {:?} for stream id {}",
-                                data_channel_open, message.stream_id
+                .get_mut(&stream_key.0)
+                .ok_or(Error::ErrAssociationNotExisted)?;
+            match output {
+                DataChannelOutput::Message(mut message) => {
+                    let mut is_sent = true;
+                    if message.ppi == PayloadProtocolIdentifier::Dcep
+                        && let Message::DataChannelOpen(data_channel_open) =
+                            Message::unmarshal(&mut &message.payload[..])?
+                    {
+                        debug!(
+                            "sctp data channel open {data_channel_open:?} for stream id {stream_id}"
+                        );
+                        let (unordered, reliability_type) =
+                            ::datachannel::data_channel::DataChannel::get_reliability_params(
+                                data_channel_open.channel_type,
                             );
-                            let (unordered, reliability_type) =
-                                ::datachannel::data_channel::DataChannel::get_reliability_params(
-                                    data_channel_open.channel_type,
-                                );
-                            let mut stream = conn.open_stream(message.stream_id, message.ppi)?;
-                            stream.set_reliability_params(
-                                unordered,
-                                reliability_type,
-                                data_channel_open.reliability_parameter,
-                            )?;
-                            // This side owns the stream's parameters now. A record left by an
-                            // earlier, peer-created use of the same stream id must not let a
-                            // later OPEN from the peer override them.
-                            self.ctx.peer_opened_streams.remove(&(
-                                AssociationHandle::new(message.association_handle),
-                                message.stream_id,
-                            ));
+                        let mut stream = conn.open_stream(stream_id, message.ppi)?;
+                        stream.set_reliability_params(
+                            unordered,
+                            reliability_type,
+                            data_channel_open.reliability_parameter,
+                        )?;
+                        // This side owns the stream's parameters now. A record left by an
+                        // earlier, peer-created use of the same stream id must not let a
+                        // later OPEN from the peer override them.
+                        self.ctx.peer_opened_streams.remove(&stream_key);
 
-                            // Out-of-band negotiated channels (W3C WebRTC
-                            // `RTCDataChannelInit.negotiated`) only open the SCTP
-                            // stream locally; the DCEP handshake must not be sent
-                            // to the peer, which already created its own channel
-                            // with the pre-agreed stream id.
-                            if message.negotiated {
-                                is_dcep_internal_control_message = true;
-                            }
-                        }
-                        Message::DataChannelClose(_) => {
-                            is_dcep_internal_control_message = true;
-                            debug!(
-                                "sctp data channel close for stream id {}",
-                                message.stream_id
-                            );
-                            let mut stream = conn.stream(message.stream_id)?;
-                            stream.close(now)?;
-                            // Closing drops what was left unread, so nothing parked remains.
-                            self.ctx.pending_readable.remove(&(
-                                AssociationHandle::new(message.association_handle),
-                                message.stream_id,
-                            ));
+                        // Out-of-band negotiated channels (W3C WebRTC
+                        // `RTCDataChannelInit.negotiated`) only open the SCTP
+                        // stream locally; the DCEP handshake must not be sent
+                        // to the peer, which already created its own channel
+                        // with the pre-agreed stream id.
+                        is_sent = !message.negotiated;
+                    }
 
-                            // The stream reset is asynchronous. Keep the RTC channel's
-                            // stream ID reserved until SCTP reports AssociationLost.
+                    if is_sent {
+                        let mut stream = conn.stream(stream_id)?;
+                        if stream.is_writable() {
+                            // The payload is owned end-to-end (the DataChannel `send` API
+                            // takes the buffer by value), so hand it to SCTP zero-copy:
+                            // `freeze()` is O(1) and the enqueued chunks are refcounted
+                            // slices, eliminating a per-message alloc + full-payload memcpy.
+                            let payload = std::mem::take(&mut message.payload).freeze();
+                            stream.write_chunk_with_ppi(now, &payload, message.ppi)?;
                         }
-                        Message::DataChannelThreshold(data_channel_threshold) => {
-                            is_dcep_internal_control_message = true;
-                            debug!(
-                                "sctp data channel set threshold {:?} for stream id {}",
-                                data_channel_threshold, message.stream_id
-                            );
-                            let mut stream = conn.stream(message.stream_id)?;
-                            match data_channel_threshold {
-                                DataChannelThreshold::Low(threshold) => {
-                                    stream.set_buffered_amount_low_threshold(threshold as usize)?;
-                                }
-                                DataChannelThreshold::High(threshold) => {
-                                    stream
-                                        .set_buffered_amount_high_threshold(threshold as usize)?;
-                                }
-                                _ => {}
-                            }
+                    }
+                }
+                DataChannelOutput::Close { .. } => {
+                    debug!("sctp data channel close for stream id {stream_id}");
+                    // Closing can retire the stream at once, when the peer's reset
+                    // was only waiting for its unread messages.
+                    conn.stream(stream_id)?.close(now)?;
+                    // Closing drops what was left unread, so nothing parked remains.
+                    self.ctx.pending_readable.remove(&stream_key);
+
+                    // The stream reset is asynchronous. Keep the RTC channel's
+                    // stream ID reserved until SCTP reports AssociationLost.
+                }
+                DataChannelOutput::Threshold { threshold, .. } => {
+                    debug!(
+                        "sctp data channel set threshold {threshold:?} for stream id {stream_id}"
+                    );
+                    let mut stream = conn.stream(stream_id)?;
+                    match threshold {
+                        BufferedAmountThreshold::Low(threshold) => {
+                            stream.set_buffered_amount_low_threshold(threshold as usize)?;
+                        }
+                        BufferedAmountThreshold::High(threshold) => {
+                            stream.set_buffered_amount_high_threshold(threshold as usize)?;
                         }
                         _ => {}
                     }
                 }
-
-                // Closing can retire the stream at once, when the peer's reset
-                // was only waiting for its unread messages.
-                if !is_dcep_internal_control_message {
-                    let mut stream = conn.stream(message.stream_id)?;
-                    if stream.is_writable() {
-                        // The payload is owned end-to-end (the DataChannel `send` API
-                        // takes the buffer by value), so hand it to SCTP zero-copy:
-                        // `freeze()` is O(1) and the enqueued chunks are refcounted
-                        // slices, eliminating a per-message alloc + full-payload memcpy.
-                        let payload = std::mem::take(&mut message.payload).freeze();
-                        stream.write_chunk_with_ppi(now, &payload, message.ppi)?;
-                    }
-                }
-
-                // Transmit flush is deferred to poll_write (batch-drain).
-            } else {
-                return Err(Error::ErrAssociationNotExisted);
+                _ => {}
             }
 
+            // Transmit flush is deferred to poll_write (batch-drain).
             // Ingest done — mark dirty so poll_write runs the single flush.
             self.ctx.flush_dirty = true;
             self.ctx.observe(now);
@@ -1024,7 +977,7 @@ impl<'a>
         for (drained_ch, _event) in &endpoint_events {
             if let Some(conn) = sctp_associations.get_mut(drained_ch) {
                 while let Some(x) = conn.poll_transmit(now) {
-                    transmits.extend(split_transmit(x));
+                    transmits.push(x);
                 }
             }
         }
@@ -1045,17 +998,7 @@ impl<'a>
         }
 
         for transmit in transmits {
-            if let Payload::RawEncode(raw_data) = transmit.message {
-                for raw in raw_data {
-                    self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
-                        now: transmit.now,
-                        transport: transmit.transport,
-                        message: RTCMessageInternal::Dtls(DTLSMessage::Raw(BytesMut::from(
-                            &raw[..],
-                        ))),
-                    });
-                }
-            }
+            self.ctx.write_outs.extend(datagrams(transmit));
         }
 
         // Timer processed — mark dirty so poll_write runs the single flush.
@@ -1082,19 +1025,19 @@ impl<'a>
     }
 }
 
-fn split_transmit(transmit: TransportMessage<Payload>) -> Vec<TransportMessage<Payload>> {
-    let mut transmits: Vec<TransportMessage<Payload>> = Vec::new();
-    if let Payload::RawEncode(contents) = transmit.message {
-        for content in contents {
-            transmits.push(TransportMessage::new(
-                transmit.now,
-                transmit.transport,
-                Payload::RawEncode(vec![content]),
-            ))
-        }
-    }
-
-    transmits
+/// The packets of a transmit, each as a message of its own.
+fn datagrams(
+    transmit: TransportMessage<Vec<Bytes>>,
+) -> impl Iterator<Item = TaggedRTCMessageInternal> {
+    let (now, transport) = (transmit.now, transmit.transport);
+    transmit
+        .message
+        .into_iter()
+        .map(move |raw| TaggedRTCMessageInternal {
+            now,
+            transport,
+            message: RTCMessageInternal::Dtls(DTLSMessage::Raw(BytesMut::from(&raw[..]))),
+        })
 }
 
 #[cfg(test)]
@@ -1122,7 +1065,6 @@ mod tests {
     use crate::peer_connection::transport::dtls::role::RTCDtlsRole;
     use crate::peer_connection::transport::{RTCTransportId, TransportKind};
     use crate::statistics::accumulator::RTCStatsAccumulator;
-    use bytes::Bytes;
     use datachannel::message::message_channel_ack::DataChannelAck;
     use datachannel::message::message_channel_open::{
         CHANNEL_PRIORITY_NORMAL, ChannelType, DataChannelOpen,
@@ -1164,9 +1106,7 @@ mod tests {
     fn drain_transmits(conn: &mut Association, now: Instant) -> Vec<Bytes> {
         let mut out = vec![];
         while let Some(t) = conn.poll_transmit(now) {
-            if let Payload::RawEncode(contents) = t.message {
-                out.extend(contents);
-            }
+            out.extend(t.message);
         }
         out
     }
@@ -1686,7 +1626,7 @@ mod tests {
         );
         assert!(matches!(
             &inbound.message,
-            RTCMessageInternal::Dtls(DTLSMessage::Sctp(data))
+            RTCMessageInternal::Dtls(DTLSMessage::SctpRead(data))
                 if data.ppi == PayloadProtocolIdentifier::Dcep
         ));
 
@@ -1748,7 +1688,7 @@ mod tests {
             .expect("the data, once the event has gone");
         assert!(matches!(
             &inbound.message,
-            RTCMessageInternal::Dtls(DTLSMessage::Sctp(data))
+            RTCMessageInternal::Dtls(DTLSMessage::SctpRead(data))
                 if data.ppi == PayloadProtocolIdentifier::Dcep
         ));
         assert!(handler.poll_read().is_none(), "delivered once");
@@ -2616,19 +2556,34 @@ mod tests {
         payload: &[u8],
     ) {
         SctpHandler::new(ctx, 0)
-            .handle_write(TaggedRTCMessageInternal {
+            .handle_write(sctp_write(
                 now,
-                transport: TransportContext::default(),
-                message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(
+                DataChannelOutput::Message(
                     DataChannelMessage::default()
                         .with_association_handle(ch.0)
                         .with_stream_id(stream_id)
                         .with_ppi(ppi)
                         .with_payload(BytesMut::from(payload))
                         .with_negotiated(false),
-                )),
-            })
+                ),
+            ))
             .expect("client write");
+    }
+
+    /// What the data channel handler hands on to the SCTP handler.
+    fn sctp_write(now: Instant, output: DataChannelOutput) -> TaggedRTCMessageInternal {
+        TaggedRTCMessageInternal {
+            now,
+            transport: TransportContext::default(),
+            message: RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output)),
+        }
+    }
+
+    fn close_of(ch: AssociationHandle, stream_id: StreamId) -> DataChannelOutput {
+        DataChannelOutput::Close {
+            association_handle: ch.0,
+            stream_id,
+        }
     }
 
     /// Run the deferred flush and return the datagrams the client handler sends.
@@ -2680,7 +2635,7 @@ mod tests {
         assert!(
             matches!(
                 ctx.read_outs.front().map(|m| &m.message),
-                Some(RTCMessageInternal::Dtls(DTLSMessage::Sctp(m)))
+                Some(RTCMessageInternal::Dtls(DTLSMessage::SctpRead(m)))
                     if m.ppi == PayloadProtocolIdentifier::Dcep && m.stream_id == PEER_STREAM
             ),
             "precondition: the peer's OPEN is delivered"
@@ -2949,7 +2904,7 @@ mod tests {
         assert!(
             matches!(
                 delivered.as_ref().map(|m| &m.message),
-                Some(RTCMessageInternal::Dtls(DTLSMessage::Sctp(m)))
+                Some(RTCMessageInternal::Dtls(DTLSMessage::SctpRead(m)))
                     if m.ppi == PayloadProtocolIdentifier::Dcep && m.stream_id == PEER_STREAM
             ),
             "precondition: the OPEN is delivered"
@@ -2972,7 +2927,7 @@ mod tests {
         assert!(
             matches!(
                 resumed.as_ref().map(|m| &m.message),
-                Some(RTCMessageInternal::Dtls(DTLSMessage::Sctp(m)))
+                Some(RTCMessageInternal::Dtls(DTLSMessage::SctpRead(m)))
                     if m.ppi == PayloadProtocolIdentifier::Dcep
             ),
             "precondition: the parked OPEN is delivered on resume"
@@ -3244,7 +3199,7 @@ mod tests {
             assert!(
                 matches!(
                     ctx.read_outs.front().map(|m| &m.message),
-                    Some(RTCMessageInternal::Dtls(DTLSMessage::Sctp(m)))
+                    Some(RTCMessageInternal::Dtls(DTLSMessage::SctpRead(m)))
                         if m.ppi == PayloadProtocolIdentifier::Dcep && m.stream_id == PEER_STREAM
                 ),
                 "{label}: the non-OPEN DCEP message is still delivered"
@@ -3451,7 +3406,7 @@ mod tests {
             .poll_read()
             .expect("the final buffered response must survive deferred reset completion");
         assert!(
-            matches!(response.message, RTCMessageInternal::Dtls(DTLSMessage::Sctp(DataChannelMessage { payload, .. })) if payload.as_ref() == [0; 64])
+            matches!(response.message, RTCMessageInternal::Dtls(DTLSMessage::SctpRead(DataChannelMessage { payload, .. })) if payload.as_ref() == [0; 64])
         );
         assert!(ctx.pending_readable.is_empty());
         assert!(ctx.event_outs.is_empty());
@@ -3508,7 +3463,7 @@ mod tests {
             .read_outs
             .iter()
             .filter_map(|m| match &m.message {
-                RTCMessageInternal::Dtls(DTLSMessage::Sctp(m)) if m.stream_id == 1 => {
+                RTCMessageInternal::Dtls(DTLSMessage::SctpRead(m)) if m.stream_id == 1 => {
                     Some(m.payload.as_ref())
                 }
                 _ => None,
@@ -3573,7 +3528,9 @@ mod tests {
             .read_outs
             .iter()
             .filter_map(|m| match &m.message {
-                RTCMessageInternal::Dtls(DTLSMessage::Sctp(m)) => Some((m.stream_id, m.payload[0])),
+                RTCMessageInternal::Dtls(DTLSMessage::SctpRead(m)) => {
+                    Some((m.stream_id, m.payload[0]))
+                }
                 _ => None,
             })
             .collect();
@@ -3634,7 +3591,9 @@ mod tests {
             .read_outs
             .iter()
             .filter_map(|m| match &m.message {
-                RTCMessageInternal::Dtls(DTLSMessage::Sctp(m)) => Some((m.stream_id, m.payload[0])),
+                RTCMessageInternal::Dtls(DTLSMessage::SctpRead(m)) => {
+                    Some((m.stream_id, m.payload[0]))
+                }
                 _ => None,
             })
             .collect();
@@ -3765,18 +3724,17 @@ mod tests {
 
         let mut handler = SctpHandler::new(&mut ctx, 0);
         handler
-            .handle_write(TaggedRTCMessageInternal {
+            .handle_write(sctp_write(
                 now,
-                transport: TransportContext::default(),
-                message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(
+                DataChannelOutput::Message(
                     DataChannelMessage::default()
                         .with_association_handle(e.client_ch.0)
                         .with_stream_id(1)
                         .with_ppi(PayloadProtocolIdentifier::Binary)
                         .with_payload(BytesMut::from(&b"buffered"[..]))
                         .with_negotiated(false),
-                )),
-            })
+                ),
+            ))
             .unwrap();
 
         assert!(handler.ctx.event_outs.is_empty());
@@ -3796,7 +3754,6 @@ mod tests {
     /// closed. They must neither open the stream again nor reset it once more.
     #[test]
     fn writes_to_a_stream_whose_close_is_not_handed_on_are_dropped() {
-        use datachannel::message::message_channel_close::DataChannelClose;
         let now = Instant::now();
         let mut e = establish();
         e.server_conn
@@ -3811,28 +3768,18 @@ mod tests {
         assert!(!flush(&mut ctx).is_empty());
 
         let mut handler = SctpHandler::new(&mut ctx, 0);
-        for payload in [
-            dcep_open(ChannelType::Reliable, 0),
-            Bytes::from(
-                Message::DataChannelClose(DataChannelClose::default())
-                    .marshal()
-                    .unwrap(),
+        for output in [
+            DataChannelOutput::Message(
+                DataChannelMessage::default()
+                    .with_association_handle(e.client_ch.0)
+                    .with_stream_id(1)
+                    .with_ppi(PayloadProtocolIdentifier::Dcep)
+                    .with_payload(BytesMut::from(&dcep_open(ChannelType::Reliable, 0)[..]))
+                    .with_negotiated(true),
             ),
+            close_of(e.client_ch, 1),
         ] {
-            handler
-                .handle_write(TaggedRTCMessageInternal {
-                    now,
-                    transport: TransportContext::default(),
-                    message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(
-                        DataChannelMessage::default()
-                            .with_association_handle(e.client_ch.0)
-                            .with_stream_id(1)
-                            .with_ppi(PayloadProtocolIdentifier::Dcep)
-                            .with_payload(BytesMut::from(&payload[..]))
-                            .with_negotiated(true),
-                    )),
-                })
-                .unwrap();
+            handler.handle_write(sctp_write(now, output)).unwrap();
         }
         assert!(
             handler
@@ -3860,7 +3807,6 @@ mod tests {
 
     #[test]
     fn local_close_waits_for_sctp_stream_removal() {
-        use datachannel::message::message_channel_close::DataChannelClose;
         let now = Instant::now();
         let e = establish();
         let mut ctx = client_ctx(now, e.client_ep, e.client_ch, e.client_conn);
@@ -3872,23 +3818,7 @@ mod tests {
             .unwrap();
         let mut handler = SctpHandler::new(&mut ctx, 0);
         handler
-            .handle_write(TaggedRTCMessageInternal {
-                now,
-                transport: TransportContext::default(),
-                message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(
-                    DataChannelMessage::default()
-                        .with_association_handle(e.client_ch.0)
-                        .with_stream_id(1)
-                        .with_ppi(PayloadProtocolIdentifier::Dcep)
-                        .with_payload(
-                            Message::DataChannelClose(DataChannelClose::default())
-                                .marshal()
-                                .unwrap()
-                                .into(),
-                        )
-                        .with_negotiated(false),
-                )),
-            })
+            .handle_write(sctp_write(now, close_of(e.client_ch, 1)))
             .unwrap();
         assert!(
             handler
@@ -3908,7 +3838,6 @@ mod tests {
 
     #[test]
     fn local_close_with_parked_data_completes_when_the_peer_resets() {
-        use datachannel::message::message_channel_close::DataChannelClose;
         let now = Instant::now();
         let mut e = establish();
         let data = server_datagrams_carrying(&mut e, 1, 1, now);
@@ -3918,17 +3847,9 @@ mod tests {
         assert!(ctx.read_outs.is_empty());
         assert!(!ctx.pending_readable.is_empty());
         // The channel is closed before the message is read.
-        let close = Message::DataChannelClose(DataChannelClose::default())
-            .marshal()
-            .unwrap();
-        client_write(
-            &mut ctx,
-            now,
-            e.client_ch,
-            1,
-            PayloadProtocolIdentifier::Dcep,
-            &close,
-        );
+        SctpHandler::new(&mut ctx, 0)
+            .handle_write(sctp_write(now, close_of(e.client_ch, 1)))
+            .expect("client close");
         let reset = flush(&mut ctx);
         assert!(!reset.is_empty());
         deliver_to_server(&mut e.server_ep, &mut e.server_conn, reset, now);
@@ -3961,7 +3882,6 @@ mod tests {
 
     #[test]
     fn local_close_after_peer_reset_with_parked_data_closes_at_once() {
-        use datachannel::message::message_channel_close::DataChannelClose;
         let now = Instant::now();
         let mut e = establish();
         let data = server_datagrams_carrying(&mut e, 1, 1, now);
@@ -3977,17 +3897,9 @@ mod tests {
         client_read(&mut ctx, SCTP_PIPELINE_READ_BACKLOG_LIMIT, datagrams, now);
         assert!(ctx.read_outs.is_empty());
         assert!(!ctx.pending_readable.is_empty());
-        let close = Message::DataChannelClose(DataChannelClose::default())
-            .marshal()
-            .unwrap();
-        client_write(
-            &mut ctx,
-            now,
-            e.client_ch,
-            1,
-            PayloadProtocolIdentifier::Dcep,
-            &close,
-        );
+        SctpHandler::new(&mut ctx, 0)
+            .handle_write(sctp_write(now, close_of(e.client_ch, 1)))
+            .expect("client close");
         assert!(ctx.pending_readable.is_empty());
         let mut handler = SctpHandler::new(&mut ctx, 0);
         assert!(

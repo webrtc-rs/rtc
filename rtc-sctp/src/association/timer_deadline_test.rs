@@ -46,9 +46,9 @@ fn due_t3_is_not_postponed_by_duplicate_gap_ack() -> Result<()> {
         Some(deadline),
         "a duplicate SACK must leave the pending expiration actionable"
     );
-    assert_eq!(a.stats.get_num_t3timeouts(), 0);
+    assert_eq!(a.stats.num_t3timeouts(), 0);
     a.handle_timeout(due);
-    assert_eq!(a.stats.get_num_t3timeouts(), 1);
+    assert_eq!(a.stats.num_t3timeouts(), 1);
     assert!(a.inflight_queue.get(first).unwrap().abandoned());
     assert_eq!(
         a.timers.get(Timer::T3RTX),
@@ -68,9 +68,7 @@ fn due_t3_is_not_postponed_by_poll_transmit_of_new_data() -> Result<()> {
     a.stream(1)?
         .write_sctp(due, &Bytes::from_static(PAYLOAD), ppi)?;
     let outbound = a.poll_transmit(due).expect("new DATA is ready");
-    let Payload::RawEncode(raw) = outbound.message else {
-        panic!("outbound SCTP is already encoded");
-    };
+    let raw = outbound.message;
     let sent = transmitted_data(&raw);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].tsn, first.wrapping_add(1));
@@ -84,7 +82,7 @@ fn due_t3_is_not_postponed_by_poll_transmit_of_new_data() -> Result<()> {
     );
 
     a.handle_timeout(due);
-    assert_eq!(a.stats.get_num_t3timeouts(), 1);
+    assert_eq!(a.stats.num_t3timeouts(), 1);
     assert!(a.inflight_queue.get(first).unwrap().abandoned());
     assert_eq!(
         a.timers.get(Timer::T3RTX),
@@ -113,14 +111,14 @@ fn earliest_ack_after_due_restarts_t3_for_remaining_data() -> Result<()> {
     assert_eq!(a.timers.get(Timer::T3RTX), Some(next_deadline));
     assert_eq!(a.inflight_queue.len(), 2);
     a.handle_timeout(ack_at);
-    assert_eq!(a.stats.get_num_t3timeouts(), 0);
+    assert_eq!(a.stats.num_t3timeouts(), 0);
     assert_eq!(
         a.inflight_queue.get(first.wrapping_add(1)).unwrap().nsent,
         1
     );
 
     a.handle_timeout(next_deadline);
-    assert_eq!(a.stats.get_num_t3timeouts(), 1);
+    assert_eq!(a.stats.num_t3timeouts(), 1);
     let retried = transmitted_data(&a.gather_outbound(next_deadline).0);
     assert!(!retried.is_empty());
     assert_eq!(retried[0].tsn, first.wrapping_add(1));
@@ -138,7 +136,7 @@ fn due_t3_survives_forward_only_sack_and_same_instant_is_idempotent() -> Result<
     a.rto_mgr.set_rto(1000, false);
     let first_timeout = a.timers.get(Timer::T3RTX).unwrap();
     a.handle_timeout(first_timeout);
-    assert_eq!(a.stats.get_num_t3timeouts(), 1);
+    assert_eq!(a.stats.num_t3timeouts(), 1);
     assert_eq!(a.rto_mgr.get_rto(), 2000);
     assert_eq!(a.inflight_queue.get_num_bytes(), 0);
     assert_eq!(a.inflight_queue.len(), 1);
@@ -172,7 +170,7 @@ fn due_t3_survives_forward_only_sack_and_same_instant_is_idempotent() -> Result<
     )?;
     assert_eq!(a.timers.get(Timer::T3RTX), Some(forward_deadline));
     a.handle_timeout(due);
-    assert_eq!(a.stats.get_num_t3timeouts(), 2);
+    assert_eq!(a.stats.num_t3timeouts(), 2);
     assert_eq!(a.rto_mgr.get_rto(), 4000);
     let rearmed = a.timers.get(Timer::T3RTX);
     assert_eq!(rearmed, Some(due + Duration::from_millis(4000)));
@@ -183,7 +181,7 @@ fn due_t3_survives_forward_only_sack_and_same_instant_is_idempotent() -> Result<
     // A caller may spuriously service the same instant again. The consumed
     // expiration must neither fire twice nor double RTO a second time.
     a.handle_timeout(due);
-    assert_eq!(a.stats.get_num_t3timeouts(), 2);
+    assert_eq!(a.stats.num_t3timeouts(), 2);
     assert_eq!(a.rto_mgr.get_rto(), 4000);
     assert_eq!(a.timers.get(Timer::T3RTX), rearmed);
 
