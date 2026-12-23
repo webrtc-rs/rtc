@@ -255,12 +255,15 @@ mod dtls13 {
     }
 
     #[test]
-    fn suites_limit_only_their_own_version() {
+    fn a_list_of_suites_needs_one_of_dtls13() {
         let dtls12 = CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256;
         let dtls13 = CipherSuiteId::Tls_Aes_256_Gcm_Sha384;
-        let build = |ids| config().with_cipher_suites(ids).build(true, None).unwrap();
-        assert_eq!(suites(&build(vec![dtls12])).len(), 3);
-        assert_eq!(suites(&build(vec![dtls12, dtls13])), [dtls13]);
+        let build = |ids| config().with_cipher_suites(ids).build(true, None);
+        assert_eq!(suites(&build(vec![dtls12, dtls13]).unwrap()), [dtls13]);
+        assert_eq!(
+            build(vec![dtls12]).err(),
+            Some(Error::ErrNoAvailableCipherSuites)
+        );
     }
 
     #[test]

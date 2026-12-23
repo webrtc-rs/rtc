@@ -120,8 +120,8 @@ impl ConfigBuilder {
     /// cipher_suites is a list of supported cipher suites.
     /// If cipher_suites is nil, a default list is used
     ///
-    /// The suites of DTLS 1.2 and 1.3 are different ones. When 1.3 is allowed, suites of 1.2 do not
-    /// limit it: the default list is used unless there is one of 1.3 as well.
+    /// The suites of DTLS 1.2 and 1.3 are different ones, so a list without one of 1.3 does not allow
+    /// that version.
     pub fn with_cipher_suites(mut self, cipher_suites: Vec<CipherSuiteId>) -> Self {
         self.cipher_suites = cipher_suites;
         self
@@ -460,14 +460,12 @@ impl ConfigBuilder {
         if self.max_version < DtlsVersion::V1_3 {
             return Ok(vec![]);
         }
-        let mut suites: Vec<CipherSuite13> = self
-            .cipher_suites
-            .iter()
-            .filter_map(|id| CipherSuite13::from_id(*id))
-            .collect();
-        if suites.is_empty() {
-            suites = CipherSuite13::DEFAULT.to_vec();
-        }
+        let mut suites: Vec<CipherSuite13> = if self.cipher_suites.is_empty() {
+            CipherSuite13::DEFAULT.to_vec()
+        } else {
+            let ids = self.cipher_suites.iter();
+            ids.filter_map(|id| CipherSuite13::from_id(*id)).collect()
+        };
         suites.retain(|suite| suite.supported_by(crypto));
         if suites.is_empty() {
             return Err(Error::ErrNoAvailableCipherSuites);
