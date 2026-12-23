@@ -37,8 +37,8 @@ struct Peer {
     addr: SocketAddr,
     opened: bool,
     received: Vec<Vec<u8>>,
-    /// What the last calls returned as errors.
-    errors: Vec<String>,
+    /// When a call returned an error.
+    errors: Vec<Instant>,
 }
 
 impl Peer {
@@ -138,8 +138,8 @@ struct Call {
     peers: [Peer; 2],
     start: Instant,
     now: Instant,
-    /// The alerts in plaintext that each peer has sent.
-    alerts: [Vec<Vec<u8>>; 2],
+    /// The alerts in plaintext that each peer has sent, and when.
+    alerts: [Vec<(Instant, Vec<u8>)>; 2],
     /// Whether a datagram from this peer gets lost.
     loses: fn(usize, &[u8]) -> bool,
 }
@@ -174,7 +174,7 @@ impl Call {
                 for datagram in self.peers[from].poll(self.now)? {
                     is_quiet = false;
                     if datagram.message[0] == ALERT {
-                        self.alerts[from].push(datagram.message.to_vec());
+                        self.alerts[from].push((self.now, datagram.message.to_vec()));
                     }
                     if (self.loses)(from, &datagram.message) {
                         continue;
@@ -182,8 +182,8 @@ impl Call {
                     let to = &mut self.peers[1 - from];
                     let transport = TransportContext::new(to.addr, source, TransportProtocol::UDP);
                     let datagram = TaggedBytesMut::new(self.now, transport, datagram.message);
-                    if let Err(error) = to.pc.handle_read(datagram) {
-                        to.errors.push(error.to_string());
+                    if to.pc.handle_read(datagram).is_err() {
+                        to.errors.push(self.now);
                     }
                 }
             }
@@ -197,8 +197,8 @@ impl Call {
                 };
                 self.now = self.now.max(next);
                 for peer in &mut self.peers {
-                    if let Err(error) = peer.pc.handle_timeout(self.now) {
-                        peer.errors.push(error.to_string());
+                    if peer.pc.handle_timeout(self.now).is_err() {
+                        peer.errors.push(self.now);
                     }
                 }
             }
@@ -279,7 +279,7 @@ fn peers_without_a_common_version_fail_with_an_alert() -> Result<()> {
             assert!(!call.run(Duration::from_secs(3))?);
             // The server tells the client why. For one with DTLS 1.2 only, there is no suite it knows.
             let server = usize::from(role == RTCDtlsRole::Server);
-            let alert = call.alerts[server].first().expect("an alert");
+            let (_, alert) = call.alerts[server].first().expect("an alert");
             let description = if server == only_13 { 70 } else { 71 };
             assert_eq!(
                 alert[13..],
@@ -316,7 +316,7 @@ fn a_dtls13_handshake_starts_quickly() -> Result<()> {
     Ok(())
 }
 
-/// The timeout that ends a handshake returns an error, and the alert for the peer still goes out.
+/// The timeout that ends a handshake returns an error, and the alert for the peer goes out with it.
 #[test]
 fn a_handshake_that_times_out_ends_with_an_alert() -> Result<()> {
     let options = Options::default();
@@ -324,9 +324,12 @@ fn a_handshake_that_times_out_ends_with_an_alert() -> Result<()> {
     // All DTLS of the offerer, which is the server.
     call.loses = |from, datagram| from == 0 && (20..64).contains(&datagram[0]);
     assert!(!call.run(Duration::from_secs(150))?);
-    assert!(!call.peers[1].errors.is_empty());
     let handshake_failure = [2, 40];
-    assert_eq!(call.alerts[1].len(), 1);
-    assert_eq!(call.alerts[1][0][13..], handshake_failure);
+    let [(sent, alert)] = call.alerts[1].as_slice() else {
+        panic!("{:?}", call.alerts[1]);
+    };
+    assert_eq!(alert[13..], handshake_failure);
+    // Not only with the next packet or timeout of ICE.
+    assert_eq!(call.peers[1].errors.first(), Some(sent));
     Ok(())
 }
