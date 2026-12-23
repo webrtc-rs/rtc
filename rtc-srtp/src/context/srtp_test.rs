@@ -77,8 +77,6 @@ fn build_test_context() -> Result<Context> {
         &master_key,
         &master_salt,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
 }
@@ -98,8 +96,6 @@ fn test_rtp_invalid_auth() -> Result<()> {
         &master_key,
         &invalid_salt,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )?;
 
@@ -189,8 +185,6 @@ fn context_for(profile: ProtectionProfile) -> Result<Context> {
         &vec![1; profile.key_len()],
         &vec![2; profile.salt_len()],
         profile,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
 }
@@ -273,10 +267,9 @@ fn test_forged_rtp_is_rejected_without_a_trace() -> Result<()> {
             &vec![1; profile.key_len()],
             &vec![2; profile.salt_len()],
             profile,
-            Some(srtp_replay_protection(64)),
-            None,
             test_crypto_provider().crypto(),
-        )?;
+        )?
+        .with_srtp_replay_protection(srtp_replay_protection(64));
         for ssrc in 0..1000 {
             let forged = packet(ssrc, 0x4000)?;
             assert!(decrypt_context.decrypt_rtp(&forged).is_err());
@@ -321,8 +314,6 @@ fn encrypt_and_decrypt_rtp_in_place_matches_allocating() -> Result<()> {
             MASTER_KEY,
             &MASTER_SALT[..profile.salt_len().min(MASTER_SALT.len())],
             profile,
-            None,
-            None,
             test_crypto_provider().crypto(),
         )?;
 
@@ -346,8 +337,6 @@ fn encrypt_and_decrypt_rtp_in_place_matches_allocating() -> Result<()> {
             MASTER_KEY,
             &MASTER_SALT[..profile.salt_len().min(MASTER_SALT.len())],
             profile,
-            None,
-            None,
             test_crypto_provider().crypto(),
         )?;
         let mut packet = BytesMut::with_capacity(plaintext.len() + profile.rtp_auth_tag_len());
@@ -372,8 +361,6 @@ fn encrypt_and_decrypt_rtp_in_place_matches_allocating() -> Result<()> {
             MASTER_KEY,
             &MASTER_SALT[..profile.salt_len().min(MASTER_SALT.len())],
             profile,
-            None,
-            None,
             test_crypto_provider().crypto(),
         )?;
         let mut packet = BytesMut::with_capacity(plaintext.len() + profile.rtp_auth_tag_len());
@@ -398,22 +385,10 @@ fn aead_round_trip_keeps_the_rtp_version_with_an_empty_extension() -> Result<()>
     let profile = ProtectionProfile::AeadAes128Gcm;
     let mut salt = MASTER_SALT.to_vec();
     salt.resize(profile.salt_len(), 0x5a);
-    let mut encrypt_ctx = Context::new(
-        MASTER_KEY,
-        &salt,
-        profile,
-        None,
-        None,
-        test_crypto_provider().crypto(),
-    )?;
-    let mut decrypt_ctx = Context::new(
-        MASTER_KEY,
-        &salt,
-        profile,
-        None,
-        None,
-        test_crypto_provider().crypto(),
-    )?;
+    let mut encrypt_ctx =
+        Context::new(MASTER_KEY, &salt, profile, test_crypto_provider().crypto())?;
+    let mut decrypt_ctx =
+        Context::new(MASTER_KEY, &salt, profile, test_crypto_provider().crypto())?;
 
     let mut pld = bytes::BytesMut::new();
     for i in 0..1200 {
@@ -454,13 +429,16 @@ fn in_place_rtp_decrypt_rejects_replays() -> Result<()> {
         let mut salt = MASTER_SALT.to_vec();
         salt.resize(profile.salt_len(), 0x5a);
         let context = |replay_protection: bool| {
-            Context::new(
-                MASTER_KEY,
-                &salt,
-                profile,
-                replay_protection.then(|| srtp_replay_protection(64)),
-                replay_protection.then(|| srtcp_replay_protection(64)),
-                test_crypto_provider().crypto(),
+            Context::new(MASTER_KEY, &salt, profile, test_crypto_provider().crypto()).map(
+                |context| {
+                    if replay_protection {
+                        context
+                            .with_srtp_replay_protection(srtp_replay_protection(64))
+                            .with_srtcp_replay_protection(srtcp_replay_protection(64))
+                    } else {
+                        context
+                    }
+                },
             )
         };
         let mut sender = context(false)?;

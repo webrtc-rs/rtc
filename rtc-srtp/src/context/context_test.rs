@@ -22,8 +22,6 @@ fn test_context_roc() -> Result<()> {
         &vec![0; key_len],
         &vec![0; salt_len],
         CIPHER_CONTEXT_ALGO,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )?;
 
@@ -50,8 +48,6 @@ fn test_context_index() -> Result<()> {
         &vec![0; key_len],
         &vec![0; salt_len],
         CIPHER_CONTEXT_ALGO,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )?;
 
@@ -78,8 +74,6 @@ fn test_key_len() -> Result<()> {
         &[],
         &vec![0; salt_len],
         CIPHER_CONTEXT_ALGO,
-        None,
-        None,
         test_crypto_provider().crypto(),
     );
     assert!(result.is_err(), "CreateContext accepted a 0 length key");
@@ -88,8 +82,6 @@ fn test_key_len() -> Result<()> {
         &vec![0; key_len],
         &[],
         CIPHER_CONTEXT_ALGO,
-        None,
-        None,
         test_crypto_provider().crypto(),
     );
     assert!(result.is_err(), "CreateContext accepted a 0 length salt");
@@ -98,8 +90,6 @@ fn test_key_len() -> Result<()> {
         &vec![0; key_len],
         &vec![0; salt_len],
         CIPHER_CONTEXT_ALGO,
-        None,
-        None,
         test_crypto_provider().crypto(),
     );
     assert!(
@@ -364,8 +354,6 @@ fn test_encrypt_aead_aes_128_gcm_rtp() {
         &MASTER_KEY_16_BYTES,
         &MASTER_SALT_12_BYTES,
         ProtectionProfile::AeadAes128Gcm,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .expect("Error creating srtp context");
@@ -386,8 +374,6 @@ fn test_decrypt_aead_aes_128_gcm_rtp() {
         &MASTER_KEY_16_BYTES,
         &MASTER_SALT_12_BYTES,
         ProtectionProfile::AeadAes128Gcm,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .expect("Error creating srtp context");
@@ -405,8 +391,6 @@ fn test_encrypt_aead_aes_128_gcm_rtcp() {
         &MASTER_KEY_16_BYTES,
         &MASTER_SALT_12_BYTES,
         ProtectionProfile::AeadAes128Gcm,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .expect("Error creating srtp context");
@@ -427,8 +411,6 @@ fn test_decrypt_aead_aes_128_gcm_rtcp() {
         &MASTER_KEY_16_BYTES,
         &MASTER_SALT_12_BYTES,
         ProtectionProfile::AeadAes128Gcm,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .expect("Error creating srtp context");
@@ -446,8 +428,6 @@ fn test_encrypt_aes_256_cm_rtp() {
         &MASTER_KEY_32_BYTES,
         &MASTER_SALT_14_BYTES,
         ProtectionProfile::Aes256CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .expect("Error creating srtp context");
@@ -468,8 +448,6 @@ fn test_decrypt_aes_256_cm_rtp() {
         &MASTER_KEY_32_BYTES,
         &MASTER_SALT_14_BYTES,
         ProtectionProfile::Aes256CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .expect("Error creating srtp context");
@@ -487,8 +465,6 @@ fn test_encrypt_aes_256_cm_rtcp() {
         &MASTER_KEY_32_BYTES,
         &MASTER_SALT_14_BYTES,
         ProtectionProfile::Aes256CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .expect("Error creating srtp context");
@@ -509,8 +485,6 @@ fn test_decrypt_aes_256_cm_rtcp() {
         &MASTER_KEY_32_BYTES,
         &MASTER_SALT_14_BYTES,
         ProtectionProfile::Aes256CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .expect("Error creating srtp context");

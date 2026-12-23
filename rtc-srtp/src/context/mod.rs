@@ -104,7 +104,9 @@ pub struct Context {
 }
 
 impl Context {
-    /// Creates an SRTP context.
+    /// Creates an SRTP context without replay protection. A context that decrypts needs it (RFC 3711
+    /// section 3.3.2): add it with [`Self::with_srtp_replay_protection`] and
+    /// [`Self::with_srtcp_replay_protection`].
     ///
     /// The crypto implementation is supplied by the caller; this crate never resolves a default.
     /// Borrowed, not owned: it is only needed to build the keyed cipher/MAC objects below, which
@@ -113,8 +115,6 @@ impl Context {
         master_key: &[u8],
         master_salt: &[u8],
         profile: ProtectionProfile,
-        srtp_ctx_opt: Option<ContextOption>,
-        srtcp_ctx_opt: Option<ContextOption>,
         crypto: &dyn RTCCrypto,
     ) -> Result<Context> {
         let key_len = profile.key_len();
@@ -150,25 +150,31 @@ impl Context {
             }
         };
 
-        let srtp_ctx_opt = if let Some(ctx_opt) = srtp_ctx_opt {
-            ctx_opt
-        } else {
-            srtp_no_replay_protection()
-        };
-
-        let srtcp_ctx_opt = if let Some(ctx_opt) = srtcp_ctx_opt {
-            ctx_opt
-        } else {
-            srtcp_no_replay_protection()
-        };
-
         Ok(Context {
             cipher,
             srtp_ssrc_states: HashMap::new(),
             srtcp_ssrc_states: HashMap::new(),
-            new_srtp_replay_detector: srtp_ctx_opt,
-            new_srtcp_replay_detector: srtcp_ctx_opt,
+            new_srtp_replay_detector: srtp_no_replay_protection(),
+            new_srtcp_replay_detector: srtcp_no_replay_protection(),
         })
+    }
+
+    /// Sets the replay protection of received SRTP packets, such as
+    /// [`srtp_replay_protection`](crate::option::srtp_replay_protection).
+    ///
+    /// Call it before the first packet: an SSRC keeps the detector it started with.
+    pub fn with_srtp_replay_protection(mut self, replay_protection: ContextOption) -> Self {
+        self.new_srtp_replay_detector = replay_protection;
+        self
+    }
+
+    /// Sets the replay protection of received SRTCP packets, such as
+    /// [`srtcp_replay_protection`](crate::option::srtcp_replay_protection).
+    ///
+    /// Call it before the first packet: an SSRC keeps the detector it started with.
+    pub fn with_srtcp_replay_protection(mut self, replay_protection: ContextOption) -> Self {
+        self.new_srtcp_replay_detector = replay_protection;
+        self
     }
 
     fn get_srtp_ssrc_state(&mut self, ssrc: u32) -> &mut SrtpSsrcState {

@@ -105,16 +105,12 @@ fn test_rtcp_lifecycle() -> Result<()> {
         &RTCP_TEST_MASTER_KEY,
         &RTCP_TEST_MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )?;
     let mut decrypt_context = Context::new(
         &RTCP_TEST_MASTER_KEY,
         &RTCP_TEST_MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )?;
 
@@ -144,8 +140,6 @@ fn test_rtcp_invalid_auth_tag() -> Result<()> {
         &RTCP_TEST_MASTER_KEY,
         &RTCP_TEST_MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )?;
 
@@ -176,10 +170,9 @@ fn test_rtcp_replay_detector_separation() -> Result<()> {
         &RTCP_TEST_MASTER_KEY,
         &RTCP_TEST_MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        Some(srtcp_replay_protection(10)),
         test_crypto_provider().crypto(),
-    )?;
+    )?
+    .with_srtcp_replay_protection(srtcp_replay_protection(10));
 
     let rtcp_packet1 = RTCP_TEST_CASES[0].encrypted.clone();
     let decrypt_result1 = decrypt_context.decrypt_rtcp(&rtcp_packet1)?;
@@ -223,8 +216,6 @@ fn test_encrypt_rtcp_separation() -> Result<()> {
         &RTCP_TEST_MASTER_KEY,
         &RTCP_TEST_MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )?;
 
@@ -234,10 +225,9 @@ fn test_encrypt_rtcp_separation() -> Result<()> {
         &RTCP_TEST_MASTER_KEY,
         &RTCP_TEST_MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        Some(srtcp_replay_protection(10)),
         test_crypto_provider().crypto(),
-    )?;
+    )?
+    .with_srtcp_replay_protection(srtcp_replay_protection(10));
 
     let inputs = vec![
         RTCP_TEST_CASES[0].decrypted.clone(),
@@ -293,8 +283,6 @@ fn test_rtcp_short_packet_errors() -> Result<()> {
             &RTCP_TEST_MASTER_KEY,
             salt,
             profile,
-            None,
-            None,
             test_crypto_provider().crypto(),
         )?;
 
@@ -333,10 +321,9 @@ fn context_for(profile: ProtectionProfile) -> Result<Context> {
         &vec![1; profile.key_len()],
         &vec![2; profile.salt_len()],
         profile,
-        None,
-        Some(srtcp_replay_protection(64)),
         test_crypto_provider().crypto(),
     )
+    .map(|context| context.with_srtcp_replay_protection(srtcp_replay_protection(64)))
 }
 
 /// `rtcp` as an SRTCP packet whose authentication tag is all zeros.
@@ -437,16 +424,12 @@ fn encrypt_and_decrypt_rtcp_in_place_matches_allocating() -> Result<()> {
         &RTCP_TEST_MASTER_KEY,
         &RTCP_TEST_MASTER_SALT[..profile.salt_len()],
         profile,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )?;
     let mut decrypt_context = Context::new(
         &RTCP_TEST_MASTER_KEY,
         &RTCP_TEST_MASTER_SALT[..profile.salt_len()],
         profile,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )?;
     for test_case in &*RTCP_TEST_CASES {
@@ -457,8 +440,6 @@ fn encrypt_and_decrypt_rtcp_in_place_matches_allocating() -> Result<()> {
             &RTCP_TEST_MASTER_KEY,
             &RTCP_TEST_MASTER_SALT[..profile.salt_len()],
             profile,
-            None,
-            None,
             test_crypto_provider().crypto(),
         )?;
         encrypt_context.set_index(test_case.ssrc, test_case.index);
@@ -485,8 +466,6 @@ fn encrypt_and_decrypt_rtcp_in_place_matches_allocating() -> Result<()> {
         &RTCP_TEST_MASTER_KEY,
         &RTCP_TEST_MASTER_SALT[..ProtectionProfile::Aes128CmHmacSha1_80.salt_len()],
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )?;
     let mut packet = BytesMut::new();
@@ -504,8 +483,6 @@ fn encrypt_and_decrypt_rtcp_in_place_matches_allocating() -> Result<()> {
         &RTCP_TEST_MASTER_KEY,
         salt,
         profile,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )?;
     encrypt_context.set_index(RTCP_TEST_CASES[0].ssrc, RTCP_TEST_CASES[0].index);
@@ -515,8 +492,6 @@ fn encrypt_and_decrypt_rtcp_in_place_matches_allocating() -> Result<()> {
         &RTCP_TEST_MASTER_KEY,
         salt,
         profile,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )?;
     encrypt_context.set_index(RTCP_TEST_CASES[0].ssrc, RTCP_TEST_CASES[0].index);
@@ -534,8 +509,6 @@ fn encrypt_and_decrypt_rtcp_in_place_matches_allocating() -> Result<()> {
         &RTCP_TEST_MASTER_KEY,
         salt,
         profile,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )?;
     decrypt_context.decrypt_rtcp_in_place(&mut packet)?;
@@ -564,10 +537,17 @@ fn in_place_rtcp_decrypt_rejects_replays() -> Result<()> {
                 &RTCP_TEST_MASTER_KEY,
                 salt,
                 profile,
-                replay_protection.then(|| srtp_replay_protection(64)),
-                replay_protection.then(|| srtcp_replay_protection(64)),
                 test_crypto_provider().crypto(),
             )
+            .map(|context| {
+                if replay_protection {
+                    context
+                        .with_srtp_replay_protection(srtp_replay_protection(64))
+                        .with_srtcp_replay_protection(srtcp_replay_protection(64))
+                } else {
+                    context
+                }
+            })
         };
         let mut sender = context(false)?;
         let mut receiver = context(true)?;

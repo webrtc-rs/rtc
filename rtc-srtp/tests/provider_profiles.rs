@@ -80,7 +80,7 @@ fn explicit_incomplete_provider_returns_actionable_capability_error() {
         crypto: IncompleteCrypto,
         random: IncompleteRandom,
     };
-    let error = Context::new(&key, &salt, profile, None, None, provider.crypto())
+    let error = Context::new(&key, &salt, profile, provider.crypto())
         .err()
         .expect("an incomplete provider must be rejected");
     let message = error.to_string();
@@ -103,14 +103,15 @@ fn context(
     replay: bool,
 ) -> Result<Context> {
     let (key, salt) = key_material(profile);
-    Context::new(
-        &key,
-        &salt,
-        profile,
-        replay.then(|| srtp_replay_protection(64)),
-        replay.then(|| srtcp_replay_protection(64)),
-        provider.crypto(),
-    )
+    Context::new(&key, &salt, profile, provider.crypto()).map(|context| {
+        if replay {
+            context
+                .with_srtp_replay_protection(srtp_replay_protection(64))
+                .with_srtcp_replay_protection(srtcp_replay_protection(64))
+        } else {
+            context
+        }
+    })
 }
 
 fn rtp_packet(sequence_number: u16) -> Result<Vec<u8>> {
