@@ -24,7 +24,9 @@ use crate::crypto::*;
 use crate::curve::named_curve::NamedCurve;
 use crate::extension::extension_use_srtp::SrtpProtectionProfile;
 use crate::record13::cipher_suite::CipherSuite13;
-use crate::signature_hash_algorithm::{RSA_PSS_SCHEMES, SignatureScheme, parse_signature_schemes};
+use crate::signature_hash_algorithm::{
+    RSA_PSS_SCHEMES, SignatureSchemeId, parse_signature_schemes,
+};
 use crypto::{RTCCrypto, RTCCryptoProvider};
 use log::warn;
 use shared::error::*;
@@ -43,7 +45,7 @@ pub struct ConfigBuilder {
     crypto_provider: Option<Arc<dyn RTCCryptoProvider>>,
     certificates: Vec<Certificate>,
     cipher_suites: Vec<CipherSuiteId>,
-    signature_schemes: Vec<SignatureScheme>,
+    signature_schemes: Vec<SignatureSchemeId>,
     srtp_protection_profiles: Vec<SrtpProtectionProfile>,
     srtp_profile_selection: SrtpProfileSelection,
     client_auth: ClientAuthType,
@@ -128,7 +130,7 @@ impl ConfigBuilder {
     }
 
     /// signature_schemes contains the signature schemes that the peer requests to verify.
-    pub fn with_signature_schemes(mut self, signature_schemes: Vec<SignatureScheme>) -> Self {
+    pub fn with_signature_schemes(mut self, signature_schemes: Vec<SignatureSchemeId>) -> Self {
         self.signature_schemes = signature_schemes;
         self
     }
@@ -484,7 +486,7 @@ impl ConfigBuilder {
         &self,
         is_client: bool,
         crypto: &dyn RTCCrypto,
-        signature_schemes: &[SignatureScheme],
+        signature_schemes: &[SignatureSchemeId],
     ) -> Result<Vec<(CipherSuiteId, bool)>> {
         let mut suites: Vec<_> = self
             .offered_cipher_suites(is_client)?
@@ -542,14 +544,14 @@ impl ConfigBuilder {
         &self,
         is_client: bool,
         crypto: &dyn RTCCrypto,
-        signature_schemes: &[SignatureScheme],
+        signature_schemes: &[SignatureSchemeId],
     ) -> Result<Vec<CipherSuite13>> {
         if self.psk.is_some() {
             return Err(Error::Other(
                 "pre-shared keys are only supported with DTLS 1.2".to_owned(),
             ));
         }
-        let can_be_used = |scheme: &&SignatureScheme| {
+        let can_be_used = |scheme: &&SignatureSchemeId| {
             let is_usable =
                 |certificate: &Certificate| scheme.is_compatible(&certificate.private_key);
             scheme.is_for_dtls13() && (is_client || self.certificates.iter().any(is_usable))
@@ -774,7 +776,7 @@ pub struct HandshakeConfig {
     pub(crate) local_cipher_suites13: Vec<CipherSuite13>, // Available ones of DTLS 1.3, empty if that is not allowed
     pub(crate) local_named_curves: Vec<NamedCurve>,       // Available groups for DTLS 1.2
     pub(crate) local_named_curves13: Vec<NamedCurve>, // Available ones for DTLS 1.3, empty if that is not allowed
-    pub(crate) local_signature_schemes: Vec<SignatureScheme>, // Available signature schemes
+    pub(crate) local_signature_schemes: Vec<SignatureSchemeId>, // Available signature schemes
     pub(crate) extended_master_secret: ExtendedMasterSecretType, // Policy for the Extended Master Support extension
     pub(crate) local_srtp_protection_profiles: Vec<SrtpProtectionProfile>, // Available SRTPProtectionProfiles, if empty no SRTP support
     pub(crate) srtp_profile_selection: SrtpProfileSelection, // Whose order wins when intersecting the client's use_srtp offer

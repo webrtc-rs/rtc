@@ -10,7 +10,7 @@ use super::codec::{Prefix, Reader, put_code_points, put_vector};
 use crate::alert::{AlertDescription, ProtocolError, ProtocolResult};
 use crate::extension::RawExtension;
 use crate::extension::extension_use_srtp::SrtpProtectionProfile;
-use crate::signature_hash_algorithm::SignatureScheme;
+use crate::signature_hash_algorithm::SignatureSchemeId;
 use shared::error::Result;
 
 pub(crate) const SERVER_NAME: u16 = 0;
@@ -125,7 +125,7 @@ pub(crate) struct Extensions {
     /// The group that a HelloRetryRequest asks a key share for.
     pub(crate) selected_group: Option<u16>,
     pub(crate) supported_groups: Option<Vec<u16>>,
-    pub(crate) signature_schemes: Option<Vec<SignatureScheme>>,
+    pub(crate) signature_schemes: Option<Vec<SignatureSchemeId>>,
     pub(crate) use_srtp: Option<UseSrtp>,
     /// The host name in a ClientHello.
     pub(crate) server_name: Option<String>,
@@ -339,7 +339,7 @@ pub(crate) fn supported_groups(groups: &[u16]) -> Result<RawExtension> {
     })
 }
 
-pub(crate) fn signature_algorithms(schemes: &[SignatureScheme]) -> Result<RawExtension> {
+pub(crate) fn signature_algorithms(schemes: &[SignatureSchemeId]) -> Result<RawExtension> {
     extension(SIGNATURE_ALGORITHMS, |out| {
         put_code_points(out, Prefix::U16, schemes.iter().copied().map(Into::into))
     })

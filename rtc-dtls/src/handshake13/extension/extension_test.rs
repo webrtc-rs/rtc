@@ -43,8 +43,8 @@ fn assert_alert(raw: &[RawExtension], context: Context<'_>, alert: AlertDescript
 #[test]
 fn extensions_of_a_client_hello_are_read_back() -> Result<()> {
     let schemes = [
-        SignatureScheme::EcdsaWithP256AndSha256,
-        SignatureScheme::Unknown(0x0a0a),
+        SignatureSchemeId::EcdsaWithP256AndSha256,
+        SignatureSchemeId::Unknown(0x0a0a),
     ];
     let profiles = [
         SrtpProtectionProfile::Srtp_Aead_Aes_128_Gcm,
@@ -234,7 +234,7 @@ fn malformed_content_is_a_decode_error() -> Result<()> {
         (selected_group(P256)?, RETRY),
         (supported_groups(&[X25519])?, ENCRYPTED),
         (
-            signature_algorithms(&[SignatureScheme::Ed25519])?,
+            signature_algorithms(&[SignatureSchemeId::Ed25519])?,
             Context::CertificateRequest,
         ),
         (

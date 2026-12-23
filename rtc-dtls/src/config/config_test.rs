@@ -297,11 +297,11 @@ mod dtls13 {
         let psk = config().with_psk(Some(Arc::new(|_: &[u8]| Ok(vec![1]))));
         assert!(psk.build(true, None).is_err());
         // The only scheme is one for certificates.
-        let old = vec![SignatureScheme::Pkcs1WithSha256];
+        let old = vec![SignatureSchemeId::Pkcs1WithSha256];
         let server = config().with_signature_schemes(old).build(false, None);
         assert_eq!(server.err(), Some(Error::ErrNoAvailableSignatureSchemes));
         // The key does not fit the schemes.
-        let p384 = vec![SignatureScheme::EcdsaWithP384AndSha384];
+        let p384 = vec![SignatureSchemeId::EcdsaWithP384AndSha384];
         let server = config().with_signature_schemes(p384).build(false, None);
         assert_eq!(server.err(), Some(Error::ErrNoAvailableSignatureSchemes));
     }

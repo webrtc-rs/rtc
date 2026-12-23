@@ -13,7 +13,7 @@ const EXTENSION_SUPPORTED_SIGNATURE_ALGORITHMS_HEADER_SIZE: usize = 6;
 /// [RFC 5246 §7.4.1.4.1]: https://tools.ietf.org/html/rfc5246#section-7.4.1.4.1
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionSupportedSignatureAlgorithms {
-    pub(crate) signature_schemes: Vec<SignatureScheme>,
+    pub(crate) signature_schemes: Vec<SignatureSchemeId>,
 }
 
 impl ExtensionSupportedSignatureAlgorithms {

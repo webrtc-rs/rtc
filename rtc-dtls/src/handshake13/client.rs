@@ -15,7 +15,7 @@ use crate::handshake::HandshakeType;
 use crate::record_layer::record_layer_header::PROTOCOL_VERSION1_2;
 use crate::record13::cipher_suite::CipherSuite13;
 use crate::record13::keys::{EPOCH_APPLICATION, EPOCH_HANDSHAKE, EPOCH_PLAINTEXT};
-use crate::signature_hash_algorithm::SignatureScheme;
+use crate::signature_hash_algorithm::SignatureSchemeId;
 use crate::state::State;
 use crypto::CryptoError;
 use shared::error::{Error, Result};
@@ -47,7 +47,7 @@ pub(crate) struct ClientHandshake {
     retry_suite: Option<CipherSuite13>,
     keys: Option<HandshakeKeys>,
     /// The signature schemes of a CertificateRequest, if there was one.
-    requested: Option<Vec<SignatureScheme>>,
+    requested: Option<Vec<SignatureSchemeId>>,
 }
 
 impl ClientHandshake {
@@ -413,7 +413,7 @@ impl ClientHandshake {
     fn send_certificate(
         &mut self,
         suite: CipherSuite13,
-        accepted: &[SignatureScheme],
+        accepted: &[SignatureSchemeId],
         actions: &mut Vec<Action>,
     ) -> Result<()> {
         let config = &self.common.config;

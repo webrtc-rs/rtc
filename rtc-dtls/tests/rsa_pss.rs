@@ -5,7 +5,7 @@ use rtc_dtls::{
     config::{ClientAuthType, ConfigBuilder},
     crypto::{Certificate, CertificateParams},
     endpoint::{Endpoint, EndpointEvent},
-    signature_hash_algorithm::SignatureScheme,
+    signature_hash_algorithm::SignatureSchemeId,
 };
 use shared::TransportProtocol;
 use std::{net::SocketAddr, sync::Arc, time::Instant};
@@ -68,7 +68,7 @@ fn handshake(client: ConfigBuilder, server: ConfigBuilder) -> (usize, Vec<Vec<u8
 }
 
 /// Whether a signature of RSA-2048 with `scheme` was sent: its code point, its length of 256.
-fn has_signature(sent: &[Vec<u8>], scheme: SignatureScheme) -> bool {
+fn has_signature(sent: &[Vec<u8>], scheme: SignatureSchemeId) -> bool {
     let mut wanted = u16::from(scheme).to_be_bytes().to_vec();
     wanted.extend([0x01, 0x00]);
     sent.iter()
@@ -78,9 +78,9 @@ fn has_signature(sent: &[Vec<u8>], scheme: SignatureScheme) -> bool {
 #[test]
 fn rsa_pss_signs_both_ways_when_configured() {
     for scheme in [
-        SignatureScheme::PssWithSha256,
-        SignatureScheme::PssWithSha384,
-        SignatureScheme::PssWithSha512,
+        SignatureSchemeId::PssWithSha256,
+        SignatureSchemeId::PssWithSha384,
+        SignatureSchemeId::PssWithSha512,
     ] {
         let config = config().with_signature_schemes(vec![scheme]);
         let (completed, sent) = handshake(config.clone(), config);
@@ -93,8 +93,8 @@ fn rsa_pss_signs_both_ways_when_configured() {
 fn rsa_pss_is_not_offered_by_default() {
     let (completed, sent) = handshake(config(), config());
     assert_eq!(completed, 2);
-    assert!(has_signature(&sent, SignatureScheme::Pkcs1WithSha256));
+    assert!(has_signature(&sent, SignatureSchemeId::Pkcs1WithSha256));
 
-    let pss = config().with_signature_schemes(vec![SignatureScheme::PssWithSha256]);
+    let pss = config().with_signature_schemes(vec![SignatureSchemeId::PssWithSha256]);
     assert_eq!(handshake(config(), pss).0, 0);
 }

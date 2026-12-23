@@ -8,7 +8,7 @@ use super::extension::{Context, Extensions};
 use crate::alert::{AlertDescription, ProtocolError, ProtocolResult};
 use crate::extension::RawExtension;
 use crate::handshake::HandshakeType;
-use crate::signature_hash_algorithm::SignatureScheme;
+use crate::signature_hash_algorithm::SignatureSchemeId;
 use shared::error::Result;
 
 pub(crate) const RANDOM_LENGTH: usize = 32;
@@ -130,7 +130,7 @@ pub(crate) struct Certificate {
 /// A CertificateVerify (RFC 9846 section 4.5.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CertificateVerify {
-    pub(crate) scheme: SignatureScheme,
+    pub(crate) scheme: SignatureSchemeId,
     pub(crate) signature: Vec<u8>,
 }
 
