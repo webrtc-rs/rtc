@@ -191,16 +191,16 @@ fn test_receiver_report_roundtrip() {
             None,
         ),
         (
-            "totallost overflow",
+            "negative loss",
             ReceiverReport {
                 ssrc: 1,
                 reports: vec![ReceptionReport {
-                    total_lost: 1 << 25,
+                    total_lost: -1,
                     ..Default::default()
                 }],
                 ..Default::default()
             },
-            Some(Error::InvalidTotalLost),
+            None,
         ),
         (
             "count overflow",

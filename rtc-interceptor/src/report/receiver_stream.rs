@@ -148,9 +148,8 @@ impl ReceiverStream {
         if total_lost_since_report > 0xFFFFFF {
             total_lost_since_report = 0xFFFFFF;
         }
-        if self.total_lost > 0xFFFFFF {
-            self.total_lost = 0xFFFFFF
-        }
+        // The total is a signed number (RFC 3550 section 6.4.1).
+        self.total_lost = self.total_lost.min(0x7FFFFF);
 
         // Calculate DLSR (Delay Since Last SR) - RFC 3550
         // Return 0 if no SR has been received yet
@@ -176,7 +175,7 @@ impl ReceiverStream {
                     )
                     .with_last_sender_report(self.last_sender_report)
                     .with_fraction_lost(fraction_lost)
-                    .with_total_lost(self.total_lost)
+                    .with_total_lost(self.total_lost as i32)
                     .with_delay(delay)
                     .with_jitter(self.jitter as u32),
             ]);
@@ -487,9 +486,9 @@ mod tests {
 
     #[test]
     fn test_receiver_stream_24bit_loss_clamping() {
-        // Test that total_lost is clamped to 24 bits (0xFFFFFF)
+        // Test that total_lost is clamped to a signed number in 24 bits (0x7FFFFF)
         let mut stream = ReceiverStream::new(123456, 90000);
-        stream.total_lost = 0xFFFFFE; // Almost at max
+        stream.total_lost = 0x7FFFFE; // Almost at max
 
         let now = Instant::now();
 
@@ -499,7 +498,7 @@ mod tests {
 
         let rr = stream.generate_report(now);
 
-        // Should be clamped to 0xFFFFFF
-        assert_eq!(rr.reports[0].total_lost, 0xFFFFFF);
+        // Should be clamped to 0x7FFFFF
+        assert_eq!(rr.reports[0].total_lost, 0x7FFFFF);
     }
 }

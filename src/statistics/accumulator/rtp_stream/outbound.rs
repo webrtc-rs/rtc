@@ -91,8 +91,8 @@ pub struct OutboundRtpStreamAccumulator {
     // Remote receiver info (from RTCP RR)
     /// Packets received by the remote receiver (from RR).
     pub remote_packets_received: u64,
-    /// Packets lost at the remote receiver (from RR).
-    pub remote_packets_lost: u64,
+    /// Packets lost at the remote receiver (from RR). Negative if it got more duplicates.
+    pub remote_packets_lost: i64,
     /// Jitter at the remote receiver (from RR).
     pub remote_jitter: f64,
     /// Fraction lost at the remote receiver (from RR).
@@ -141,7 +141,7 @@ impl OutboundRtpStreamAccumulator {
     pub fn on_rtcp_rr_received(
         &mut self,
         packets_received: u64,
-        packets_lost: u64,
+        packets_lost: i64,
         jitter: f64,
         fraction_lost: f64,
         rtt: f64,
@@ -267,9 +267,9 @@ impl OutboundRtpStreamAccumulator {
                 packets_received: self.remote_packets_received,
                 packets_received_with_ect1: 0,
                 packets_received_with_ce: 0,
-                packets_reported_as_lost: self.remote_packets_lost,
+                packets_reported_as_lost: self.remote_packets_lost.max(0) as u64,
                 packets_reported_as_lost_but_recovered: 0,
-                packets_lost: self.remote_packets_lost as i64,
+                packets_lost: self.remote_packets_lost,
                 jitter: self.remote_jitter,
             },
             local_id: format!("RTCOutboundRTPStream_{}_{}", self.kind, self.ssrc),
@@ -347,6 +347,17 @@ mod tests {
         acc.on_rtx_sent(600);
         assert_eq!(acc.retransmitted_packets_sent, 2);
         assert_eq!(acc.retransmitted_bytes_sent, 1100);
+    }
+
+    #[test]
+    fn test_negative_loss_from_the_remote() {
+        let mut acc = OutboundRtpStreamAccumulator::default();
+        acc.on_rtcp_rr_received(100, -1, 0.0, 0.0, 0.0);
+        let stats = acc
+            .snapshot_remote(Instant::now())
+            .received_rtp_stream_stats;
+        assert_eq!(stats.packets_lost, -1);
+        assert_eq!(stats.packets_reported_as_lost, 0);
     }
 
     #[test]

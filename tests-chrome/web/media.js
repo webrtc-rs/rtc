@@ -65,7 +65,7 @@ async function mediaTest(mode) {
         if (track.kind === "video") video.srcObject = new MediaStream([track]);
     };
     const rtcOffers = ["rtcp_rtc", "reflect_rtc", "reports_custom", "sender_report",
-        "reports_default", "send_layers", "feedback"].includes(mode);
+        "reports_default", "send_layers", "feedback", "loss_rtc"].includes(mode);
     const loop = ["reflect_rtc", "reports_custom", "reports_default"].includes(mode);
     function transmit(source, init = {}) {
         sources.push(source);
@@ -192,6 +192,27 @@ async function mediaTest(mode) {
             }, "recovery of lost packets", 30);
             check(s.lateNacks === 0, "requested after recovery: " + JSON.stringify(s));
             check(s.nacks >= s.recovered && s.nacks <= 6 * s.dropped, "requests: " + JSON.stringify(s));
+            // Chrome reads the loss that rtc reports. Reports come about once a second.
+            let lost;
+            await waitFor(async () => {
+                lost = await reported("remote-inbound-rtp");
+                return lost > 0;
+            }, "loss reported by rtc");
+            s = await snapshot();
+            check(lost <= s.dropped && s.reportedLost > 0 && s.reportedLost <= s.dropped,
+                "loss reported by rtc: " + lost + " " + JSON.stringify(s));
+            break;
+        }
+        case "loss_rtc": {
+            // rtc reads the loss that Chrome reports. What is dropped never arrives.
+            let s;
+            await waitFor(async () => {
+                s = await snapshot();
+                return s.remoteLost >= 4;
+            }, "loss reported by Chrome", 30);
+            check(s.remoteLost <= s.dropped, "loss reported by Chrome: " + JSON.stringify(s));
+            const lost = await reported("inbound-rtp");
+            check(lost >= s.remoteLost, "loss counted by Chrome: " + lost + " " + JSON.stringify(s));
             break;
         }
         case "feedback":
