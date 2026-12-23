@@ -24,6 +24,8 @@ use std::collections::HashMap;
 ///
 /// Each variant corresponds to a different W3C WebRTC stats dictionary type.
 #[derive(Debug, Clone)]
+// A report has few entries, and boxes would be in the way when matching.
+#[allow(clippy::large_enum_variant)]
 #[non_exhaustive]
 pub enum RTCStatsReportEntry {
     /// Peer connection level statistics.
