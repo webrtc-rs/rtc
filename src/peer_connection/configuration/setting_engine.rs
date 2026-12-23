@@ -111,6 +111,7 @@ use std::sync::Arc;
 use crypto::RTCCryptoProvider;
 use dtls::cipher_suite::CipherSuiteId;
 use dtls::config::{DtlsVersion, SrtpProfileSelection};
+use dtls::curve::named_curve::NamedCurve;
 use dtls::extension::extension_use_srtp::SrtpProtectionProfile;
 //TODO: use ice::mdns::MulticastDnsMode;
 use ice::network_type::NetworkType;
@@ -483,6 +484,7 @@ pub struct SettingEngine {
     pub(crate) dtls_cipher_suites: Vec<CipherSuiteId>,
     /// The lowest and the highest DTLS version. `None` uses the `rtc-dtls` default (1.2 only).
     pub(crate) dtls_version_range: Option<(DtlsVersion, DtlsVersion)>,
+    pub(crate) dtls_named_curves: Vec<NamedCurve>,
     /// Initial DTLS handshake retransmission timeout.
     /// `None` (or `Duration::ZERO`) is 1 s, or 400 ms if DTLS 1.3 is allowed.
     pub(crate) dtls_flight_interval: Option<Duration>,
@@ -724,6 +726,35 @@ impl SettingEngineBuilder {
     /// Creating the transport fails if `min` is higher than `max`.
     pub fn with_dtls_version_range(mut self, min: DtlsVersion, max: DtlsVersion) -> Self {
         self.0.dtls_version_range = Some((min, max));
+        self
+    }
+
+    /// Sets the groups for the DTLS key exchange, the favourite first.
+    ///
+    /// An empty list (the default) uses those of the `dtls` crate. For DTLS 1.3 they include
+    /// `X25519MLKEM768` (RFC 10024), a hybrid that protects traffic recorded today from quantum
+    /// computers of the future. As its keys are big, it is then only used if the peer has sent one
+    /// for it. To use it with every peer that has it, put it first:
+    ///
+    /// ```
+    /// use dtls::config::DtlsVersion;
+    /// use dtls::curve::named_curve::NamedCurve;
+    /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+    ///
+    /// let setting_engine = SettingEngineBuilder::new()
+    ///     .with_dtls_version_range(DtlsVersion::V1_2, DtlsVersion::V1_3)
+    ///     .with_dtls_named_curves(vec![
+    ///         NamedCurve::X25519MlKem768,
+    ///         NamedCurve::X25519,
+    ///         NamedCurve::P256,
+    ///     ])
+    ///     .build();
+    /// ```
+    ///
+    /// DTLS 1.2 does not have the hybrid and leaves it out. A list without a usable group makes
+    /// building the transport fail with `ErrNoAvailableCipherSuites`.
+    pub fn with_dtls_named_curves(mut self, named_curves: Vec<NamedCurve>) -> Self {
+        self.0.dtls_named_curves = named_curves;
         self
     }
 

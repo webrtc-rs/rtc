@@ -11,6 +11,7 @@ use dtls::cipher_suite::CipherSuiteId;
 use dtls::config::{
     ClientAuthType, CookieExchange, DtlsVersion, SrtpProfileSelection, VerifyPeerCertificateFn,
 };
+use dtls::curve::named_curve::NamedCurve;
 use dtls::extension::extension_use_srtp::SrtpProtectionProfile;
 use rcgen::CertificateParams;
 use rustls::pki_types::CertificateDer;
@@ -69,6 +70,7 @@ pub(crate) struct DtlsTransport {
     /// [`SettingEngineBuilder::with_dtls_cipher_suites`](crate::peer_connection::configuration::setting_engine::SettingEngineBuilder::with_dtls_cipher_suites)).
     pub(crate) dtls_cipher_suites: Vec<CipherSuiteId>,
     pub(crate) dtls_version_range: Option<(DtlsVersion, DtlsVersion)>,
+    pub(crate) dtls_named_curves: Vec<NamedCurve>,
     pub(crate) dtls_flight_interval: Option<Duration>,
     pub(crate) dtls_maximum_retransmit_number: Option<usize>,
     pub(crate) allow_insecure_verification_algorithm: bool,
@@ -85,6 +87,7 @@ pub(crate) struct RTCDtlsTransportConfig {
     pub(crate) srtp_profile_selection: SrtpProfileSelection,
     pub(crate) dtls_cipher_suites: Vec<CipherSuiteId>,
     pub(crate) dtls_version_range: Option<(DtlsVersion, DtlsVersion)>,
+    pub(crate) dtls_named_curves: Vec<NamedCurve>,
     pub(crate) dtls_flight_interval: Option<Duration>,
     pub(crate) dtls_maximum_retransmit_number: Option<usize>,
     pub(crate) allow_insecure_verification_algorithm: bool,
@@ -104,6 +107,7 @@ impl DtlsTransport {
             srtp_profile_selection,
             dtls_cipher_suites,
             dtls_version_range,
+            dtls_named_curves,
             dtls_flight_interval,
             dtls_maximum_retransmit_number,
             allow_insecure_verification_algorithm,
@@ -144,6 +148,7 @@ impl DtlsTransport {
             srtp_profile_selection,
             dtls_cipher_suites,
             dtls_version_range,
+            dtls_named_curves,
             dtls_flight_interval,
             dtls_maximum_retransmit_number,
             allow_insecure_verification_algorithm,
@@ -293,6 +298,7 @@ impl DtlsTransport {
             .with_srtp_profile_selection(self.srtp_profile_selection)
             // Empty leaves `dtls`'s default set in place; a non-empty list replaces it.
             .with_cipher_suites(self.dtls_cipher_suites.clone())
+            .with_named_curves(self.dtls_named_curves.clone())
             .with_client_auth(ClientAuthType::RequireAnyClientCert)
             .with_insecure_skip_verify(true)
             .with_insecure_verification(self.allow_insecure_verification_algorithm)
@@ -455,6 +461,7 @@ mod tests {
             srtp_profile_selection: SrtpProfileSelection::default(),
             dtls_cipher_suites,
             dtls_version_range: None,
+            dtls_named_curves: vec![],
             dtls_flight_interval: None,
             dtls_maximum_retransmit_number: None,
             allow_insecure_verification_algorithm: false,
@@ -612,6 +619,7 @@ mod tests {
                 srtp_profile_selection: SrtpProfileSelection::default(),
                 dtls_cipher_suites: vec![],
                 dtls_version_range: None,
+                dtls_named_curves: vec![],
                 dtls_flight_interval: None,
                 dtls_maximum_retransmit_number: None,
                 allow_insecure_verification_algorithm: false,

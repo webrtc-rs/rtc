@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whether a server makes clients prove their address, `with_named_curves` sets the groups of the key
   exchange, `Endpoint::update_keys` changes the keys of a connection, and `State::version` tells the
   version.
+- The hybrid key exchange X25519MLKEM768 (RFC 10024) for DTLS 1.3
+  ([#149](https://github.com/webrtc-rs/rtc/issues/149)), which protects traffic recorded today from
+  quantum computers of the future. It is on by default, but only used if the client has sent a key for
+  it, as Chrome does. `SettingEngineBuilder::with_dtls_named_curves` sets the groups and their order,
+  as `ConfigBuilder::with_named_curves` does in `rtc-dtls`. In `rtc-crypto` it is
+  `KeyExchangeAlgorithm::X25519MlKem768` with the new `RTCCrypto::respond_key_exchange`. A custom
+  provider without it needs no change. The Ring provider takes ML-KEM from the `ml-kem` crate, which
+  has not been audited.
 - `rtc-crypto` has what DTLS 1.3 needs ([#149](https://github.com/webrtc-rs/rtc/issues/149)):
   SHA-384 and HMAC-SHA-384, RSA-PSS signatures, HKDF (`hkdf_extract`, `hkdf_expand`,
   `hkdf_expand_label`), the record number mask (`new_record_number_mask`) and `record_nonce`. It also

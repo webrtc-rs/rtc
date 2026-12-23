@@ -1,4 +1,4 @@
-//! Which DTLS version two peers use, by `SettingEngineBuilder::with_dtls_version_range`.
+//! Which DTLS version and key exchange two peers use, by `SettingEngineBuilder::with_dtls_*`.
 //!
 //! The peers exchange datagrams in memory, on a virtual clock.
 
@@ -7,13 +7,14 @@ use rtc::crypto::{self, SignatureScheme};
 use rtc::data_channel::RTCDataChannelInit;
 use rtc::dtls::cipher_suite::CipherSuiteId;
 use rtc::dtls::config::DtlsVersion::{self, V1_2, V1_3};
+use rtc::dtls::curve::named_curve::NamedCurve::{self, X25519, X25519MlKem768};
 use rtc::peer_connection::certificate::{CertificateParams, RTCCertificate};
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
-use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+use rtc::peer_connection::configuration::setting_engine::{IceSpedMode, SettingEngineBuilder};
 use rtc::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
 use rtc::peer_connection::message::RTCMessage;
 use rtc::peer_connection::transport::{
-    CandidateConfig, CandidateHostConfig, RTCDtlsRole, RTCIceCandidate,
+    CandidateConfig, CandidateHostConfig, RTCDtlsRole, RTCIceCandidate, RTCIceSpedOutcome,
 };
 use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
 use rtc::sansio::Protocol;
@@ -42,12 +43,18 @@ struct Peer {
 }
 
 impl Peer {
-    fn new(port: u16, role: RTCDtlsRole, range: Range, options: &Options) -> Result<Self> {
+    fn new(index: u16, role: RTCDtlsRole, range: Range, options: &Options) -> Result<Self> {
         let now = options.start;
+        let port = 50000 + index;
+        let groups = options.groups[usize::from(index)].clone();
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
         let mut settings = SettingEngineBuilder::new()
             .with_answering_dtls_role(role)
-            .with_dtls_cipher_suites(options.suites.clone());
+            .with_dtls_cipher_suites(options.suites.clone())
+            .with_dtls_named_curves(groups);
+        if options.sped {
+            settings = settings.with_ice_sped(IceSpedMode::Negotiated);
+        }
         if let Some((min, max)) = range {
             settings = settings.with_dtls_version_range(min, max);
         }
@@ -98,6 +105,11 @@ impl Peer {
         Ok(std::iter::from_fn(|| self.pc.poll_write()).collect())
     }
 
+    fn sped_outcome(&self) -> RTCIceSpedOutcome {
+        let sctp = self.pc.sctp().expect("there is a data channel");
+        sctp.transport().ice_sped_outcome()
+    }
+
     /// The version and the cipher suite in the statistics.
     fn dtls(&mut self, now: Instant) -> (String, String) {
         let report = self.pc.get_stats(now, StatsSelector::None);
@@ -122,6 +134,10 @@ struct Options {
     rsa: bool,
     /// Empty for the default ones.
     suites: Vec<CipherSuiteId>,
+    /// The groups for the key exchange of the offerer and of the answerer, empty for the default.
+    groups: [Vec<NamedCurve>; 2],
+    /// Whether both carry the handshake in connectivity checks.
+    sped: bool,
 }
 
 impl Default for Options {
@@ -130,6 +146,8 @@ impl Default for Options {
             start: Instant::now(),
             rsa: false,
             suites: vec![],
+            groups: [vec![], vec![]],
+            sped: false,
         }
     }
 }
@@ -147,8 +165,8 @@ struct Call {
 impl Call {
     fn new(ranges: [Range; 2], answerer_role: RTCDtlsRole, options: Options) -> Result<Self> {
         let now = options.start;
-        let mut offerer = Peer::new(50000, RTCDtlsRole::Auto, ranges[0], &options)?;
-        let mut answerer = Peer::new(50001, answerer_role, ranges[1], &options)?;
+        let mut offerer = Peer::new(0, RTCDtlsRole::Auto, ranges[0], &options)?;
+        let mut answerer = Peer::new(1, answerer_role, ranges[1], &options)?;
         let offer = offerer.pc.create_offer(None)?;
         offerer.pc.set_local_description(now, offer.clone())?;
         answerer.pc.set_remote_description(now, offer)?;
@@ -267,6 +285,49 @@ fn a_version_without_a_suite_is_left_out() -> Result<()> {
             ..Options::default()
         };
         Call::new([BOTH, BOTH], RTCDtlsRole::Client, options)?.assert_uses(version, &case)?;
+    }
+    Ok(())
+}
+
+/// A peer with only the hybrid group cannot connect with another one. The keys take more than one
+/// datagram, also in connectivity checks.
+#[test]
+fn the_hybrid_key_exchange_works_with_dtls13() -> Result<()> {
+    let only = || vec![X25519MlKem768];
+    for sped in [false, true] {
+        for role in ROLES {
+            for groups in [[only(), vec![]], [vec![], only()], [only(), only()]] {
+                let case = format!("{groups:?}, answerer is {role}, SPED {sped}");
+                let options = Options {
+                    groups,
+                    sped,
+                    ..Options::default()
+                };
+                let mut call = Call::new([BOTH, BOTH], role, options)?;
+                call.assert_uses("FEFC", &case)?;
+                for peer in &call.peers {
+                    let is_embedded = peer.sped_outcome() == RTCIceSpedOutcome::Embedded;
+                    assert_eq!(is_embedded, sped, "{case}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// DTLS 1.2 does not have the hybrid. A peer that puts it first still connects with that version.
+#[test]
+fn the_hybrid_key_exchange_does_not_prevent_dtls12() -> Result<()> {
+    let first = || vec![X25519MlKem768, X25519];
+    for ranges in [[BOTH, ONLY_12], [ONLY_12, BOTH]] {
+        for role in ROLES {
+            let options = Options {
+                groups: [first(), first()],
+                ..Options::default()
+            };
+            let case = format!("{ranges:?}, answerer is {role}");
+            Call::new(ranges, role, options)?.assert_uses("FEFD", &case)?;
+        }
     }
     Ok(())
 }

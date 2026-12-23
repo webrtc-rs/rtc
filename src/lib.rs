@@ -659,6 +659,7 @@
 //! - [RFC 8866] - SDP: Session Description Protocol
 //! - [RFC 8445] - ICE: Interactive Connectivity Establishment
 //! - [RFC 6347] - DTLS: Datagram Transport Layer Security
+//! - [RFC 9147] - DTLS 1.3 (off by default)
 //! - [RFC 8831] - WebRTC Data Channels
 //! - [RFC 3550] - RTP: Real-time Transport Protocol
 //!
@@ -667,6 +668,7 @@
 //! [RFC 8866]: https://datatracker.ietf.org/doc/html/rfc8866
 //! [RFC 8445]: https://datatracker.ietf.org/doc/html/rfc8445
 //! [RFC 6347]: https://datatracker.ietf.org/doc/html/rfc6347
+//! [RFC 9147]: https://datatracker.ietf.org/doc/html/rfc9147
 //! [RFC 8831]: https://datatracker.ietf.org/doc/html/rfc8831
 //! [RFC 3550]: https://datatracker.ietf.org/doc/html/rfc3550
 //!
