@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 /// The interval between retransmissions is not doubled beyond this (RFC 9147 section 5.8.2).
-const MAX_INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const MAX_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Most records in one transmission (RFC 9147 section 5.8.3).
 const MAX_RECORDS_PER_TRANSMISSION: usize = 10;
@@ -95,6 +95,9 @@ pub(crate) struct ReliableFlight {
     /// How often the timer has expired since the peer last showed that something arrived.
     attempts: usize,
     max_attempts: Option<usize>,
+    /// Whether there is a timer. Without it, the flight is sent again only if the peer repeats its
+    /// own.
+    has_timer: bool,
     /// Whether [`Self::transmit`] has something to do.
     is_ready: bool,
     last_sent: Option<Instant>,
@@ -119,6 +122,7 @@ impl ReliableFlight {
             interval,
             attempts: 0,
             max_attempts,
+            has_timer: true,
             is_ready: false,
             last_sent: None,
             early: None,
@@ -126,6 +130,26 @@ impl ReliableFlight {
             has_repeated: false,
             has_acknowledgement: false,
             was_retransmitted: false,
+        }
+    }
+
+    /// An empty flight that is sent again only when the peer repeats its own: a HelloRetryRequest,
+    /// whose sender must not keep resending to an address that may be forged.
+    pub(crate) fn only_repeated(interval: Duration) -> Self {
+        Self {
+            has_timer: false,
+            ..Self::new(interval, None)
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+    }
+
+    /// Starts the timer again from `now`, if it runs.
+    pub(crate) fn restart_timer(&mut self, now: Instant) {
+        if self.retransmit.is_some() {
+            self.retransmit = now.checked_add(self.interval).or(self.retransmit);
         }
     }
 
@@ -219,7 +243,7 @@ impl ReliableFlight {
         }
         if records > 0 {
             self.last_sent = Some(now);
-            self.retransmit = now.checked_add(self.interval);
+            self.retransmit = now.checked_add(self.interval).filter(|_| self.has_timer);
         }
         self.early = if self.has_queued() {
             now.checked_add(self.short_delay())
@@ -249,7 +273,7 @@ impl ReliableFlight {
 
     /// Handles the record numbers of an ACK. Unknown ones are ignored.
     pub(crate) fn handle_ack(&mut self, now: Instant, numbers: &[RecordNumber]) {
-        if self.is_acknowledged() {
+        if self.is_acknowledged() || !self.has_timer {
             return;
         }
         if numbers.is_empty() {
@@ -309,8 +333,14 @@ impl ReliableFlight {
         let is_recent = self
             .last_sent
             .is_some_and(|sent| now.saturating_duration_since(sent) < self.short_delay());
-        if !self.has_acknowledgement && !is_recent {
+        if self.has_acknowledgement || is_recent {
+            return;
+        }
+        if self.has_timer {
             self.repeat(now);
+        } else if !self.is_acknowledged() {
+            // It is smaller than what it answers.
+            self.retransmit_missing();
         }
     }
 

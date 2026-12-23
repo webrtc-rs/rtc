@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- DTLS 1.3 (RFC 9147) in `rtc-dtls`, for now without resumption and without choosing between versions
+  ([#149](https://github.com/webrtc-rs/rtc/issues/149)). `ConfigBuilder::with_version_range` turns it
+  on; the default is still DTLS 1.2, and `rtc` does not use it yet. `with_cookie_exchange` says whether
+  a server makes clients prove their address, `with_named_curves` sets the groups of the key exchange,
+  `Endpoint::update_keys` changes the keys of a connection, and `State::version` tells the version.
 - `rtc-crypto` has what DTLS 1.3 needs ([#149](https://github.com/webrtc-rs/rtc/issues/149)):
   SHA-384 and HMAC-SHA-384, RSA-PSS signatures, HKDF (`hkdf_extract`, `hkdf_expand`,
   `hkdf_expand_label`), the record number mask (`new_record_number_mask`) and `record_nonce`. It also
@@ -149,6 +154,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `DTLSConn::write` of `rtc-dtls` takes the time.
 - **BREAKING:** `rtc-dtls` names a signature scheme by its 16-bit code point, as DTLS 1.3 does
   ([#149](https://github.com/webrtc-rs/rtc/issues/149)). `SignatureScheme` has `Unknown` for others
   and converts from and to `u16`. RSA-PSS now works when `with_signature_schemes` names it; it is not

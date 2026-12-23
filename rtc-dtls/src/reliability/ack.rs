@@ -73,6 +73,12 @@ impl AckScheduler {
         }
     }
 
+    /// Forgets what was in an ACK. After the handshake, each record is acknowledged once, unless it
+    /// comes again.
+    pub(crate) fn forget_acknowledged(&mut self) {
+        self.received.retain(|received| !received.was_acknowledged);
+    }
+
     /// The flight is answered, which acknowledges it, or the next one has begun.
     pub(crate) fn clear(&mut self) {
         self.received.clear();
