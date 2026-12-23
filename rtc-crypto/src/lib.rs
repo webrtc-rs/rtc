@@ -5,6 +5,7 @@
 
 mod algorithm;
 mod error;
+mod kdf;
 mod provider;
 mod secret;
 mod traits;

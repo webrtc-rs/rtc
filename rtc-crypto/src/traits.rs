@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::{
     AeadAlgorithm, BlockCipherAlgorithm, CbcAlgorithm, CryptoAlgorithm, CryptoError, HashAlgorithm,
     HmacAlgorithm, KeyExchangeAlgorithm, PublicKey, SecretVec, SignatureScheme,
-    StreamCipherAlgorithm,
+    StreamCipherAlgorithm, kdf,
 };
 
 /// A bundle of cryptographic operations and cryptographically secure randomness.
@@ -58,6 +58,58 @@ pub trait RTCCrypto: Send + Sync {
         Err(CryptoError::UnsupportedAlgorithm(CryptoAlgorithm::Hmac(
             algorithm,
         )))
+    }
+
+    /// HKDF-Extract (RFC 5869 §2.2): mixes `secret`, the input keying material, into `salt`.
+    ///
+    /// The provided implementation is built on [`new_hmac`](Self::new_hmac), as are the other key
+    /// derivation functions, so a provider needs its own only to use a faster or validated one.
+    fn hkdf_extract(
+        &self,
+        hash: HmacAlgorithm,
+        salt: &[u8],
+        secret: &[u8],
+    ) -> Result<SecretVec, CryptoError> {
+        kdf::hkdf_extract(self, hash, salt, secret)
+    }
+
+    /// HKDF-Expand (RFC 5869 §2.3): derives `len` bytes, at most 255 times the hash length.
+    fn hkdf_expand(
+        &self,
+        hash: HmacAlgorithm,
+        secret: &[u8],
+        info: &[u8],
+        len: usize,
+    ) -> Result<SecretVec, CryptoError> {
+        kdf::hkdf_expand(self, hash, secret, info, len)
+    }
+
+    /// HKDF-Expand-Label (RFC 9846 §7.1): [`hkdf_expand`](Self::hkdf_expand) with the output
+    /// length, the label and `context` as its info.
+    ///
+    /// `prefix` comes before `label`: `tls13 ` for TLS 1.3, `dtls13` for DTLS 1.3 (RFC 9147 §5.9).
+    fn hkdf_expand_label(
+        &self,
+        hash: HmacAlgorithm,
+        secret: &[u8],
+        prefix: &[u8],
+        label: &[u8],
+        context: &[u8],
+        len: usize,
+    ) -> Result<SecretVec, CryptoError> {
+        kdf::hkdf_expand_label(self, hash, secret, prefix, label, context, len)
+    }
+
+    /// The TLS 1.2 PRF (RFC 5246 §5). The parts of `seed` are joined.
+    fn tls12_prf(
+        &self,
+        hash: HmacAlgorithm,
+        secret: &[u8],
+        label: &[u8],
+        seed: &[&[u8]],
+        len: usize,
+    ) -> Result<SecretVec, CryptoError> {
+        kdf::tls12_prf(self, hash, secret, label, seed, len)
     }
 
     /// Creates a keyed stream cipher.

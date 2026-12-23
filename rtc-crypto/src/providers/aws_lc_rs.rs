@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{self, KeyPair};
-use aws_lc_rs::{aead, agreement, digest, hmac};
+use aws_lc_rs::{aead, agreement, digest, hkdf, hmac, tls_prf};
 
 use crate::common;
+use crate::kdf;
 use crate::{
     ActiveKeyExchange, AeadAlgorithm, AeadCipher, BlockCipherAlgorithm, CbcAlgorithm, CbcCipher,
     CryptoAlgorithm, CryptoError, HashAlgorithm, HmacAlgorithm, KeyExchangeAlgorithm, Mac,
@@ -131,6 +132,52 @@ impl RTCCrypto for AwsLcRsCrypto {
         }))
     }
 
+    fn hkdf_expand(
+        &self,
+        hash: HmacAlgorithm,
+        secret: &[u8],
+        info: &[u8],
+        len: usize,
+    ) -> Result<SecretVec, CryptoError> {
+        let algorithm = hkdf_algorithm(hash);
+        // The backend panics on a key longer than its longest hash, and takes no empty output.
+        if secret.len() > MAX_HKDF_KEY_LEN || len == 0 {
+            return kdf::hkdf_expand(self, hash, secret, info, len);
+        }
+        let mut output = SecretVec::new(vec![0; len]);
+        hkdf::Prk::new_less_safe(algorithm, secret)
+            .expand(&[info], HkdfLen(len))
+            .and_then(|okm| okm.fill(output.as_mut()))
+            .map_err(|_| CryptoError::LengthOutOfRange {
+                maximum: 255 * hash.output_len(),
+                actual: len,
+            })?;
+        Ok(output)
+    }
+
+    fn tls12_prf(
+        &self,
+        hash: HmacAlgorithm,
+        secret: &[u8],
+        label: &[u8],
+        seed: &[&[u8]],
+        len: usize,
+    ) -> Result<SecretVec, CryptoError> {
+        let algorithm = match hash {
+            HmacAlgorithm::Sha256 => &tls_prf::P_SHA256,
+            HmacAlgorithm::Sha384 => &tls_prf::P_SHA384,
+            _ => return kdf::tls12_prf(self, hash, secret, label, seed, len),
+        };
+        // The backend takes neither an empty secret nor an empty output.
+        if secret.is_empty() || len == 0 {
+            return kdf::tls12_prf(self, hash, secret, label, seed, len);
+        }
+        tls_prf::Secret::new(algorithm, secret)
+            .and_then(|secret| secret.derive(label, &seed.concat(), len))
+            .map(|output| SecretVec::new(output.as_ref().to_vec()))
+            .map_err(|_| CryptoError::Provider("TLS 1.2 key derivation failed".into()))
+    }
+
     fn block_encrypt(
         &self,
         algorithm: BlockCipherAlgorithm,
@@ -246,6 +293,26 @@ fn hmac_algorithm(algorithm: HmacAlgorithm) -> hmac::Algorithm {
         HmacAlgorithm::Sha1 => hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
         HmacAlgorithm::Sha256 => hmac::HMAC_SHA256,
         HmacAlgorithm::Sha384 => hmac::HMAC_SHA384,
+    }
+}
+
+/// The longest key [`hkdf::Prk::new_less_safe`] accepts: the output length of SHA-512.
+const MAX_HKDF_KEY_LEN: usize = 64;
+
+fn hkdf_algorithm(algorithm: HmacAlgorithm) -> hkdf::Algorithm {
+    match algorithm {
+        HmacAlgorithm::Sha1 => hkdf::HKDF_SHA1_FOR_LEGACY_USE_ONLY,
+        HmacAlgorithm::Sha256 => hkdf::HKDF_SHA256,
+        HmacAlgorithm::Sha384 => hkdf::HKDF_SHA384,
+    }
+}
+
+/// An HKDF output length, which the backend takes as a type of its own.
+struct HkdfLen(usize);
+
+impl hkdf::KeyType for HkdfLen {
+    fn len(&self) -> usize {
+        self.0
     }
 }
 

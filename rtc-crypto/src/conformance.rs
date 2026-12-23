@@ -3,7 +3,7 @@
 use crate::{
     AeadAlgorithm, BlockCipherAlgorithm, CbcAlgorithm, CryptoAlgorithm, CryptoError, HashAlgorithm,
     HmacAlgorithm, KeyExchangeAlgorithm, PublicKey, PublicKeyEncoding, RTCCrypto,
-    RTCCryptoProvider, SignatureScheme, StreamCipherAlgorithm,
+    RTCCryptoProvider, SignatureScheme, StreamCipherAlgorithm, kdf,
 };
 
 /// Exercises the complete initial RTC crypto contract implemented by the built-in providers.
@@ -13,6 +13,7 @@ use crate::{
 pub fn assert_provider(provider: &dyn RTCCryptoProvider) {
     assert_basic_capabilities(provider.crypto());
     assert_hashes_and_hmac(provider.crypto());
+    assert_key_derivation(provider.crypto());
     assert_block_and_stream_ciphers(provider.crypto());
     assert_cbc(provider.crypto());
     assert_aead(provider.crypto());
@@ -154,6 +155,171 @@ pub fn assert_hashes_and_hmac(crypto: &dyn RTCCrypto) {
             ))
         );
         sha384_mac.verify(&[b"Hi There"], &sha384).unwrap();
+    }
+}
+
+/// Checks the HKDF and TLS 1.2 PRF known-answer vectors, and that a provider with its own
+/// implementation gets the same as the one built on its HMAC.
+pub fn assert_key_derivation(crypto: &dyn RTCCrypto) {
+    let sha256 = HmacAlgorithm::Sha256;
+
+    // RFC 5869 A.1 and A.3.
+    let ikm = [0x0b; 22];
+    let prk = crypto
+        .hkdf_extract(sha256, &bytes("000102030405060708090a0b0c"), &ikm)
+        .unwrap();
+    assert_eq!(
+        prk.as_ref(),
+        bytes("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5")
+    );
+    let okm = crypto
+        .hkdf_expand(sha256, prk.as_ref(), &bytes("f0f1f2f3f4f5f6f7f8f9"), 42)
+        .unwrap();
+    assert_eq!(
+        okm.as_ref(),
+        bytes(concat!(
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf",
+            "34007208d5b887185865"
+        ))
+    );
+    let prk = crypto.hkdf_extract(sha256, &[], &ikm).unwrap();
+    let okm = crypto.hkdf_expand(sha256, prk.as_ref(), &[], 42).unwrap();
+    assert_eq!(
+        okm.as_ref(),
+        bytes(concat!(
+            "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d",
+            "9d201395faa4b61a96c8"
+        ))
+    );
+
+    // RFC 8448 §3: the server's handshake traffic secret.
+    let handshake_secret =
+        bytes("1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac");
+    let transcript = bytes("860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8");
+    let expand_label = |prefix: &[u8], label: &[u8], context: &[u8], len| {
+        crypto.hkdf_expand_label(sha256, &handshake_secret, prefix, label, context, len)
+    };
+    assert_eq!(
+        expand_label(b"tls13 ", b"s hs traffic", &transcript, 32)
+            .unwrap()
+            .as_ref(),
+        bytes("b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38")
+    );
+    // The prefix of DTLS 1.3 has no space (RFC 9147 §5.9). Made by OpenSSL.
+    assert_eq!(
+        expand_label(b"dtls13", b"sn", &[], 16).unwrap().as_ref(),
+        bytes("659b70727b840b79cbb651e1d0ebf69d")
+    );
+
+    // The vector that TLS implementations share for P_SHA256, checked with OpenSSL.
+    let output = crypto
+        .tls12_prf(
+            sha256,
+            &bytes("9bbe436ba940f017b17652849a71db35"),
+            b"test label",
+            &[&bytes("a0ba9f936cda311827a6f796ffd5198c")],
+            100,
+        )
+        .unwrap();
+    assert_eq!(
+        output.as_ref(),
+        bytes(concat!(
+            "e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a",
+            "6b301791e90d35c9c9a46b4e14baf9af0fa022f7077def17abfd3797c0564bab",
+            "4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff701",
+            "87347b66"
+        ))
+    );
+
+    // Too long an output, label or context.
+    for error in [
+        crypto.hkdf_expand(sha256, &[1; 32], &[], 255 * 32 + 1),
+        expand_label(b"dtls13", &[b'a'; 250], &[], 16),
+        expand_label(b"dtls13", b"sn", &[0; 256], 16),
+    ] {
+        assert!(matches!(error, Err(CryptoError::LengthOutOfRange { .. })));
+    }
+    crypto.hkdf_expand(sha256, &[1; 32], &[], 255 * 32).unwrap();
+
+    if crypto.supports(CryptoAlgorithm::Hmac(HmacAlgorithm::Sha384)) {
+        // Made by OpenSSL from the inputs of RFC 5869 A.1.
+        let sha384 = HmacAlgorithm::Sha384;
+        let prk = crypto
+            .hkdf_extract(sha384, &bytes("000102030405060708090a0b0c"), &ikm)
+            .unwrap();
+        let okm = crypto
+            .hkdf_expand(sha384, prk.as_ref(), &bytes("f0f1f2f3f4f5f6f7f8f9"), 42)
+            .unwrap();
+        assert_eq!(
+            okm.as_ref(),
+            bytes(concat!(
+                "9b5097a86038b805309076a44b3a9f38063e25b516dcbf369f394cfab43685f7",
+                "48b6457763e4f0204fc5"
+            ))
+        );
+        // The vector that TLS implementations share for P_SHA384, checked with OpenSSL.
+        let output = crypto
+            .tls12_prf(
+                sha384,
+                &bytes("b80b733d6ceefcdc71566ea48e5567df"),
+                b"test label",
+                &[&bytes("cd665cf6a8447dd6ff8b27555edb7465")],
+                148,
+            )
+            .unwrap();
+        assert_eq!(
+            output.as_ref(),
+            bytes(concat!(
+                "7b0c18e9ced410ed1804f2cfa34a336a1c14dffb4900bb5fd7942107e81c83cd",
+                "e9ca0faa60be9fe34f82b1233c9146a0e534cb400fed2700884f9dc236f80edd",
+                "8bfa961144c9e8d792eca722a7b32fc3d416d473ebc2c5fd4abfdad05d918425",
+                "9b5bf8cd4d90fa0d31e2dec479e4f1a26066f2eea9a69236a3e52655c9e9aee6",
+                "91c8f3a26854308d5eaa3be85e0990703d73e56f"
+            ))
+        );
+    }
+
+    for hash in [
+        HmacAlgorithm::Sha1,
+        HmacAlgorithm::Sha256,
+        HmacAlgorithm::Sha384,
+    ] {
+        if !crypto.supports(CryptoAlgorithm::Hmac(hash)) {
+            continue;
+        }
+        for secret_len in [0, 1, 32, 48, 65, 200] {
+            let secret = vec![0x5c; secret_len];
+            for len in [0, 1, 20, 32, 47, 48, 49, 300] {
+                assert_eq!(
+                    crypto
+                        .hkdf_expand(hash, &secret, b"info", len)
+                        .unwrap()
+                        .as_ref(),
+                    kdf::hkdf_expand(crypto, hash, &secret, b"info", len)
+                        .unwrap()
+                        .as_ref()
+                );
+                let seed: [&[u8]; 3] = [b"client", b"", b"server"];
+                assert_eq!(
+                    crypto
+                        .tls12_prf(hash, &secret, b"label", &seed, len)
+                        .unwrap()
+                        .as_ref(),
+                    kdf::tls12_prf(crypto, hash, &secret, b"label", &seed, len)
+                        .unwrap()
+                        .as_ref()
+                );
+            }
+            assert_eq!(
+                crypto
+                    .hkdf_extract(hash, &secret, b"secret")
+                    .unwrap()
+                    .as_ref(),
+                kdf::hkdf_extract(crypto, hash, &secret, b"secret")
+                    .unwrap()
+                    .as_ref()
+            );
+        }
     }
 }
 

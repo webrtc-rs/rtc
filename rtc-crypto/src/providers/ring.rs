@@ -10,6 +10,7 @@ use ::hmac::{KeyInit as _, Mac as RustCryptoMac};
 use ring::aead;
 use ring::agreement;
 use ring::digest;
+use ring::hkdf;
 use ring::hmac;
 use ring::rand::SystemRandom;
 use ring::signature::{self, KeyPair};
@@ -141,6 +142,25 @@ impl RTCCrypto for RingCrypto {
         }
     }
 
+    fn hkdf_expand(
+        &self,
+        hash: HmacAlgorithm,
+        secret: &[u8],
+        info: &[u8],
+        len: usize,
+    ) -> Result<SecretVec, CryptoError> {
+        let algorithm = hkdf_algorithm(hash);
+        let mut output = SecretVec::new(vec![0; len]);
+        hkdf::Prk::new_less_safe(algorithm, secret)
+            .expand(&[info], HkdfLen(len))
+            .and_then(|okm| okm.fill(output.as_mut()))
+            .map_err(|_| CryptoError::LengthOutOfRange {
+                maximum: 255 * hash.output_len(),
+                actual: len,
+            })?;
+        Ok(output)
+    }
+
     fn block_encrypt(
         &self,
         algorithm: BlockCipherAlgorithm,
@@ -256,6 +276,23 @@ fn hmac_algorithm(algorithm: HmacAlgorithm) -> hmac::Algorithm {
         HmacAlgorithm::Sha1 => hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
         HmacAlgorithm::Sha256 => hmac::HMAC_SHA256,
         HmacAlgorithm::Sha384 => hmac::HMAC_SHA384,
+    }
+}
+
+fn hkdf_algorithm(algorithm: HmacAlgorithm) -> hkdf::Algorithm {
+    match algorithm {
+        HmacAlgorithm::Sha1 => hkdf::HKDF_SHA1_FOR_LEGACY_USE_ONLY,
+        HmacAlgorithm::Sha256 => hkdf::HKDF_SHA256,
+        HmacAlgorithm::Sha384 => hkdf::HKDF_SHA384,
+    }
+}
+
+/// An HKDF output length, which the backend takes as a type of its own.
+struct HkdfLen(usize);
+
+impl hkdf::KeyType for HkdfLen {
+    fn len(&self) -> usize {
+        self.0
     }
 }
 
