@@ -137,7 +137,8 @@
 //! # Specification
 //!
 //! - [RFC 8445] - ICE: Interactive Connectivity Establishment
-//! - [RFC 6347] - DTLS: Datagram Transport Layer Security
+//! - [RFC 6347] - DTLS 1.2: Datagram Transport Layer Security
+//! - [RFC 9147] - DTLS 1.3 (off by default)
 //! - [RFC 8261] - SCTP over DTLS for WebRTC Data Channels
 //! - [RFC 8489] - STUN: Session Traversal Utilities for NAT
 //! - [RFC 8656] - TURN: Traversal Using Relays around NAT
@@ -145,6 +146,7 @@
 //!
 //! [RFC 8445]: https://datatracker.ietf.org/doc/html/rfc8445
 //! [RFC 6347]: https://datatracker.ietf.org/doc/html/rfc6347
+//! [RFC 9147]: https://datatracker.ietf.org/doc/html/rfc9147
 //! [RFC 8261]: https://datatracker.ietf.org/doc/html/rfc8261
 //! [RFC 8489]: https://datatracker.ietf.org/doc/html/rfc8489
 //! [RFC 8656]: https://datatracker.ietf.org/doc/html/rfc8656

@@ -281,7 +281,8 @@ impl Endpoint {
         result
     }
 
-    /// Advances `remote`'s association to `now`, driving handshake retransmissions.
+    /// Advances `remote`'s association to `now`, driving handshake retransmissions. DTLS 1.3 also
+    /// needs it after the handshake, to acknowledge messages and to repeat its own.
     ///
     /// # Errors
     ///

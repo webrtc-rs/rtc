@@ -13,7 +13,7 @@ use std::time::Instant;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HandshakeRetransmission {
-    /// The DTLS retransmission timer (RFC 6347 §4.2.4), as without a carrier.
+    /// The DTLS retransmission timer (RFC 6347 §4.2.4, RFC 9147 §5.8), as without a carrier.
     Timer,
     /// A carrier outside DTLS, such as ICE connectivity checks under SPED, resends each flight
     /// until the peer acknowledges it. The timer is idle. The endpoint sends handshake and

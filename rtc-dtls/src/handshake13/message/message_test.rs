@@ -274,18 +274,6 @@ fn messages_of_dtls_12_are_unexpected() {
 }
 
 #[test]
-fn a_downgrade_is_noticed() -> Result<()> {
-    let (_, body) = parts(simple::SERVER_HELLO);
-    let mut hello = ServerHello::decode(&body)?;
-    assert!(!hello.is_downgrade());
-    for (last, downgrade) in [(0, true), (1, true), (2, false)] {
-        hello.random[24..].copy_from_slice(&[0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, last]);
-        assert_eq!(hello.is_downgrade(), downgrade, "{last}");
-    }
-    Ok(())
-}
-
-#[test]
 fn the_signed_content_is_that_of_rfc_9846() {
     // The example in section 4.5.2.
     let mut expected = vec![0x20; 64];

@@ -1,4 +1,4 @@
-//! DTLS handshake messages.
+//! The handshake messages of DTLS 1.2. Those of DTLS 1.3 are internal.
 //!
 //! Each message type has its own module; [`HandshakeMessage`](crate::handshake::HandshakeMessage) is the parsed union of them and
 //! [`Handshake`](crate::handshake::Handshake) pairs one with its [`HandshakeHeader`](crate::handshake::handshake_header::HandshakeHeader).
