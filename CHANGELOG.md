@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider's HMAC and CBC or report an unsupported algorithm. The exception is one that wraps another
   provider and passes on its `supports`: it has to pass on `new_record_number_mask` and
   `respond_key_exchange` too, or DTLS 1.3 handshakes fail.
+- The statistics types are `Clone`, and `SystemInstant` of `rtc-shared` has `checked_from_epoch`, `at`
+  and `at_unix`.
 - `RtxReceiverInterceptor` and `Slot::RtxReceiver` turn RTX packets back into the packets they carry
   before the NACK generator and the jitter buffer. `configure_nack` adds it.
 - `Interceptor::reserve_header`: an interceptor that writes a header extension adds it to a packet
@@ -169,6 +171,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** the optional members of the statistics are `Option`s, as in W3C webrtc-stats. A value
+  that rtc does not know is `None`, and is missing in the JSON. It was 0 or an empty string, which
+  could not be told from a real one. The members that are only for video or only for audio are `None`
+  in a stream of the other kind. `RTCMediaSourceStats::track_id` is now called `track_identifier`,
+  `RTCIceCandidateStats::priority` is a `u32`, `RTCIceCandidatePairStats::bytes_discarded_on_send` is
+  a `u64`, and `RTCCodecStats` has the required `transport_id`.
+- **BREAKING:** the timestamps in the JSON of the statistics are in milliseconds, as those of a browser.
+  They were in seconds. The compiler does not tell: check what reads this JSON. JSON that was saved
+  before is read with wrong times.
+- **BREAKING:** `remote-inbound-rtp` and `remote-outbound-rtp` statistics, and the `remote_id` that names
+  them, appear with the first report of the remote, not before it.
 - **BREAKING:** optional members and nullable attributes of W3C webrtc-pc are `Option`s:
   `RTCRtpEncodingParameters::codec` and `max_bitrate`, `RTCRtpCodingParameters::rid`, and
   `RTCRtpContributingSource::audio_level`. An encoding without a codec has `None` instead of an empty
@@ -337,6 +350,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
 see `docs/crypto-provider-migration.md` for before/after examples.
 
+- **BREAKING:** `RTCOutboundRtpStreamStats::total_encoded_bytes_target`, which W3C webrtc-stats does
+  not have any more. There is no replacement: it was always 0.
 - **BREAKING:** `SignatureHashAlgorithm`, `HashAlgorithm` and `SignatureAlgorithm` of `rtc-dtls`. Use
   `SignatureScheme`.
 - **BREAKING:** `Slot::Custom`, `Slot::slot`, and the conversions between `Slot` and `usize`.
@@ -372,6 +387,19 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `jitter` in the statistics is in seconds. It was in units of the RTP timestamp.
+- `packets_received` of `remote-inbound-rtp` is the number of packets. It was the highest sequence
+  number.
+- `round_trip_time` of `remote-inbound-rtp` is measured with the sender reports (RFC 3550 §6.4.1). It
+  was always 0.
+- The statistics use the report blocks in sender reports too. A peer that sends media itself puts them
+  there, and its reports about our streams were ignored.
+- `remote_timestamp` of `remote-outbound-rtp` is the time in the sender report. It was the time when
+  the report arrived.
+- The times of the last packets are right in the JSON of the statistics. It had the current time.
+- The statistics name the codec of a sender by the payload type it sends. A sender had none if its
+  encoding named no codec, or named it without all format parameters.
+- `priority` of an ICE candidate in the statistics is the whole number. It was only the high 16 bits.
 - A sender whose encoding names no codec answers NACKs, sends sender reports, and takes part in
   congestion control and FlexFEC. The interceptors did not know its stream.
 - A sender takes over `active`, `max_bitrate`, `max_framerate` and `scale_resolution_down_by` from the
