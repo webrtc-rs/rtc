@@ -104,6 +104,7 @@ pub mod prf;
 mod record13;
 /// The record layer: framing, sequence numbers and epochs.
 pub mod record_layer;
+mod reliability;
 /// Signature schemes, as negotiated for certificate verification.
 pub mod signature_hash_algorithm;
 /// The negotiated connection state: keys, sequence numbers and peer identity.

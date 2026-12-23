@@ -5,6 +5,7 @@ pub(crate) mod cipher_suite;
 pub(crate) mod header;
 pub(crate) mod keys;
 pub(crate) mod protection;
+pub(crate) mod writer;
 
 /// Most bytes of content in a record (RFC 9846 section 5.1).
 pub(crate) const MAX_CONTENT_LENGTH: usize = 1 << 14;

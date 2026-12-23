@@ -394,3 +394,94 @@ fn test_fragment_buffer_ignores_zero_length_fragments() -> Result<()> {
     assert_eq!(f.pop()?.0[HANDSHAKE_HEADER_LENGTH..], [7]);
     Ok(())
 }
+
+/// The content of a DTLS 1.3 record, which has no record header here.
+fn content(fragments: &[TestFragment<'_>]) -> Vec<u8> {
+    record(fragments)[RECORD_LAYER_HEADER_SIZE..].to_vec()
+}
+
+fn stored(is_complete: bool, is_new: bool, is_out_of_order: bool) -> Stored {
+    Stored {
+        is_complete,
+        is_new,
+        is_out_of_order,
+    }
+}
+
+#[test]
+fn test_push_content_tells_what_to_acknowledge() -> Result<()> {
+    let mut f = FragmentBuffer::with_window();
+    let mut push = |fragments: &[TestFragment<'_>]| f.push_content(2, &content(fragments));
+    let next = stored(true, true, false);
+    let early = stored(true, true, true);
+    let repeated = stored(true, false, false);
+    let dropped = stored(false, false, false);
+
+    assert_eq!(push(&[(0, 4, 0, &[1, 2])])?, next);
+    assert_eq!(push(&[(0, 4, 0, &[1, 2])])?, repeated);
+    assert_eq!(push(&[(0, 4, 3, &[4])])?, early);
+    assert_eq!(push(&[(1, 1, 0, &[5])])?, early);
+    assert_eq!(push(&[(0, 4, 2, &[3])])?, next);
+    // Parts of two fragments, but nothing new.
+    assert_eq!(push(&[(0, 4, 1, &[2, 3, 4])])?, repeated);
+    // The one before it is complete, though not taken yet.
+    assert_eq!(push(&[(2, 0, 0, &[])])?, next);
+    assert_eq!(push(&[(2, 0, 0, &[])])?, repeated);
+    // Something new next to something old.
+    assert_eq!(push(&[(1, 1, 0, &[5]), (3, 1, 0, &[6])])?, next);
+    // Another length, and an empty part.
+    assert_eq!(push(&[(3, 2, 0, &[6])])?, dropped);
+    assert_eq!(push(&[(4, 2, 0, &[])])?, dropped);
+
+    let sequences: Vec<u16> =
+        std::iter::from_fn(|| f.pop_message().map(|m| m.message_sequence)).collect();
+    assert_eq!(sequences, [0, 1, 2, 3]);
+    assert_eq!(f.push_content(2, &content(&[(0, 4, 0, &[1])]))?, repeated);
+    assert_size(&f);
+
+    // None of a malformed record is taken.
+    let mut malformed = content(&[(4, 1, 0, &[1])]);
+    malformed.push(0);
+    assert!(f.push_content(2, &malformed).is_err());
+    assert!(f.pop_message().is_none());
+    Ok(())
+}
+
+#[test]
+fn test_window_moves_up_to_the_last_message() -> Result<()> {
+    let mut f = FragmentBuffer::with_window();
+    let limit = MAX_HANDSHAKE_MESSAGES;
+    assert!(
+        !f.push_content(3, &content(&[(limit, 1, 0, &[1])]))?
+            .is_complete
+    );
+    assert!(
+        f.push_content(3, &content(&[(limit - 1, 1, 0, &[1])]))?
+            .is_complete
+    );
+    for sequence in 0..=u16::MAX {
+        f.push_content(3, &content(&[(sequence, 1, 0, &[1])]))?;
+        let message = f.pop_message().ok_or(Error::ErrEmptyFragment)?;
+        assert_eq!(message.message_sequence, sequence);
+    }
+    assert!(f.pop_message().is_none());
+    // All were processed, so they are acknowledged when they come again.
+    let last = content(&[(u16::MAX, 1, 0, &[1])]);
+    assert_eq!(f.push_content(3, &last)?, stored(true, false, false));
+    assert!(f.cache.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_encrypted_message_replaces_a_plaintext_one() -> Result<()> {
+    let mut f = FragmentBuffer::with_window();
+    f.push_content(0, &content(&[(0, 100, 0, &[9; 60])]))?;
+    assert!(f.push_content(2, &content(&[(0, 2, 0, &[1])]))?.is_complete);
+    assert_size(&f);
+    // But not the other way round.
+    assert!(!f.push_content(0, &content(&[(0, 2, 1, &[9])]))?.is_complete);
+    f.push_content(2, &content(&[(0, 2, 1, &[2])]))?;
+    let message = f.pop_message().ok_or(Error::ErrEmptyFragment)?;
+    assert_eq!((message.epoch, message.body), (2, vec![1, 2]));
+    Ok(())
+}
