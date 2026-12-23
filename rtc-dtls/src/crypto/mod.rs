@@ -10,6 +10,7 @@
 #[cfg(test)]
 mod crypto_test;
 
+mod certificate_params;
 mod chain;
 /// AES-CBC with a separate HMAC, for the older CBC suites.
 pub mod crypto_cbc;
@@ -27,18 +28,20 @@ use der_parser::oid;
 use der_parser::oid::Oid;
 use x509_parser::x509::SubjectPublicKeyInfo;
 
-use rustls::pki_types::CertificateDer;
-
 use crypto::{
     PublicKey, PublicKeyEncoding, RTCCrypto, SignatureScheme as CryptoSignatureScheme, SigningKey,
 };
 
+pub use self::certificate_params::CertificateParams;
 pub(crate) use self::chain::{verify_client_cert, verify_server_cert};
-use self::self_signed::{complete_params, self_sign};
+use self::self_signed::self_sign;
 use crate::curve::named_curve::*;
 use crate::record_layer::record_layer_header::*;
 use crate::signature_hash_algorithm::SignatureScheme;
 use shared::error::*;
+
+/// An X.509 certificate in DER, of the `rustls-pki-types` crate.
+pub use rustls::pki_types::CertificateDer;
 
 pub(crate) fn crypto_error(error: crypto::CryptoError) -> Error {
     Error::Crypto(error.to_string())
@@ -86,40 +89,38 @@ impl Certificate {
         scheme: CryptoSignatureScheme,
         crypto: &dyn RTCCrypto,
     ) -> Result<Self> {
-        let params = rcgen::CertificateParams::new(subject_alt_names)
-            .map_err(|error| Error::Other(error.to_string()))?;
+        let params = CertificateParams::new(subject_alt_names)?;
         Self::generate_from_params(params, scheme, crypto)
     }
 
     /// Generates the self-signed certificate that `params` describes, with a key of the provider
-    /// for `scheme`. A serial number and a key identifier that `params` lacks are made from the
-    /// hash of the key.
+    /// for `scheme`. Its serial number is made from the hash of the key.
     ///
     /// # Errors
     ///
     /// Fails if the provider cannot make a key for `scheme`, or if `params` cannot be encoded.
     pub fn generate_from_params(
-        mut params: rcgen::CertificateParams,
+        params: CertificateParams,
         scheme: CryptoSignatureScheme,
         crypto: &dyn RTCCrypto,
     ) -> Result<Self> {
         let signing_key = crypto.generate_signing_key(scheme).map_err(crypto_error)?;
-        complete_params(&mut params, scheme, &signing_key, crypto)?;
-        Self::self_signed(params, scheme, signing_key)
+        let certificate = self_sign(&params, scheme, signing_key.clone(), Some(crypto))?;
+        Ok(Self::from_signing_key(vec![certificate], signing_key))
     }
 
-    /// Builds the self-signed certificate that `params` describes around an existing key.
+    /// Builds the self-signed certificate that `params` describes around an existing key. Its serial
+    /// number is a part of the public key.
     ///
     /// # Errors
     ///
-    /// Fails if the key cannot sign with `scheme`, or if `params` cannot be encoded. `params` needs
-    /// a serial number, unless the application enables a cryptographic backend of rcgen.
+    /// Fails if the key cannot sign with `scheme`, or if `params` cannot be encoded.
     pub fn self_signed(
-        params: rcgen::CertificateParams,
+        params: CertificateParams,
         scheme: CryptoSignatureScheme,
         signing_key: Arc<dyn SigningKey>,
     ) -> Result<Self> {
-        let certificate = self_sign(&params, scheme, signing_key.clone())?;
+        let certificate = self_sign(&params, scheme, signing_key.clone(), None)?;
         Ok(Self::from_signing_key(vec![certificate], signing_key))
     }
 
@@ -276,9 +277,9 @@ pub(crate) fn generate_key_signature(
 
 // add OID_ED25519 which is not defined in x509_parser
 /// The X.509 algorithm OID for Ed25519.
-pub const OID_ED25519: Oid<'static> = oid!(1.3.101.112);
+const OID_ED25519: Oid<'static> = oid!(1.3.101.112);
 /// The X.509 algorithm OID for ECDSA with a named curve.
-pub const OID_ECDSA: Oid<'static> = oid!(1.2.840.10045.2.1);
+const OID_ECDSA: Oid<'static> = oid!(1.2.840.10045.2.1);
 /// The X.509 named-curve OID for NIST P-256.
 const OID_EC_P256: Oid<'static> = oid!(1.2.840.10045.3.1.7);
 /// The X.509 named-curve OID for NIST P-384.

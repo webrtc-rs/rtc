@@ -35,6 +35,8 @@ A `SigningKey` may be non-exportable. Public-key access and signing are mandator
 
 The current `rcgen::KeyPair`, `CryptoPrivateKeyKind`, and `CustomSigner` APIs remain only as migration adapters. Provider-neutral key generation/import and signing land first; the old adapters are then deprecated and removed before 1.0 in P7-02. Internal DTLS named-curve private-key types are replaced by provider-owned active key-exchange objects and do not become public compatibility APIs.
 
+Writing X.509 certificates is not an operation of `RTCCrypto` either: `rcgen` does it in `rtc-dtls`, and a key of the provider signs. `rcgen` is not part of the public API. Its versions are 0.x, so each minor update of it would be a breaking change for `rtc`; `CertificateParams` is therefore a type of `rtc-dtls`, with the names and the validity of a certificate. An application that needs more makes the certificate itself.
+
 webpki certificate-chain verification remains a separate policy layer in `rtc-dtls`; it checks signatures through `RTCCrypto::verify_signature`. `RTCCrypto` performs cryptographic primitives and signing-key operations; it does not own trust stores, certificate path building, hostname validation, revocation policy, or application identity policy.
 
 ## Feature and provider selection invariants

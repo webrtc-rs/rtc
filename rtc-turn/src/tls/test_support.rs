@@ -66,7 +66,7 @@ impl TestCa {
         }
     }
 
-    /// Returns a root store whose only anchor is this authority.
+    /// Returns a root store whose only anchor is this authority, for a verifier of rustls.
     pub fn roots(&self) -> Arc<rustls::RootCertStore> {
         let mut roots = rustls::RootCertStore::empty();
         roots
@@ -77,7 +77,7 @@ impl TestCa {
 
     /// Returns a trust setting whose only anchor is this authority.
     pub fn trust(&self) -> TurnTlsTrust {
-        TurnTlsTrust::Roots(self.roots())
+        TurnTlsTrust::Roots(vec![self.certificate.clone()])
     }
 
     /// Returns a certificate revocation list, signed by this authority, that revokes the

@@ -195,9 +195,9 @@ Omitting the call keeps the feature-selected default, so existing code needs no 
 
 ## Certificates
 
-`rcgen::KeyPair`-based construction is gone. Certificate *formatting* still uses `rcgen` —
-X.509 is deliberately not a provider concern — but key generation and signing go through the
-provider. `CertificateParams` is re-exported so callers need no direct `rcgen` dependency.
+`rcgen::KeyPair`-based construction is gone. Certificate *formatting* still uses `rcgen`
+internally — X.509 is deliberately not a provider concern — but key generation and signing go
+through the provider. `CertificateParams` is a type of `rtc`, so callers need no `rcgen` dependency.
 
 Before:
 
@@ -282,7 +282,7 @@ provider as their last argument. The default-resolving overloads are gone, as is
 `ConfigBuilder::build`'s silent fallback — it now returns an error if no provider was configured.
 
 An application that authenticates peers by certificate chain, instead of by fingerprint, gives the
-authorities to `with_roots_cas` (client) or `with_client_cas` (server). webpki applies the rules for
+authorities to `with_roots_cas` (client) or `with_client_cas` (server), as certificates in DER. webpki applies the rules for
 chains and names, and the crypto provider checks the signatures. No feature of rustls or rcgen is
 involved.
 

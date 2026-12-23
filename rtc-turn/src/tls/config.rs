@@ -1,3 +1,4 @@
+use rustls::pki_types::CertificateDer;
 use std::fmt;
 use std::sync::Arc;
 
@@ -5,14 +6,15 @@ use std::sync::Arc;
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum TurnTlsTrust {
-    /// Verifies the server's chain against these trust anchors with the WebPKI verifier.
+    /// Verifies the server's chain against these trust anchors, certificates in DER, with the WebPKI
+    /// verifier.
     ///
     /// This checks no revocation. RFC 8489 §6.2.3 has a client that finds the server's
     /// certificate revoked not proceed; to check certificate revocation lists, pass instead a
     /// [`Verifier`](Self::Verifier) built with
     /// [`WebPkiServerVerifier::builder_with_provider`](rustls::client::WebPkiServerVerifier::builder_with_provider)
     /// and its `with_crls`.
-    Roots(Arc<rustls::RootCertStore>),
+    Roots(Vec<CertificateDer<'static>>),
     /// Delegates verification of the server's certificate to this verifier.
     ///
     /// A rejection is reported as [`CertificateRejected`] only when the verifier returns
@@ -66,16 +68,11 @@ impl TurnTlsConfig {
         trust: TurnTlsTrust,
         provider: Arc<rustls::crypto::CryptoProvider>,
     ) -> Result<Self, TurnTlsConfigError> {
-        if let TurnTlsTrust::Roots(roots) = &trust
-            && roots.is_empty()
-        {
-            return Err(TurnTlsConfigError::NoTrustAnchors);
-        }
         let builder = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(TurnTlsConfigError::Rustls)?;
         let builder = match trust {
-            TurnTlsTrust::Roots(roots) => builder.with_root_certificates(roots),
+            TurnTlsTrust::Roots(roots) => builder.with_root_certificates(root_cert_store(roots)?),
             TurnTlsTrust::Verifier(verifier) => builder
                 .dangerous()
                 .with_custom_certificate_verifier(verifier),
@@ -97,12 +94,29 @@ impl TurnTlsConfig {
     }
 }
 
+fn root_cert_store(
+    roots: Vec<CertificateDer<'static>>,
+) -> Result<rustls::RootCertStore, TurnTlsConfigError> {
+    if roots.is_empty() {
+        return Err(TurnTlsConfigError::NoTrustAnchors);
+    }
+    let mut store = rustls::RootCertStore::empty();
+    for root in roots {
+        store
+            .add(root)
+            .map_err(TurnTlsConfigError::InvalidTrustAnchor)?;
+    }
+    Ok(store)
+}
+
 /// Why a [`TurnTlsConfig`] could not be built.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum TurnTlsConfigError {
-    /// The root store holds no trust anchors, so no server could be trusted.
+    /// There are no trust anchors, so no server could be trusted.
     NoTrustAnchors,
+    /// A trust anchor is not a certificate that can be parsed.
+    InvalidTrustAnchor(rustls::Error),
     /// rustls rejected the configuration.
     Rustls(rustls::Error),
 }
@@ -110,7 +124,8 @@ pub enum TurnTlsConfigError {
 impl fmt::Display for TurnTlsConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoTrustAnchors => f.write_str("the TLS root store holds no trust anchors"),
+            Self::NoTrustAnchors => f.write_str("there are no TLS trust anchors"),
+            Self::InvalidTrustAnchor(_) => f.write_str("a TLS trust anchor cannot be parsed"),
             Self::Rustls(_) => f.write_str("rustls rejected the TLS configuration"),
         }
     }
@@ -120,7 +135,7 @@ impl std::error::Error for TurnTlsConfigError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::NoTrustAnchors => None,
-            Self::Rustls(err) => Some(err),
+            Self::InvalidTrustAnchor(err) | Self::Rustls(err) => Some(err),
         }
     }
 }

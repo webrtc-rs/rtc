@@ -152,8 +152,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MessageIntegrity::{new_raw,new_short_term,new_long_term}_integrity_with_provider`.
 - Provider-neutral certificate construction: `RTCCertificate::generate`,
   `RTCCertificate::generate_from_signing_key`, and `RTCCertificate::from_pkcs8`.
-  `rcgen::CertificateParams` is re-exported from `rtc::peer_connection::certificate`, so callers
-  no longer need a direct `rcgen` dependency to name it.
+  `CertificateParams` and `CertificateDer` are in `rtc::peer_connection::certificate`, so callers need no
+  dependency on `rcgen` or `rustls` to name them.
 - DTLS record-protection benchmarks (`cargo bench --package rtc-dtls --bench record_protection`)
   and SRTP AEAD plus context-construction benchmarks, all reporting each enabled provider under
   identical inputs and separating one-time key-schedule cost from per-packet cost.
@@ -171,6 +171,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `CertificateParams` is a type of rtc, in `rtc::peer_connection::certificate` and
+  `rtc_dtls::crypto`, and not the one of `rcgen` any more. It has the names and the validity of a
+  certificate. Code that only calls `CertificateParams::new` needs no change, and the certificates that
+  `RTCCertificate::generate` makes stay as they were. An application that sets anything else, such as the
+  distinguished name, makes the certificate itself and passes it to `RTCCertificate::from_pkcs8`,
+  `from_signing_key` or `from_pem`. A certificate of `generate_from_signing_key` now takes its serial
+  number from the public key instead of from its hash, and so also works without a built-in crypto
+  provider.
+- **BREAKING:** `ConfigBuilder::with_roots_cas` and `with_client_cas` of `rtc-dtls` take certificates in
+  DER, a `Vec<CertificateDer>`, instead of a `RootCertStore` of rustls. `ConfigBuilder::build` returns an
+  error if one cannot be parsed.
+- **BREAKING:** `TurnTlsTrust::Roots` takes a `Vec<CertificateDer>` instead of a `RootCertStore` of rustls.
+  A certificate that cannot be parsed is the new `TurnTlsConfigError::InvalidTrustAnchor`. `rtc_turn::tls`
+  has `CertificateDer`, and `PemObject` to read it from PEM.
 - **BREAKING:** `Ein` and `Eout` of an `Interceptor` are `TaggedInterceptorEvent` instead of `()`: an
   `InterceptorEvent` and its time. There are no events yet, so an interceptor only has to name the type:
   `impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent>` with
@@ -220,7 +234,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   signature verification, where rcgen and rustls used ring or aws-lc-rs whatever the provider was.
   `Certificate::generate_self_signed_with_alg` takes a `rtc_crypto::SignatureScheme` instead of an
   rcgen algorithm. The new `Certificate::generate_from_params` and `Certificate::self_signed` take
-  rcgen's `CertificateParams`. With aws-lc-rs, chains signed with P-521, ECDSA with SHA-512 or
+  `CertificateParams`. With aws-lc-rs, chains signed with P-521, ECDSA with SHA-512 or
   ML-DSA no longer verify. This does not affect WebRTC, which compares fingerprints.
 - **`RTCTransportStats::tls_version` is `FEFD` for DTLS 1.2**, where it was `DTLS 1.2`. W3C
   webrtc-stats has the version as four upper case hexadecimal digits.
@@ -363,6 +377,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
 see `docs/crypto-provider-migration.md` for before/after examples.
 
+- **BREAKING:** `ERROR_REASONS` of `rtc-stun`. Use the new `ErrorCode::reason`.
+- **BREAKING:** `OID_ED25519` and `OID_ECDSA` of `rtc-dtls`, which are private now.
 - **BREAKING:** the parts that the interceptors of `rtc-interceptor` are made of are private now. Use the
   interceptors and their builders, and `Gcc` or an own `BandwidthEstimator`. There is no other
   replacement for:

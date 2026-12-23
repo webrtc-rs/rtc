@@ -3,7 +3,7 @@
 use crypto::{SignatureScheme as KeyScheme, default_provider};
 use rtc_dtls::{
     config::{ClientAuthType, ConfigBuilder},
-    crypto::Certificate,
+    crypto::{Certificate, CertificateParams},
     endpoint::{Endpoint, EndpointEvent},
     signature_hash_algorithm::SignatureScheme,
 };
@@ -18,8 +18,7 @@ fn config() -> ConfigBuilder {
         .crypto()
         .import_signing_key(KeyScheme::RsaPkcs1Sha256, &der)
         .unwrap();
-    let mut params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
-    params.serial_number = Some(vec![1].into());
+    let params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
     let certificate = Certificate::self_signed(params, KeyScheme::RsaPkcs1Sha256, key).unwrap();
     ConfigBuilder::default()
         .with_crypto_provider(provider)
