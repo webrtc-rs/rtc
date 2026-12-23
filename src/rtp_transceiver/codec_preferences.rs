@@ -1,8 +1,9 @@
 //! Applies the codec preferences an application set to the codecs available to a media section.
 
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
-    CodecMatch, codec_parameters_fuzzy_search, find_rtx_payload_type, is_repair_codec,
-    parse_rtx_apt, rtcp_feedback_intersection, same_format_family,
+    CodecMatch, audio_red_covers, codec_parameters_fuzzy_search, find_rtx_payload_type,
+    is_audio_red, is_repair_codec, map_red_payload_types, parse_red_payload_types, parse_rtx_apt,
+    rtcp_feedback_intersection, same_format_family,
 };
 use crate::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters};
 use crate::rtp_transceiver::{PayloadType, fmtp};
@@ -49,7 +50,7 @@ pub(crate) fn resolve(
         codecs.push(preference.clone());
     }
 
-    let matches = find_matches(
+    let mut matches = find_matches(
         &codecs,
         registered,
         &[Closeness::Exact, Closeness::Format, Closeness::Family],
@@ -68,9 +69,31 @@ pub(crate) fn resolve(
         })
         .collect();
 
+    for i in 0..codecs.len() {
+        if is_audio_red(&codecs[i].rtp_codec) {
+            matches[i] = map_red_payload_types(&codecs[i].rtp_codec.sdp_fmtp_line, |pt| {
+                named(&names, i, pt)
+                    .and_then(|p| matches[p])
+                    .map(|j| registered[j].payload_type)
+            })
+            .and_then(|local_pts| {
+                registered
+                    .iter()
+                    .position(|c| audio_red_covers(&c.rtp_codec, &codecs[i].rtp_codec, &local_pts))
+            });
+        }
+    }
+
     let mut payload_types: Vec<Option<PayloadType>> = codecs
         .iter()
-        .map(|codec| Some(codec.payload_type).filter(|payload_type| *payload_type != 0))
+        .enumerate()
+        .map(|(i, codec)| {
+            if is_audio_red(&codec.rtp_codec) && matches[i].is_none() {
+                None
+            } else {
+                Some(codec.payload_type).filter(|payload_type| *payload_type != 0)
+            }
+        })
         .collect();
     for i in 0..codecs.len() {
         if payload_types[i].is_some() {
@@ -168,18 +191,36 @@ pub(crate) fn offer(
                     if payload_types[i].is_some() {
                         continue;
                     }
-                    // RTX goes with its primary codec, by the payload type that has now.
+                    // RTX and `audio/red` go with their primary codec(s), by the payload types
+                    // they have now.
                     let primary = is_rtx(&preferences[i])
                         .then(|| primary(preferences, &names, i))
                         .flatten()
                         .and_then(|primary| payload_types[primary]);
+                    let red_primaries = is_audio_red(&preferences[i].rtp_codec)
+                        .then(|| {
+                            map_red_payload_types(&preferences[i].rtp_codec.sdp_fmtp_line, |pt| {
+                                named(&names, i, pt).and_then(|p| payload_types[p])
+                            })
+                        })
+                        .flatten();
                     let found = codecs.iter().find(|codec| {
                         let is_match = if is_rtx(&preferences[i]) {
                             is_rtx(codec)
                                 && primary.is_some()
                                 && parse_rtx_apt(&codec.rtp_codec.sdp_fmtp_line) == primary
+                        } else if is_audio_red(&preferences[i].rtp_codec) {
+                            red_primaries.as_ref().is_some_and(|expected| {
+                                is_same_format(&preferences[i].rtp_codec, &codec.rtp_codec)
+                                    && parse_red_payload_types(&codec.rtp_codec.sdp_fmtp_line)
+                                        .is_some_and(|actual| {
+                                            actual.iter().all(|pt| expected.contains(pt))
+                                        })
+                            })
                         } else {
-                            !is_rtx(codec) && is_match(&preferences[i], codec, closeness)
+                            !is_rtx(codec)
+                                && !is_audio_red(&codec.rtp_codec)
+                                && is_match(&preferences[i], codec, closeness)
                         };
                         is_match
                             && !payload_types.contains(&Some(codec.payload_type))
@@ -257,7 +298,9 @@ fn has_payload_type(codecs: &[&[RTCRtpCodecParameters]], payload_type: PayloadTy
 fn names(preferences: &[RTCRtpCodecParameters]) -> Vec<Option<PayloadType>> {
     preferences
         .iter()
-        .map(|codec| (!is_rtx(codec)).then_some(codec.payload_type))
+        .map(|codec| {
+            (!is_rtx(codec) && !is_audio_red(&codec.rtp_codec)).then_some(codec.payload_type)
+        })
         .collect()
 }
 
@@ -277,26 +320,56 @@ pub(crate) fn supported(
     registered: &[RTCRtpCodecParameters],
 ) -> Vec<RTCRtpCodecParameters> {
     let mut codecs = remote_codecs.to_vec();
+    let mut primary_map: Vec<(PayloadType, PayloadType)> = Vec::new();
     codecs.retain_mut(|codec| {
         if is_rtx(codec) {
             return registered.iter().any(is_rtx);
         }
+        if is_audio_red(&codec.rtp_codec) {
+            return true;
+        }
         let (local, match_type) = codec_parameters_fuzzy_search(&codec.rtp_codec, registered);
+        if match_type == CodecMatch::None {
+            return false;
+        }
         codec.rtp_codec.rtcp_feedback = rtcp_feedback_intersection(
             &codec.rtp_codec.rtcp_feedback,
             &local.rtp_codec.rtcp_feedback,
         );
-        match_type != CodecMatch::None
+        primary_map.push((codec.payload_type, local.payload_type));
+        true
     });
-    let primaries: Vec<PayloadType> = codecs
+    let rtx_targets: Vec<PayloadType> = codecs
         .iter()
         .filter(|codec| !is_rtx(codec))
         .map(|codec| codec.payload_type)
         .collect();
-    codecs.retain(|codec| {
-        !is_rtx(codec)
-            || parse_rtx_apt(&codec.rtp_codec.sdp_fmtp_line)
-                .is_some_and(|apt| primaries.contains(&apt))
+    codecs.retain_mut(|codec| {
+        if is_rtx(codec) {
+            return parse_rtx_apt(&codec.rtp_codec.sdp_fmtp_line)
+                .is_some_and(|apt| rtx_targets.contains(&apt));
+        }
+        if is_audio_red(&codec.rtp_codec) {
+            let Some(local_pts) = map_red_payload_types(&codec.rtp_codec.sdp_fmtp_line, |pt| {
+                primary_map
+                    .iter()
+                    .find(|(remote_pt, _)| *remote_pt == pt)
+                    .map(|(_, local_pt)| *local_pt)
+            }) else {
+                return false;
+            };
+            let Some(local_red) = registered
+                .iter()
+                .find(|local| audio_red_covers(&local.rtp_codec, &codec.rtp_codec, &local_pts))
+            else {
+                return false;
+            };
+            codec.rtp_codec.rtcp_feedback = rtcp_feedback_intersection(
+                &codec.rtp_codec.rtcp_feedback,
+                &local_red.rtp_codec.rtcp_feedback,
+            );
+        }
+        true
     });
     codecs
 }
@@ -339,7 +412,26 @@ pub(crate) fn answer(
             continue;
         }
 
-        let Some(offered) = found.map(|j| &offered[j]) else {
+        let offered = if is_audio_red(&preference.rtp_codec) {
+            map_red_payload_types(&preference.rtp_codec.sdp_fmtp_line, |pt| {
+                preferences
+                    .iter()
+                    .position(|codec| codec.payload_type == pt)
+                    .and_then(|primary| matches[primary])
+                    .map(|j| offered[j].payload_type)
+            })
+            .and_then(|expected_pts| {
+                offered.iter().find(|codec| {
+                    is_same_format(&preference.rtp_codec, &codec.rtp_codec)
+                        && !codecs.iter().any(|c| c.payload_type == codec.payload_type)
+                        && parse_red_payload_types(&codec.rtp_codec.sdp_fmtp_line)
+                            .is_some_and(|pts| pts.iter().all(|pt| expected_pts.contains(pt)))
+                })
+            })
+        } else {
+            found.map(|j| &offered[j])
+        };
+        let Some(offered) = offered else {
             continue;
         };
         let mut codec = preference.clone();
@@ -377,12 +469,16 @@ fn find_matches(
     let mut matches: Vec<Option<usize>> = vec![None; preferences.len()];
     for closeness in closenesses {
         for i in 0..preferences.len() {
-            if matches[i].is_some() || is_rtx(&preferences[i]) {
+            if matches[i].is_some()
+                || is_rtx(&preferences[i])
+                || is_audio_red(&preferences[i].rtp_codec)
+            {
                 continue;
             }
             matches[i] = available.iter().enumerate().position(|(j, codec)| {
                 !(once && matches.contains(&Some(j)))
                     && !is_rtx(codec)
+                    && !is_audio_red(&codec.rtp_codec)
                     && is_match(&preferences[i], codec, *closeness)
             });
         }
@@ -423,10 +519,17 @@ fn renumber_one(
     codec.payload_type = payload_types[i]?;
     let referred = |name| named(names, i, name).and_then(|j| payload_types[j]);
     let subtype = subtype(&codec);
+    let audio_red = is_audio_red(&codec.rtp_codec);
     let fmtp = &mut codec.rtp_codec.sdp_fmtp_line;
     if subtype == "rtx" {
         let primary = parse_rtx_apt(fmtp).and_then(referred)?;
         set_parameter(fmtp, "apt", Some(&primary.to_string()));
+    } else if audio_red {
+        *fmtp = map_red_payload_types(fmtp, referred)?
+            .into_iter()
+            .map(|pt| pt.to_string())
+            .collect::<Vec<_>>()
+            .join("/");
     } else if subtype == "red" {
         *fmtp = fmtp
             .split('/')
@@ -643,6 +746,8 @@ pub(crate) fn unify(sections: &mut [(bool, &mut Vec<RTCRtpCodecParameters>)]) {
                     let position = sections[j].1.iter().position(|other| {
                         other.payload_type == codec.payload_type
                             && is_same_format(&codec.rtp_codec, &other.rtp_codec)
+                            && (!is_audio_red(&codec.rtp_codec)
+                                || codec.rtp_codec.sdp_fmtp_line == other.rtp_codec.sdp_fmtp_line)
                     });
                     Some((j, position?))
                 })

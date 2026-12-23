@@ -6,7 +6,8 @@ use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
 use crate::rtp_transceiver::rtp_sender::rtp_capabilities::RTCRtpCapabilities;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     CodecMatch, RtpCodecKind, codec_parameters_fuzzy_search, find_fec_payload_type,
-    find_rtx_payload_type, is_repair_codec,
+    find_matching_audio_red, find_rtx_payload_type, is_audio_red, is_repair_codec,
+    parse_red_payload_types, resolve_red_primary_in_haystack,
 };
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
 use crate::rtp_transceiver::rtp_sender::rtp_encoding_parameters::RTCRtpEncodingParameters;
@@ -437,8 +438,26 @@ impl RTCRtpSenderInternal {
             let codecs = &parameters.rtp_parameters.codecs;
             let codec = match &coding.codec {
                 Some(codec) => {
-                    let (codec, match_type) = codec_parameters_fuzzy_search(codec, codecs);
-                    (match_type != CodecMatch::None).then_some(codec)
+                    let (found, match_type) = codec_parameters_fuzzy_search(codec, codecs);
+                    if match_type != CodecMatch::None {
+                        Some(found)
+                    } else if is_audio_red(codec) {
+                        // Retry with registered->negotiated primary translation (when the remote
+                        // remapped PTs), and if RED was declined fall back to its negotiated
+                        // primary so sender interceptors (SR, TWCC) still bind.
+                        let registered = media_engine.registered_codecs_by_kind(self.kind);
+                        find_matching_audio_red(codec, codecs, registered).or_else(|| {
+                            let pt = *parse_red_payload_types(&codec.sdp_fmtp_line)?.first()?;
+                            let primary_pt =
+                                resolve_red_primary_in_haystack(pt, codecs, registered)?;
+                            codecs
+                                .iter()
+                                .find(|c| c.payload_type == primary_pt)
+                                .cloned()
+                        })
+                    } else {
+                        None
+                    }
                 }
                 // Any negotiated codec may be used. Packets name theirs with the payload type.
                 None => codecs

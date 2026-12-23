@@ -219,6 +219,27 @@ pub(crate) fn codec_parameters_fuzzy_search(
     needle_rtp_codec: &RTCRtpCodec,
     haystack: &[RTCRtpCodecParameters],
 ) -> (RTCRtpCodecParameters, CodecMatch) {
+    if is_audio_red(needle_rtp_codec) {
+        let wanted_pts = if needle_rtp_codec.sdp_fmtp_line.trim().is_empty() {
+            None
+        } else {
+            let Some(pts) = parse_red_payload_types(&needle_rtp_codec.sdp_fmtp_line) else {
+                return (RTCRtpCodecParameters::default(), CodecMatch::None);
+            };
+            Some(pts)
+        };
+        if let Some(found) = haystack.iter().find(|c| match &wanted_pts {
+            Some(pts) => audio_red_covers(&c.rtp_codec, needle_rtp_codec, pts),
+            None => crate::rtp_transceiver::codec_preferences::is_same_format(
+                &c.rtp_codec,
+                needle_rtp_codec,
+            ),
+        }) {
+            return (found.clone(), CodecMatch::Exact);
+        }
+        return (RTCRtpCodecParameters::default(), CodecMatch::None);
+    }
+
     let needle_fmtp = fmtp::parse(&needle_rtp_codec.mime_type, &needle_rtp_codec.sdp_fmtp_line);
 
     //TODO: add unicode case-folding equal support
@@ -291,6 +312,110 @@ pub(crate) fn parse_rtx_apt(sdp_fmtp_line: &str) -> Option<PayloadType> {
         .split(';')
         .filter_map(|param| param.trim().strip_prefix("apt="))
         .find_map(|value| value.trim().parse::<PayloadType>().ok())
+}
+
+/// Whether `codec` is RFC 2198 `audio/red` (as opposed to `video/red`, which carries no
+/// payload-type list in `sdp_fmtp_line`).
+pub(crate) fn is_audio_red(codec: &RTCRtpCodec) -> bool {
+    codec.mime_type.eq_ignore_ascii_case(MIME_TYPE_RED)
+}
+
+/// Parses the ordered 7-bit payload types named in an RFC 2198 `audio/red` `sdp_fmtp_line`
+/// (for example, `"111/111"` -> `Some([111, 111])`). Returns `None` if the line is empty or any
+/// token is not a valid 7-bit payload type (`0..=127`).
+pub(crate) fn parse_red_payload_types(sdp_fmtp_line: &str) -> Option<Vec<PayloadType>> {
+    if sdp_fmtp_line.trim().is_empty() {
+        return None;
+    }
+    sdp_fmtp_line
+        .split('/')
+        .map(|part| {
+            let pt = part.trim().parse::<PayloadType>().ok()?;
+            (pt <= 0x7F).then_some(pt)
+        })
+        .collect()
+}
+
+/// Maps every payload type in an RFC 2198 `audio/red` `sdp_fmtp_line` through `map_pt`.
+/// Returns `None` if `sdp_fmtp_line` is empty/malformed or any payload type fails to map.
+pub(crate) fn map_red_payload_types(
+    sdp_fmtp_line: &str,
+    map_pt: impl Fn(PayloadType) -> Option<PayloadType>,
+) -> Option<Vec<PayloadType>> {
+    parse_red_payload_types(sdp_fmtp_line)?
+        .into_iter()
+        .map(map_pt)
+        .collect()
+}
+
+/// Whether `candidate` matches `template`'s `audio/red` format and its fmtp covers all
+/// `required_pts`.
+pub(crate) fn audio_red_covers(
+    candidate: &RTCRtpCodec,
+    template: &RTCRtpCodec,
+    required_pts: &[PayloadType],
+) -> bool {
+    crate::rtp_transceiver::codec_preferences::is_same_format(candidate, template)
+        && parse_red_payload_types(&candidate.sdp_fmtp_line)
+            .is_some_and(|pts| required_pts.iter().all(|pt| pts.contains(pt)))
+}
+
+/// Translates an `audio/red` primary payload type from `registered` into `haystack`, falling back
+/// to a direct non-RED lookup in `haystack` when `pt` is already in `haystack`'s namespace.
+pub(crate) fn resolve_red_primary_in_haystack(
+    pt: PayloadType,
+    haystack: &[RTCRtpCodecParameters],
+    registered: &[RTCRtpCodecParameters],
+) -> Option<PayloadType> {
+    if let Some(reg_primary) = registered
+        .iter()
+        .find(|c| c.payload_type == pt && !is_audio_red(&c.rtp_codec))
+    {
+        let (matched, match_type) = codec_parameters_fuzzy_search(&reg_primary.rtp_codec, haystack);
+        if match_type != CodecMatch::None && !is_audio_red(&matched.rtp_codec) {
+            return Some(matched.payload_type);
+        }
+    }
+    haystack
+        .iter()
+        .find(|c| c.payload_type == pt && !is_audio_red(&c.rtp_codec))
+        .map(|c| c.payload_type)
+}
+
+/// Matches an `audio/red` codec capability against `haystack`, first directly via
+/// [`codec_parameters_fuzzy_search`] and then by translating `needle`'s registered primary payload
+/// types into `haystack` (for remote-remapped sessions).
+pub(crate) fn find_matching_audio_red(
+    needle: &RTCRtpCodec,
+    haystack: &[RTCRtpCodecParameters],
+    registered: &[RTCRtpCodecParameters],
+) -> Option<RTCRtpCodecParameters> {
+    let (direct, match_type) = codec_parameters_fuzzy_search(needle, haystack);
+    if match_type != CodecMatch::None {
+        return Some(direct);
+    }
+    let mapped_pts = map_red_payload_types(&needle.sdp_fmtp_line, |pt| {
+        resolve_red_primary_in_haystack(pt, haystack, registered)
+    })?;
+    haystack
+        .iter()
+        .find(|c| audio_red_covers(&c.rtp_codec, needle, &mapped_pts))
+        .cloned()
+}
+
+/// Whether `codec` is a valid `audio/red` entry whose referenced payload types all resolve to
+/// non-RED codecs in `available`.
+pub(crate) fn red_primaries_present(
+    codec: &RTCRtpCodec,
+    available: &[RTCRtpCodecParameters],
+) -> bool {
+    parse_red_payload_types(&codec.sdp_fmtp_line).is_some_and(|pts| {
+        pts.iter().all(|pt| {
+            available
+                .iter()
+                .any(|c| c.payload_type == *pt && !is_audio_red(&c.rtp_codec))
+        })
+    })
 }
 
 /// Whether `codec` repairs another stream rather than carrying media of its own.
