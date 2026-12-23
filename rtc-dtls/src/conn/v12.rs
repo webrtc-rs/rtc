@@ -69,6 +69,8 @@ pub(crate) struct Conn12 {
     closed: bool, //  *closer.Closer
     /// The peer sent close_notify. Its reply has been queued; the connection is finished.
     pub(crate) closed_by_peer: bool,
+    /// Whether an error has ended the connection.
+    pub(crate) failed: bool,
     //handshakeLoopsFinished sync.WaitGroup
 
     //readDeadline  :deadline.Deadline,
@@ -153,6 +155,7 @@ impl Conn12 {
             connection_closed_by_user: false,
             closed: false,
             closed_by_peer: false,
+            failed: false,
 
             current_handshake_state: initial_fsm_state,
             current_retransmit_timer: None,
@@ -304,7 +307,8 @@ impl Conn12 {
                     alert_description: desc,
                 }),
             ),
-            should_encrypt: self.is_handshake_completed(),
+            // Everything after our ChangeCipherSpec is encrypted, also before the handshake ends.
+            should_encrypt: self.get_local_epoch() != 0,
             reset_local_sequence_number: false,
         }]);
     }
@@ -523,6 +527,9 @@ impl Conn12 {
     /// Fails if a record is malformed, the peer sent a fatal alert or closed the connection, or
     /// the handshake cannot go on.
     pub(crate) fn read(&mut self, now: Instant, buf: &[u8]) -> Result<()> {
+        if self.closed {
+            return Ok(());
+        }
         self.read_records(buf)?;
         if !self.is_handshake_completed() {
             self.handshake(now)?;
@@ -604,34 +611,7 @@ impl Conn12 {
         self.received_handshake_in_last_datagram = false;
         for pkt in unpack_datagram(buf)? {
             let (hs, alert, err) = self.handle_incoming_packet(pkt, enqueue);
-            if let Some(alert) = alert {
-                self.outgoing_packets.push_back(Packet {
-                    record: RecordLayer::new(
-                        PROTOCOL_VERSION1_2,
-                        self.state.local_epoch,
-                        Content::Alert(Alert {
-                            alert_level: alert.alert_level,
-                            alert_description: alert.alert_description,
-                        }),
-                    ),
-                    should_encrypt: self.is_handshake_completed(),
-                    reset_local_sequence_number: false,
-                });
-
-                if alert.alert_description == AlertDescription::CloseNotify {
-                    // A close_notify is only queued here as the reply to the peer's own.
-                    self.closed_by_peer = true;
-                }
-                if alert.alert_level == AlertLevel::Fatal
-                    || alert.alert_description == AlertDescription::CloseNotify
-                {
-                    return Err(Error::ErrAlertFatalOrClose);
-                }
-            }
-
-            if let Some(err) = err {
-                return Err(err);
-            }
+            self.end_on_alert(alert, err)?;
 
             if hs {
                 self.received_handshake_in_last_datagram = true;
@@ -640,6 +620,42 @@ impl Conn12 {
         }
 
         Ok(())
+    }
+
+    /// Sends the alert that a record led to, if any, and ends the connection with it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the connection is over.
+    fn end_on_alert(&mut self, alert: Option<Alert>, err: Option<Error>) -> Result<()> {
+        if let Some(alert) = alert {
+            self.notify(alert.alert_level, alert.alert_description);
+            if alert.alert_description == AlertDescription::CloseNotify {
+                // It is only sent here as the reply to the peer's own.
+                self.closed_by_peer = true;
+            } else {
+                self.fail();
+            }
+            return Err(Error::ErrAlertFatalOrClose);
+        }
+        match err {
+            Some(err) => {
+                self.fail();
+                Err(err)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Ends the connection because of an error. Only what is queued is still handed out, such as
+    /// the alert (RFC 5246 Section 7.2.2).
+    pub(crate) fn fail(&mut self) {
+        self.failed = true;
+        self.closed = true;
+        self.current_retransmit_timer = None;
+        self.flights = None;
+        self.outgoing_queued_packets.clear();
+        self.incoming_encrypted_packets.clear();
     }
 
     pub(crate) fn handle_incoming_queued_packets(&mut self) -> Result<bool> {
@@ -659,34 +675,7 @@ impl Conn12 {
                     is_handshake = true;
                     self.handshake_rx = Some(());
                 }
-                if let Some(alert) = alert {
-                    self.outgoing_packets.push_back(Packet {
-                        record: RecordLayer::new(
-                            PROTOCOL_VERSION1_2,
-                            self.state.local_epoch,
-                            Content::Alert(Alert {
-                                alert_level: alert.alert_level,
-                                alert_description: alert.alert_description,
-                            }),
-                        ),
-                        should_encrypt: self.is_handshake_completed(),
-                        reset_local_sequence_number: false,
-                    });
-
-                    if alert.alert_description == AlertDescription::CloseNotify {
-                        // A close_notify is only queued here as the reply to the peer's own.
-                        self.closed_by_peer = true;
-                    }
-                    if alert.alert_level == AlertLevel::Fatal
-                        || alert.alert_description == AlertDescription::CloseNotify
-                    {
-                        return Err(Error::ErrAlertFatalOrClose);
-                    }
-                }
-
-                if let Some(err) = err {
-                    return Err(err);
-                }
+                self.end_on_alert(alert, err)?;
             }
         }
 
@@ -964,21 +953,22 @@ impl Conn12 {
         };
 
         match r.content {
-            Content::Alert(mut a) => {
+            Content::Alert(a) => {
                 debug!("{}: <- {}", srv_cli_str(self.is_client), a);
+                self.replay_detector[h.epoch as usize].accept();
                 if a.alert_description == AlertDescription::CloseNotify {
                     // Respond with a close_notify [RFC5246 Section 7.2.1]
-                    a = Alert {
+                    let reply = Alert {
                         alert_level: AlertLevel::Warning,
                         alert_description: AlertDescription::CloseNotify,
                     };
+                    return (false, Some(reply), None);
                 }
-                self.replay_detector[h.epoch as usize].accept();
-                return (
-                    false,
-                    Some(a),
-                    Some(Error::Other(format!("Error of Alert {a}"))),
-                );
+                // A fatal alert ends the connection at once, and has no reply. After a warning,
+                // the connection can go on [RFC5246 Section 7.2.2].
+                let err =
+                    (a.alert_level == AlertLevel::Fatal).then_some(Error::ErrAlertFatalOrClose);
+                return (false, None, err);
             }
             Content::ChangeCipherSpec(_) => {
                 let invalid_cipher_suite = {

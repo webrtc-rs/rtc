@@ -59,6 +59,8 @@ pub(crate) struct Conn13 {
     is_complete: bool,
     closed: bool,
     pub(crate) closed_by_peer: bool,
+    /// Whether an error has ended the connection.
+    pub(crate) failed: bool,
 
     keys: TrafficKeys,
     /// Whether there are read keys that the early records were not tried with.
@@ -110,6 +112,7 @@ impl Conn13 {
             is_complete: false,
             closed: false,
             closed_by_peer: false,
+            failed: false,
             keys: TrafficKeys::new(config.replay_protection_window),
             has_new_read_keys: false,
             peer_encrypts: false,
@@ -212,17 +215,25 @@ impl Conn13 {
 
     /// Sends what an event led to. If it was a failure, that is the alert.
     fn finish_event(&mut self, now: Instant, result: StepResult<()>) -> Result<()> {
-        match result {
-            Ok(()) => self.flush(now),
-            Err(failure) => {
-                debug!("{}: closed: {}", self.name(), failure.error);
-                if let Some(alert) = failure.alert {
-                    self.send_alert(alert);
-                }
-                self.stop();
-                Err(failure.error)
+        let result = result.and_then(|()| Ok(self.flush(now)?));
+        result.map_err(|failure| {
+            debug!("{}: closed: {}", self.name(), failure.error);
+            if let Some(alert) = failure.alert {
+                self.send_alert(alert);
             }
-        }
+            if self.closed_by_peer {
+                self.stop();
+            } else {
+                self.fail();
+            }
+            failure.error
+        })
+    }
+
+    /// Ends the connection because of an error.
+    pub(crate) fn fail(&mut self) {
+        self.failed = true;
+        self.stop();
     }
 
     fn read_records(&mut self, now: Instant, mut datagram: &mut [u8]) -> StepResult<()> {

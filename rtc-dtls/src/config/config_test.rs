@@ -106,8 +106,8 @@ fn test_config_accepts_aws_lc_rs_provider() -> Result<()> {
 /// A built handshake config must permit retransmissions.
 ///
 /// `maximum_retransmit_number: 0` means the *first* firing of the retransmit timer takes the
-/// handshake straight to `HandshakeState::Errored`, which surfaces as the thoroughly misleading
-/// `ErrInvalidFsmTransition` — so a single reply slower than one `retransmit_interval` kills the
+/// handshake straight to `HandshakeState::Errored`, which surfaces as
+/// `ErrDeadlineExceeded` — so a single reply slower than one `retransmit_interval` kills the
 /// connection instead of being retried. `ConfigBuilder::build` shipped exactly that between P7
 /// (which replaced `..Default::default()` with an explicit field list) and the fix, and it only
 /// showed up as flaky DTLS failures on loaded CI machines.

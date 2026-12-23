@@ -182,9 +182,11 @@ impl DTLSConn {
             Protocol::V13(conn) => conn.config().clone(),
             _ => return Ok(()),
         };
-        // Something has to be there while the connection is taken apart.
-        let nothing = Protocol::V13(Box::new(Conn13::new(config, true)));
-        let Protocol::V13(conn) = std::mem::replace(&mut self.protocol, nothing) else {
+        // Something has to be there while the connection is taken apart. It stays if that fails.
+        let mut failed = Conn13::new(config, true);
+        failed.fail();
+        let failed = Protocol::V13(Box::new(failed));
+        let Protocol::V13(conn) = std::mem::replace(&mut self.protocol, failed) else {
             return Ok(());
         };
         let (conn, result) = conn.into_dtls12(now, datagram)?;
@@ -316,6 +318,15 @@ impl DTLSConn {
             Protocol::Selecting(_) => false,
             Protocol::V12(conn) => conn.closed_by_peer,
             Protocol::V13(conn) => conn.closed_by_peer,
+        }
+    }
+
+    /// Whether an error has ended the connection, such as a fatal alert of the peer.
+    pub(crate) fn has_failed(&self) -> bool {
+        match &self.protocol {
+            Protocol::Selecting(_) => false,
+            Protocol::V12(conn) => conn.failed,
+            Protocol::V13(conn) => conn.failed,
         }
     }
 
