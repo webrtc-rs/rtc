@@ -16,6 +16,7 @@ mod chrome_data_channels;
 mod chrome_data_channels_close_by_browser;
 mod chrome_data_channels_close_by_rtc;
 mod chrome_data_channels_create;
+mod chrome_dtls_versions;
 mod chrome_ice_restart_by_browser;
 mod chrome_ice_restart_by_rtc;
 mod chrome_interceptor_rtcp_reports;

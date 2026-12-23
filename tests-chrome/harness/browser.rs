@@ -5,13 +5,16 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+/// Makes Chrome carry the DTLS handshake in connectivity checks.
+const SPED_FIELD_TRIAL: &str = "--force-fieldtrials=WebRTC-IceHandshakeDtls/Enabled/";
+
 pub(super) struct Browser {
     pub dir: PathBuf,
     child: Option<Child>,
 }
 
 impl Browser {
-    pub fn launch(port: u16, token: &str, case: &str) -> Result<Self> {
+    pub fn launch(port: u16, token: &str, case: &str, dtls: super::Dtls) -> Result<Self> {
         let (bin, version) = super::chrome_bin::resolve()?;
         eprintln!("{case} using {} ({version})", bin.display());
         let dir = std::env::temp_dir().join(format!("rtc-chrome-{:032x}", rand::random::<u128>()));
@@ -22,8 +25,9 @@ impl Browser {
             &page,
             format!(
                 r#"<!doctype html><meta charset="utf-8"><body>
-<script>const port={port}, token="{token}", scenario="{case}";</script>
-<script src="media.js"></script><script src="offers.js"></script><script src="peer.js"></script>"#
+<script>const port={port}, token="{token}", scenario="{case}", tlsVersion="{}";</script>
+<script src="media.js"></script><script src="offers.js"></script><script src="peer.js"></script>"#,
+                dtls.expected()
             ),
         )?;
         fs::write(browser.dir.join("peer.js"), include_str!("../web/peer.js"))?;
@@ -49,6 +53,7 @@ impl Browser {
                     "--user-data-dir={}",
                     browser.dir.join("profile").display()
                 ))
+                .args(dtls.sped.then_some(SPED_FIELD_TRIAL))
                 .arg(page)
                 .stdout(Stdio::null())
                 .stderr(fs::File::create(super::chrome_bin::log(&browser.dir))?)

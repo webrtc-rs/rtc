@@ -13,8 +13,9 @@ use rtc::{
     peer_connection::{
         RTCPeerConnection, RTCPeerConnectionBuilder,
         configuration::{
-            interceptor_registry::register_default_interceptors, media_engine::MediaEngine,
-            setting_engine::SettingEngineBuilder,
+            interceptor_registry::register_default_interceptors,
+            media_engine::MediaEngine,
+            setting_engine::{IceSpedMode, SettingEngineBuilder},
         },
         event::{RTCDataChannelEvent, RTCPeerConnectionEvent, RTCTrackEvent},
         message::RTCMessage,
@@ -22,7 +23,7 @@ use rtc::{
         state::RTCPeerConnectionState,
         transport::{
             CandidateConfig, CandidateHostConfig, RTCIceCandidate, RTCIceCandidateInit,
-            RTCIceCandidateType,
+            RTCIceCandidateType, RTCIceSpedOutcome,
         },
     },
     rtp_transceiver::{
@@ -214,10 +215,12 @@ pub(super) struct Peer {
     /// that were dropped before rtc saw them.
     arrived: [usize; 2],
     dropped: HashSet<u16>,
+    dtls: super::Dtls,
+    handshake_datagrams: usize,
 }
 
 impl Peer {
-    pub async fn new(case: &str, dir: &Path) -> Result<Self> {
+    pub async fn new(case: &str, dtls: super::Dtls, dir: &Path) -> Result<Self> {
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
         let addr = socket.local_addr()?;
         let mut me = MediaEngine::default();
@@ -283,6 +286,12 @@ impl Peer {
                 },
             );
         let mut settings = SettingEngineBuilder::new();
+        if let Some((min, max)) = dtls.versions {
+            settings = settings.with_dtls_version_range(min, max);
+        }
+        if dtls.sped {
+            settings = settings.with_ice_sped(IceSpedMode::Negotiated);
+        }
         if case.starts_with("gather_") {
             settings = settings
                 .with_multicast_dns_mode(MulticastDnsMode::QueryAndGather)
@@ -427,6 +436,8 @@ impl Peer {
             simulcast: false,
             arrived: [0; 2],
             dropped: HashSet::new(),
+            dtls,
+            handshake_datagrams: 0,
         })
     }
 
@@ -535,10 +546,18 @@ impl Peer {
     pub fn finish(&mut self) -> Result<()> {
         if self.connected || self.responder.is_some() {
             let stats = self.pc.get_stats(Instant::now(), StatsSelector::None);
-            let selected = &stats
-                .transport()
-                .context("no transport")?
-                .selected_candidate_pair_id;
+            let transport = stats.transport().context("no transport")?;
+            eprintln!("DTLS {} {}", transport.tls_version, transport.dtls_cipher);
+            ensure!(
+                transport.tls_version == self.dtls.expected(),
+                "DTLS version"
+            );
+            let selected = &transport.selected_candidate_pair_id;
+            if self.dtls.sped {
+                let sctp = self.pc.sctp().context("no SCTP transport")?;
+                let outcome = sctp.transport().ice_sped_outcome();
+                ensure!(outcome == RTCIceSpedOutcome::Embedded, "SPED {outcome:?}");
+            }
             let pair = stats
                 .candidate_pairs()
                 .find(|p| p.stats.id == *selected)
@@ -690,7 +709,9 @@ impl Peer {
                     {
                         self.rtp += 1;
                     }
-                    self.socket.send_to(&packet.message, addr).await?;
+                    if !self.is_lost_handshake(&packet.message) {
+                        self.socket.send_to(&packet.message, addr).await?;
+                    }
                 }
             }
             if !progress {
@@ -786,6 +807,17 @@ impl Peer {
         Ok(())
     }
 
+    /// In a lossy case, loses one datagram in three until rtc is connected. With SPED those are the
+    /// connectivity checks.
+    fn is_lost_handshake(&mut self, data: &[u8]) -> bool {
+        let carries_it = matches!(data, [20..=63, ..]) || self.dtls.sped;
+        if !self.dtls.lossy || self.connected || !carries_it {
+            return false;
+        }
+        self.handshake_datagrams += 1;
+        self.handshake_datagrams % 3 == 1
+    }
+
     /// Lose one media packet in eight, and one retransmission in four, so that some packets have to
     /// be requested more than once. The headers are readable, and the only media is one video
     /// track: what does not have the SSRC of the track is RTX.
@@ -812,7 +844,7 @@ impl Peer {
     pub fn receive(&mut self, data: &[u8], peer_addr: std::net::SocketAddr) -> Result<()> {
         use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
         ensure!(peer_addr.ip().is_loopback());
-        if self.case == "loss_browser" && self.is_lost(data) {
+        if self.is_lost_handshake(data) || self.case == "loss_browser" && self.is_lost(data) {
             return Ok(());
         }
         self.pc.handle_read(TaggedBytesMut::new(

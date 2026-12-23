@@ -6,6 +6,7 @@ mod peer;
 mod reports;
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
+use rtc::dtls::config::DtlsVersion;
 use rtc::sansio::Protocol;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -54,6 +55,56 @@ struct RequestFrame {
     arg: String,
 }
 
+/// How DTLS runs in a case, which a prefix of its name says: `dtls13_`, `dtls13_only_`,
+/// `dtls13_lossy_`, `dtls13_sped_` or `dtls12_sped_`. The rest is the scenario.
+#[derive(Clone, Copy, Default)]
+struct Dtls {
+    /// The lowest and the highest version of rtc; Chrome allows both.
+    versions: Option<(DtlsVersion, DtlsVersion)>,
+    /// Loses datagrams of the handshake in both directions.
+    lossy: bool,
+    /// Both sides carry the handshake in connectivity checks.
+    sped: bool,
+}
+
+impl Dtls {
+    fn parse(case: &str) -> (Self, &str) {
+        use DtlsVersion::{V1_2, V1_3};
+        let both = Some((V1_2, V1_3));
+        let (versions, rest) = if let Some(rest) = case.strip_prefix("dtls13_only_") {
+            (Some((V1_3, V1_3)), rest)
+        } else if let Some(rest) = case.strip_prefix("dtls13_") {
+            (both, rest)
+        } else if let Some(rest) = case.strip_prefix("dtls12_") {
+            (None, rest)
+        } else {
+            return (Self::default(), case);
+        };
+        let (lossy, rest) = match rest.strip_prefix("lossy_") {
+            Some(rest) => (true, rest),
+            None => (false, rest),
+        };
+        let (sped, scenario) = match rest.strip_prefix("sped_") {
+            Some(rest) => (true, rest),
+            None => (false, rest),
+        };
+        let dtls = Self {
+            versions,
+            lossy,
+            sped,
+        };
+        (dtls, scenario)
+    }
+
+    /// The version that the statistics of both sides must have.
+    fn expected(self) -> &'static str {
+        match self.versions {
+            Some(_) => "FEFC",
+            None => "FEFD",
+        }
+    }
+}
+
 pub async fn run(case: &str) -> Result<()> {
     timeout(Duration::from_secs(90), session(case))
         .await
@@ -61,9 +112,10 @@ pub async fn run(case: &str) -> Result<()> {
 }
 
 async fn session(case: &str) -> Result<()> {
+    let (dtls, case) = Dtls::parse(case);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let token = format!("{:032x}", rand::random::<u128>());
-    let browser = browser::Browser::launch(listener.local_addr()?.port(), &token, case)?;
+    let browser = browser::Browser::launch(listener.local_addr()?.port(), &token, case, dtls)?;
     let mut ws = timeout(Duration::from_secs(15), async {
         let (stream, _) = listener.accept().await?;
         accept_hdr_async(stream, |request: &Request, response: Response| {
@@ -87,7 +139,7 @@ async fn session(case: &str) -> Result<()> {
         format!("Chrome did not connect within 15 seconds. Its error output:\n{output}")
     })??;
     drop(listener);
-    let mut peer = peer::Peer::new(case, &browser.dir).await?;
+    let mut peer = peer::Peer::new(case, dtls, &browser.dir).await?;
     let mut tick = interval(Duration::from_millis(20));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut buf = vec![0; 65536];

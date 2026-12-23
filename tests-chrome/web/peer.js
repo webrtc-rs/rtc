@@ -51,6 +51,14 @@ async function exchange() {
     return sdp;
 }
 
+async function checkTlsVersion() {
+    if (pc.connectionState !== "connected") return;
+    const versions = [...(await pc.getStats()).values()]
+        .filter(s => s.type === "transport").map(s => s.tlsVersion);
+    check(versions.length && versions.every(v => v === tlsVersion),
+          `DTLS version ${versions}, expected ${tlsVersion}`);
+}
+
 function credentials(sdp) {
     return ["ufrag", "pwd"].map(k => sdp.match(new RegExp("a=ice-" + k + ":(\\S+)"))[1]);
 }
@@ -226,6 +234,7 @@ ws.onopen = async () => {
         else if (scenario.startsWith("msid_")) await msidTest(scenario);
         else await mediaTest(scenario);
         if (failure) throw failure;
+        await checkTlsVersion();
         await call("done");
     } catch (e) {
         await call("failed", e.message);
