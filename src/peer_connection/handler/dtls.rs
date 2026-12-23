@@ -404,12 +404,13 @@ impl<'a>
         };
 
         let remotes: Vec<SocketAddr> = dtls_endpoint.get_connections_keys().copied().collect();
+        let mut result = Ok(());
         for remote in remotes {
-            dtls_endpoint.handle_timeout(remote, now)?;
+            result = result.and(dtls_endpoint.handle_timeout(remote, now));
         }
+        // A timeout can emit an alert even when it returns an error.
         Self::drain_transmits(dtls_endpoint, &mut self.ctx.write_outs);
-
-        Ok(())
+        result
     }
 
     fn poll_timeout(&mut self) -> Option<Instant> {

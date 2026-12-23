@@ -344,6 +344,7 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- The alert of a DTLS handshake that times out is sent at once, not with the next packet.
 - A DTLS 1.2 client no longer ends the handshake when the answer to its first ClientHello arrives in
   pieces or out of order, from a server that does not ask for a cookie.
 - DTLS accepts a ClientHello with a session ID, which a client sends to resume a session, and a Hello
