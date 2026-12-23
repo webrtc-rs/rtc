@@ -2,7 +2,7 @@
 
 use super::pacer::Pacer as LeakyBucket;
 use crate::StreamInfo;
-use crate::{Attribute, Packet, TaggedPacket};
+use crate::{Attribute, Packet, TaggedInterceptorEvent, TaggedPacket};
 use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::error::Error;
@@ -220,10 +220,10 @@ impl PacerInterceptor {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for PacerInterceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for PacerInterceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

@@ -1,7 +1,7 @@
 //! Turns inbound RTX packets back into the packets they carry.
 
 use crate::stream_info::StreamInfo;
-use crate::{Attribute, Interceptor, Packet, Role, TaggedPacket};
+use crate::{Attribute, Interceptor, Packet, Role, TaggedInterceptorEvent, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::{HashMap, VecDeque};
@@ -77,10 +77,10 @@ impl RtxStream {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for RtxReceiverInterceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for RtxReceiverInterceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

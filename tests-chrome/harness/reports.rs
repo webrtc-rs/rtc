@@ -1,7 +1,9 @@
 //! Observe plaintext packets on the interceptor belt. Only packets explicitly
 //! marked by the last interceptor should surface through poll_read().
 use rtc::{
-    interceptor::{Attribute, Interceptor, Packet, StreamInfo, TaggedPacket},
+    interceptor::{
+        Attribute, Interceptor, Packet, StreamInfo, TaggedInterceptorEvent, TaggedPacket,
+    },
     sansio::Protocol,
     shared::error::Error,
 };
@@ -43,10 +45,10 @@ pub struct Observer {
     pub write: VecDeque<TaggedPacket>,
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for Observer {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Observer {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
     fn handle_read(&mut self, mut msg: TaggedPacket) -> Result<(), Error> {

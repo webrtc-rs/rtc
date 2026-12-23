@@ -56,7 +56,7 @@
 
 use crate::Interceptor;
 use crate::stream_info::StreamInfo;
-use crate::{Packet, TaggedPacket};
+use crate::{Packet, TaggedInterceptorEvent, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::VecDeque;
@@ -147,10 +147,10 @@ impl Chain {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for Chain {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Chain {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

@@ -3,7 +3,7 @@
 use super::stream_supports_twcc;
 use crate::stream_info::StreamInfo;
 use crate::{Interceptor, Role};
-use crate::{Packet, TaggedPacket};
+use crate::{Packet, TaggedInterceptorEvent, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use shared::marshal::Marshal;
@@ -92,10 +92,10 @@ impl TwccSenderInterceptor {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for TwccSenderInterceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for TwccSenderInterceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 
@@ -278,10 +278,10 @@ mod tests {
             seen: Vec<Option<u16>>,
             write_queue: VecDeque<TaggedPacket>,
         }
-        impl Protocol<TaggedPacket, TaggedPacket, ()> for Recorder {
+        impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Recorder {
             type Rout = TaggedPacket;
             type Wout = TaggedPacket;
-            type Eout = ();
+            type Eout = TaggedInterceptorEvent;
             type Error = Error;
             type Time = Instant;
 

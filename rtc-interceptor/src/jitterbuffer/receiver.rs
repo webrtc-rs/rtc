@@ -22,7 +22,7 @@
 use super::buffer::{JitterBuffer as Buffer, Rejected, State};
 use super::sequence::TimestampExtender;
 use crate::stream_info::StreamInfo;
-use crate::{Attribute, Interceptor, Packet, Role, TaggedPacket};
+use crate::{Attribute, Interceptor, Packet, Role, TaggedInterceptorEvent, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::{HashMap, VecDeque};
@@ -216,10 +216,10 @@ impl JitterBufferInterceptor {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for JitterBufferInterceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

@@ -2,7 +2,7 @@
 
 use super::recorder::CcFeedbackRecorder;
 use crate::stream_info::StreamInfo;
-use crate::{AttributedPacket, Packet, TaggedPacket};
+use crate::{AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
 use crate::{Interceptor, Role};
 use rtcp::transport_feedbacks::cc_feedback_report::Ecn;
 use sansio::Protocol;
@@ -145,10 +145,10 @@ impl Rfc8888Interceptor {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for Rfc8888Interceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Rfc8888Interceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

@@ -185,7 +185,7 @@
 //! because the queue is what the next interceptor is fed from:
 //!
 //! ```
-//! use rtc_interceptor::{Slot, Interceptor, Registry, StreamInfo, TaggedPacket};
+//! use rtc_interceptor::{Slot, Interceptor, Registry, StreamInfo, TaggedInterceptorEvent, TaggedPacket};
 //! use sansio::Protocol;
 //! use std::collections::VecDeque;
 //! use std::time::Instant;
@@ -198,10 +198,10 @@
 //!     write_queue: VecDeque<TaggedPacket>,
 //! }
 //!
-//! impl Protocol<TaggedPacket, TaggedPacket, ()> for Counter {
+//! impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Counter {
 //!     type Rout = TaggedPacket;
 //!     type Wout = TaggedPacket;
-//!     type Eout = ();
+//!     type Eout = TaggedInterceptorEvent;
 //!     type Error = shared::error::Error;
 //!     type Time = Instant;
 //!
@@ -262,6 +262,7 @@ pub(crate) mod noop;
 pub(crate) mod registry;
 
 pub(crate) mod cc;
+pub(crate) mod event;
 pub(crate) mod flexfec;
 pub(crate) mod gcc;
 pub(crate) mod intervalpli;
@@ -282,6 +283,7 @@ pub use cc::interceptor::{
     CongestionControlBuilder, CongestionControlInterceptor,
     DEFAULT_PRUNE_HORIZON as CONGESTION_CONTROL_DEFAULT_PRUNE_HORIZON,
 };
+pub use event::{InterceptorEvent, TaggedInterceptorEvent};
 pub use flexfec::bit_array::BitArray;
 pub use flexfec::coverage::{MAX_FEC_PACKETS, MAX_MEDIA_PACKETS, ProtectionCoverage};
 pub use flexfec::draft03::decoder::{FlexFec03Decoder, ParseError as FlexFecParseError};
@@ -392,10 +394,10 @@ pub trait Interceptor:
     sansio::Protocol<
         TaggedPacket,
         TaggedPacket,
-        (),
+        TaggedInterceptorEvent,
         Rout = TaggedPacket,
         Wout = TaggedPacket,
-        Eout = (),
+        Eout = TaggedInterceptorEvent,
         Time = Instant,
         Error = shared::error::Error,
     > + Send

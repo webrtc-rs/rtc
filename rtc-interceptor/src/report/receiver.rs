@@ -2,7 +2,7 @@
 
 use super::receiver_stream::ReceiverStream;
 use crate::stream_info::StreamInfo;
-use crate::{AttributedPacket, Packet, TaggedPacket};
+use crate::{AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
 use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::TransportContext;
@@ -171,10 +171,10 @@ impl ReceiverReportInterceptor {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for ReceiverReportInterceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for ReceiverReportInterceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

@@ -2,7 +2,7 @@
 
 use super::sender_stream::SenderStream;
 use crate::stream_info::StreamInfo;
-use crate::{AttributedPacket, Packet, TaggedPacket};
+use crate::{AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
 use crate::{Interceptor, Role};
 use rtcp::header::PacketType;
 use sansio::Protocol;
@@ -179,10 +179,10 @@ impl SenderReportInterceptor {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for SenderReportInterceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for SenderReportInterceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

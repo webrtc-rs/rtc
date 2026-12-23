@@ -11,7 +11,9 @@
 
 #![allow(dead_code)]
 
-use rtc_interceptor::{Attribute, Interceptor, Packet, StreamInfo, TaggedPacket};
+use rtc_interceptor::{
+    Attribute, Interceptor, Packet, StreamInfo, TaggedInterceptorEvent, TaggedPacket,
+};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::VecDeque;
@@ -46,10 +48,10 @@ impl Default for DeliverRtcp {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for DeliverRtcp {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for DeliverRtcp {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

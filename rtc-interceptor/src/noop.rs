@@ -1,7 +1,7 @@
 //! Where the inbound RTCP path ends.
 
 use crate::Interceptor;
-use crate::{Attribute, Packet, StreamInfo, TaggedPacket};
+use crate::{Attribute, Packet, StreamInfo, TaggedInterceptorEvent, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::VecDeque;
@@ -57,10 +57,10 @@ impl NoopInterceptor {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for NoopInterceptor {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for NoopInterceptor {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 
@@ -167,10 +167,10 @@ mod tests {
             read_queue: VecDeque<TaggedPacket>,
             write_queue: VecDeque<TaggedPacket>,
         }
-        impl Protocol<TaggedPacket, TaggedPacket, ()> for Counter {
+        impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Counter {
             type Rout = TaggedPacket;
             type Wout = TaggedPacket;
-            type Eout = ();
+            type Eout = TaggedInterceptorEvent;
             type Error = Error;
             type Time = Instant;
 

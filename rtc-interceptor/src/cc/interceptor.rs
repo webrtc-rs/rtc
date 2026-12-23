@@ -5,7 +5,7 @@ use crate::rtpfb::convert::{convert_ccfb, convert_twcc};
 use crate::rtpfb::history::History;
 use crate::stream_info::StreamInfo;
 use crate::twcc::stream_supports_twcc;
-use crate::{Attribute, Packet, TaggedPacket};
+use crate::{Attribute, Packet, TaggedInterceptorEvent, TaggedPacket};
 use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::error::Error;
@@ -165,12 +165,12 @@ impl<E: BandwidthEstimator> CongestionControlInterceptor<E> {
     }
 }
 
-impl<E: BandwidthEstimator> Protocol<TaggedPacket, TaggedPacket, ()>
+impl<E: BandwidthEstimator> Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent>
     for CongestionControlInterceptor<E>
 {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

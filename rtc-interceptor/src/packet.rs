@@ -37,7 +37,8 @@ pub enum Packet {
 /// cannot manage that: it has no way to say *which* packet it refers to once the packet has been
 /// held, reordered or duplicated.
 ///
-/// With `Ein`/`Eout` left as `()`, this is the only way information crosses interceptors.
+/// There are no [`InterceptorEvent`](crate::InterceptorEvent)s yet, so this is the only way
+/// information crosses interceptors.
 ///
 /// # When there is no packet to ride
 ///
@@ -94,7 +95,7 @@ pub enum Attribute {
     ///
     /// Rides inbound, on the feedback that produced it, so the pacer reads it on the way past. A
     /// bitrate is connection state rather than a property of the packet carrying it — it travels
-    /// this way because with no event channel there is nowhere else for it to go.
+    /// this way because the chain hands on packets, and no events yet.
     TargetBitrateChanged {
         /// The new target, in bits per second.
         bits_per_second: f64,

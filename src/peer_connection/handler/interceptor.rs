@@ -1141,7 +1141,7 @@ mod boundary_tests {
     use crate::statistics::accumulator::{
         InboundRtpStreamAccumulator, OutboundRtpStreamAccumulator,
     };
-    use interceptor::{AttributedPacket, StreamInfo};
+    use interceptor::{AttributedPacket, StreamInfo, TaggedInterceptorEvent};
     use rtcp::payload_feedbacks::full_intra_request::FirEntry;
     use rtcp::reception_report::ReceptionReport;
     use sansio::Protocol;
@@ -1156,10 +1156,10 @@ mod boundary_tests {
         writes: VecDeque<TaggedPacket>,
     }
 
-    impl Protocol<TaggedPacket, TaggedPacket, ()> for FakeChain {
+    impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for FakeChain {
         type Rout = TaggedPacket;
         type Wout = TaggedPacket;
-        type Eout = ();
+        type Eout = TaggedInterceptorEvent;
         type Error = Error;
         type Time = Instant;
 
@@ -1177,10 +1177,10 @@ mod boundary_tests {
         fn poll_write(&mut self) -> Option<TaggedPacket> {
             self.writes.pop_front()
         }
-        fn handle_event(&mut self, _: ()) -> Result<()> {
+        fn handle_event(&mut self, _: TaggedInterceptorEvent) -> Result<()> {
             Ok(())
         }
-        fn poll_event(&mut self) -> Option<()> {
+        fn poll_event(&mut self) -> Option<TaggedInterceptorEvent> {
             None
         }
         fn handle_timeout(&mut self, _: Instant) -> Result<()> {
@@ -1645,7 +1645,7 @@ mod stream_binding_tests {
     };
     use crate::rtp_transceiver::{RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
     use bytes::Bytes;
-    use interceptor::StreamInfo;
+    use interceptor::{StreamInfo, TaggedInterceptorEvent};
     use sansio::Protocol as _;
     use shared::TransportContext;
     use std::sync::{Arc, Mutex};
@@ -1689,10 +1689,10 @@ mod stream_binding_tests {
         }
     }
 
-    impl sansio::Protocol<TaggedPacket, TaggedPacket, ()> for Recorder {
+    impl sansio::Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Recorder {
         type Rout = TaggedPacket;
         type Wout = TaggedPacket;
-        type Eout = ();
+        type Eout = TaggedInterceptorEvent;
         type Error = Error;
         type Time = Instant;
 

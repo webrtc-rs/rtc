@@ -8,7 +8,7 @@
 
 use rtc_interceptor::{
     Attribute, AttributedPacket, FlexFec03SendBuilder, Interceptor, Packet, Registry, Slot,
-    StreamInfo, TaggedPacket,
+    StreamInfo, TaggedInterceptorEvent, TaggedPacket,
 };
 use sansio::Protocol;
 use shared::TransportContext;
@@ -34,10 +34,10 @@ struct Marker {
     write_queue: VecDeque<TaggedPacket>,
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for Marker {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Marker {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = shared::error::Error;
     type Time = Instant;
 
