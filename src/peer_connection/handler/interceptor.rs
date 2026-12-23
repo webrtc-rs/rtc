@@ -995,13 +995,13 @@ impl<'a>
                 // application through `get_stats` rather than through an event of its own: it is
                 // one more number about the send side, and it belongs with the rest of them.
                 for attribute in &packet.message.attributes {
-                    if let Attribute::TargetBitrateChanged { bits_per_second } = attribute {
+                    if let Attribute::TargetBitrateChanged(target) = attribute {
                         // The estimate is one number for the connection, while `target_bitrate` is
                         // reported per outbound stream — with a single stream they are the same
                         // thing. Splitting one estimate across simulcast layers is an allocation
                         // problem, and belongs wherever that allocation is made rather than here.
                         for stream in self.stats.outbound_rtp_streams.values_mut() {
-                            stream.target_bitrate = Some(*bits_per_second);
+                            stream.target_bitrate = Some(target.bits_per_second);
                         }
                     }
                 }
@@ -1141,7 +1141,9 @@ mod boundary_tests {
     use crate::statistics::accumulator::{
         InboundRtpStreamAccumulator, OutboundRtpStreamAccumulator,
     };
-    use interceptor::{AttributedPacket, StreamInfo, TaggedInterceptorEvent};
+    use interceptor::{
+        AttributedPacket, FecProtection, StreamInfo, TaggedInterceptorEvent, TargetBitrate,
+    };
     use rtcp::payload_feedbacks::full_intra_request::FirEntry;
     use rtcp::reception_report::ReceptionReport;
     use sansio::Protocol;
@@ -1232,9 +1234,9 @@ mod boundary_tests {
         );
 
         chain
-            .handle_read(carrier(Attribute::TargetBitrateChanged {
-                bits_per_second: 750_000.0,
-            }))
+            .handle_read(carrier(Attribute::TargetBitrateChanged(
+                TargetBitrate::new(750_000.0),
+            )))
             .expect("seed");
 
         let mut transceivers = vec![];
@@ -1267,10 +1269,7 @@ mod boundary_tests {
         let mut chain = FakeChain::default();
         let mut stats = RTCStatsAccumulator::default();
         chain
-            .handle_write(carrier(Attribute::FecProtection {
-                num_media_packets: 5,
-                num_fec_packets: 1,
-            }))
+            .handle_write(carrier(Attribute::FecProtection(FecProtection::new(5, 1))))
             .expect("seed");
         let mut packet = carrier(Attribute::Retransmission);
         packet.message.packet = Packet::Rtp(rtp::Packet::default());

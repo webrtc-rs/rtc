@@ -3,7 +3,9 @@
 use super::encoder::FlexFec03Encoder;
 use super::send_time::SendTimeExtensions;
 use crate::stream_info::StreamInfo;
-use crate::{Attribute, AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
+use crate::{
+    Attribute, AttributedPacket, Packet, PacketLoss, TaggedInterceptorEvent, TaggedPacket,
+};
 use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::error::Error;
@@ -159,17 +161,14 @@ impl FlexFec03SendInterceptor {
     fn follow(&mut self, message: &AttributedPacket) {
         for attribute in &message.attributes {
             match *attribute {
-                Attribute::PacketLoss { fraction } if self.adapts_to_loss => {
+                Attribute::PacketLoss(PacketLoss { fraction, .. }) if self.adapts_to_loss => {
                     let is_protecting = self.loss.is_none_or(|loss| loss > 0.0);
                     let least = if is_protecting { STOP_LOSS } else { START_LOSS };
                     self.loss = Some(if fraction >= least { fraction } else { 0.0 });
                 }
-                Attribute::FecProtection {
-                    num_media_packets,
-                    num_fec_packets,
-                } => {
-                    self.num_media_packets = num_media_packets.max(1);
-                    self.num_fec_packets = num_fec_packets;
+                Attribute::FecProtection(protection) => {
+                    self.num_media_packets = protection.num_media_packets.max(1);
+                    self.num_fec_packets = protection.num_fec_packets;
                 }
                 _ => {}
             }

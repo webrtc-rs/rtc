@@ -226,7 +226,7 @@ mod tests {
 #[cfg(test)]
 mod carrier_tests {
     use super::*;
-    use crate::{Attribute, AttributedPacket, Registry};
+    use crate::{Attribute, AttributedPacket, Registry, TargetBitrate};
     use sansio::Protocol;
     use shared::TransportContext;
     use std::time::Instant;
@@ -248,9 +248,9 @@ mod carrier_tests {
     fn an_annotated_report_passes_on_as_an_empty_carrier() {
         let mut chain = Registry::new().build().unwrap();
         chain
-            .handle_read(annotated(Some(Attribute::TargetBitrateChanged {
-                bits_per_second: 750_000.0,
-            })))
+            .handle_read(annotated(Some(Attribute::TargetBitrateChanged(
+                TargetBitrate::new(750_000.0),
+            ))))
             .unwrap();
 
         let carrier = chain.poll_read().expect("the attributes must get through");
@@ -259,9 +259,9 @@ mod carrier_tests {
             "the payload must be stripped: the application did not ask for RTCP"
         );
         assert!(
-            carrier.message.has(&Attribute::TargetBitrateChanged {
-                bits_per_second: 0.0
-            }),
+            carrier
+                .message
+                .has(&Attribute::TargetBitrateChanged(TargetBitrate::new(0.0))),
             "but the attribute must survive"
         );
     }

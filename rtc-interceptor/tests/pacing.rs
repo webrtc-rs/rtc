@@ -11,7 +11,7 @@
 
 use rtc_interceptor::{
     Attribute, AttributedPacket, Interceptor, PacerBuilder, Packet, Registry, Slot, StreamInfo,
-    TaggedInterceptorEvent, TaggedPacket,
+    TaggedInterceptorEvent, TaggedPacket, TargetBitrate,
 };
 use sansio::Protocol;
 use shared::TransportContext;
@@ -177,7 +177,9 @@ impl Harness {
             AttributedPacket::new(Packet::Rtcp(vec![])),
         );
         msg.message
-            .add(Attribute::TargetBitrateChanged { bits_per_second });
+            .add(Attribute::TargetBitrateChanged(TargetBitrate::new(
+                bits_per_second,
+            )));
         self.chain.handle_read(msg).expect("handle_read");
         while self.chain.poll_read().is_some() {}
     }

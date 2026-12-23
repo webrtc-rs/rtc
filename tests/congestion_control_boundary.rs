@@ -6,7 +6,9 @@
 //! there is no real packet going the same way.
 
 use rtc::interceptor::Registry;
-use rtc::interceptor::{Attribute, AttributedPacket, Gcc, Interceptor, Packet, TaggedPacket};
+use rtc::interceptor::{
+    Attribute, AttributedPacket, Gcc, Interceptor, Packet, TaggedPacket, TargetBitrate,
+};
 use rtc::peer_connection::configuration::interceptor_registry::{
     CongestionFeedback, configure_congestion_control,
 };
@@ -50,19 +52,18 @@ fn an_estimate_reaches_the_end_of_the_chain_as_a_carrier() {
     let mut chain = chain_with_congestion_control();
 
     chain
-        .handle_read(annotated_report(Attribute::TargetBitrateChanged {
-            bits_per_second: 640_000.0,
-        }))
+        .handle_read(annotated_report(Attribute::TargetBitrateChanged(
+            TargetBitrate::new(640_000.0),
+        )))
         .expect("read");
 
     let mut carriers = 0;
     while let Some(packet) = chain.poll_read() {
-        if let Some(Attribute::TargetBitrateChanged { bits_per_second }) =
-            packet.message.get(&Attribute::TargetBitrateChanged {
-                bits_per_second: 0.0,
-            })
+        if let Some(Attribute::TargetBitrateChanged(target)) = packet
+            .message
+            .get(&Attribute::TargetBitrateChanged(TargetBitrate::new(0.0)))
         {
-            assert_eq!(640_000.0, *bits_per_second);
+            assert_eq!(640_000.0, target.bits_per_second);
             assert!(
                 matches!(&packet.message.packet, Packet::Rtcp(packets) if packets.is_empty()),
                 "the payload must be stripped — the application did not ask for RTCP"

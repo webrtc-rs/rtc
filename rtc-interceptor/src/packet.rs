@@ -96,20 +96,14 @@ pub enum Attribute {
     /// Rides inbound, on the feedback that produced it, so the pacer reads it on the way past. A
     /// bitrate is connection state rather than a property of the packet carrying it — it travels
     /// this way because the chain hands on packets, and no events yet.
-    TargetBitrateChanged {
-        /// The new target, in bits per second.
-        bits_per_second: f64,
-    },
+    TargetBitrateChanged(TargetBitrate),
 
     /// The fraction of packets that the remote reported lost, from 0 to 1, as the congestion
     /// controller's estimator measures it.
     ///
     /// Attached like [`Attribute::TargetBitrateChanged`], when it has changed. An FEC encoder with
     /// [`with_loss_adaptation`](crate::FlexFec03SendBuilder::with_loss_adaptation) follows it.
-    PacketLoss {
-        /// Lost packets, of all that were sent.
-        fraction: f64,
-    },
+    PacketLoss(PacketLoss),
 
     /// How much the FEC encoder is to protect from its next block on, for all streams.
     ///
@@ -117,14 +111,7 @@ pub enum Attribute {
     /// RTCP packet, on either leg. The encoder has to be further along on that leg: at
     /// [`Slot::FecEncoder`](crate::Slot::FecEncoder), inbound packets reach it from slots on its
     /// wire side and outbound ones from slots on its application side.
-    FecProtection {
-        /// Media packets gathered before a repair block is produced.
-        num_media_packets: u32,
-        /// Repair packets produced per block. With 0 there is no protection. With
-        /// [`with_loss_adaptation`](crate::FlexFec03SendBuilder::with_loss_adaptation), this is the
-        /// maximum.
-        num_fec_packets: u32,
-    },
+    FecProtection(FecProtection),
 
     /// Anything an application defines, so this enum is never a bottleneck on it.
     ///
@@ -140,24 +127,68 @@ impl std::fmt::Debug for Attribute {
             Self::RecoveredByFec => f.write_str("RecoveredByFec"),
             Self::Retransmission => f.write_str("Retransmission"),
             Self::DeliverToApplication => f.write_str("DeliverToApplication"),
-            Self::TargetBitrateChanged { bits_per_second } => f
-                .debug_struct("TargetBitrateChanged")
-                .field("bits_per_second", bits_per_second)
-                .finish(),
-            Self::PacketLoss { fraction } => f
-                .debug_struct("PacketLoss")
-                .field("fraction", fraction)
-                .finish(),
-            Self::FecProtection {
-                num_media_packets,
-                num_fec_packets,
-            } => f
-                .debug_struct("FecProtection")
-                .field("num_media_packets", num_media_packets)
-                .field("num_fec_packets", num_fec_packets)
-                .finish(),
+            Self::TargetBitrateChanged(target) => {
+                f.debug_tuple("TargetBitrateChanged").field(target).finish()
+            }
+            Self::PacketLoss(loss) => f.debug_tuple("PacketLoss").field(loss).finish(),
+            Self::FecProtection(protection) => {
+                f.debug_tuple("FecProtection").field(protection).finish()
+            }
             // The payload is `dyn Any`, which is not `Debug`.
             Self::Custom(_) => f.write_str("Custom(..)"),
+        }
+    }
+}
+
+/// The bitrate to send at, in [`Attribute::TargetBitrateChanged`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct TargetBitrate {
+    /// The new target, in bits per second.
+    pub bits_per_second: f64,
+}
+
+impl TargetBitrate {
+    /// Creates a target of `bits_per_second`.
+    pub fn new(bits_per_second: f64) -> Self {
+        Self { bits_per_second }
+    }
+}
+
+/// The loss on the path, in [`Attribute::PacketLoss`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct PacketLoss {
+    /// Lost packets, of all that were sent, from 0 to 1.
+    pub fraction: f64,
+}
+
+impl PacketLoss {
+    /// Creates a loss of `fraction`, from 0 to 1.
+    pub fn new(fraction: f64) -> Self {
+        Self { fraction }
+    }
+}
+
+/// The shape of the blocks that the FEC encoder protects, in [`Attribute::FecProtection`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FecProtection {
+    /// Media packets gathered before a repair block is produced.
+    pub num_media_packets: u32,
+    /// Repair packets produced per block. With 0 there is no protection. With
+    /// [`with_loss_adaptation`](crate::FlexFec03SendBuilder::with_loss_adaptation), this is the
+    /// maximum.
+    pub num_fec_packets: u32,
+}
+
+impl FecProtection {
+    /// Creates a protection with `num_fec_packets` repair packets for each `num_media_packets` media
+    /// packets.
+    pub fn new(num_media_packets: u32, num_fec_packets: u32) -> Self {
+        Self {
+            num_media_packets,
+            num_fec_packets,
         }
     }
 }
@@ -196,8 +227,8 @@ impl AttributedPacket {
 
     /// Whether this packet carries `attribute`.
     ///
-    /// Compares by variant, not by value, so `has(&Attribute::TargetBitrateChanged { .. })` finds
-    /// one whatever the rate is, and [`Attribute::Custom`] never satisfies a query for a built-in.
+    /// Compares by variant, not by value, so `has(&Attribute::TargetBitrateChanged(..))` finds one
+    /// whatever the rate is, and [`Attribute::Custom`] never satisfies a query for a built-in.
     pub fn has(&self, attribute: &Attribute) -> bool {
         let wanted = std::mem::discriminant(attribute);
         self.attributes

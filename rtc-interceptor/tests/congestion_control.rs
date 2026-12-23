@@ -7,7 +7,7 @@
 use rtc_interceptor::{
     Attribute, AttributedPacket, BandwidthEstimator, CongestionControlBuilder, Interceptor,
     PacerBuilder, Packet, PacketReport, RTCPFeedback, RTPHeaderExtension, Registry, Slot,
-    StreamInfo, TaggedPacket, TwccSenderBuilder,
+    StreamInfo, TaggedPacket, TargetBitrate, TwccSenderBuilder,
 };
 use sansio::Protocol;
 use shared::TransportContext;
@@ -227,11 +227,13 @@ fn reports_carry_the_transport_wide_sequence_numbers() {
 
     let reports = estimator.reports();
     assert!(
-        reports.iter().all(|report| report.is_twcc),
+        reports
+            .iter()
+            .all(|report| report.twcc_sequence_number.is_some()),
         "a stream that negotiated transport-cc must be tracked by its transport-wide number"
     );
     assert_eq!(
-        vec![0, 1, 2, 3],
+        vec![Some(0), Some(1), Some(2), Some(3)],
         reports
             .iter()
             .map(|report| report.twcc_sequence_number)
@@ -259,9 +261,9 @@ fn a_changed_estimate_rides_out_on_the_feedback_packet() {
         .expect("read");
     let unchanged = chain.poll_read().expect("the feedback packet carries on");
     assert!(
-        !unchanged.message.has(&Attribute::TargetBitrateChanged {
-            bits_per_second: 0.0
-        }),
+        !unchanged
+            .message
+            .has(&Attribute::TargetBitrateChanged(TargetBitrate::new(0.0))),
         "an estimate that did not move must not re-announce itself"
     );
     while chain.poll_read().is_some() {}
@@ -275,12 +277,11 @@ fn a_changed_estimate_rides_out_on_the_feedback_packet() {
 
     let mut announced = None;
     while let Some(packet) = chain.poll_read() {
-        if let Some(Attribute::TargetBitrateChanged { bits_per_second }) =
-            packet.message.get(&Attribute::TargetBitrateChanged {
-                bits_per_second: 0.0,
-            })
+        if let Some(Attribute::TargetBitrateChanged(target)) = packet
+            .message
+            .get(&Attribute::TargetBitrateChanged(TargetBitrate::new(0.0)))
         {
-            announced = Some(*bits_per_second);
+            announced = Some(target.bits_per_second);
         }
     }
     assert_eq!(
@@ -429,7 +430,7 @@ fn a_retransmission_is_recorded_as_a_separate_departure() {
          saw only one would under-count the bytes on the wire exactly when the path is lossy"
     );
     assert_eq!(
-        vec![0, 1],
+        vec![Some(0), Some(1)],
         reports
             .iter()
             .map(|report| report.twcc_sequence_number)

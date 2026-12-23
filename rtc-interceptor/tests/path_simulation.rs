@@ -404,7 +404,6 @@ fn the_delay_trend_separates_a_steady_path_from_a_queueing_one() {
                 &PacketReport::new(index as u64, offered[index])
                     .with_ssrc(SSRC)
                     .with_rtp_sequence_number(arrival.twcc_sequence_number)
-                    .with_is_twcc(true)
                     .with_twcc_sequence_number(arrival.twcc_sequence_number)
                     .with_size((PACKET_BITS / 8.0) as usize)
                     .with_arrived(true)
@@ -462,7 +461,6 @@ fn usage_over(profile: PathProfile) -> Vec<rtc_interceptor::Usage> {
         let report = PacketReport::new(index as u64, offered[index])
             .with_ssrc(SSRC)
             .with_rtp_sequence_number(arrival.twcc_sequence_number)
-            .with_is_twcc(true)
             .with_twcc_sequence_number(arrival.twcc_sequence_number)
             .with_size((PACKET_BITS / 8.0) as usize)
             .with_arrived(true)
@@ -534,7 +532,6 @@ fn gcc_trajectory(
                     let mut report = PacketReport::new(index as u64, offered[index])
                         .with_ssrc(SSRC)
                         .with_rtp_sequence_number(arrival.twcc_sequence_number)
-                        .with_is_twcc(true)
                         .with_twcc_sequence_number(arrival.twcc_sequence_number)
                         .with_size((PACKET_BITS / 8.0) as usize)
                         .with_arrived(arrival.at.is_some());

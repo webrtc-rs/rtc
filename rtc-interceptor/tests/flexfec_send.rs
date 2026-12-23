@@ -7,8 +7,8 @@
 //! returned from a local queue would skip all of that.
 
 use rtc_interceptor::{
-    Attribute, AttributedPacket, FlexFec03SendBuilder, Interceptor, Packet, Registry, Slot,
-    StreamInfo, TaggedInterceptorEvent, TaggedPacket,
+    Attribute, AttributedPacket, FecProtection, FlexFec03SendBuilder, Interceptor, Packet,
+    PacketLoss, Registry, Slot, StreamInfo, TaggedInterceptorEvent, TaggedPacket,
 };
 use sansio::Protocol;
 use shared::TransportContext;
@@ -488,10 +488,7 @@ impl Harness {
 }
 
 fn protection(num_media_packets: u32, num_fec_packets: u32) -> Attribute {
-    Attribute::FecProtection {
-        num_media_packets,
-        num_fec_packets,
-    }
+    Attribute::FecProtection(FecProtection::new(num_media_packets, num_fec_packets))
 }
 
 /// The number of repair packets follows the loss, up to the configured one, and does not flap
@@ -520,12 +517,12 @@ fn protection_follows_the_loss() {
         (0.004, 0),
         (0.006, 0),
     ] {
-        harness.tell(Attribute::PacketLoss { fraction });
+        harness.tell(Attribute::PacketLoss(PacketLoss::new(fraction)));
         assert_eq!(expected, harness.repair_packets_for(10), "loss {fraction}");
     }
 
     // The maximum can be changed, too.
-    harness.tell(Attribute::PacketLoss { fraction: 0.5 });
+    harness.tell(Attribute::PacketLoss(PacketLoss::new(0.5)));
     harness.tell(protection(10, 1));
     assert_eq!(1, harness.repair_packets_for(10));
 }
@@ -536,7 +533,7 @@ fn fixed_protection_ignores_the_loss() {
     let mut harness = Harness::new(5, 2);
     harness.bind_protected();
     for fraction in [0.0, 0.5] {
-        harness.tell(Attribute::PacketLoss { fraction });
+        harness.tell(Attribute::PacketLoss(PacketLoss::new(fraction)));
         assert_eq!(2, harness.repair_packets_for(5));
     }
 }

@@ -2,7 +2,7 @@
 
 use super::pacer::Pacer as LeakyBucket;
 use crate::StreamInfo;
-use crate::{Attribute, Packet, TaggedInterceptorEvent, TaggedPacket};
+use crate::{Attribute, Packet, TaggedInterceptorEvent, TaggedPacket, TargetBitrate};
 use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::error::Error;
@@ -238,12 +238,11 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for PacerInter
         //
         // Observed, not consumed: the packet carries on with the attribute attached, so anything
         // further along reads the same number.
-        if let Some(Attribute::TargetBitrateChanged { bits_per_second }) =
-            msg.message.get(&Attribute::TargetBitrateChanged {
-                bits_per_second: 0.0,
-            })
+        if let Some(Attribute::TargetBitrateChanged(target)) = msg
+            .message
+            .get(&Attribute::TargetBitrateChanged(TargetBitrate::new(0.0)))
         {
-            self.pacer.set_target_bitrate(*bits_per_second);
+            self.pacer.set_target_bitrate(target.bits_per_second);
         }
 
         self.read_queue.push_back(msg);

@@ -64,11 +64,10 @@ pub struct PacketReport {
     pub id: u64,
     /// The RTP sequence number the packet carried.
     pub rtp_sequence_number: u16,
-    /// Whether this packet is tracked by its transport-wide sequence number rather than its RTP
-    /// one — the two feedback formats identify packets differently.
-    pub is_twcc: bool,
-    /// The transport-wide sequence number, when `is_twcc`.
-    pub twcc_sequence_number: u16,
+    /// The transport-wide sequence number, if the packet carried one.
+    ///
+    /// TWCC feedback names packets by it, and RFC 8888 feedback by the RTP sequence number.
+    pub twcc_sequence_number: Option<u16>,
     /// Size on the wire, in bytes.
     pub size: usize,
     /// Whether the receiver reported it as arrived.
@@ -91,8 +90,7 @@ impl PacketReport {
             ssrc: 0,
             id,
             rtp_sequence_number: 0,
-            is_twcc: false,
-            twcc_sequence_number: 0,
+            twcc_sequence_number: None,
             size: 0,
             arrived: false,
             departure,
@@ -113,15 +111,9 @@ impl PacketReport {
         self
     }
 
-    /// Sets [`is_twcc`](Self::is_twcc).
-    pub fn with_is_twcc(mut self, is_twcc: bool) -> Self {
-        self.is_twcc = is_twcc;
-        self
-    }
-
     /// Sets [`twcc_sequence_number`](Self::twcc_sequence_number).
     pub fn with_twcc_sequence_number(mut self, twcc_sequence_number: u16) -> Self {
-        self.twcc_sequence_number = twcc_sequence_number;
+        self.twcc_sequence_number = Some(twcc_sequence_number);
         self
     }
 

@@ -334,7 +334,9 @@ pub use pacing::sender::{
     DEFAULT_BITRATE as PACER_DEFAULT_BITRATE, DEFAULT_QUEUE_LIMIT as PACER_DEFAULT_QUEUE_LIMIT,
     PacerBuilder, PacerInterceptor,
 };
-pub use packet::{Attribute, AttributedPacket, Packet, TaggedPacket};
+pub use packet::{
+    Attribute, AttributedPacket, FecProtection, Packet, PacketLoss, TaggedPacket, TargetBitrate,
+};
 pub use registry::Registry;
 pub use report::receiver::{ReceiverReportBuilder, ReceiverReportInterceptor};
 pub use report::sender::{SenderReportBuilder, SenderReportInterceptor};

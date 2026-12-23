@@ -47,21 +47,19 @@ impl History {
     /// instant the application handed it over. A pacer can hold a packet for tens of
     /// milliseconds, and counting that as network delay is exactly the error that makes a
     /// bandwidth estimate collapse (chain contract rule 3).
-    #[allow(clippy::too_many_arguments)]
     pub fn add_outgoing(
         &mut self,
         ssrc: u32,
         rtp_sequence_number: u16,
-        is_twcc: bool,
-        twcc_sequence_number: u16,
+        twcc_sequence_number: Option<u16>,
         size: usize,
         departure: Instant,
     ) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
 
-        if is_twcc {
-            self.twcc_index.insert(twcc_sequence_number, id);
+        if let Some(twcc) = twcc_sequence_number {
+            self.twcc_index.insert(twcc, id);
         }
         self.ssrc_sequence_index
             .insert((ssrc, rtp_sequence_number), id);
@@ -72,7 +70,6 @@ impl History {
                 ssrc,
                 id,
                 rtp_sequence_number,
-                is_twcc,
                 twcc_sequence_number,
                 size,
                 arrived: false,
@@ -175,8 +172,9 @@ impl History {
     fn remove_packet(&mut self, id: u64) -> Option<PacketReport> {
         let packet = self.packets.remove(&id)?;
         // A newer departure may already own a reused RTP or TWCC sequence.
-        let twcc = packet.twcc_sequence_number;
-        if packet.is_twcc && self.twcc_index.get(&twcc) == Some(&id) {
+        if let Some(twcc) = packet.twcc_sequence_number
+            && self.twcc_index.get(&twcc) == Some(&id)
+        {
             self.twcc_index.remove(&twcc);
         }
         let key = (packet.ssrc, packet.rtp_sequence_number);
@@ -188,7 +186,7 @@ impl History {
 
     /// Whether feedback able to acknowledge `packet` has acknowledged a later one.
     fn feedback_passed(&self, packet: &PacketReport) -> bool {
-        let twcc = packet.is_twcc
+        let twcc = packet.twcc_sequence_number.is_some()
             && self
                 .highest_twcc_acknowledged
                 .is_some_and(|highest| highest > packet.id);
@@ -229,7 +227,7 @@ mod tests {
     fn history_with_three_packets(now: Instant) -> History {
         let mut history = History::new();
         for sequence_number in 0..3u16 {
-            history.add_outgoing(1, 100 + sequence_number, true, sequence_number, 1200, now);
+            history.add_outgoing(1, 100 + sequence_number, Some(sequence_number), 1200, now);
         }
         history
     }
@@ -271,8 +269,8 @@ mod tests {
     fn ccfb_feedback_matches_by_ssrc_and_sequence_number() {
         let now = Instant::now();
         let mut history = History::new();
-        history.add_outgoing(1, 500, false, 0, 1000, now);
-        history.add_outgoing(2, 500, false, 0, 1000, now);
+        history.add_outgoing(1, 500, None, 1000, now);
+        history.add_outgoing(2, 500, None, 1000, now);
 
         history.on_ccfb_feedback(
             now + Duration::from_millis(50),
@@ -300,7 +298,7 @@ mod tests {
     fn ccfb_feedback_for_a_sequence_number_another_stream_sent_does_not_match() {
         let now = Instant::now();
         let mut history = History::new();
-        history.add_outgoing(1, 500, false, 0, 1000, now);
+        history.add_outgoing(1, 500, None, 1000, now);
 
         assert_eq!(
             None,
@@ -346,8 +344,8 @@ mod tests {
     fn later_feedback_reports_only_what_follows() {
         let now = Instant::now();
         let mut history = History::new();
-        history.add_outgoing(1, 100, true, 0, 1200, now);
-        history.add_outgoing(1, 101, true, 1, 1200, now);
+        history.add_outgoing(1, 100, Some(0), 1200, now);
+        history.add_outgoing(1, 101, Some(1), 1200, now);
 
         history.on_twcc_feedback(now, Acknowledgement::received(0, None, Ecn::NotEct));
         assert_eq!(1, history.take_reports().len());
@@ -379,7 +377,7 @@ mod tests {
     fn the_round_trip_is_measured_locally() {
         let now = Instant::now();
         let mut history = History::new();
-        history.add_outgoing(1, 100, true, 0, 1200, now);
+        history.add_outgoing(1, 100, Some(0), 1200, now);
 
         assert_eq!(
             Some(Duration::from_millis(120)),
@@ -393,18 +391,16 @@ mod tests {
 
     /// Without pruning, an unacknowledged packet is never reported and never removed, so a lossy
     /// path grows the history without bound.
-    /// A non-TWCC packet carries a meaningless `twcc_sequence_number` (whatever the caller
-    /// passed, typically 0) and was never entered into the TWCC index. Removing that key when it
-    /// is released evicts whichever *real* TWCC packet happens to hold it, and that packet's
-    /// feedback can then never match.
+    /// A packet without a transport-wide sequence number is not in the TWCC index. Releasing it must
+    /// not touch the entry of another packet, whose feedback could then never match.
     #[test]
     fn releasing_a_non_twcc_packet_does_not_evict_a_twcc_packets_index_entry() {
         let now = Instant::now();
         let mut history = History::new();
 
-        history.add_outgoing(2, 200, false, 0, 1200, now);
+        history.add_outgoing(2, 200, None, 1200, now);
         // A real TWCC packet holding transport-wide sequence 0, sent after.
-        history.add_outgoing(1, 100, true, 0, 1200, now);
+        history.add_outgoing(1, 100, Some(0), 1200, now);
 
         // Release the non-TWCC packet by reporting it.
         history.on_ccfb_feedback(now, 2, Acknowledgement::received(200, None, Ecn::NotEct));
@@ -424,10 +420,10 @@ mod tests {
         let now = Instant::now();
         let mut history = History::new();
 
-        // Old, non-TWCC, carrying the default 0 it never registered.
-        history.add_outgoing(2, 200, false, 0, 1200, now);
+        // Old, without a transport-wide sequence number.
+        history.add_outgoing(2, 200, None, 1200, now);
         // Recent, a real TWCC packet holding transport-wide sequence 0.
-        history.add_outgoing(1, 100, true, 0, 1200, now + Duration::from_secs(5));
+        history.add_outgoing(1, 100, Some(0), 1200, now + Duration::from_secs(5));
 
         history.prune_before(now + Duration::from_secs(1));
 
@@ -448,7 +444,7 @@ mod tests {
     fn an_acknowledged_packet_is_not_pruned_before_it_is_reported() {
         let now = Instant::now();
         let mut history = History::new();
-        history.add_outgoing(1, 100, true, 0, 1200, now);
+        history.add_outgoing(1, 100, Some(0), 1200, now);
 
         history.on_twcc_feedback(
             now + Duration::from_millis(50),
@@ -467,8 +463,8 @@ mod tests {
     fn old_unacknowledged_packets_are_pruned() {
         let now = Instant::now();
         let mut history = History::new();
-        history.add_outgoing(1, 100, true, 0, 1200, now);
-        history.add_outgoing(1, 101, true, 1, 1200, now + Duration::from_secs(5));
+        history.add_outgoing(1, 100, Some(0), 1200, now);
+        history.add_outgoing(1, 101, Some(1), 1200, now + Duration::from_secs(5));
 
         history.prune_before(now + Duration::from_secs(1));
 
@@ -487,8 +483,8 @@ mod tests {
     fn video_and_audio(now: Instant) -> History {
         let mut history = History::new();
         for i in 0..10u16 {
-            history.add_outgoing(VIDEO, 100 + i, true, i, 1200, now);
-            history.add_outgoing(AUDIO, 500 + i, false, 0, 160, now);
+            history.add_outgoing(VIDEO, 100 + i, Some(i), 1200, now);
+            history.add_outgoing(AUDIO, 500 + i, None, 160, now);
         }
         history
     }
@@ -562,8 +558,8 @@ mod tests {
     fn split_ccfb_preserves_a_later_arrival_and_ecn_mark() {
         let now = Instant::now();
         let mut history = History::new();
-        history.add_outgoing(AUDIO, 101, false, 0, 160, now);
-        history.add_outgoing(VIDEO, 201, false, 0, 1200, now);
+        history.add_outgoing(AUDIO, 101, None, 160, now);
+        history.add_outgoing(VIDEO, 201, None, 1200, now);
         history.on_ccfb_feedback(
             now,
             VIDEO,
@@ -586,8 +582,8 @@ mod tests {
     fn split_ccfb_reports_a_real_gap_only_when_its_stream_advances() {
         let now = Instant::now();
         let mut history = History::new();
-        history.add_outgoing(AUDIO, 101, false, 0, 160, now);
-        history.add_outgoing(VIDEO, 201, false, 0, 1200, now);
+        history.add_outgoing(AUDIO, 101, None, 160, now);
+        history.add_outgoing(VIDEO, 201, None, 1200, now);
         history.on_ccfb_feedback(
             now,
             VIDEO,
@@ -595,7 +591,7 @@ mod tests {
         );
         assert_eq!(history.take_reports().len(), 1);
 
-        history.add_outgoing(AUDIO, 102, false, 0, 160, now);
+        history.add_outgoing(AUDIO, 102, None, 160, now);
         history.on_ccfb_feedback(now, AUDIO, Acknowledgement::lost(101));
         history.on_ccfb_feedback(
             now,
@@ -615,11 +611,11 @@ mod tests {
     fn pruning_an_older_departure_preserves_reused_sequence_numbers() {
         let now = Instant::now();
         let mut history = History::new();
-        history.add_outgoing(AUDIO, 101, false, 0, 160, now);
-        history.add_outgoing(VIDEO, 201, true, 1, 1200, now);
+        history.add_outgoing(AUDIO, 101, None, 160, now);
+        history.add_outgoing(VIDEO, 201, Some(1), 1200, now);
         let later = now + Duration::from_secs(1);
-        history.add_outgoing(AUDIO, 101, false, 0, 160, later);
-        history.add_outgoing(VIDEO, 201, true, 1, 1200, later);
+        history.add_outgoing(AUDIO, 101, None, 160, later);
+        history.add_outgoing(VIDEO, 201, Some(1), 1200, later);
         history.prune_before(later);
         history.on_twcc_feedback(later, Acknowledgement::received(1, None, Ecn::NotEct));
         history.on_ccfb_feedback(
@@ -637,9 +633,9 @@ mod tests {
         let now = Instant::now();
         let mut history = History::new();
         // Keep an unrelated stream outstanding throughout SSRC churn.
-        history.add_outgoing(AUDIO, 101, false, 0, 160, now);
+        history.add_outgoing(AUDIO, 101, None, 160, now);
         for ssrc in 10..1010 {
-            history.add_outgoing(ssrc, 201, false, 0, 1200, now);
+            history.add_outgoing(ssrc, 201, None, 1200, now);
             history.on_ccfb_feedback(now, ssrc, Acknowledgement::received(201, None, Ecn::NotEct));
             assert_eq!(history.take_reports().len(), 1);
         }
