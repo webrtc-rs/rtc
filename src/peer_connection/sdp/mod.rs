@@ -871,7 +871,7 @@ impl RTCPeerConnection {
             let is_simulcast = encodings.len() > 1
                 && encodings
                     .iter()
-                    .all(|encoding| !encoding.rtp_coding_parameters.rid.is_empty());
+                    .all(|encoding| encoding.rtp_coding_parameters.rid.is_some());
 
             media = media.with_property_attribute(format!("msid:{} {}", stream_id, track_id));
 
@@ -933,12 +933,13 @@ impl RTCPeerConnection {
             }
 
             if is_simulcast && write_rid_attributes {
-                for encoding in &encodings {
-                    media = media.with_value_attribute(
-                        SDP_ATTRIBUTE_RID.to_owned(),
-                        format!("{} send", encoding.rtp_coding_parameters.rid),
-                    );
-                    send_rids.push(encoding.rtp_coding_parameters.rid.to_string());
+                for rid in encodings
+                    .iter()
+                    .filter_map(|encoding| encoding.rtp_coding_parameters.rid.as_ref())
+                {
+                    media = media
+                        .with_value_attribute(SDP_ATTRIBUTE_RID.to_owned(), format!("{rid} send"));
+                    send_rids.push(rid.clone());
                 }
             }
         }

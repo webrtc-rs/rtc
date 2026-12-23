@@ -2,7 +2,6 @@ use crate::peer_connection::configuration::UNSPECIFIED_STR;
 use crate::peer_connection::configuration::media_engine::*;
 use crate::rtp_transceiver::rtp_sender::rtcp_parameters::RTCPFeedback;
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
-use crate::rtp_transceiver::rtp_sender::rtp_encoding_parameters::RTCRtpEncodingParameters;
 use crate::rtp_transceiver::{PayloadType, fmtp};
 use serde::{Deserialize, Serialize};
 use shared::error::{Error, Result};
@@ -203,39 +202,6 @@ pub(crate) fn codec_parameters_fuzzy_search(
     }
 
     (RTCRtpCodecParameters::default(), CodecMatch::None)
-}
-
-/// Searches for a matching encoding in available codecs.
-///
-/// Iterates through encodings looking for the best codec match, preferring exact matches.
-///
-/// # Parameters
-///
-/// * `encodings` - List of encoding parameters to search through
-/// * `haystack` - List of available codec parameters
-///
-/// # Returns
-///
-/// A tuple of (matched encoding, match quality)
-pub(crate) fn encoding_parameters_fuzzy_search(
-    encodings: &[RTCRtpEncodingParameters],
-    haystack: &[RTCRtpCodecParameters],
-) -> (RTCRtpEncodingParameters, CodecMatch) {
-    let mut result = None;
-    for encoding in encodings {
-        let (_, codec_match_type) = codec_parameters_fuzzy_search(&encoding.codec, haystack);
-        if codec_match_type == CodecMatch::Exact {
-            return (encoding.clone(), codec_match_type);
-        } else if result.is_none() {
-            result = Some((encoding.clone(), CodecMatch::Partial));
-        }
-    }
-
-    if let Some((encoding, code_match_type)) = result {
-        (encoding, code_match_type)
-    } else {
-        (RTCRtpEncodingParameters::default(), CodecMatch::None)
-    }
 }
 
 /// Finds the RTX payload type associated with a given payload type.

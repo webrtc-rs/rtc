@@ -24,7 +24,7 @@
 //! ```
 //! use rtc::media_stream::{MediaStream, MediaStreamId};
 //! use rtc::media_stream::MediaStreamTrack;
-//! use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+//! use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 //! use rtc::rtp_transceiver::rtp_sender::{RTCRtpEncodingParameters, RTCRtpCodingParameters};
 //!
 //! # fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -35,8 +35,7 @@
 //!     "Microphone".to_string(),
 //!     RtpCodecKind::Audio,
 //!     vec![RTCRtpEncodingParameters::default()
-//!         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
-//!         .with_codec(RTCRtpCodec::default())],
+//!         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))],
 //! );
 //!
 //! // Create video track
@@ -46,8 +45,7 @@
 //!     "Camera".to_string(),
 //!     RtpCodecKind::Video,
 //!     vec![RTCRtpEncodingParameters::default()
-//!         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(67890))
-//!         .with_codec(RTCRtpCodec::default())],
+//!         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(67890))],
 //! );
 //!
 //! // Create stream with both tracks
@@ -67,7 +65,7 @@
 //! ```
 //! # use rtc::media_stream::{MediaStream, MediaStreamId};
 //! # use rtc::media_stream::MediaStreamTrack;
-//! # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+//! # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 //! # fn example(stream: MediaStream) {
 //! // Get all audio tracks
 //! for audio_track in stream.get_audio_tracks() {
@@ -86,7 +84,7 @@
 //! ```
 //! # use rtc::media_stream::{MediaStream, MediaStreamId};
 //! # use rtc::media_stream::MediaStreamTrack;
-//! # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+//! # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 //! # use rtc::rtp_transceiver::rtp_sender::{RTCRtpEncodingParameters, RTCRtpCodingParameters};
 //! # fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! let mut stream = MediaStream::new("stream-id".to_string(), vec![]);
@@ -98,8 +96,7 @@
 //!     "My Track".to_string(),
 //!     RtpCodecKind::Audio,
 //!     vec![RTCRtpEncodingParameters::default()
-//!         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
-//!         .with_codec(RTCRtpCodec::default())],
+//!         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))],
 //! );
 //! stream.add_track(track);
 //!
@@ -160,7 +157,7 @@ pub type MediaStreamId = String;
 /// ```
 /// use rtc::media_stream::{MediaStream, MediaStreamId};
 /// use rtc::media_stream::MediaStreamTrack;
-/// use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+/// use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 /// use rtc::rtp_transceiver::rtp_sender::{RTCRtpEncodingParameters, RTCRtpCodingParameters};
 ///
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -170,8 +167,7 @@ pub type MediaStreamId = String;
 ///     "My Track".to_string(),
 ///     RtpCodecKind::Audio,
 ///     vec![RTCRtpEncodingParameters::default()
-///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
-///         .with_codec(RTCRtpCodec::default())],
+///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))],
 /// );
 ///
 /// let stream = MediaStream::new("my-stream".to_string(), vec![track]);
@@ -203,7 +199,7 @@ impl MediaStream {
     /// ```
     /// use rtc::media_stream::{MediaStream, MediaStreamId};
     /// use rtc::media_stream::MediaStreamTrack;
-    /// use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// use rtc::rtp_transceiver::rtp_sender::{RTCRtpEncodingParameters, RTCRtpCodingParameters};
     ///
     /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -213,8 +209,7 @@ impl MediaStream {
     ///     "Microphone".to_string(),
     ///     RtpCodecKind::Audio,
     ///     vec![RTCRtpEncodingParameters::default()
-    ///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
-    ///         .with_codec(RTCRtpCodec::default())],
+    ///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))],
     /// );
     ///
     /// let stream = MediaStream::new("stream-1".to_string(), vec![track]);
@@ -266,7 +261,7 @@ impl MediaStream {
     /// ```
     /// # use rtc::media_stream::{MediaStream, MediaStreamId};
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(stream: MediaStream) {
     /// for track in stream.get_audio_tracks() {
     ///     println!("Audio track: {} ({})", track.label(), track.track_id());
@@ -301,7 +296,7 @@ impl MediaStream {
     /// ```
     /// # use rtc::media_stream::{MediaStream, MediaStreamId};
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(stream: MediaStream) {
     /// for track in stream.get_video_tracks() {
     ///     println!("Video track: {} ({})", track.label(), track.track_id());
@@ -336,7 +331,7 @@ impl MediaStream {
     /// ```
     /// # use rtc::media_stream::{MediaStream, MediaStreamId};
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(stream: MediaStream) {
     /// println!("Stream has {} tracks", stream.get_tracks().count());
     /// # }
@@ -374,7 +369,7 @@ impl MediaStream {
     /// ```
     /// # use rtc::media_stream::{MediaStream, MediaStreamId};
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # fn example(stream: MediaStream) {
     /// if let Some(track) = stream.get_track_by_id(&"track-id".to_string()) {
     ///     println!("Found track: {}", track.label());
@@ -425,7 +420,7 @@ impl MediaStream {
     /// ```
     /// # use rtc::media_stream::{MediaStream, MediaStreamId};
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpEncodingParameters, RTCRtpCodingParameters};
     /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let mut stream = MediaStream::new("stream-id".to_string(), vec![]);
@@ -436,8 +431,7 @@ impl MediaStream {
     ///     "Microphone".to_string(),
     ///     RtpCodecKind::Audio,
     ///     vec![RTCRtpEncodingParameters::default()
-    ///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
-    ///         .with_codec(RTCRtpCodec::default())],
+    ///         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))],
     /// );
     ///
     /// stream.add_track(track);
@@ -469,15 +463,14 @@ impl MediaStream {
     /// ```
     /// # use rtc::media_stream::{MediaStream, MediaStreamId};
     /// # use rtc::media_stream::MediaStreamTrack;
-    /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
+    /// # use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
     /// # use rtc::rtp_transceiver::rtp_sender::{RTCRtpEncodingParameters, RTCRtpCodingParameters};
     /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// # let mut stream = MediaStream::new("stream-id".to_string(), vec![]);
     /// # let track = MediaStreamTrack::new(
     /// #     "stream-id".to_string(), "track-id".to_string(), "Microphone".to_string(),
     /// #     RtpCodecKind::Audio, vec![RTCRtpEncodingParameters::default()
-    /// #         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))
-    /// #         .with_codec(RTCRtpCodec::default())],
+    /// #         .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(12345))],
     /// # );
     /// # stream.add_track(track);
     /// let removed_track = stream.remove_track(&"track-id".to_string());

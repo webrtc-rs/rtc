@@ -9,21 +9,45 @@ use crate::rtp_transceiver::rtp_sender::rtp_coding_parameters::RTCRtpCodingParam
 /// ## Specifications
 ///
 /// * [ORTC](http://draft.ortc.org/#dom-rtcrtpencodingparameters)
-#[derive(Default, Debug, Clone)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RTCRtpEncodingParameters {
     /// Base coding parameters (RID, SSRC, RTX, FEC)
     pub rtp_coding_parameters: RTCRtpCodingParameters,
-    /// Whether this encoding is actively being transmitted
+    /// Whether this encoding is to be sent; `true` by default.
+    ///
+    /// Not acted on yet: what the application writes is sent, whatever the value.
     pub active: bool,
-    /// Codec to use for this encoding
-    pub codec: RTCRtpCodec,
-    /// Maximum bitrate in bits per second
-    pub max_bitrate: u32,
+    /// The codec of this encoding, or `None` for any that is negotiated. The interceptors then take
+    /// the stream to have the first negotiated codec that is not for repair, such as RTX.
+    ///
+    /// A codec that the media engine does not have is an error when a transceiver is made with it.
+    pub codec: Option<RTCRtpCodec>,
+    /// Maximum bitrate in bits per second, or `None` for no limit.
+    ///
+    /// For the application's encoder. The library does not enforce it.
+    pub max_bitrate: Option<u32>,
     /// Maximum framerate in frames per second
+    ///
+    /// For the application's encoder. The library does not enforce it.
     pub max_framerate: Option<f64>,
     /// Resolution scaling factor (must be >= 1.0)
+    ///
+    /// For the application's encoder. The library does not scale.
     pub scale_resolution_down_by: Option<f64>,
+}
+
+impl Default for RTCRtpEncodingParameters {
+    fn default() -> Self {
+        Self {
+            rtp_coding_parameters: RTCRtpCodingParameters::default(),
+            active: true,
+            codec: None,
+            max_bitrate: None,
+            max_framerate: None,
+            scale_resolution_down_by: None,
+        }
+    }
 }
 
 impl RTCRtpEncodingParameters {
@@ -44,13 +68,13 @@ impl RTCRtpEncodingParameters {
 
     /// Sets [`codec`](Self::codec).
     pub fn with_codec(mut self, codec: RTCRtpCodec) -> Self {
-        self.codec = codec;
+        self.codec = Some(codec);
         self
     }
 
     /// Sets [`max_bitrate`](Self::max_bitrate).
     pub fn with_max_bitrate(mut self, max_bitrate: u32) -> Self {
-        self.max_bitrate = max_bitrate;
+        self.max_bitrate = Some(max_bitrate);
         self
     }
 

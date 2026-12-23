@@ -99,7 +99,7 @@
 //!     // Get CSRC information for mixed audio
 //!     for csrc in receiver.get_contributing_sources() {
 //!         println!("CSRC: {}, timestamp: {:?}", csrc.source, csrc.timestamp);
-//!         println!("  Audio level: {}", csrc.audio_level);
+//!         println!("  Audio level: {:?}", csrc.audio_level);
 //!         println!("  RTP timestamp: {}", csrc.rtp_timestamp);
 //!     }
 //! }
@@ -293,6 +293,8 @@ impl RTCRtpReceiver<'_> {
     /// Contributing sources represent mixers or other entities that have contributed to the
     /// RTP stream.
     ///
+    /// Always empty for now: the library does not collect the sources yet.
+    ///
     /// # Returns
     ///
     /// Returns an iterator over [`RTCRtpContributingSource`] objects.
@@ -314,6 +316,8 @@ impl RTCRtpReceiver<'_> {
     /// [W3C WebRTC specification](https://www.w3.org/TR/webrtc/#dom-rtcrtpreceiver-getsynchronizationsources).
     ///
     /// Synchronization sources represent the original sources of the RTP packets.
+    ///
+    /// Always empty for now: the library does not collect the sources yet.
     ///
     /// # Returns
     ///

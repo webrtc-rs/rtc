@@ -9,7 +9,7 @@ use crate::rtp_transceiver::{RtpStreamId, SSRC};
 ///
 /// # Fields
 ///
-/// * `rid` - RTP stream identifier, used in simulcast to identify quality layers (e.g., "q", "h", "f")
+/// * `rid` - Optional RTP stream identifier, used in simulcast to identify quality layers (e.g., "q", "h", "f")
 /// * `ssrc` - Synchronization source identifier, uniquely identifies this RTP stream
 /// * `rtx` - Optional retransmission parameters for packet loss recovery
 /// * `fec` - Optional forward error correction parameters
@@ -43,8 +43,11 @@ use crate::rtp_transceiver::{RtpStreamId, SSRC};
 #[derive(Default, Debug, Clone)]
 #[non_exhaustive]
 pub struct RTCRtpCodingParameters {
-    /// RTP stream identifier for simulcast/layered streams
-    pub rid: RtpStreamId,
+    /// RTP stream identifier for simulcast/layered streams, or `None` for a stream without one.
+    ///
+    /// An empty one is not valid (RFC 8851 section 10), and an error when a transceiver is made with
+    /// it.
+    pub rid: Option<RtpStreamId>,
 
     /// Synchronization source identifier
     pub ssrc: Option<SSRC>,
@@ -57,7 +60,7 @@ pub struct RTCRtpCodingParameters {
 impl RTCRtpCodingParameters {
     /// Sets [`rid`](Self::rid).
     pub fn with_rid(mut self, rid: RtpStreamId) -> Self {
-        self.rid = rid;
+        self.rid = Some(rid);
         self
     }
 

@@ -294,7 +294,7 @@ impl RTCRtpReceiverInternal {
     ) -> Option<&mut RTCRtpCodingParameters> {
         self.receive_codings
             .iter_mut()
-            .find(|coding| coding.rid.as_str() == rid)
+            .find(|coding| coding.rid.as_deref() == Some(rid))
     }
 
     pub(crate) fn set_coding_parameters(&mut self, receive_codings: Vec<RTCRtpCodingParameters>) {
@@ -333,7 +333,7 @@ impl RTCRtpReceiverInternal {
     /// The SSRC learned from RTP for a section that declares neither SSRC nor RID.
     pub(crate) fn learned_ssrc(&self) -> Option<SSRC> {
         match self.receive_codings.as_slice() {
-            [coding] if self.learned_stream.from_rtp && coding.rid.is_empty() => coding.ssrc,
+            [coding] if self.learned_stream.from_rtp && coding.rid.is_none() => coding.ssrc,
             _ => None,
         }
     }
@@ -400,7 +400,7 @@ impl RTCRtpReceiverInternal {
         self.learned_stream.from_rtp = true;
         self.learned_stream.renegotiated = false;
         self.set_coding_parameters(vec![RTCRtpCodingParameters {
-            rid: "".to_string(),
+            rid: None,
             ssrc: Some(ssrc),
             rtx: None,
             fec: None,
@@ -521,10 +521,10 @@ impl RTCRtpReceiverInternal {
                 continue;
             };
             // Not found yet: the first RTP packet names the codec.
-            if coding.codec.mime_type.is_empty() {
+            let Some(codec) = &coding.codec else {
                 continue;
-            }
-            let (codec, match_type) = codec_parameters_fuzzy_search(&coding.codec, codecs);
+            };
+            let (codec, match_type) = codec_parameters_fuzzy_search(codec, codecs);
             let codec = if match_type != CodecMatch::None {
                 codec
             } else if let Some(codec) = codecs.iter().find(|c| !is_repair_codec(&c.rtp_codec)) {
@@ -708,18 +708,18 @@ mod repair_association_test {
     ) -> RTCRtpEncodingParameters {
         RTCRtpEncodingParameters {
             rtp_coding_parameters: RTCRtpCodingParameters {
-                rid: rid.to_owned(),
+                rid: (!rid.is_empty()).then(|| rid.to_owned()),
                 ssrc: Some(ssrc),
                 rtx: rtx_ssrc.map(|ssrc| RTCRtpRtxParameters { ssrc }),
                 fec: fec_ssrc.map(|ssrc| RTCRtpFecParameters { ssrc }),
             },
-            codec: RTCRtpCodec {
+            codec: Some(RTCRtpCodec {
                 mime_type: MIME_TYPE_VP8.to_owned(),
                 clock_rate: 90000,
                 channels: 0,
                 sdp_fmtp_line: String::new(),
                 rtcp_feedback: vec![],
-            },
+            }),
             ..Default::default()
         }
     }

@@ -216,7 +216,8 @@ pub(super) struct Peer {
     rtp: usize,
     simulcast: bool,
     /// For `loss_browser`: media and RTX packets that arrived, and the media packets among them
-    /// that were dropped before rtc saw them. For `loss_rtc`: the media packets that never went out.
+    /// that were dropped before rtc saw them. For `loss_rtc` and `nack_rtc`: the media packets that did not
+    /// go out, or not at first.
     arrived: [usize; 2],
     dropped: HashSet<u16>,
     dtls: super::Dtls,
@@ -355,6 +356,18 @@ impl Peer {
             "prefs_formats" => {
                 add_track(&mut pc, true, 1001)?;
                 set_format_preferences(&mut pc)?;
+            }
+            "nack_rtc" => {
+                let encoding = RTCRtpEncodingParameters::default()
+                    .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(1001));
+                pc.add_transceiver_from_kind(
+                    RtpCodecKind::Video,
+                    Some(
+                        RTCRtpTransceiverInit::default()
+                            .with_direction(Dir::Sendonly)
+                            .with_send_encodings(vec![encoding]),
+                    ),
+                )?;
             }
             "rtcp_rtc" => {
                 pc.add_transceiver_from_kind(
@@ -877,18 +890,23 @@ impl Peer {
     }
 
     /// In `loss_rtc`, one video packet in eight never reaches Chrome, however often it is sent again.
+    /// In `nack_rtc` it is only lost the first time.
     fn is_lost_video(&mut self, data: &[u8]) -> bool {
         let [128..192, payload_type, a, b, _, _, _, _, 0, 0, 3, 0xe9, ..] = data else {
             return false;
         };
         let number = u16::from_be_bytes([*a, *b]);
-        let is_lost = self.case == "loss_rtc"
-            && !(64..96).contains(&(payload_type & 0x7f))
-            && number % 8 == 0;
-        if is_lost {
-            self.dropped.insert(number);
+        if (64..96).contains(&(payload_type & 0x7f)) || !number.is_multiple_of(8) {
+            return false;
         }
-        is_lost
+        match self.case.as_str() {
+            "loss_rtc" => {
+                self.dropped.insert(number);
+                true
+            }
+            "nack_rtc" => self.dropped.insert(number),
+            _ => false,
+        }
     }
 
     pub fn receive(&mut self, data: &[u8], peer_addr: std::net::SocketAddr) -> Result<()> {

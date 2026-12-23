@@ -55,6 +55,7 @@ chrome_msid_without_appdata::msid_new_ssrc
 chrome_msid_without_appdata::msid_reordered
 chrome_packet_loss::loss_browser
 chrome_packet_loss::loss_rtc
+chrome_packet_loss::nack_rtc
 chrome_play_from_disk_remote_first::disk_after
 chrome_play_from_disk_vpx::disk_before
 chrome_reflect_browser_to_rtc::reflect_browser

@@ -65,7 +65,7 @@ async function mediaTest(mode) {
         if (track.kind === "video") video.srcObject = new MediaStream([track]);
     };
     const rtcOffers = ["rtcp_rtc", "reflect_rtc", "reports_custom", "sender_report",
-        "reports_default", "send_layers", "feedback", "loss_rtc"].includes(mode);
+        "reports_default", "send_layers", "feedback", "loss_rtc", "nack_rtc"].includes(mode);
     const loop = ["reflect_rtc", "reports_custom", "reports_default"].includes(mode);
     function transmit(source, init = {}) {
         sources.push(source);
@@ -213,6 +213,16 @@ async function mediaTest(mode) {
             check(s.remoteLost <= s.dropped, "loss reported by Chrome: " + JSON.stringify(s));
             const lost = await reported("inbound-rtp");
             check(lost >= s.remoteLost, "loss counted by Chrome: " + lost + " " + JSON.stringify(s));
+            break;
+        }
+        case "nack_rtc": {
+            // The encoding names no codec. rtc still sends again what Chrome requests, and reports.
+            // Every eighth packet is lost at first, so in the end at most the last one is missing.
+            await waitFor(async () => {
+                const s = await snapshot();
+                return s.dropped >= 6 && s.sr >= 1 && await received("video", "nackCount") >= 5 &&
+                    await reported("inbound-rtp") <= 1 && await frames() >= 10;
+            }, "retransmissions of rtc", 30);
             break;
         }
         case "feedback":
