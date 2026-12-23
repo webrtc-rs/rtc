@@ -244,7 +244,7 @@ async fn run_webrtc(
                             }
                         }
                         RTCDataChannelEvent::OnClose(channel_id) => {
-                            info!("DataChannel {} closed", channel_id);
+                            info!("DataChannel {:?} closed", channel_id);
                         }
                         _ => {}
                     },

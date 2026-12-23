@@ -909,7 +909,7 @@ impl RTCPeerConnection {
     ) -> RTCRtpTransceiverId {
         self.rtp_transceivers.push(t);
         self.trigger_negotiation_needed();
-        self.rtp_transceivers.len() - 1
+        RTCRtpTransceiverId(self.rtp_transceivers.len() - 1)
     }
 
     /// Undoes the transceiver changes made by an offer/answer transaction that is being rolled
@@ -1303,7 +1303,7 @@ impl RTCPeerConnection {
                             rid,
                             encoding_index as u32,
                             rtx_ssrc,
-                            transceiver_id,
+                            RTCRtpTransceiverId(transceiver_id),
                         ));
                     }
                 }

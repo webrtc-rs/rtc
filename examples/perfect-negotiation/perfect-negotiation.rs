@@ -535,7 +535,7 @@ async fn run_peer(
                                 RTCDataChannelEvent::OnOpen(channel_id) => {
                                     data_channel_id = Some(channel_id);
                                     if let Some(dc) = negotiation.peer_connection().data_channel(channel_id) {
-                                        info!("[{}] Data channel '{}-{}' opened", role, dc.label(), dc.id());
+                                        info!("[{}] Data channel '{}-{:?}' opened", role, dc.label(), dc.id());
                                     }
                                 }
                                 _ => {}
@@ -596,7 +596,7 @@ async fn run_peer(
                         RTCMessage::DataChannelMessage(channel_id, data_channel_message) => {
                             let msg_str = String::from_utf8(data_channel_message.data.to_vec())
                                 .unwrap_or_default();
-                            info!("[{}] Received on channel {}: {}", role, channel_id, msg_str);
+                            info!("[{}] Received on channel {:?}: {}", role, channel_id, msg_str);
 
                             // Send to browser
                             let data_msg = serde_json::json!({

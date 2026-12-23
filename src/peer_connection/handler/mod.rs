@@ -679,6 +679,7 @@ impl sansio::Protocol<TaggedBytesMut, TaggedRTCMessage, TaggedRTCEvent> for RTCP
 #[cfg(test)]
 mod handler_test {
     use super::*;
+    use crate::data_channel::RTCDataChannelId;
     use crate::data_channel::message::RTCDataChannelMessage;
     use crate::peer_connection::RTCPeerConnectionBuilder;
     use crate::peer_connection::event::RTCDataChannelEvent;
@@ -703,7 +704,10 @@ mod handler_test {
         // Media outnumbering data, the shape of a real SFU connection.
         for i in 0..10 {
             let message = if i % 5 == 0 {
-                RTCMessage::DataChannelMessage(0, RTCDataChannelMessage::default())
+                RTCMessage::DataChannelMessage(
+                    RTCDataChannelId(0),
+                    RTCDataChannelMessage::default(),
+                )
             } else {
                 RTCMessage::RtpPacket(Default::default(), ::rtp::packet::Packet::default())
             };
@@ -759,7 +763,10 @@ mod handler_test {
             .data_read_outs
             .push_back(TaggedRTCMessage {
                 now: base,
-                message: RTCMessage::DataChannelMessage(0, RTCDataChannelMessage::default()),
+                message: RTCMessage::DataChannelMessage(
+                    RTCDataChannelId(0),
+                    RTCDataChannelMessage::default(),
+                ),
             });
         pc.pipeline_context
             .media_read_outs
@@ -795,7 +802,7 @@ mod handler_test {
         pc.handle_write(TaggedRTCMessage {
             now: t(5),
             message: RTCMessage::DataChannelMessage(
-                1,
+                RTCDataChannelId(1),
                 RTCDataChannelMessage {
                     is_string: true,
                     data: BytesMut::from(&b"hello"[..]),
@@ -897,7 +904,7 @@ mod handler_test {
                     TransportProtocol::UDP,
                 ),
                 message: RTCMessageInternal::Dtls(DTLSMessage::DataChannel(ApplicationMessage {
-                    data_channel_id: 42,
+                    data_channel_id: RTCDataChannelId(42),
                     data_channel_event: DataChannelEvent::Open,
                 })),
             });
@@ -913,7 +920,9 @@ mod handler_test {
         let event = pc.poll_event().expect("should have an event");
         assert!(matches!(
             event,
-            RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(42))
+            RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(RTCDataChannelId(
+                42
+            )))
         ));
     }
 }

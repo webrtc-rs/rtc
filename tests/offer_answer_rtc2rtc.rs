@@ -206,7 +206,7 @@ async fn test_offer_answer_rtc_to_rtc() -> Result<()> {
                     }
                 }
                 RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(channel_id)) => {
-                    log::info!("Offer data channel {} opened", channel_id);
+                    log::info!("Offer data channel {:?} opened", channel_id);
                     offer_dc_id = Some(channel_id);
                 }
                 _ => {}
@@ -219,7 +219,11 @@ async fn test_offer_answer_rtc_to_rtc() -> Result<()> {
                 RTCMessage::RtcpPacket(_, _) => {}
                 RTCMessage::DataChannelMessage(channel_id, data_channel_message) => {
                     let msg_str = String::from_utf8(data_channel_message.data.to_vec())?;
-                    log::info!("Offer received message: '{}' from {}", msg_str, channel_id);
+                    log::info!(
+                        "Offer received message: '{}' from {:?}",
+                        msg_str,
+                        channel_id
+                    );
                     let mut msgs = offer_received_messages.lock().await;
                     msgs.push(msg_str);
                 }
@@ -261,7 +265,7 @@ async fn test_offer_answer_rtc_to_rtc() -> Result<()> {
                     }
                 }
                 RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(channel_id)) => {
-                    log::info!("Answer data channel {} opened", channel_id);
+                    log::info!("Answer data channel {:?} opened", channel_id);
                 }
                 _ => {}
             }

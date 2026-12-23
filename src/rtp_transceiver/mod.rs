@@ -140,18 +140,39 @@ pub type PayloadType = u8;
 /// See [RFC 8852 Section 3.1](https://datatracker.ietf.org/doc/html/rfc8852#section-3.1).
 pub type RtpStreamId = String;
 
-/// Internal identifier for an RTP transceiver.
-pub type RTCRtpTransceiverId = usize;
+/// Identifier for an `RTCRtpTransceiver` within a peer connection.
+///
+/// Used to reference a specific transceiver, for example with
+/// [`RTCPeerConnection::rtp_transceiver`]. The identifiers of its sender and its receiver convert
+/// into it, and back.
+///
+/// The number in it is private. It says nothing about the order of the transceivers, for which
+/// there is [`RTCPeerConnection::get_transceivers`].
+///
+/// It isn't the identifier of a data channel:
+///
+/// ```compile_fail,E0308
+/// # use rtc::data_channel::RTCDataChannelId;
+/// # use rtc::peer_connection::RTCPeerConnection;
+/// fn wrong(pc: &mut RTCPeerConnection, id: RTCDataChannelId) {
+///     pc.rtp_transceiver(id);
+/// }
+/// ```
+///
+/// [`RTCPeerConnection::rtp_transceiver`]: crate::peer_connection::RTCPeerConnection::rtp_transceiver
+/// [`RTCPeerConnection::get_transceivers`]: crate::peer_connection::RTCPeerConnection::get_transceivers
+#[derive(Default, Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub struct RTCRtpTransceiverId(pub(crate) usize);
 
 impl From<RTCRtpSenderId> for RTCRtpTransceiverId {
     fn from(id: RTCRtpSenderId) -> Self {
-        id.0
+        Self(id.0)
     }
 }
 
 impl From<RTCRtpReceiverId> for RTCRtpTransceiverId {
     fn from(id: RTCRtpReceiverId) -> Self {
-        id.0
+        Self(id.0)
     }
 }
 
@@ -159,11 +180,11 @@ impl From<RTCRtpReceiverId> for RTCRtpTransceiverId {
 ///
 /// Used to reference a specific RTP sender when calling methods like `remove_track`.
 #[derive(Default, Debug, Copy, Clone, Hash, PartialEq, Eq)]
-pub struct RTCRtpSenderId(pub(crate) RTCRtpTransceiverId);
+pub struct RTCRtpSenderId(pub(crate) usize);
 
 impl From<RTCRtpTransceiverId> for RTCRtpSenderId {
     fn from(id: RTCRtpTransceiverId) -> Self {
-        Self(id)
+        Self(id.0)
     }
 }
 
@@ -171,11 +192,11 @@ impl From<RTCRtpTransceiverId> for RTCRtpSenderId {
 ///
 /// Used to reference a specific RTP receiver when handling incoming media.
 #[derive(Default, Debug, Copy, Clone, Hash, PartialEq, Eq)]
-pub struct RTCRtpReceiverId(pub(crate) RTCRtpTransceiverId);
+pub struct RTCRtpReceiverId(pub(crate) usize);
 
 impl From<RTCRtpTransceiverId> for RTCRtpReceiverId {
     fn from(id: RTCRtpTransceiverId) -> Self {
-        Self(id)
+        Self(id.0)
     }
 }
 
@@ -241,7 +262,7 @@ impl RTCRtpTransceiver<'_> {
     pub fn mid(&self) -> Option<&str> {
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
-        self.peer_connection.rtp_transceivers[self.id]
+        self.peer_connection.rtp_transceivers[self.id.0]
             .mid()
             .as_deref()
     }
@@ -252,7 +273,7 @@ impl RTCRtpTransceiver<'_> {
     pub fn sender(&self) -> Option<RTCRtpSenderId> {
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
-        if self.peer_connection.rtp_transceivers[self.id]
+        if self.peer_connection.rtp_transceivers[self.id.0]
             .sender()
             .is_some()
         {
@@ -268,7 +289,7 @@ impl RTCRtpTransceiver<'_> {
     pub fn receiver(&self) -> Option<RTCRtpReceiverId> {
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
-        if self.peer_connection.rtp_transceivers[self.id]
+        if self.peer_connection.rtp_transceivers[self.id.0]
             .receiver()
             .is_some()
         {
@@ -289,7 +310,7 @@ impl RTCRtpTransceiver<'_> {
     pub fn direction(&self) -> RTCRtpTransceiverDirection {
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
-        let transceiver = &self.peer_connection.rtp_transceivers[self.id];
+        let transceiver = &self.peer_connection.rtp_transceivers[self.id.0];
         if transceiver.stopped() {
             return RTCRtpTransceiverDirection::Stopped;
         }
@@ -312,11 +333,11 @@ impl RTCRtpTransceiver<'_> {
         }
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
-        let previous_direction = self.peer_connection.rtp_transceivers[self.id].direction();
-        self.peer_connection.rtp_transceivers[self.id].set_direction(direction);
+        let previous_direction = self.peer_connection.rtp_transceivers[self.id.0].direction();
+        self.peer_connection.rtp_transceivers[self.id.0].set_direction(direction);
         // Compare the effective direction after the setter (rather than the requested value) so
         // any future normalization inside `set_direction` cannot bypass this check.
-        let current_direction = self.peer_connection.rtp_transceivers[self.id].direction();
+        let current_direction = self.peer_connection.rtp_transceivers[self.id.0].direction();
 
         // https://www.w3.org/TR/webrtc/#dom-rtcrtptransceiver-direction
         // The direction setter is a no-op when the new direction equals the current one;
@@ -345,7 +366,7 @@ impl RTCRtpTransceiver<'_> {
     pub fn current_direction(&self) -> Option<RTCRtpTransceiverDirection> {
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
-        let transceiver = &self.peer_connection.rtp_transceivers[self.id];
+        let transceiver = &self.peer_connection.rtp_transceivers[self.id.0];
         if transceiver.stop_completed() {
             return Some(RTCRtpTransceiverDirection::Stopped);
         }
@@ -372,7 +393,7 @@ impl RTCRtpTransceiver<'_> {
     pub fn stop(&mut self) -> Result<()> {
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
-        let transceiver = &mut self.peer_connection.rtp_transceivers[self.id];
+        let transceiver = &mut self.peer_connection.rtp_transceivers[self.id.0];
         if transceiver.stopped() {
             return Ok(());
         }
@@ -381,7 +402,7 @@ impl RTCRtpTransceiver<'_> {
             &mut self.peer_connection.interceptor,
         )?;
         let now = self.peer_connection.pipeline_context.now;
-        self.peer_connection.end_remote_track(now, self.id);
+        self.peer_connection.end_remote_track(now, self.id.0);
         self.peer_connection.on_transceiver_changed();
         Ok(())
     }
@@ -398,7 +419,7 @@ impl RTCRtpTransceiver<'_> {
     pub fn stopped(&self) -> bool {
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized,
         // so, [self.id] here is safe.
-        self.peer_connection.rtp_transceivers[self.id].stopped()
+        self.peer_connection.rtp_transceivers[self.id.0].stopped()
     }
 
     /// Sets the preferred codec list for this transceiver.
@@ -434,7 +455,7 @@ impl RTCRtpTransceiver<'_> {
             self.peer_connection.signaling_state,
             RTCSignalingState::HaveRemoteOffer | RTCSignalingState::HaveLocalPranswer
         );
-        self.peer_connection.rtp_transceivers[self.id].set_codec_preferences(
+        self.peer_connection.rtp_transceivers[self.id.0].set_codec_preferences(
             codecs,
             &mut self.peer_connection.media_engine,
             answering,
@@ -513,7 +534,7 @@ mod tests {
 
         // A transceiver added with `add_transceiver_from_kind(.., None)` negotiates as recvonly.
         assert_eq!(
-            offerer.rtp_transceivers[tid].direction(),
+            offerer.rtp_transceivers[tid.0].direction(),
             RTCRtpTransceiverDirection::Recvonly,
         );
         offerer
@@ -544,7 +565,7 @@ mod tests {
         let _ = count_negotiation_needed(&mut offerer);
 
         // Setting the current direction again must be a no-op.
-        let current = offerer.rtp_transceivers[tid].direction();
+        let current = offerer.rtp_transceivers[tid.0].direction();
         offerer
             .rtp_transceiver(tid)
             .expect("transceiver exists")

@@ -393,7 +393,7 @@ async fn run_main_loop(
                     )) => {
                         if let Some(dc) = pc.data_channel(channel_id) {
                             println!(
-                                "{} - Data channel '{}'-'{}' open",
+                                "{} - Data channel '{}'-'{:?}' open",
                                 chrono::Local::now().format("%H:%M:%S"),
                                 dc.label(),
                                 dc.id()
@@ -425,7 +425,7 @@ async fn run_main_loop(
                 if Instant::now().duration_since(last_send) >= Duration::from_secs(3) {
                     if let Some(mut dc) = pc.data_channel(channel_id) {
                         let message = chrono::Local::now().to_string();
-                        println!("Data Channel {} - send {}", channel_id, message);
+                        println!("Data Channel {:?} - send {}", channel_id, message);
                         if let Err(e) = dc.send_text(Instant::now(), message) {
                             println!(
                                 "{} - DataChannel closed, stopping send loop: {}",

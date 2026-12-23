@@ -13,7 +13,7 @@ use crate::rtp_transceiver::rtp_sender::rtp_codec::{
 };
 use crate::rtp_transceiver::rtp_sender::rtp_header_extension_capability::RTCRtpHeaderExtensionCapability;
 use crate::rtp_transceiver::{
-    PayloadType, RTCRtpReceiverId, SSRC, internal::RTCRtpTransceiverInternal,
+    PayloadType, RTCRtpReceiverId, RTCRtpTransceiverId, SSRC, internal::RTCRtpTransceiverInternal,
 };
 use crate::statistics::accumulator::RTCStatsAccumulator;
 use interceptor::{Attribute, Interceptor, Packet, TaggedPacket};
@@ -467,8 +467,15 @@ impl<'a> InterceptorHandler<'a> {
         receiver.set_remote_streams_bound(self.media_engine);
 
         // Create inbound stream accumulator before firing OnOpen event
-        self.stats
-            .get_or_create_inbound_rtp_streams(ssrc, kind, &track_id, &mid, rtx_ssrc, fec_ssrc, id);
+        self.stats.get_or_create_inbound_rtp_streams(
+            ssrc,
+            kind,
+            &track_id,
+            &mid,
+            rtx_ssrc,
+            fec_ssrc,
+            RTCRtpTransceiverId(id),
+        );
 
         self.emit_on_open(now, id, track_id, stream_id, ssrc, None);
         true
@@ -626,8 +633,15 @@ impl<'a> InterceptorHandler<'a> {
 
         // Create inbound stream accumulator before firing OnOpen event
         // Note: undeclared SSRC case doesn't have RTX/FEC info
-        self.stats
-            .get_or_create_inbound_rtp_streams(ssrc, kind, &track_id, &mid, None, None, id);
+        self.stats.get_or_create_inbound_rtp_streams(
+            ssrc,
+            kind,
+            &track_id,
+            &mid,
+            None,
+            None,
+            RTCRtpTransceiverId(id),
+        );
 
         self.emit_on_open(now, id, track_id, stream_id, ssrc, None);
         true
@@ -777,8 +791,15 @@ impl<'a> InterceptorHandler<'a> {
         receiver.set_remote_streams_bound(self.media_engine);
 
         // Create inbound stream accumulator before firing OnOpen event
-        self.stats
-            .get_or_create_inbound_rtp_streams(ssrc, kind, &track_id, &mid, rtx_ssrc, fec_ssrc, id);
+        self.stats.get_or_create_inbound_rtp_streams(
+            ssrc,
+            kind,
+            &track_id,
+            &mid,
+            rtx_ssrc,
+            fec_ssrc,
+            RTCRtpTransceiverId(id),
+        );
 
         self.emit_on_open(now, id, track_id, stream_id, ssrc, Some(rid));
         true

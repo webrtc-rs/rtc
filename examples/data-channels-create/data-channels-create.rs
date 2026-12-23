@@ -252,7 +252,7 @@ async fn run(
                                 .data_channel(channel_id)
                                 .ok_or(Error::ErrDataChannelClosed)?;
                             println!(
-                                "Data channel '{}'-'{}' open on SCTP stream {:?}",
+                                "Data channel '{}'-'{:?}' open on SCTP stream {:?}",
                                 dc.label(),
                                 dc.id(),
                                 dc.stream_id()
@@ -260,7 +260,7 @@ async fn run(
                             data_channel_opened = Some(dc.id());
                         }
                         RTCDataChannelEvent::OnClose(channel_id) => {
-                            println!("Data channel '{}' closed.", channel_id);
+                            println!("Data channel '{:?}' closed.", channel_id);
                             data_channel_opened = None;
                         }
                         _ => {}

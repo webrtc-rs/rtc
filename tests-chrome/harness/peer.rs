@@ -28,7 +28,8 @@ use rtc::{
         },
     },
     rtp_transceiver::{
-        RTCRtpReceiverId, RTCRtpTransceiverDirection as Dir, RTCRtpTransceiverInit,
+        RTCRtpReceiverId, RTCRtpTransceiverDirection as Dir, RTCRtpTransceiverId,
+        RTCRtpTransceiverInit,
         rtp_sender::{
             RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters,
             RTCRtpEncodingParameters, RTCRtpHeaderExtensionCapability, RtpCodecKind,
@@ -188,7 +189,7 @@ pub(super) struct Peer {
     pub pc: RTCPeerConnection,
     pub socket: UdpSocket,
     case: String,
-    video: usize,
+    video: Option<RTCRtpTransceiverId>,
     seq: u32,
     connected: bool,
     channel: Option<RTCDataChannelId>,
@@ -337,7 +338,7 @@ impl Peer {
             )
             .new_candidate_host()?;
         pc.add_local_candidate(RTCIceCandidate::from(&cand).to_json()?)?;
-        let mut video = 0;
+        let mut video = None;
         match case {
             "disk_before" => {
                 add_track(&mut pc, true, 1001)?;
@@ -420,14 +421,14 @@ impl Peer {
             "before" | "single" | "hold" | "recycle" | "reverse" | "tag" | "tag_reverse" => {
                 if !case.starts_with("tag") && case != "single" {
                     add_track(&mut pc, false, 1002)?;
-                    video = 1;
                 }
                 add_track(&mut pc, true, 1001)?;
+                video = pc.get_transceivers().last();
                 if case.starts_with("tag") {
                     add_track(&mut pc, false, 1002)?;
                 }
                 if case == "before" {
-                    pc.rtp_transceiver(video).unwrap().stop()?;
+                    pc.rtp_transceiver(video.unwrap()).unwrap().stop()?;
                 }
             }
             "channel_rtc"
@@ -489,6 +490,8 @@ impl Peer {
     pub fn command(&mut self, op: Command, arg: String) -> Result<Value> {
         let now = Instant::now();
         let pc = &mut self.pc;
+        // Without one of its own, the peer takes the first one of the browser's offer.
+        let video = self.video.or_else(|| pc.get_transceivers().next());
         match op {
             Command::Offer => {
                 if arg == "restart" {
@@ -546,9 +549,9 @@ impl Peer {
                 }
             }
             Command::Snapshot => return Ok(self.snapshot()),
-            Command::Stop => pc.rtp_transceiver(self.video).unwrap().stop()?,
+            Command::Stop => pc.rtp_transceiver(video.unwrap()).unwrap().stop()?,
             Command::Hold | Command::Resume => pc
-                .rtp_transceiver(self.video)
+                .rtp_transceiver(video.unwrap())
                 .unwrap()
                 .set_direction(if matches!(op, Command::Hold) {
                     Dir::Inactive

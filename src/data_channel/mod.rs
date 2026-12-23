@@ -60,13 +60,13 @@ pub(crate) mod state;
 /// name it: to hold on to it, to match it against events, and to pass to
 /// [`RTCPeerConnection::data_channel`]. That is this handle.
 ///
-/// It is a `usize`, like [`RTCRtpTransceiverId`], both to match the crate's convention for
-/// connection-local handles and so that it cannot be silently confused with a
-/// [`sctp::StreamId`], which is a `u16`.
+/// It is a type of its own, like [`RTCRtpTransceiverId`], so that it cannot be silently confused
+/// with a [`sctp::StreamId`] or with another identifier. The number in it is private.
 ///
 /// [`RTCPeerConnection::data_channel`]: crate::peer_connection::RTCPeerConnection::data_channel
 /// [`RTCRtpTransceiverId`]: crate::rtp_transceiver::RTCRtpTransceiverId
-pub type RTCDataChannelId = usize;
+#[derive(Default, Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub struct RTCDataChannelId(pub(crate) usize);
 
 /// The SCTP stream identifier a data channel occupies on the wire.
 ///

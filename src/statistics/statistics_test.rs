@@ -3,12 +3,12 @@
 //! These tests simulate realistic WebRTC scenarios and verify that
 //! statistics are correctly collected, accumulated, and serialized.
 
-use crate::data_channel::RTCDataChannelState;
+use crate::data_channel::{RTCDataChannelId, RTCDataChannelState};
 use crate::peer_connection::transport::{
     RTCDtlsRole, RTCDtlsTransportState, RTCIceRole, RTCIceTransportState,
 };
 use crate::rtp_transceiver::rtp_sender::RtpCodecKind;
-use crate::rtp_transceiver::{RTCRtpReceiverId, RTCRtpSenderId};
+use crate::rtp_transceiver::{RTCRtpReceiverId, RTCRtpSenderId, RTCRtpTransceiverId};
 use crate::statistics::StatsSelector;
 use crate::statistics::accumulator::{
     CodecStatsAccumulator, DataChannelStatsAccumulator, IceCandidatePairAccumulator,
@@ -584,7 +584,7 @@ fn test_master_accumulator_snapshot() {
         "0",
         Some(12345679),
         None,
-        0, // transceiver_id
+        RTCRtpTransceiverId(0), // transceiver_id
     );
     inbound.on_rtp_received(12, 1000, now);
     inbound.on_frame_received();
@@ -597,13 +597,13 @@ fn test_master_accumulator_snapshot() {
         None,
         0,
         Some(87654322),
-        0, // transceiver_id
+        RTCRtpTransceiverId(0), // transceiver_id
     );
     outbound.on_rtp_sent(12, 1200, now);
     outbound.on_frame_sent(true);
 
     // Create data channel
-    let dc = master.get_or_create_data_channel(1, "test-channel", "");
+    let dc = master.get_or_create_data_channel(RTCDataChannelId(1), "test-channel", "");
     dc.on_message_sent(100);
     master.peer_connection.on_data_channel_opened();
 
@@ -655,7 +655,7 @@ fn test_rtx_fec_tracking() {
         "0",
         Some(rtx_ssrc),
         Some(fec_ssrc),
-        0, // transceiver_id
+        RTCRtpTransceiverId(0), // transceiver_id
     );
 
     // Receive primary packets
@@ -771,7 +771,7 @@ fn test_stats_selector_none_returns_all() {
         "0",
         None,
         None,
-        0, // transceiver_id 0
+        RTCRtpTransceiverId(0), // transceiver_id 0
     );
     master.get_or_create_inbound_rtp_streams(
         22222222,
@@ -780,7 +780,7 @@ fn test_stats_selector_none_returns_all() {
         "1",
         None,
         None,
-        1, // transceiver_id 1
+        RTCRtpTransceiverId(1), // transceiver_id 1
     );
     master.get_or_create_outbound_rtp_streams(
         33333333,
@@ -789,7 +789,7 @@ fn test_stats_selector_none_returns_all() {
         None,
         0,
         None,
-        0, // transceiver_id 0
+        RTCRtpTransceiverId(0), // transceiver_id 0
     );
     master.get_or_create_outbound_rtp_streams(
         44444444,
@@ -798,11 +798,11 @@ fn test_stats_selector_none_returns_all() {
         None,
         0,
         None,
-        1, // transceiver_id 1
+        RTCRtpTransceiverId(1), // transceiver_id 1
     );
 
     // Create data channel
-    master.get_or_create_data_channel(1, "test", "");
+    master.get_or_create_data_channel(RTCDataChannelId(1), "test", "");
 
     // Snapshot with None selector
     let report = master.snapshot_with_selector(now, StatsSelector::None);
@@ -836,7 +836,7 @@ fn test_stats_selector_sender_filters_outbound() {
         None,
         0,
         None,
-        0, // transceiver_id 0
+        RTCRtpTransceiverId(0), // transceiver_id 0
     );
     outbound0.on_rtp_sent(12, 160, now);
 
@@ -847,7 +847,7 @@ fn test_stats_selector_sender_filters_outbound() {
         None,
         0,
         None,
-        1, // transceiver_id 1
+        RTCRtpTransceiverId(1), // transceiver_id 1
     );
     outbound1.on_rtp_sent(12, 1200, now);
 
@@ -859,11 +859,11 @@ fn test_stats_selector_sender_filters_outbound() {
         "0",
         None,
         None,
-        0,
+        RTCRtpTransceiverId(0),
     );
 
     // Create data channel (should NOT be included for sender filter)
-    master.get_or_create_data_channel(1, "test", "");
+    master.get_or_create_data_channel(RTCDataChannelId(1), "test", "");
 
     // Snapshot with Sender(0) selector
     let sender_id = RTCRtpSenderId(0);
@@ -911,7 +911,7 @@ fn test_stats_selector_receiver_filters_inbound() {
         "0",
         None,
         None,
-        0, // transceiver_id 0
+        RTCRtpTransceiverId(0), // transceiver_id 0
     );
     inbound0.on_rtp_received(12, 160, now);
 
@@ -922,12 +922,20 @@ fn test_stats_selector_receiver_filters_inbound() {
         "1",
         None,
         None,
-        1, // transceiver_id 1
+        RTCRtpTransceiverId(1), // transceiver_id 1
     );
     inbound1.on_rtp_received(12, 1200, now);
 
     // Also create outbound streams (should NOT be included for receiver filter)
-    master.get_or_create_outbound_rtp_streams(33333333, RtpCodecKind::Audio, "0", None, 0, None, 0);
+    master.get_or_create_outbound_rtp_streams(
+        33333333,
+        RtpCodecKind::Audio,
+        "0",
+        None,
+        0,
+        None,
+        RTCRtpTransceiverId(0),
+    );
 
     // Snapshot with Receiver(1) selector
     let receiver_id = RTCRtpReceiverId(1);
@@ -990,7 +998,7 @@ fn test_stats_selector_includes_referenced_codecs() {
         None,
         0,
         None,
-        0,
+        RTCRtpTransceiverId(0),
     );
     outbound.codec_id = "RTCCodec_audio_111".to_string();
 
@@ -1027,7 +1035,7 @@ fn test_stats_selector_sender_includes_remote_inbound() {
         None,
         0,
         None,
-        0,
+        RTCRtpTransceiverId(0),
     );
     outbound.on_rtp_sent(12, 1200, now);
     outbound.first_sequence_number = Some(1);
@@ -1072,7 +1080,7 @@ fn test_stats_selector_receiver_includes_remote_outbound() {
         "0",
         None,
         None,
-        0,
+        RTCRtpTransceiverId(0),
     );
     inbound.on_rtp_received(12, 1200, now);
     inbound.on_rtcp_sr_received(500, 600000, 0);
@@ -1104,7 +1112,15 @@ fn test_stats_selector_no_matching_streams() {
     master.transport.transport_id = "RTCTransport_0".to_string();
 
     // Create streams for transceiver 0
-    master.get_or_create_outbound_rtp_streams(11111111, RtpCodecKind::Audio, "0", None, 0, None, 0);
+    master.get_or_create_outbound_rtp_streams(
+        11111111,
+        RtpCodecKind::Audio,
+        "0",
+        None,
+        0,
+        None,
+        RTCRtpTransceiverId(0),
+    );
 
     // Query for transceiver 5 which doesn't exist
     let report = master.snapshot_with_selector(now, StatsSelector::Sender(RTCRtpSenderId(5)));
@@ -1138,7 +1154,15 @@ fn test_stats_selector_includes_ice_candidates() {
     );
 
     // Create outbound stream
-    master.get_or_create_outbound_rtp_streams(11111111, RtpCodecKind::Video, "0", None, 0, None, 0);
+    master.get_or_create_outbound_rtp_streams(
+        11111111,
+        RtpCodecKind::Video,
+        "0",
+        None,
+        0,
+        None,
+        RTCRtpTransceiverId(0),
+    );
 
     // Snapshot with Sender selector
     let report = master.snapshot_with_selector(now, StatsSelector::Sender(RTCRtpSenderId(0)));
@@ -1240,7 +1264,7 @@ fn test_stats_selector_bidirectional_call() {
         None,
         0,
         None,
-        0,
+        RTCRtpTransceiverId(0),
     );
     audio_out.codec_id = "RTCCodec_audio_111".to_string();
     audio_out.on_rtp_sent(12, 160, now);
@@ -1253,7 +1277,7 @@ fn test_stats_selector_bidirectional_call() {
         "audio",
         None,
         None,
-        0,
+        RTCRtpTransceiverId(0),
     );
     audio_in.codec_id = "RTCCodec_audio_111".to_string();
     audio_in.on_rtp_received(12, 160, now);
@@ -1266,7 +1290,7 @@ fn test_stats_selector_bidirectional_call() {
         None,
         0,
         None,
-        1,
+        RTCRtpTransceiverId(1),
     );
     video_out.codec_id = "RTCCodec_video_96".to_string();
     video_out.on_rtp_sent(12, 1200, now);
@@ -1279,7 +1303,7 @@ fn test_stats_selector_bidirectional_call() {
         "video",
         None,
         None,
-        1,
+        RTCRtpTransceiverId(1),
     );
     video_in.codec_id = "RTCCodec_video_96".to_string();
     video_in.on_rtp_received(12, 1200, now);
@@ -1360,7 +1384,7 @@ fn test_stats_selector_simulcast_sender() {
         Some("l"), // low quality
         0,
         None,
-        0,
+        RTCRtpTransceiverId(0),
     );
     low.on_rtp_sent(12, 400, now);
 
@@ -1371,7 +1395,7 @@ fn test_stats_selector_simulcast_sender() {
         Some("m"), // medium quality
         1,
         None,
-        0,
+        RTCRtpTransceiverId(0),
     );
     mid.on_rtp_sent(12, 800, now);
 
@@ -1382,7 +1406,7 @@ fn test_stats_selector_simulcast_sender() {
         Some("h"), // high quality
         2,
         None,
-        0,
+        RTCRtpTransceiverId(0),
     );
     high.on_rtp_sent(12, 1200, now);
 
@@ -1394,7 +1418,7 @@ fn test_stats_selector_simulcast_sender() {
         None,
         0,
         None,
-        1,
+        RTCRtpTransceiverId(1),
     );
 
     // Get sender 0's stats (should include all 3 simulcast layers)
@@ -1438,7 +1462,7 @@ fn test_stats_selector_transceiver_isolation() {
             None,
             0,
             None,
-            i as usize,
+            RTCRtpTransceiverId(i as usize),
         );
         master.get_or_create_inbound_rtp_streams(
             200000000 + i,
@@ -1447,7 +1471,7 @@ fn test_stats_selector_transceiver_isolation() {
             &format!("mid-{}", i),
             None,
             None,
-            i as usize,
+            RTCRtpTransceiverId(i as usize),
         );
     }
 

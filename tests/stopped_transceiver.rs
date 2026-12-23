@@ -139,12 +139,12 @@ fn unassociated_stops_do_not_create_sections() -> Result<()> {
 fn a_new_transceiver_recycles_only_a_previously_rejected_slot() -> Result<()> {
     let (mut a, mut b) = (peer()?, peer()?);
     let old = a.add_transceiver_from_kind(RtpCodecKind::Video, None)?;
-    a.add_transceiver_from_kind(RtpCodecKind::Audio, None)?;
+    let kept = a.add_transceiver_from_kind(RtpCodecKind::Audio, None)?;
     exchange(&mut a, &mut b)?;
     a.rtp_transceiver(old).unwrap().stop()?;
     exchange(&mut a, &mut b)?;
-    assert_eq!(a.get_transceivers().collect::<Vec<_>>(), [1]);
-    assert!(a.rtp_transceiver(1).is_some());
+    assert_eq!(a.get_transceivers().collect::<Vec<_>>(), [kept]);
+    assert!(a.rtp_transceiver(kept).is_some());
     let new = a.add_transceiver_from_kind(RtpCodecKind::Video, None)?;
     a.create_data_channel("chat", None)?;
     let answer = exchange(&mut a, &mut b)?;

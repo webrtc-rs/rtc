@@ -31,7 +31,7 @@ pub(crate) struct DataChannelRegistry {
     by_stream: HashMap<StreamId, RTCDataChannelId>,
 
     /// Monotonic handle counter. Never decremented, never reused.
-    next_handle: RTCDataChannelId,
+    next_handle: usize,
 }
 
 impl DataChannelRegistry {
@@ -55,7 +55,7 @@ impl DataChannelRegistry {
     /// Issuing handles in increasing order also means ascending handle order *is* creation
     /// order, which [`Self::pending_stream_id_handles`] relies on.
     pub(crate) fn insert(&mut self, mut data_channel: RTCDataChannelInternal) -> RTCDataChannelId {
-        let handle = self.next_handle;
+        let handle = RTCDataChannelId(self.next_handle);
         self.next_handle += 1;
 
         // The channel carries its own handle: `pending_stream_id_handles` and the close path
@@ -138,7 +138,7 @@ impl DataChannelRegistry {
             .filter(|dc| dc.stream_id.is_none())
             .map(|dc| dc.id)
             .collect();
-        handles.sort_unstable();
+        handles.sort_unstable_by_key(|handle| handle.0);
         handles
     }
 
@@ -239,7 +239,7 @@ impl DataChannelRegistry {
     pub(crate) fn drain(&mut self) -> Vec<RTCDataChannelInternal> {
         self.by_stream.clear();
         let mut channels: Vec<_> = self.channels.drain().map(|(_, channel)| channel).collect();
-        channels.sort_by_key(|channel| channel.id);
+        channels.sort_by_key(|channel| channel.id.0);
         channels
     }
 }

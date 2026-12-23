@@ -41,7 +41,7 @@ use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
 use rtc::sansio::Protocol;
 use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
 use rtc::statistics::StatsSelector;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
@@ -109,8 +109,8 @@ struct Outcome {
     offer_role: RTCDtlsRole,
     answer_role: RTCDtlsRole,
     /// Channel handle -> label, for every channel each peer saw open.
-    offer_open: BTreeMap<RTCDataChannelId, String>,
-    answer_open: BTreeMap<RTCDataChannelId, String>,
+    offer_open: HashMap<RTCDataChannelId, String>,
+    answer_open: HashMap<RTCDataChannelId, String>,
     connected: bool,
 }
 
@@ -174,8 +174,8 @@ async fn connect(offer_cfg: RTCDtlsRole, answer_cfg: RTCDtlsRole) -> Result<Outc
     answer_pc.set_local_description(Instant::now(), answer.clone())?;
     offer_pc.set_remote_description(Instant::now(), answer)?;
 
-    let mut offer_open: BTreeMap<RTCDataChannelId, String> = BTreeMap::new();
-    let mut answer_open: BTreeMap<RTCDataChannelId, String> = BTreeMap::new();
+    let mut offer_open: HashMap<RTCDataChannelId, String> = HashMap::new();
+    let mut answer_open: HashMap<RTCDataChannelId, String> = HashMap::new();
     let mut offer_connected = false;
     let mut answer_connected = false;
     // When both roles first became readable; starts the `CHANNEL_SETTLE` grace period.

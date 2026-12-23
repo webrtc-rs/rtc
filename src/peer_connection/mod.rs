@@ -2081,7 +2081,7 @@ impl RTCPeerConnection {
         self.rtp_transceivers
             .iter()
             .enumerate()
-            .filter_map(|(id, t)| (!t.retired()).then_some(id))
+            .filter_map(|(id, t)| (!t.retired()).then_some(RTCRtpTransceiverId(id)))
     }
 
     /// Adds a media track to the peer connection.
@@ -2150,7 +2150,7 @@ impl RTCPeerConnection {
         if !codec_preferences.is_empty() {
             transceiver.set_derived_codecs(codec_preferences);
         }
-        Ok(RTCRtpSenderId(self.add_rtp_transceiver(transceiver)))
+        Ok(self.add_rtp_transceiver(transceiver).into())
     }
 
     /// Removes a track from the peer connection.
@@ -2419,7 +2419,11 @@ impl RTCPeerConnection {
     ///
     /// [`RTCRtpTransceiver`]: crate::rtp_transceiver::RTCRtpTransceiver
     pub fn rtp_transceiver(&mut self, id: RTCRtpTransceiverId) -> Option<RTCRtpTransceiver<'_>> {
-        if self.rtp_transceivers.get(id).is_some_and(|t| !t.retired()) {
+        if self
+            .rtp_transceivers
+            .get(id.0)
+            .is_some_and(|t| !t.retired())
+        {
             Some(RTCRtpTransceiver {
                 id,
                 peer_connection: self,
@@ -2767,7 +2771,7 @@ mod tests {
             vec![],
         );
         let sender_id = pc.add_track(track).expect("add track");
-        let receiver_id = RTCRtpReceiverId::from(sender_id.0);
+        let receiver_id = RTCRtpReceiverId(sender_id.0);
 
         assert!(pc.rtp_transceivers[sender_id.0].mid().is_none());
         assert!(
@@ -3440,7 +3444,7 @@ mod tests {
         // track is kept but disassociated (mid cleared) so a future offer can re-add it.
         assert_eq!(
             pc.get_transceivers().collect::<Vec<_>>(),
-            [0],
+            [RTCRtpTransceiverId(0)],
             "transceiver with a track attached via add_track must not be removed"
         );
         let kept = &pc.rtp_transceivers[0];
@@ -3548,7 +3552,7 @@ mod tests {
         // remote-created video transceiver must be gone.
         assert_eq!(
             pc.get_transceivers().collect::<Vec<_>>(),
-            [0],
+            [RTCRtpTransceiverId(0)],
             "the add_track transceiver must survive rollback; the remote one must be removed"
         );
         let kept = &pc.rtp_transceivers[0];

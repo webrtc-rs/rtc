@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use bytes::BytesMut;
-use rtc::data_channel::RTCDataChannelInit;
+use rtc::data_channel::{RTCDataChannelId, RTCDataChannelInit};
 use rtc::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
 use rtc::peer_connection::message::RTCMessage;
 use rtc::peer_connection::transport::{
@@ -68,7 +68,7 @@ fn deliver(to: &mut RTCPeerConnection, now: Instant, local: &str, peer: SocketAd
 }
 
 impl Net {
-    fn connected() -> Result<(Self, usize)> {
+    fn connected() -> Result<(Self, RTCDataChannelId)> {
         let now = Instant::now();
         let mut net = Net {
             now,
@@ -98,7 +98,7 @@ impl Net {
         Ok((net, id))
     }
 
-    fn send(&mut self, id: usize, text: &str) -> Result<()> {
+    fn send(&mut self, id: RTCDataChannelId, text: &str) -> Result<()> {
         let mut channel = self.offer.data_channel(id).expect("the channel");
         channel.send_text(self.now, text)?;
         Ok(())
