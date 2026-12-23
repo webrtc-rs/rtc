@@ -95,7 +95,6 @@ memchr = "2.1.1"
 socket2 = { version = "0.6", features = ["all"] }
 uuid = { version = "1", features = ["v4"] }
 unicase = "2.8"
-substring = "1.4.5"
 bitflags = "2.13"
 nix = { version = "0.31", default-features = false, features = ["net"] }
 winapi = { version = "0.3.9", features = [
