@@ -18,6 +18,7 @@ pub mod crypto_ccm;
 pub mod crypto_chacha20;
 /// AES-GCM authenticated encryption.
 pub mod crypto_gcm;
+mod self_signed;
 
 use std::convert::TryFrom;
 use std::sync::Arc;
@@ -33,9 +34,8 @@ use rustls::server::danger::ClientCertVerifier;
 use crypto::{
     PublicKey, PublicKeyEncoding, RTCCrypto, SignatureScheme as CryptoSignatureScheme, SigningKey,
 };
-#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
-use rcgen::KeyPair;
 
+use self::self_signed::{complete_params, self_sign};
 use crate::curve::named_curve::*;
 use crate::record_layer::record_layer_header::*;
 use crate::signature_hash_algorithm::{HashAlgorithm, SignatureAlgorithm, SignatureHashAlgorithm};
@@ -68,40 +68,60 @@ pub struct Certificate {
 }
 
 impl Certificate {
-    #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
-    /// Generates a self-signed certificate, importing its key into `provider`.
+    /// Generates a self-signed certificate with an ECDSA P-256 key of the provider.
     pub fn generate_self_signed(
         subject_alt_names: impl Into<Vec<String>>,
         crypto: &dyn RTCCrypto,
     ) -> Result<Self> {
-        // Pin P-256, the curve WebRTC peers conventionally use, rather than rely on rcgen's
-        // default, which changed from P-256 to P-384 in 0.14.11.
+        // P-256 is the curve WebRTC peers conventionally use.
         Self::generate_self_signed_with_alg(
             subject_alt_names,
-            &rcgen::PKCS_ECDSA_P256_SHA256,
+            CryptoSignatureScheme::EcdsaP256Sha256,
             crypto,
         )
     }
 
-    #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
-    /// Generates a self-signed certificate with `alg`, importing its key into `provider`.
+    /// Generates a self-signed certificate with a key of the provider for `scheme`.
     pub fn generate_self_signed_with_alg(
         subject_alt_names: impl Into<Vec<String>>,
-        alg: &'static rcgen::SignatureAlgorithm,
+        scheme: CryptoSignatureScheme,
         crypto: &dyn RTCCrypto,
     ) -> Result<Self> {
         let params = rcgen::CertificateParams::new(subject_alt_names)
             .map_err(|error| Error::Other(error.to_string()))?;
-        let key_pair =
-            rcgen::KeyPair::generate_for(alg).map_err(|error| Error::Other(error.to_string()))?;
-        let cert = params
-            .self_signed(&key_pair)
-            .map_err(|error| Error::Other(error.to_string()))?;
+        Self::generate_from_params(params, scheme, crypto)
+    }
 
-        Ok(Certificate {
-            certificate: vec![cert.der().to_owned()],
-            private_key: CryptoPrivateKey::from_key_pair(&key_pair, crypto)?,
-        })
+    /// Generates the self-signed certificate that `params` describes, with a key of the provider
+    /// for `scheme`. A serial number and a key identifier that `params` lacks are made from the
+    /// hash of the key.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the provider cannot make a key for `scheme`, or if `params` cannot be encoded.
+    pub fn generate_from_params(
+        mut params: rcgen::CertificateParams,
+        scheme: CryptoSignatureScheme,
+        crypto: &dyn RTCCrypto,
+    ) -> Result<Self> {
+        let signing_key = crypto.generate_signing_key(scheme).map_err(crypto_error)?;
+        complete_params(&mut params, scheme, &signing_key, crypto)?;
+        Self::self_signed(params, scheme, signing_key)
+    }
+
+    /// Builds the self-signed certificate that `params` describes around an existing key.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the key cannot sign with `scheme`, or if `params` cannot be encoded. `params` needs
+    /// a serial number, unless the application enables a cryptographic backend of rcgen.
+    pub fn self_signed(
+        params: rcgen::CertificateParams,
+        scheme: CryptoSignatureScheme,
+        signing_key: Arc<dyn SigningKey>,
+    ) -> Result<Self> {
+        let certificate = self_sign(&params, scheme, signing_key.clone())?;
+        Ok(Self::from_signing_key(vec![certificate], signing_key))
     }
 
     /// Parses a PEM certificate and imports its PKCS#8 key into `crypto`.
@@ -229,27 +249,6 @@ impl std::fmt::Debug for CryptoPrivateKey {
 }
 
 impl CryptoPrivateKey {
-    /// Imports an rcgen key pair into an explicit provider.
-    #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
-    pub fn from_key_pair(key_pair: &KeyPair, crypto: &dyn RTCCrypto) -> Result<Self> {
-        let serialized_der = key_pair.serialize_der();
-        let scheme = if key_pair.is_compatible(&rcgen::PKCS_ED25519) {
-            CryptoSignatureScheme::Ed25519
-        } else if key_pair.is_compatible(&rcgen::PKCS_ECDSA_P256_SHA256) {
-            CryptoSignatureScheme::EcdsaP256Sha256
-        } else if key_pair.is_compatible(&rcgen::PKCS_ECDSA_P384_SHA384) {
-            CryptoSignatureScheme::EcdsaP384Sha384
-        } else if key_pair.is_compatible(&rcgen::PKCS_RSA_SHA256) {
-            CryptoSignatureScheme::RsaPkcs1Sha256
-        } else {
-            return Err(Error::Other("Unsupported key_pair".to_owned()));
-        };
-        let signing_key = crypto
-            .import_signing_key(scheme, &serialized_der)
-            .map_err(crypto_error)?;
-        Ok(Self { signing_key })
-    }
-
     /// Wraps a provider-neutral, potentially non-exportable signing key.
     pub fn from_signing_key(signing_key: Arc<dyn SigningKey>) -> Self {
         Self { signing_key }
@@ -532,7 +531,7 @@ mod test {
         let provider = crypto::default_provider().map_err(crypto_error)?;
         let cert = Certificate::generate_self_signed_with_alg(
             vec!["webrtc.rs".to_owned()],
-            &rcgen::PKCS_ECDSA_P384_SHA384,
+            CryptoSignatureScheme::EcdsaP384Sha384,
             provider.crypto(),
         )?;
 

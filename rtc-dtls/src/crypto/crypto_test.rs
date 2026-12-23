@@ -240,7 +240,7 @@ fn test_certificate_verify() -> Result<()> {
     //test ED25519
     let certificate_ed25519 = Certificate::generate_self_signed_with_alg(
         vec!["localhost".to_owned()],
-        &rcgen::PKCS_ED25519,
+        crypto::SignatureScheme::Ed25519,
         crypto::default_provider().map_err(crypto_error)?.crypto(),
     )?;
     let ed25519_algorithm = SignatureHashAlgorithm {
@@ -467,7 +467,7 @@ fn test_p384_certificate_signs_and_verifies_certificate_verify() -> Result<()> {
     let provider = crypto::default_provider().map_err(crypto_error)?;
     let certificate = Certificate::generate_self_signed_with_alg(
         vec!["localhost".to_owned()],
-        &rcgen::PKCS_ECDSA_P384_SHA384,
+        crypto::SignatureScheme::EcdsaP384Sha384,
         provider.crypto(),
     )?;
     let public_key = certificate.private_key.signing_key.public_key();
@@ -725,7 +725,7 @@ fn test_verify_ecdsa_rejects_a_certificate_key_that_is_not_ec() -> Result<()> {
     let provider = crypto::default_provider().map_err(crypto_error)?;
     let ed25519 = Certificate::generate_self_signed_with_alg(
         vec!["localhost".to_owned()],
-        &rcgen::PKCS_ED25519,
+        crypto::SignatureScheme::Ed25519,
         provider.crypto(),
     )?;
     assert_eq!(

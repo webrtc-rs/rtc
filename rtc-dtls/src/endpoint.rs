@@ -1502,7 +1502,7 @@ mod tests {
     fn p384_server(provider: Arc<dyn RTCCryptoProvider>) -> Result<Endpoint> {
         let certificate = Certificate::generate_self_signed_with_alg(
             vec!["localhost".to_owned()],
-            &rcgen::PKCS_ECDSA_P384_SHA384,
+            crypto::SignatureScheme::EcdsaP384Sha384,
             provider.crypto(),
         )?;
         let server_config = ConfigBuilder::default()
