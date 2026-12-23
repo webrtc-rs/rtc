@@ -818,3 +818,46 @@ fn test_crypto_ccm_explicit_nonce_is_epoch_and_sequence_number() -> Result<()> {
     }
     Ok(())
 }
+
+/// The curve is a part of the scheme in DTLS 1.3 (RFC 9846 section 4.3.3), but not in 1.2. The
+/// signatures are from OpenSSL, with a key on P-256.
+#[test]
+fn an_ecdsa_scheme_of_dtls13_names_the_curve() {
+    let unhex = |hex: &str| -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let certificate = unhex(
+        "3082014d3081f4a00302010202141e7e760af3b7a507a539d419375f69dd632f4fb9300a06082a86\
+         48ce3d040302300c310a300806035504030c01743020170d3236313232333034323130305a180f32\
+         313236313132393034323130305a300c310a300806035504030c01743059301306072a8648ce3d02\
+         0106082a8648ce3d03010703420004774f82e4cc3094ba154cfef8a935fe676b71009896584a5012\
+         14fc533edaae45082db508076fe31979ad80c82bb0a1598e0f9c8721d66655834bbdcb5f3a1e8ea3\
+         323030301d0603551d0e04160414b6ccd1997539ce0ce19feee91f7ac1171bb46c84300f0603551d\
+         130101ff040530030101ff300a06082a8648ce3d0403020348003045022077c90e912428954b8aa1\
+         411e35e93313f56ee9b8d970773ea75cfb2332b03c86022100c1bb381451ebf031f73ebb7c533f51\
+         2d31bbd156ffdecd4ab1d29ed5c9bd1b74",
+    );
+    let with_sha256 = unhex(
+        "3045022040bbce8113275f86e227c6e558f5a59a3c16cb1fea6c25d6ad806f42c272a5a7022100a6\
+         9974d28eebb4c44825b0a8b71c45c71a1b9c32c9bdd2c6698d8b9dff8d3722",
+    );
+    let with_sha384 = unhex(
+        "3045022100fde7d63491ee2fea84ad349cf7657df5821b9bfc6638e8356ad9371de0dd29d2022006\
+         fc7b4eb3d16eb4333f555f0a1215ab511e97b236c6f6afdffee0243382118c",
+    );
+    let provider = crypto::default_provider().unwrap();
+    let chain = [certificate];
+    let verify = |scheme, signature: &[u8]| {
+        let content = b"signed content";
+        let crypto = provider.crypto();
+        verify_certificate_verify13(crypto, content, scheme, signature, &chain, false)
+    };
+    verify(SignatureScheme::EcdsaWithP256AndSha256, &with_sha256).unwrap();
+    assert_eq!(
+        verify(SignatureScheme::EcdsaWithP384AndSha384, &with_sha384),
+        Err(Error::ErrKeySignatureMismatch)
+    );
+}

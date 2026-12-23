@@ -138,6 +138,21 @@ impl SignatureScheme {
         )
     }
 
+    /// Whether a CertificateVerify of DTLS 1.3 may be made with it. The others are only for
+    /// certificates there (RFC 9846 section 4.3.3).
+    pub(crate) fn is_for_dtls13(self) -> bool {
+        matches!(
+            self,
+            Self::PssWithSha256
+                | Self::PssWithSha384
+                | Self::PssWithSha512
+                | Self::EcdsaWithP256AndSha256
+                | Self::EcdsaWithP384AndSha384
+                | Self::EcdsaWithP521AndSha512
+                | Self::Ed25519
+        )
+    }
+
     fn has_insecure_hash(self) -> bool {
         matches!(self, Self::Pkcs1WithSha1 | Self::EcdsaWithSha1)
     }
@@ -151,6 +166,13 @@ impl SignatureScheme {
 
 /// What is offered without [`ConfigBuilder::with_signature_schemes`](crate::config::ConfigBuilder::with_signature_schemes).
 /// RSA-PSS is not among them: only DTLS 1.3 needs it.
+/// What is offered in addition when DTLS 1.3 is allowed. An RSA key can sign with nothing else there.
+pub(crate) const RSA_PSS_SCHEMES: [SignatureScheme; 3] = [
+    SignatureScheme::PssWithSha256,
+    SignatureScheme::PssWithSha384,
+    SignatureScheme::PssWithSha512,
+];
+
 pub(crate) fn default_signature_schemes() -> Vec<SignatureScheme> {
     vec![
         SignatureScheme::EcdsaWithP256AndSha256,

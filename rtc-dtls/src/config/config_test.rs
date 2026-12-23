@@ -203,3 +203,94 @@ fn test_config_build_custom_maximum_retransmit_number() -> Result<()> {
 
     Ok(())
 }
+
+mod dtls13 {
+    use super::super::*;
+    use crypto::SignatureScheme as KeyScheme;
+
+    fn config() -> ConfigBuilder {
+        let provider = crypto::default_provider().unwrap();
+        let certificate =
+            Certificate::generate_self_signed(vec!["localhost".to_owned()], provider.crypto());
+        ConfigBuilder::default()
+            .with_crypto_provider(provider)
+            .with_version_range(DtlsVersion::V1_3, DtlsVersion::V1_3)
+            .with_certificates(vec![certificate.unwrap()])
+            .with_insecure_skip_verify(true)
+    }
+
+    fn suites(config: &HandshakeConfig) -> Vec<CipherSuiteId> {
+        let suites = config.local_cipher_suites13.iter();
+        suites.map(|suite| suite.id).collect()
+    }
+
+    #[test]
+    fn the_default_is_dtls12_only() {
+        let config = config()
+            .with_version_range(DtlsVersion::V1_2, DtlsVersion::V1_2)
+            .build(false, None)
+            .unwrap();
+        assert!(config.local_cipher_suites13.is_empty());
+        assert!(!config.local_cipher_suites.is_empty());
+        assert_eq!(config.local_named_curves[0], NamedCurve::P256);
+        assert!(!config.local_signature_schemes.contains(&RSA_PSS_SCHEMES[0]));
+        assert_eq!(ConfigBuilder::default().max_version, DtlsVersion::V1_2);
+    }
+
+    #[test]
+    fn dtls13_has_defaults_of_its_own() {
+        for is_client in [true, false] {
+            let config = config().build(is_client, None).unwrap();
+            assert!(config.local_cipher_suites.is_empty());
+            assert_eq!(config.local_cipher_suites13, CipherSuite13::DEFAULT);
+            assert_eq!(
+                config.local_named_curves,
+                [NamedCurve::X25519, NamedCurve::P256, NamedCurve::P384]
+            );
+            assert_eq!(config.cookie_exchange, CookieExchange::Always);
+            for scheme in RSA_PSS_SCHEMES {
+                assert!(config.local_signature_schemes.contains(&scheme));
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_of_suites_needs_one_of_dtls13() {
+        let dtls12 = CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256;
+        let dtls13 = CipherSuiteId::Tls_Aes_256_Gcm_Sha384;
+        let build = |ids| config().with_cipher_suites(ids).build(true, None);
+        assert_eq!(suites(&build(vec![dtls12, dtls13]).unwrap()), [dtls13]);
+        assert_eq!(
+            build(vec![dtls12]).err(),
+            Some(Error::ErrNoAvailableCipherSuites)
+        );
+    }
+
+    #[test]
+    fn what_does_not_work_is_an_error() {
+        let mixed = config().with_version_range(DtlsVersion::V1_2, DtlsVersion::V1_3);
+        assert!(mixed.build(true, None).is_err());
+        let psk = config().with_psk(Some(Arc::new(|_: &[u8]| Ok(vec![1]))));
+        assert!(psk.build(true, None).is_err());
+        // The only scheme is one for certificates.
+        let old = vec![SignatureScheme::Pkcs1WithSha256];
+        let server = config().with_signature_schemes(old).build(false, None);
+        assert_eq!(server.err(), Some(Error::ErrNoAvailableSignatureSchemes));
+        // The key does not fit the schemes.
+        let p384 = vec![SignatureScheme::EcdsaWithP384AndSha384];
+        let server = config().with_signature_schemes(p384).build(false, None);
+        assert_eq!(server.err(), Some(Error::ErrNoAvailableSignatureSchemes));
+    }
+
+    #[test]
+    fn a_server_may_have_a_p384_key() {
+        let provider = crypto::default_provider().unwrap();
+        let certificate = Certificate::generate_self_signed_with_alg(
+            vec!["localhost".to_owned()],
+            KeyScheme::EcdsaP384Sha384,
+            provider.crypto(),
+        );
+        let server = config().with_certificates(vec![certificate.unwrap()]);
+        server.build(false, None).unwrap();
+    }
+}

@@ -24,7 +24,7 @@ use std::collections::VecDeque;
 
 use shared::{error::*, replay_detector::*};
 
-use super::{Datagram, MAX_EARLY_BYTES, MAX_EARLY_RECORDS};
+use super::{Datagram, early_queue_has_room};
 use crate::config::HandshakeConfig;
 use bytes::BytesMut;
 use log::*;
@@ -1026,11 +1026,6 @@ impl Conn12 {
     pub(crate) fn get_local_epoch(&self) -> u16 {
         self.state.local_epoch
     }
-}
-
-/// Whether a queue holding records of the sizes in `queued` may take one more of `size` bytes.
-fn early_queue_has_room(queued: impl ExactSizeIterator<Item = usize>, size: usize) -> bool {
-    queued.len() < MAX_EARLY_RECORDS && queued.sum::<usize>() + size <= MAX_EARLY_BYTES
 }
 
 /// Joins `records`, each with whether it belongs to the handshake, into datagrams of the MTU.

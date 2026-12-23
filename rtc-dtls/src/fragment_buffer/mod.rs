@@ -150,6 +150,8 @@ pub(crate) struct Stored {
     pub(crate) is_new: bool,
     /// Whether something before it is missing.
     pub(crate) is_out_of_order: bool,
+    /// The highest message sequence number in it.
+    pub(crate) last_message_sequence: u16,
 }
 
 pub(crate) struct FragmentBuffer {
@@ -222,6 +224,9 @@ impl FragmentBuffer {
     /// None of it is stored then.
     pub(crate) fn push_content(&mut self, epoch: u64, content: &[u8]) -> Result<Stored> {
         let fragments = parse_fragments(content)?;
+        if fragments.is_empty() {
+            return Err(Error::ErrEmptyFragment);
+        }
         let new_size = self.size + content.len();
         if new_size >= FRAGMENT_BUFFER_MAX_SIZE {
             return Err(Error::ErrFragmentBufferOverflow {
@@ -233,16 +238,35 @@ impl FragmentBuffer {
             is_complete: true,
             is_new: false,
             is_out_of_order: false,
+            last_message_sequence: 0,
         };
         for (header, data) in fragments {
             let was_held = self.holds(epoch, &header);
             stored.is_out_of_order |= !was_held && self.is_ahead(&header);
             self.insert(epoch, &header, data);
             let is_held = self.holds(epoch, &header);
+            stored.last_message_sequence =
+                stored.last_message_sequence.max(header.message_sequence);
             stored.is_complete &= is_held;
             stored.is_new |= is_held && !was_held;
         }
         Ok(stored)
+    }
+
+    /// The highest message sequence number in the content of a DTLS 1.3 handshake record, if all its
+    /// messages were taken before.
+    pub(crate) fn last_processed(&self, content: &[u8]) -> Option<u16> {
+        let fragments = parse_fragments(content).ok()?;
+        fragments
+            .iter()
+            .map(|(header, _)| header.message_sequence)
+            .max()
+            .filter(|last| u32::from(*last) < self.current_message_sequence_number)
+    }
+
+    /// The sequence number of the message that is due.
+    pub(crate) fn next_message_sequence(&self) -> u32 {
+        self.current_message_sequence_number
     }
 
     /// Whether the content of a fragment is there, or its message was already taken.

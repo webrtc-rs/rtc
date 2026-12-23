@@ -247,6 +247,17 @@ impl TrafficKeys {
             .is_some_and(|current| current.failed >= KEY_UPDATE_AFTER_FAILED)
     }
 
+    /// Moves the counters of the current keys close to where an update is due.
+    #[cfg(test)]
+    pub(crate) fn almost_use_up(&mut self) {
+        if let Some(write) = self.write.last_mut() {
+            write.sealed = KEY_UPDATE_AFTER_SEALED - 2;
+        }
+        if let Some(read) = self.read.last_mut() {
+            read.failed = KEY_UPDATE_AFTER_FAILED - 2;
+        }
+    }
+
     /// Makes a record with the next number of `epoch`.
     ///
     /// # Errors

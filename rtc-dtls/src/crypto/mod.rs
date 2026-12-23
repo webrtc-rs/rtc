@@ -407,6 +407,35 @@ pub(crate) fn verify_certificate_verify(
     )
 }
 
+/// Verifies a CertificateVerify of DTLS 1.3, where an ECDSA scheme names the curve of the key as well
+/// (RFC 9846 section 4.3.3).
+pub(crate) fn verify_certificate_verify13(
+    crypto: &dyn crypto::RTCCrypto,
+    content: &[u8],
+    scheme: SignatureScheme,
+    signature: &[u8],
+    raw_certificates: &[Vec<u8>],
+    insecure_verification: bool,
+) -> Result<()> {
+    if scheme.is_ecdsa() {
+        let certificate = raw_certificates.first().ok_or(Error::ErrLengthMismatch)?;
+        let (_, certificate) = x509_parser::parse_x509_certificate(certificate)
+            .map_err(|error| Error::Other(error.to_string()))?;
+        let subject_pki = &certificate.tbs_certificate.subject_pki;
+        if ecdsa_verification_scheme(subject_pki, scheme)? != scheme.crypto_scheme()? {
+            return Err(Error::ErrKeySignatureMismatch);
+        }
+    }
+    verify_signature(
+        crypto,
+        content,
+        scheme,
+        signature,
+        raw_certificates,
+        insecure_verification,
+    )
+}
+
 pub(crate) fn load_certs(raw_certificates: &[Vec<u8>]) -> Result<Vec<CertificateDer<'static>>> {
     if raw_certificates.is_empty() {
         return Err(Error::ErrLengthMismatch);

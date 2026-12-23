@@ -2,10 +2,10 @@
 #![warn(missing_docs)]
 #![allow(dead_code)]
 
-//! DTLS 1.2 for the Sans-I/O WebRTC stack.
+//! DTLS 1.2 and 1.3 for the Sans-I/O WebRTC stack.
 //!
-//! An implementation of Datagram Transport Layer Security ([RFC 6347]) with the extensions
-//! WebRTC requires: DTLS-SRTP key export ([RFC 5764]), extended master secret
+//! An implementation of Datagram Transport Layer Security ([RFC 6347], [RFC 9147]) with the
+//! extensions WebRTC requires: DTLS-SRTP key export ([RFC 5764]), extended master secret
 //! ([RFC 7627]), and elliptic-curve cipher suites ([RFC 4492], [RFC 5289]). It secures the
 //! media and data-channel path: SRTP keying material comes out of the DTLS handshake, and
 //! SCTP data channels run over the DTLS association itself.
@@ -46,6 +46,7 @@
 //! [`rtc`](https://docs.rs/rtc) crate drives it as one layer of the peer-connection
 //! pipeline.
 //!
+//! [RFC 9147]: https://datatracker.ietf.org/doc/html/rfc9147
 //! [RFC 6347]: https://datatracker.ietf.org/doc/html/rfc6347
 //! [RFC 5764]: https://datatracker.ietf.org/doc/html/rfc5764
 //! [RFC 7627]: https://datatracker.ietf.org/doc/html/rfc7627

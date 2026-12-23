@@ -9,15 +9,17 @@
 //! of these per remote address.
 
 pub(crate) mod v12;
+mod v13;
 
-use crate::config::HandshakeConfig;
+use crate::config::{DtlsVersion, HandshakeConfig};
 use crate::curve::named_curve::NamedCurve;
 use crate::state::State;
 use bytes::BytesMut;
-use shared::error::Result;
+use shared::error::{Error, Result};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use v12::Conn12;
+use v13::Conn13;
 
 pub(crate) const INITIAL_TICKER_INTERVAL: Duration = Duration::from_secs(1);
 pub(crate) const COOKIE_LENGTH: usize = 20;
@@ -82,30 +84,37 @@ pub struct DTLSConn {
 
 enum Protocol {
     V12(Box<Conn12>),
+    V13(Box<Conn13>),
 }
 
 impl DTLSConn {
     /// Creates a connection in the given role, ready to handshake.
     ///
-    /// An `initial_state` is that of a handshake which has completed before.
+    /// An `initial_state` is that of a DTLS 1.2 handshake which has completed before.
     pub fn new(
         handshake_config: Arc<HandshakeConfig>,
         is_client: bool,
         initial_state: Option<State>,
     ) -> Self {
-        Self {
-            protocol: Protocol::V12(Box::new(Conn12::new(
+        let is_dtls13 =
+            initial_state.is_none() && handshake_config.min_version == DtlsVersion::V1_3;
+        let protocol = if is_dtls13 {
+            Protocol::V13(Box::new(Conn13::new(handshake_config, is_client)))
+        } else {
+            Protocol::V12(Box::new(Conn12::new(
                 handshake_config,
                 is_client,
                 initial_state,
-            ))),
-        }
+            )))
+        };
+        Self { protocol }
     }
 
     /// Begins the handshake: a client gets its ClientHello to send.
     pub(crate) fn start(&mut self, now: Instant) -> Result<()> {
         match &mut self.protocol {
             Protocol::V12(conn) => conn.handshake(now),
+            Protocol::V13(conn) => conn.start(now),
         }
     }
 
@@ -121,6 +130,7 @@ impl DTLSConn {
     pub fn read(&mut self, now: Instant, buf: &[u8]) -> Result<()> {
         match &mut self.protocol {
             Protocol::V12(conn) => conn.read(now, buf),
+            Protocol::V13(conn) => conn.read(now, buf),
         }
     }
 
@@ -128,6 +138,7 @@ impl DTLSConn {
     pub fn incoming_application_data(&mut self) -> Option<BytesMut> {
         match &mut self.protocol {
             Protocol::V12(conn) => conn.incoming_application_data(),
+            Protocol::V13(conn) => conn.incoming_application_data(),
         }
     }
 
@@ -140,6 +151,7 @@ impl DTLSConn {
     pub(crate) fn outgoing_datagram(&mut self) -> Option<Datagram> {
         match &mut self.protocol {
             Protocol::V12(conn) => conn.outgoing_datagram(),
+            Protocol::V13(conn) => conn.outgoing_datagram(),
         }
     }
 
@@ -147,10 +159,25 @@ impl DTLSConn {
     ///
     /// # Errors
     ///
-    /// Fails if the connection is closed.
-    pub fn write(&mut self, p: &[u8]) -> Result<()> {
+    /// Fails if the connection is closed. With DTLS 1.3, it also fails if `p` is longer than 2^14
+    /// bytes, or if the keys have reached their limit and the peer does not answer an update.
+    pub fn write(&mut self, now: Instant, p: &[u8]) -> Result<()> {
         match &mut self.protocol {
             Protocol::V12(conn) => conn.write(p),
+            Protocol::V13(conn) => conn.write(now, p),
+        }
+    }
+
+    /// Changes the keys of both directions (RFC 9147 section 8). DTLS 1.3 does that by itself
+    /// before they reach their limits.
+    ///
+    /// # Errors
+    ///
+    /// Fails with DTLS 1.2, which cannot do that, or if the handshake is not complete.
+    pub fn update_keys(&mut self, now: Instant) -> Result<()> {
+        match &mut self.protocol {
+            Protocol::V12(_) => Err(Error::ErrUnsupportedProtocolVersion),
+            Protocol::V13(conn) => conn.update_keys(now),
         }
     }
 
@@ -158,6 +185,7 @@ impl DTLSConn {
     pub fn close(&mut self) {
         match &mut self.protocol {
             Protocol::V12(conn) => conn.close(),
+            Protocol::V13(conn) => conn.close(),
         }
     }
 
@@ -165,6 +193,7 @@ impl DTLSConn {
     pub fn poll_timeout(&self) -> Option<Instant> {
         match &self.protocol {
             Protocol::V12(conn) => conn.poll_timeout(),
+            Protocol::V13(conn) => conn.poll_timeout(),
         }
     }
 
@@ -178,6 +207,7 @@ impl DTLSConn {
     pub fn handle_timeout(&mut self, now: Instant) -> Result<()> {
         match &mut self.protocol {
             Protocol::V12(conn) => conn.handle_timeout(now),
+            Protocol::V13(conn) => conn.handle_timeout(now),
         }
     }
 
@@ -185,6 +215,7 @@ impl DTLSConn {
     pub(crate) fn restart_retransmit_timer(&mut self, now: Instant) {
         match &mut self.protocol {
             Protocol::V12(conn) => conn.restart_retransmit_timer(now),
+            Protocol::V13(conn) => conn.restart_retransmit_timer(now),
         }
     }
 
@@ -192,12 +223,14 @@ impl DTLSConn {
     pub fn connection_state(&self) -> &State {
         match &self.protocol {
             Protocol::V12(conn) => conn.connection_state(),
+            Protocol::V13(conn) => conn.connection_state(),
         }
     }
 
     pub(crate) fn is_handshake_completed(&self) -> bool {
         match &self.protocol {
             Protocol::V12(conn) => conn.is_handshake_completed(),
+            Protocol::V13(conn) => conn.is_handshake_completed(),
         }
     }
 
@@ -205,6 +238,7 @@ impl DTLSConn {
     pub(crate) fn is_closed_by_peer(&self) -> bool {
         match &self.protocol {
             Protocol::V12(conn) => conn.closed_by_peer,
+            Protocol::V13(conn) => conn.closed_by_peer,
         }
     }
 
@@ -212,6 +246,7 @@ impl DTLSConn {
     pub(crate) fn v12(&self) -> &Conn12 {
         match &self.protocol {
             Protocol::V12(conn) => conn,
+            Protocol::V13(_) => panic!("not DTLS 1.2"),
         }
     }
 
@@ -219,6 +254,12 @@ impl DTLSConn {
     pub(crate) fn v12_mut(&mut self) -> &mut Conn12 {
         match &mut self.protocol {
             Protocol::V12(conn) => conn,
+            Protocol::V13(_) => panic!("not DTLS 1.2"),
         }
     }
+}
+
+/// Whether a queue holding records of the sizes in `queued` may take one more of `size` bytes.
+fn early_queue_has_room(queued: impl ExactSizeIterator<Item = usize>, size: usize) -> bool {
+    queued.len() < MAX_EARLY_RECORDS && queued.sum::<usize>() + size <= MAX_EARLY_BYTES
 }

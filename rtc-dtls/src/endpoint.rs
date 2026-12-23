@@ -244,7 +244,7 @@ impl Endpoint {
     /// Fails if there is no association with `remote`, or its handshake has not completed.
     pub fn write(&mut self, now: Instant, remote: SocketAddr, data: &[u8]) -> Result<()> {
         if let Some(conn) = self.connections.get_mut(&remote) {
-            conn.write(data)?;
+            conn.write(now, data)?;
             while let Some(payload) = conn.outgoing_raw_packet() {
                 self.transmits.push_back(TransportMessage::new(
                     now,
@@ -256,6 +256,29 @@ impl Endpoint {
         } else {
             Err(Error::InvalidRemoteAddress(remote))
         }
+    }
+
+    /// Changes the keys of both directions of `remote`'s association (RFC 9147 section 8). DTLS 1.3
+    /// does that by itself before they reach their limits.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no association with `remote`, it uses DTLS 1.2, or its handshake has not
+    /// completed.
+    pub fn update_keys(&mut self, now: Instant, remote: SocketAddr) -> Result<()> {
+        let conn = self
+            .connections
+            .get_mut(&remote)
+            .ok_or(Error::InvalidRemoteAddress(remote))?;
+        let result = conn.update_keys(now);
+        while let Some(payload) = conn.outgoing_raw_packet() {
+            self.transmits.push_back(TransportMessage::new(
+                now,
+                TransportContext::new(self.local_addr, remote, self.transport_protocol),
+                payload,
+            ));
+        }
+        result
     }
 
     /// Advances `remote`'s association to `now`, driving handshake retransmissions.

@@ -1,4 +1,5 @@
 use super::*;
+use crate::conn::{MAX_EARLY_BYTES, MAX_EARLY_RECORDS};
 
 /*use crate::cipher_suite::cipher_suite_aes_128_gcm_sha256::*;
 use crate::cipher_suite::*;

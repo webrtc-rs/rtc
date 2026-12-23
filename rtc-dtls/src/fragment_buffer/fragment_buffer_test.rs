@@ -400,22 +400,20 @@ fn content(fragments: &[TestFragment<'_>]) -> Vec<u8> {
     record(fragments)[RECORD_LAYER_HEADER_SIZE..].to_vec()
 }
 
-fn stored(is_complete: bool, is_new: bool, is_out_of_order: bool) -> Stored {
-    Stored {
-        is_complete,
-        is_new,
-        is_out_of_order,
-    }
+/// Whether a record is complete, new and out of order.
+fn flags(stored: Stored) -> [bool; 3] {
+    [stored.is_complete, stored.is_new, stored.is_out_of_order]
 }
 
 #[test]
 fn test_push_content_tells_what_to_acknowledge() -> Result<()> {
     let mut f = FragmentBuffer::with_window();
-    let mut push = |fragments: &[TestFragment<'_>]| f.push_content(2, &content(fragments));
-    let next = stored(true, true, false);
-    let early = stored(true, true, true);
-    let repeated = stored(true, false, false);
-    let dropped = stored(false, false, false);
+    let mut push =
+        |fragments: &[TestFragment<'_>]| f.push_content(2, &content(fragments)).map(flags);
+    let next = [true, true, false];
+    let early = [true, true, true];
+    let repeated = [true, false, false];
+    let dropped = [false, false, false];
 
     assert_eq!(push(&[(0, 4, 0, &[1, 2])])?, next);
     assert_eq!(push(&[(0, 4, 0, &[1, 2])])?, repeated);
@@ -436,7 +434,8 @@ fn test_push_content_tells_what_to_acknowledge() -> Result<()> {
     let sequences: Vec<u16> =
         std::iter::from_fn(|| f.pop_message().map(|m| m.message_sequence)).collect();
     assert_eq!(sequences, [0, 1, 2, 3]);
-    assert_eq!(f.push_content(2, &content(&[(0, 4, 0, &[1])]))?, repeated);
+    let old = f.push_content(2, &content(&[(0, 4, 0, &[1]), (2, 0, 0, &[])]))?;
+    assert_eq!((flags(old), old.last_message_sequence), (repeated, 2));
     assert_size(&f);
 
     // None of a malformed record is taken.
@@ -467,7 +466,8 @@ fn test_window_moves_up_to_the_last_message() -> Result<()> {
     assert!(f.pop_message().is_none());
     // All were processed, so they are acknowledged when they come again.
     let last = content(&[(u16::MAX, 1, 0, &[1])]);
-    assert_eq!(f.push_content(3, &last)?, stored(true, false, false));
+    assert_eq!(f.last_processed(&last), Some(u16::MAX));
+    assert_eq!(flags(f.push_content(3, &last)?), [true, false, false]);
     assert!(f.cache.is_empty());
     Ok(())
 }
