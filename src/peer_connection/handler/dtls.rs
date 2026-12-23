@@ -71,7 +71,7 @@ impl<'a> DtlsHandler<'a> {
     /// Queues the `close_notify` for every connection and closes the endpoint. A no-op before
     /// DTLS has started or once the transport is closed.
     fn queue_close_notify(&mut self, now: Instant) -> Result<()> {
-        if self.ctx.dtls_transport.state == RTCDtlsTransportState::Closed {
+        if self.has_ended() {
             return Ok(());
         }
         let Some(dtls_endpoint) = self.ctx.dtls_transport.dtls_endpoint.as_mut() else {
@@ -82,7 +82,41 @@ impl<'a> DtlsHandler<'a> {
         Ok(())
     }
 
-    pub(super) fn start_client(&mut self, now: Instant) -> Result<()> {
+    /// Whether nothing more is exchanged on the transport.
+    fn has_ended(&self) -> bool {
+        matches!(
+            self.ctx.dtls_transport.state,
+            RTCDtlsTransportState::Closed | RTCDtlsTransportState::Failed
+        )
+    }
+
+    fn set_state(&mut self, state: RTCDtlsTransportState) {
+        self.ctx.dtls_transport.state_change(state);
+        self.stats.transport.on_dtls_state_changed(state);
+    }
+
+    /// Ends the transport because of an error (W3C webrtc-pc, "RTCDtlsTransport Interface"). The
+    /// application learns of it by the state of the connection.
+    fn fail(&mut self, now: Instant, err: &Error) {
+        if self.has_ended() {
+            return;
+        }
+        warn!("dtls transport failed: {err}");
+        self.set_state(RTCDtlsTransportState::Failed);
+        self.ctx.event_outs.push_back(TaggedRTCEventInternal {
+            now,
+            event: RTCEventInternal::DTLSFailed,
+        });
+    }
+
+    /// Starts the handshake of a client, once ICE has a path for it.
+    pub(super) fn start_client(&mut self, now: Instant) {
+        if let Err(err) = self.connect(now) {
+            self.fail(now, &err);
+        }
+    }
+
+    fn connect(&mut self, now: Instant) -> Result<()> {
         let transport = &mut self.ctx.dtls_transport;
         if let Some(config) = transport.dtls_handshake_config.take() {
             let endpoint = transport
@@ -230,12 +264,12 @@ impl<'a>
         if let RTCMessageInternal::Dtls(DTLSMessage::Raw(dtls_message)) = msg.message {
             debug!("recv dtls RAW {:?}", msg.transport.peer_addr);
 
-            // Once the transport is closed, by either side, nothing more is exchanged on it. A
+            // Once the transport has ended, by either side, nothing more is exchanged on it. A
             // late datagram (the peer's close_notify reply, say) must not reach an endpoint whose
             // connection is gone, where a server would take it for a new handshake.
-            if self.ctx.dtls_transport.state == RTCDtlsTransportState::Closed {
+            if self.has_ended() {
                 debug!(
-                    "drop dtls datagram from {:?} on a closed transport",
+                    "drop dtls datagram from {:?} on a transport that has ended",
                     msg.transport.peer_addr
                 );
                 return Ok(());
@@ -265,7 +299,17 @@ impl<'a>
             // A read can emit an alert even when it returns an error.
             Self::drain_transmits(dtls_endpoint, &mut self.ctx.write_outs);
 
-            for message in result? {
+            let events = match result {
+                Ok(events) => events,
+                // The state reports it. Another error is only of this datagram.
+                Err(err) if dtls_endpoint.has_failed(msg.transport.peer_addr) => {
+                    self.fail(msg.now, &err);
+                    return Ok(());
+                }
+                Err(err) => return Err(err),
+            };
+
+            for message in events {
                 match message {
                     EndpointEvent::HandshakeComplete => {
                         if let Some(state) =
@@ -284,13 +328,20 @@ impl<'a>
                                 state.cipher_suite_id().map(|id| id.to_string());
                             version_for_stats = state.version();
 
-                            let (local_srtp_context, remote_srtp_context) =
-                                DtlsHandler::update_srtp_contexts(
-                                    state,
-                                    &self.ctx.dtls_transport.replay_protection,
-                                    &self.ctx.dtls_transport.crypto_provider,
-                                )?;
-                            srtp_contexts = Some((local_srtp_context, remote_srtp_context));
+                            match DtlsHandler::update_srtp_contexts(
+                                state,
+                                &self.ctx.dtls_transport.replay_protection,
+                                &self.ctx.dtls_transport.crypto_provider,
+                            ) {
+                                Ok(contexts) => srtp_contexts = Some(contexts),
+                                // Without keys for media, the transport is of no use.
+                                Err(err) => {
+                                    dtls_endpoint.stop(msg.now, msg.transport.peer_addr);
+                                    Self::drain_transmits(dtls_endpoint, &mut self.ctx.write_outs);
+                                    self.fail(msg.now, &err);
+                                    return Ok(());
+                                }
+                            }
                         } else {
                             warn!(
                                 "Unable to find connection state for {}",
@@ -348,9 +399,7 @@ impl<'a>
             // with it (rtc#255).
             if peer_closed {
                 self.ctx.peer_closed = Some(msg.now);
-                self.ctx
-                    .dtls_transport
-                    .state_change(RTCDtlsTransportState::Closed);
+                self.set_state(RTCDtlsTransportState::Closed);
                 self.ctx.event_outs.push_back(TaggedRTCEventInternal {
                     now: msg.now,
                     event: RTCEventInternal::DTLSClosed,
@@ -414,11 +463,19 @@ impl<'a>
 
         let remotes: Vec<SocketAddr> = dtls_endpoint.get_connections_keys().copied().collect();
         let mut result = Ok(());
+        let mut failure = None;
         for remote in remotes {
-            result = result.and(dtls_endpoint.handle_timeout(remote, now));
+            match dtls_endpoint.handle_timeout(remote, now) {
+                Err(err) if dtls_endpoint.has_failed(remote) => failure = Some(err),
+                other => result = result.and(other),
+            }
         }
         // A timeout can emit an alert even when it returns an error.
         Self::drain_transmits(dtls_endpoint, &mut self.ctx.write_outs);
+        // The state reports it. An error here would stop the timers of the other handlers.
+        if let Some(err) = failure {
+            self.fail(now, &err);
+        }
         result
     }
 
@@ -440,7 +497,11 @@ impl<'a>
     }
 
     fn close(&mut self, _now: Instant) -> Result<()> {
-        self.ctx.dtls_transport.stop()
+        self.ctx.dtls_transport.stop()?;
+        self.stats
+            .transport
+            .on_dtls_state_changed(RTCDtlsTransportState::Closed);
+        Ok(())
     }
 }
 
