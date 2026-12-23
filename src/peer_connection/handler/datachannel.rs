@@ -234,6 +234,74 @@ impl<'a> DataChannelHandler<'a> {
         }
     }
 
+    /// Opens channel `id` on the association `association_handle`, which has come up: the W3C
+    /// "RTCSctpTransport connected procedure" for one channel. `SCTPHandshakeComplete` runs it
+    /// for the channels created before; `create_data_channel` for one created after.
+    ///
+    /// A negotiated channel has no DCEP handshake, so its data transport is ready at once, and it
+    /// is announced open. An in-band channel stays connecting until its `DATA_CHANNEL_ACK`
+    /// arrives in `handle_read`, with a deadline, so that a lost ACK cannot leave it connecting
+    /// for good.
+    fn open_on(
+        &mut self,
+        now: Instant,
+        id: RTCDataChannelId,
+        association_handle: usize,
+    ) -> Result<()> {
+        let dcep_handshake_timeout = self.dcep_handshake_timeout;
+        let dc = self
+            .data_channels
+            .get_mut(&id)
+            .ok_or(Error::ErrDataChannelNotExisted)?;
+        dc.dial(association_handle)?;
+        let negotiated = dc.negotiated;
+        if !negotiated {
+            dc.handshake_deadline = dcep_handshake_timeout.map(|timeout| now + timeout);
+        }
+        self.queue_writes_of(now, id)?;
+        if negotiated {
+            self.emit_data_channel_opened(now, TransportContext::default(), id)?;
+        }
+        Ok(())
+    }
+
+    /// Opens channel `id`, created once the association `association_handle` had come up; see
+    /// [`Self::open_on`].
+    ///
+    /// `now` is the newest instant the peer connection has been given. The application creates
+    /// the channel between its calls, and this handler only sees the instants that reach it, so
+    /// its own may be older: a datagram for another handler, say. The handshake deadline is set
+    /// from the newer of the two, so that it does not expire as soon as it is set.
+    pub(crate) fn open_on_connected(
+        &mut self,
+        now: Instant,
+        id: RTCDataChannelId,
+        association_handle: usize,
+    ) -> Result<()> {
+        self.ctx.observe(now);
+        let now = self.ctx.now;
+        self.open_on(now, id, association_handle)
+    }
+
+    /// Queues what channel `id` has written for SCTP.
+    fn queue_writes_of(&mut self, now: Instant, id: RTCDataChannelId) -> Result<()> {
+        use sansio::Protocol;
+        let data_channel = self
+            .data_channels
+            .get_mut(&id)
+            .and_then(|dc| dc.data_channel.as_mut())
+            .ok_or(Error::ErrDataChannelNotExisted)?;
+        while let Some(output) = data_channel.poll_write() {
+            debug!("send data channel message on opening or closing {id:?}");
+            self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
+                now,
+                transport: TransportContext::default(),
+                message: RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output)),
+            });
+        }
+        Ok(())
+    }
+
     /// Removes the channels [`Self::close_without_stream`] closed; see
     /// `DataChannelHandlerContext::closed_without_stream`.
     fn remove_closed_without_stream(&mut self) {
@@ -580,56 +648,37 @@ impl<'a>
                     .assign_stream_ids(self.dtls_role, self.max_channels)?;
                 self.fail_channels_without_a_stream(now, unassigned);
 
-                // Out-of-band negotiated channels have no DCEP handshake, so they are
-                // open immediately and fire the open event here. In-band channels stay
-                // connecting until their `DATA_CHANNEL_ACK` arrives in `handle_read`.
-                let mut opened = Vec::new();
-                for data_channel_internal in self.data_channels.values_mut() {
-                    // Only dial channels that have not been dialed yet. An in-band channel stays
-                    // Connecting after dialing, so the ready_state guard alone does not
-                    // exclude it from a second SCTPHandshakeComplete.
-                    if data_channel_internal.ready_state == RTCDataChannelState::Connecting
-                        && data_channel_internal.data_channel.is_none()
-                    {
-                        data_channel_internal.dial(association_handle)?;
-
-                        if data_channel_internal.negotiated {
-                            opened.push(data_channel_internal.id);
-                        } else {
-                            // In-band channels have a DCEP handshake to complete; arm a
-                            // deadline so a lost ACK cannot leave them Connecting forever.
-                            data_channel_internal.handshake_deadline =
-                                self.dcep_handshake_timeout.map(|timeout| now + timeout);
-                        }
-                    } else if data_channel_internal.ready_state == RTCDataChannelState::Closing
-                        && data_channel_internal.data_channel.is_none()
-                    {
-                        // A negotiated channel closed before the association came up: the peer
-                        // opens its side of the stream by itself, so the stream is reset now,
-                        // and the close completes when the peer answers. It never opened here.
-                        data_channel_internal.dial(association_handle)?;
-                        data_channel_internal.close()?;
-                    } else {
+                // Only channels not dialed yet: an in-band channel stays Connecting after
+                // dialing, so the ready_state alone does not exclude it from a second
+                // SCTPHandshakeComplete.
+                let mut to_open = Vec::new();
+                let mut closed_before = Vec::new();
+                for dc in self.data_channels.values() {
+                    if dc.data_channel.is_some() {
                         continue;
                     }
-
-                    let data_channel = data_channel_internal
-                        .data_channel
-                        .as_mut()
-                        .ok_or(Error::ErrDataChannelNotExisted)?;
-
-                    while let Some(output) = data_channel.poll_write() {
-                        debug!("send data channel message from handle_event");
-                        self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
-                            now,
-                            transport: TransportContext::default(),
-                            message: RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output)),
-                        });
+                    match dc.ready_state {
+                        RTCDataChannelState::Connecting => to_open.push(dc.id),
+                        RTCDataChannelState::Closing => closed_before.push(dc.id),
+                        _ => {}
                     }
                 }
-
-                for id in opened {
-                    self.emit_data_channel_opened(now, TransportContext::default(), id)?;
+                to_open.sort_unstable_by_key(|id| id.0);
+                closed_before.sort_unstable_by_key(|id| id.0);
+                for id in to_open {
+                    self.open_on(now, id, association_handle)?;
+                }
+                for id in closed_before {
+                    // A negotiated channel closed before the association came up: the peer
+                    // opens its side of the stream by itself, so the stream is reset now,
+                    // and the close completes when the peer answers. It never opened here.
+                    let dc = self
+                        .data_channels
+                        .get_mut(&id)
+                        .ok_or(Error::ErrDataChannelNotExisted)?;
+                    dc.dial(association_handle)?;
+                    dc.close()?;
+                    self.queue_writes_of(now, id)?;
                 }
             }
 
@@ -1382,6 +1431,72 @@ mod tests {
                 .unwrap();
             assert_eq!(handler.ctx.connected_association, expected);
         }
+    }
+
+    /// A channel created once the association is up is opened as the connected procedure opens
+    /// the channels created before: a negotiated one is announced open at once, and an in-band
+    /// one waits for its DATA_CHANNEL_ACK with a deadline, set from the newest instant the peer
+    /// connection has been given.
+    #[test]
+    fn a_channel_created_once_connected_opens_as_by_the_connected_procedure() {
+        let seen = Instant::now();
+        // The peer connection has been given a later instant than this handler has seen.
+        let now = seen + Duration::from_secs(3);
+        let timeout = Duration::from_secs(30);
+        let mut ctx = DataChannelHandlerContext::new(seen);
+        let (mut data_channels, handles) =
+            registry(vec![in_band_channel(2), negotiated_channel(3)]);
+        let mut stats = RTCStatsAccumulator::new();
+        {
+            let mut handler = DataChannelHandler::new(
+                &mut ctx,
+                &mut data_channels,
+                &mut stats,
+                Some(timeout),
+                RTCDtlsRole::Server,
+                None,
+            );
+            for handle in &handles {
+                handler.open_on_connected(now, *handle, 0).unwrap();
+            }
+        }
+
+        let in_band = data_channels.get(&handles[0]).unwrap();
+        assert_eq!(RTCDataChannelState::Connecting, in_band.ready_state);
+        assert_eq!(Some(now + timeout), in_band.handshake_deadline);
+        assert_eq!(
+            Some(RTCDataChannelState::Open),
+            data_channels.get(&handles[1]).map(|dc| dc.ready_state)
+        );
+        let opens: Vec<RTCDataChannelId> = ctx
+            .read_outs
+            .iter()
+            .filter_map(|m| match &m.message {
+                RTCMessageInternal::Dtls(DTLSMessage::DataChannel(app))
+                    if matches!(app.data_channel_event, DataChannelEvent::Open) =>
+                {
+                    Some(app.data_channel_id)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            vec![handles[1]],
+            opens,
+            "only the negotiated channel opens at once"
+        );
+        let written: Vec<StreamId> = ctx
+            .write_outs
+            .iter()
+            .filter_map(|m| match &m.message {
+                RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output)) => Some(output.stream().1),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            written.contains(&2) && written.contains(&3),
+            "both are opened on the association: {written:?}"
+        );
     }
 
     /// `emit_data_channel_opened` returns an error when the channel does not exist.

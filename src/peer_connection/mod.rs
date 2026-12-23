@@ -2016,12 +2016,19 @@ impl RTCPeerConnection {
 
             let data_channel = self
                 .data_channels
-                .get_mut(&id)
+                .get(&id)
                 .ok_or(Error::ErrDataChannelNotExisted)?;
             if data_channel.ready_state == RTCDataChannelState::Connecting
                 && data_channel.data_channel.is_none()
             {
-                data_channel.dial(handle)?;
+                // As the connected procedure would: a negotiated channel is announced open,
+                // and an in-band one waits for its DATA_CHANNEL_ACK with a deadline.
+                let now = self.pipeline_context.now;
+                self.get_datachannel_handler()
+                    .open_on_connected(now, id, handle)?;
+                // The open is a read message, as it must come before the channel's data. Deliver
+                // it, so that the next `poll_event` reports it rather than the next datagram.
+                self.pump_reads(None);
             }
         }
 
