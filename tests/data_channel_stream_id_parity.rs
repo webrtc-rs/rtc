@@ -80,7 +80,7 @@ fn peer_with_role(answering_dtls_role: RTCDtlsRole) -> Result<RTCPeerConnection>
 fn negotiated_role(pc: &mut RTCPeerConnection) -> RTCDtlsRole {
     pc.get_stats(Instant::now(), StatsSelector::None)
         .transport()
-        .map(|t| t.dtls_role)
+        .and_then(|t| t.dtls_role)
         .unwrap_or(RTCDtlsRole::Unspecified)
 }
 

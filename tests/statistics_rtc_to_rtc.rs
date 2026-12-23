@@ -308,7 +308,7 @@ async fn test_data_channel_statistics_collection() -> Result<()> {
     );
     let pc_stats = offer_stats.peer_connection().unwrap();
     assert!(
-        pc_stats.data_channels_opened >= 1,
+        pc_stats.data_channels_opened >= Some(1),
         "Should have at least 1 data channel opened"
     );
 
@@ -316,19 +316,24 @@ async fn test_data_channel_statistics_collection() -> Result<()> {
     let dc_stats: Vec<_> = offer_stats.data_channels().collect();
     assert!(!dc_stats.is_empty(), "Offer should have data channel stats");
     let dc = dc_stats[0];
-    assert_eq!(dc.label, dc_label, "Data channel label should match");
+    assert_eq!(
+        dc.label.as_deref(),
+        Some(dc_label),
+        "Data channel label should match"
+    );
     assert_eq!(
         dc.state,
         RTCDataChannelState::Open,
         "Data channel should be open"
     );
     assert_eq!(
-        dc.messages_sent, messages_to_send as u32,
+        dc.messages_sent,
+        Some(messages_to_send as u32),
         "Messages sent count should match"
     );
     assert!(
-        dc.bytes_sent >= (messages_to_send * message_size) as u64,
-        "Bytes sent should be at least {} but was {}",
+        dc.bytes_sent >= Some((messages_to_send * message_size) as u64),
+        "Bytes sent should be at least {} but was {:?}",
         messages_to_send * message_size,
         dc.bytes_sent
     );
@@ -341,12 +346,13 @@ async fn test_data_channel_statistics_collection() -> Result<()> {
     );
     let answer_dc = answer_dc_stats[0];
     assert_eq!(
-        answer_dc.messages_received, messages_to_send as u32,
+        answer_dc.messages_received,
+        Some(messages_to_send as u32),
         "Messages received count should match"
     );
     assert!(
-        answer_dc.bytes_received >= (messages_to_send * message_size) as u64,
-        "Bytes received should be at least {} but was {}",
+        answer_dc.bytes_received >= Some((messages_to_send * message_size) as u64),
+        "Bytes received should be at least {} but was {:?}",
         messages_to_send * message_size,
         answer_dc.bytes_received
     );
@@ -501,15 +507,15 @@ async fn test_transport_statistics_collection() -> Result<()> {
     log::info!("Transport stats:");
     log::info!("  - ICE state: {:?}", transport.ice_state);
     log::info!("  - DTLS state: {:?}", transport.dtls_state);
-    log::info!("  - Packets sent: {}", transport.packets_sent);
-    log::info!("  - Packets received: {}", transport.packets_received);
-    log::info!("  - Bytes sent: {}", transport.bytes_sent);
-    log::info!("  - Bytes received: {}", transport.bytes_received);
+    log::info!("  - Packets sent: {:?}", transport.packets_sent);
+    log::info!("  - Packets received: {:?}", transport.packets_received);
+    log::info!("  - Bytes sent: {:?}", transport.bytes_sent);
+    log::info!("  - Bytes received: {:?}", transport.bytes_received);
 
     // Verify transport state
     assert_eq!(
         transport.ice_state,
-        RTCIceTransportState::Connected,
+        Some(RTCIceTransportState::Connected),
         "ICE should be connected"
     );
     assert_eq!(
@@ -520,11 +526,11 @@ async fn test_transport_statistics_collection() -> Result<()> {
 
     // Verify packet counters are non-zero (connection establishment sends packets)
     assert!(
-        transport.packets_sent > 0,
+        transport.packets_sent > Some(0),
         "Should have sent packets during connection"
     );
     assert!(
-        transport.packets_received > 0,
+        transport.packets_received > Some(0),
         "Should have received packets during connection"
     );
 
@@ -688,7 +694,10 @@ async fn test_stats_report_completeness() -> Result<()> {
             }
             RTCStatsReportEntry::DataChannel(dc) => {
                 has_data_channel = true;
-                assert!(!dc.label.is_empty(), "Data channel should have a label");
+                assert!(
+                    dc.label.as_deref().is_some_and(|label| !label.is_empty()),
+                    "Data channel should have a label"
+                );
             }
             _ => {}
         }

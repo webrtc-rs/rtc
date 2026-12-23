@@ -23,6 +23,7 @@ use rtcp::header::{FORMAT_CCFB, PacketType};
 use rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
 use rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
 use rtcp::receiver_report::ReceiverReport;
+use rtcp::reception_report::ReceptionReport;
 use rtcp::sender_report::SenderReport;
 use rtcp::transport_feedbacks::transport_layer_nack::TransportLayerNack;
 use shared::error::{Error, Result};
@@ -58,6 +59,19 @@ impl InterceptorHandlerContext {
         self.has_muted_tracks = transceivers
             .iter()
             .any(|t| t.receiver().as_ref().is_some_and(|r| r.track_muted()));
+    }
+}
+
+/// The report blocks of a receiver report, or of a sender report: an endpoint that sends media puts
+/// them there (RFC 3550 section 6.4).
+fn report_blocks(packet: &dyn rtcp::Packet) -> &[ReceptionReport] {
+    let packet = packet.as_any();
+    if let Some(rr) = packet.downcast_ref::<ReceiverReport>() {
+        &rr.reports
+    } else if let Some(sr) = packet.downcast_ref::<SenderReport>() {
+        &sr.reports
+    } else {
+        &[]
     }
 }
 
@@ -130,25 +144,18 @@ impl<'a> InterceptorHandler<'a> {
                 // SR contains info about the remote sender
                 // Update inbound stream stats with remote sender info (if accumulator exists)
                 if let Some(stream) = self.stats.inbound_rtp_streams.get_mut(&sr.ssrc) {
-                    stream.on_rtcp_sr_received(sr.packet_count as u64, sr.octet_count as u64, now);
+                    stream.on_rtcp_sr_received(
+                        sr.packet_count as u64,
+                        sr.octet_count as u64,
+                        sr.ntp_time,
+                    );
                 }
             }
 
-            // Try to downcast to ReceiverReport
-            if let Some(rr) = packet.as_any().downcast_ref::<ReceiverReport>() {
-                // RR contains info about how the remote receiver is receiving our stream
-                for report in &rr.reports {
-                    if let Some(stream) = self.stats.outbound_rtp_streams.get_mut(&report.ssrc) {
-                        let fraction_lost = report.fraction_lost as f64 / 256.0;
-
-                        stream.on_rtcp_rr_received(
-                            report.last_sequence_number as u64,
-                            report.total_lost as i64,
-                            report.jitter as f64,
-                            fraction_lost,
-                            0.0, // RTT calculation would require additional tracking
-                        );
-                    }
+            // A report block says how the remote peer is receiving our stream
+            for report in report_blocks(packet.as_ref()) {
+                if let Some(stream) = self.stats.outbound_rtp_streams.get_mut(&report.ssrc) {
+                    stream.on_rtcp_report_received(report, now);
                 }
             }
 
@@ -178,7 +185,11 @@ impl<'a> InterceptorHandler<'a> {
     }
 
     /// Process outgoing RTCP packets and update stats
-    fn process_write_rtcp_for_stats(&mut self, rtcp_packets: &[Box<dyn rtcp::Packet>]) {
+    fn process_write_rtcp_for_stats(
+        &mut self,
+        rtcp_packets: &[Box<dyn rtcp::Packet>],
+        now: Instant,
+    ) {
         for packet in rtcp_packets {
             // Check for CCFB (Congestion Control Feedback) packets: PT=205, FMT=11
             let header = packet.header();
@@ -188,12 +199,17 @@ impl<'a> InterceptorHandler<'a> {
                 self.stats.transport.on_ccfb_sent();
             }
 
-            // Receiver Report sent - contains packets_lost and jitter for inbound streams
-            if let Some(rr) = packet.as_any().downcast_ref::<ReceiverReport>() {
-                for report in &rr.reports {
-                    if let Some(stream) = self.stats.inbound_rtp_streams.get_mut(&report.ssrc) {
-                        stream.on_rtcp_rr_generated(report.total_lost as i64, report.jitter as f64);
-                    }
+            // Sender Report sent - the remote peer's report blocks refer to it
+            if let Some(sr) = packet.as_any().downcast_ref::<SenderReport>()
+                && let Some(stream) = self.stats.outbound_rtp_streams.get_mut(&sr.ssrc)
+            {
+                stream.on_rtcp_sr_sent(sr.ntp_time, now);
+            }
+
+            // Report block sent - contains packets_lost and jitter for inbound streams
+            for report in report_blocks(packet.as_ref()) {
+                if let Some(stream) = self.stats.inbound_rtp_streams.get_mut(&report.ssrc) {
+                    stream.on_rtcp_rr_generated(report.total_lost as i64, report.jitter);
                 }
             }
 
@@ -985,7 +1001,7 @@ impl<'a>
                         // thing. Splitting one estimate across simulcast layers is an allocation
                         // problem, and belongs wherever that allocation is made rather than here.
                         for stream in self.stats.outbound_rtp_streams.values_mut() {
-                            stream.target_bitrate = *bits_per_second;
+                            stream.target_bitrate = Some(*bits_per_second);
                         }
                     }
                 }
@@ -1040,7 +1056,7 @@ impl<'a>
                 // Process outgoing packets for stats
                 match &packet.message.packet {
                     Packet::Rtcp(rtcp_packets) => {
-                        self.process_write_rtcp_for_stats(rtcp_packets);
+                        self.process_write_rtcp_for_stats(rtcp_packets, packet.now);
                     }
                     Packet::Rtp(rtp_packet) => {
                         // Track outbound RTP stats if the stream accumulator exists
@@ -1049,6 +1065,10 @@ impl<'a>
                         self.stats.on_rtx_packet_sent_if_rtx(ssrc, payload_bytes);
 
                         if let Some(stream) = self.stats.outbound_rtp_streams.get_mut(&ssrc) {
+                            stream
+                                .first_sequence_number
+                                .get_or_insert(rtp_packet.header.sequence_number);
+                            stream.last_payload_type = Some(rtp_packet.header.payload_type);
                             stream.on_rtp_sent(
                                 rtp_packet.header.marshal_size(),
                                 payload_bytes,
@@ -1126,6 +1146,7 @@ mod boundary_tests {
     use rtcp::reception_report::ReceptionReport;
     use sansio::Protocol;
     use shared::TransportContext;
+    use shared::time::SystemInstant;
 
     /// A stand-in for a chain, so a test can put an arbitrary attribute on the read leg. A real
     /// chain cannot be made to emit one from outside, which is what needs checking here.
@@ -1232,7 +1253,8 @@ mod boundary_tests {
             "the carrier is not a message — an empty RTCP packet means nothing to an application"
         );
         assert_eq!(
-            750_000.0, stats.outbound_rtp_streams[&7].target_bitrate,
+            Some(750_000.0),
+            stats.outbound_rtp_streams[&7].target_bitrate,
             "the estimate must reach the stats, or nothing outside the chain ever learns it"
         );
     }
@@ -1302,7 +1324,7 @@ mod boundary_tests {
         while handler.poll_read().is_some() {}
 
         assert_eq!(
-            0.0, stats.outbound_rtp_streams[&7].target_bitrate,
+            None, stats.outbound_rtp_streams[&7].target_bitrate,
             "only the estimate writes this field"
         );
     }
@@ -1367,6 +1389,33 @@ mod boundary_tests {
         chain.reads
     }
 
+    /// Sends one RTCP compound packet that the chain has ready.
+    fn write_rtcp(
+        stats: &mut RTCStatsAccumulator,
+        now: Instant,
+        packets: Vec<Box<dyn rtcp::Packet>>,
+    ) {
+        let mut ctx = connected();
+        let mut chain = FakeChain::default();
+        chain
+            .handle_write(TaggedPacket::new(
+                now,
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtcp(packets)),
+            ))
+            .expect("seed");
+        let mut transceivers = vec![];
+        let media_engine = MediaEngine::default();
+        let mut handler = InterceptorHandler::new(
+            &mut ctx,
+            &mut transceivers,
+            &media_engine,
+            &mut chain,
+            stats,
+        );
+        while handler.poll_write().is_some() {}
+    }
+
     fn outbound(ssrc: u32) -> OutboundRtpStreamAccumulator {
         OutboundRtpStreamAccumulator {
             ssrc,
@@ -1380,7 +1429,10 @@ mod boundary_tests {
     fn incoming_receiver_report_reaches_the_stats() {
         let now = Instant::now();
         let mut stats = RTCStatsAccumulator::default();
-        stats.outbound_rtp_streams.insert(7, outbound(7));
+        let mut sending = outbound(7);
+        sending.clock_rate = Some(90_000);
+        sending.first_sequence_number = Some(11);
+        stats.outbound_rtp_streams.insert(7, sending);
 
         let reads = read_rtcp(
             &mut stats,
@@ -1398,14 +1450,122 @@ mod boundary_tests {
         assert_eq!(1, reads.len(), "the report must still go into the chain");
         let stream = &stats.outbound_rtp_streams[&7];
         assert_eq!(3, stream.remote_packets_lost);
-        assert_eq!(9.0, stream.remote_jitter);
+        assert_eq!(9, stream.remote_jitter);
         assert_eq!(0.25, stream.remote_fraction_lost);
-        assert_eq!(1, stream.rtt_measurements);
+        assert_eq!(0, stream.rtt_measurements);
 
-        let remote = stream.snapshot_remote(now);
-        assert_eq!(3, remote.received_rtp_stream_stats.packets_lost);
-        assert_eq!(9.0, remote.received_rtp_stream_stats.jitter);
-        assert_eq!(0.25, remote.fraction_lost);
+        let remote = stream.snapshot_remote(now).expect("a report arrived");
+        let received = &remote.received_rtp_stream_stats;
+        assert_eq!(Some(3), received.packets_lost);
+        assert_eq!(Some(87), received.packets_received);
+        assert_eq!(Some(9.0 / 90_000.0), received.jitter);
+        assert_eq!(Some(0.25), remote.fraction_lost);
+        assert_eq!(None, remote.round_trip_time);
+    }
+
+    /// An endpoint that sends media puts its report blocks into the sender report, not into a
+    /// receiver report (RFC 3550 section 6.4).
+    #[test]
+    fn report_blocks_of_a_sender_report_reach_the_stats() {
+        let sr = |ssrc: u32, about: u32| -> Vec<Box<dyn rtcp::Packet>> {
+            vec![Box::new(
+                SenderReport::default().with_ssrc(ssrc).with_reports(vec![
+                    ReceptionReport::default()
+                        .with_ssrc(about)
+                        .with_total_lost(3)
+                        .with_jitter(9),
+                ]),
+            )]
+        };
+        let mut stats = RTCStatsAccumulator::default();
+        stats.outbound_rtp_streams.insert(7, outbound(7));
+        stats.inbound_rtp_streams.insert(
+            9,
+            InboundRtpStreamAccumulator {
+                ssrc: 9,
+                ..Default::default()
+            },
+        );
+
+        read_rtcp(&mut stats, Instant::now(), sr(9, 7));
+        let sending = &stats.outbound_rtp_streams[&7];
+        assert_eq!(3, sending.remote_packets_lost);
+        assert_eq!(9, sending.remote_jitter);
+
+        write_rtcp(&mut stats, Instant::now(), sr(7, 9));
+        let receiving = &stats.inbound_rtp_streams[&9];
+        assert_eq!(3, receiving.packets_lost);
+        assert_eq!(Some(9), receiving.jitter);
+    }
+
+    /// The round trip time is measured from our own sender report to the report that names it.
+    #[test]
+    fn a_report_that_names_our_sender_report_gives_the_round_trip_time() {
+        let sent = Instant::now();
+        let ntp_time = SystemInstant::now(sent).ntp(sent);
+        let mut stats = RTCStatsAccumulator::default();
+        stats.outbound_rtp_streams.insert(7, outbound(7));
+
+        write_rtcp(
+            &mut stats,
+            sent,
+            vec![Box::new(
+                SenderReport::default().with_ssrc(7).with_ntp_time(ntp_time),
+            )],
+        );
+        // Held for a quarter of a second there, and 40 ms on the way.
+        read_rtcp(
+            &mut stats,
+            sent + Duration::from_millis(290),
+            vec![Box::new(ReceiverReport::default().with_reports(vec![
+                ReceptionReport::default()
+                    .with_ssrc(7)
+                    .with_last_sender_report((ntp_time >> 16) as u32)
+                    .with_delay(65536 / 4),
+            ]))],
+        );
+
+        let stream = &stats.outbound_rtp_streams[&7];
+        let rtt = stream.remote_round_trip_time.expect("a measurement");
+        assert!((rtt - 0.04).abs() < 1e-6, "{rtt}");
+        assert_eq!(1, stream.rtt_measurements);
+    }
+
+    /// The first sequence number is what the packets at the remote peer are counted from.
+    #[test]
+    fn the_first_packet_sent_is_remembered() {
+        let mut ctx = connected();
+        let mut chain = FakeChain::default();
+        let mut stats = RTCStatsAccumulator::default();
+        stats.outbound_rtp_streams.insert(7, outbound(7));
+        for (sequence_number, payload_type) in [(65_535, 96), (0, 97)] {
+            let mut packet = rtp::Packet::default();
+            packet.header.ssrc = 7;
+            packet.header.sequence_number = sequence_number;
+            packet.header.payload_type = payload_type;
+            chain
+                .handle_write(TaggedPacket::new(
+                    Instant::now(),
+                    TransportContext::default(),
+                    AttributedPacket::new(Packet::Rtp(packet)),
+                ))
+                .expect("seed");
+        }
+        let mut transceivers = vec![];
+        let media_engine = MediaEngine::default();
+        let mut handler = InterceptorHandler::new(
+            &mut ctx,
+            &mut transceivers,
+            &media_engine,
+            &mut chain,
+            &mut stats,
+        );
+        while handler.poll_write().is_some() {}
+
+        let stream = &stats.outbound_rtp_streams[&7];
+        assert_eq!(2, stream.packets_sent);
+        assert_eq!(Some(65_535), stream.first_sequence_number);
+        assert_eq!(Some(97), stream.last_payload_type);
     }
 
     /// NACK, PLI and FIR are feedback about our outbound stream and land in its counters.
@@ -1452,6 +1612,7 @@ mod boundary_tests {
             vec![Box::new(
                 SenderReport::default()
                     .with_ssrc(9)
+                    .with_ntp_time(5)
                     .with_packet_count(10)
                     .with_octet_count(1000),
             )],
@@ -1461,7 +1622,7 @@ mod boundary_tests {
         let stream = &stats.inbound_rtp_streams[&9];
         assert_eq!(10, stream.remote_packets_sent);
         assert_eq!(1000, stream.remote_bytes_sent);
-        assert_eq!(Some(now), stream.remote_timestamp);
+        assert_eq!(Some(5), stream.remote_ntp_time);
         assert_eq!(1, stream.reports_received);
     }
 }

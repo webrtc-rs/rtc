@@ -19,13 +19,18 @@ use serde::{Deserialize, Serialize};
 /// # Specification
 ///
 /// See [RTCCodecStats](https://www.w3.org/TR/webrtc-stats/#codec-dict*)
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RTCCodecStats {
     /// Base statistics fields (timestamp, type, id).
     #[serde(flatten)]
     pub stats: RTCStats,
+
+    /// The ID of the transport this codec is used on.
+    ///
+    /// References an [`RTCTransportStats`](super::transport::RTCTransportStats) object.
+    pub transport_id: String,
 
     /// The RTP payload type for this codec.
     ///
@@ -39,18 +44,21 @@ pub struct RTCCodecStats {
 
     /// The number of audio channels for audio codecs.
     ///
-    /// For video codecs, this is 0.
-    pub channels: u16,
+    /// `None` for video codecs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<u16>,
 
     /// The codec clock rate in Hz.
     ///
     /// For audio, this is typically 48000 (Opus) or 8000 (G.711).
     /// For video, this is typically 90000.
-    pub clock_rate: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_rate: Option<u32>,
 
     /// The SDP format-specific parameters line (fmtp).
     ///
     /// This contains codec-specific configuration from the SDP.
-    /// For example, H.264 profile-level-id or Opus parameters.
-    pub sdp_fmtp_line: String,
+    /// For example, H.264 profile-level-id or Opus parameters. `None` if the codec has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdp_fmtp_line: Option<String>,
 }

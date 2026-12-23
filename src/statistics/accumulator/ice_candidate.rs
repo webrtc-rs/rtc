@@ -4,6 +4,7 @@ use crate::peer_connection::transport::ice::candidate::{
     RTCIceCandidate, RTCIceServerTransportProtocol, RTCIceTcpCandidateType,
 };
 use crate::peer_connection::transport::ice::candidate_type::RTCIceCandidateType;
+use crate::statistics::accumulator::text;
 use crate::statistics::stats::ice_candidate::RTCIceCandidateStats;
 use crate::statistics::stats::{RTCStats, RTCStatsType};
 use shared::time::SystemInstant;
@@ -29,7 +30,7 @@ pub struct IceCandidateAccumulator {
     /// The type of candidate (host, srflx, prflx, relay).
     pub candidate_type: RTCIceCandidateType,
     /// The priority of the candidate.
-    pub priority: u16,
+    pub priority: u32,
     /// The URL of the STUN/TURN server used to gather this candidate.
     pub url: String,
     /// The relay protocol used for TURN candidates.
@@ -63,8 +64,7 @@ impl IceCandidateAccumulator {
 
     /// Creates the accumulator for `candidate` on `transport_id`.
     ///
-    /// `url` is kept only for candidates of type srflx or relay, as the W3C stats spec allows;
-    /// the stats priority is the high 16 bits of the candidate's priority.
+    /// `url` is kept only for candidates of type srflx or relay, as the W3C stats spec allows.
     pub fn new(
         transport_id: String,
         candidate: &RTCIceCandidate,
@@ -84,7 +84,7 @@ impl IceCandidateAccumulator {
             port: candidate.port,
             protocol: candidate.protocol.to_string(),
             candidate_type: candidate.typ,
-            priority: (candidate.priority >> 16) as u16,
+            priority: candidate.priority,
             url,
             relay_protocol: candidate.relay_protocol,
             foundation: candidate.foundation.clone(),
@@ -96,7 +96,10 @@ impl IceCandidateAccumulator {
     }
 
     /// Creates a snapshot of the accumulated stats at the given timestamp.
+    ///
+    /// `url` and `relay_protocol` are only for local candidates, says the W3C stats spec.
     pub fn snapshot(&self, now: Instant, id: &str, is_local: bool) -> RTCIceCandidateStats {
+        let is_derived = !self.related_address.is_empty();
         RTCIceCandidateStats {
             stats: RTCStats {
                 timestamp: SystemInstant::now(now),
@@ -109,17 +112,20 @@ impl IceCandidateAccumulator {
             },
             transport_id: self.transport_id.clone(),
             address: self.address.clone(),
-            port: self.port,
-            protocol: self.protocol.clone(),
+            port: Some(self.port),
+            protocol: text(&self.protocol),
             candidate_type: self.candidate_type,
-            priority: self.priority,
-            url: self.url.clone(),
-            relay_protocol: self.relay_protocol,
-            foundation: self.foundation.clone(),
-            related_address: self.related_address.clone(),
-            related_port: self.related_port,
-            username_fragment: self.username_fragment.clone(),
-            tcp_type: self.tcp_type,
+            priority: Some(self.priority),
+            url: text(&self.url).filter(|_| is_local),
+            relay_protocol: Some(self.relay_protocol).filter(|protocol| {
+                is_local && *protocol != RTCIceServerTransportProtocol::Unspecified
+            }),
+            foundation: text(&self.foundation),
+            related_address: text(&self.related_address),
+            related_port: is_derived.then_some(self.related_port),
+            username_fragment: text(&self.username_fragment),
+            tcp_type: Some(self.tcp_type)
+                .filter(|tcp_type| *tcp_type != RTCIceTcpCandidateType::Unspecified),
         }
     }
 
@@ -180,12 +186,12 @@ mod tests {
         assert_stamped_at(stats.stats.timestamp, now);
         assert_eq!(stats.transport_id, "RTCTransport_0");
         assert_eq!(stats.address, Some("192.168.1.100".to_string()));
-        assert_eq!(stats.port, 50000);
-        assert_eq!(stats.protocol, "udp");
+        assert_eq!(stats.port, Some(50000));
+        assert_eq!(stats.protocol, Some("udp".to_string()));
         assert_eq!(stats.candidate_type, RTCIceCandidateType::Host);
-        assert_eq!(stats.priority, 65535);
-        assert_eq!(stats.foundation, "1234567890");
-        assert_eq!(stats.username_fragment, "abcd1234");
+        assert_eq!(stats.priority, Some(65535));
+        assert_eq!(stats.foundation, Some("1234567890".to_string()));
+        assert_eq!(stats.username_fragment, Some("abcd1234".to_string()));
     }
 
     #[test]
@@ -210,11 +216,14 @@ mod tests {
 
         assert_eq!(stats.stats.typ, RTCStatsType::RemoteCandidate);
         assert_eq!(stats.address, Some("203.0.113.50".to_string()));
-        assert_eq!(stats.port, 60000);
+        assert_eq!(stats.port, Some(60000));
         assert_eq!(stats.candidate_type, RTCIceCandidateType::Srflx);
-        assert_eq!(stats.related_address, "192.168.1.100");
-        assert_eq!(stats.related_port, 50000);
-        assert_eq!(stats.url, "stun:stun.example.com:3478");
+        assert_eq!(stats.related_address, Some("192.168.1.100".to_string()));
+        assert_eq!(stats.related_port, Some(50000));
+        // Only for local candidates.
+        assert_eq!(stats.url, None);
+        let stats = acc.snapshot_local(now, "id");
+        assert_eq!(stats.url, Some("stun:stun.example.com:3478".to_string()));
     }
 
     #[test]
@@ -240,8 +249,11 @@ mod tests {
 
         assert_eq!(stats.stats.typ, RTCStatsType::LocalCandidate);
         assert_eq!(stats.candidate_type, RTCIceCandidateType::Relay);
-        assert_eq!(stats.relay_protocol, RTCIceServerTransportProtocol::Udp);
-        assert_eq!(stats.url, "turn:turn.example.com:3478");
+        assert_eq!(
+            stats.relay_protocol,
+            Some(RTCIceServerTransportProtocol::Udp)
+        );
+        assert_eq!(stats.url, Some("turn:turn.example.com:3478".to_string()));
     }
 
     #[test]
@@ -261,8 +273,8 @@ mod tests {
 
         let stats = acc.snapshot_local(now, "RTCIceCandidate_host_tcp");
 
-        assert_eq!(stats.protocol, "tcp");
-        assert_eq!(stats.tcp_type, RTCIceTcpCandidateType::Active);
+        assert_eq!(stats.protocol, Some("tcp".to_string()));
+        assert_eq!(stats.tcp_type, Some(RTCIceTcpCandidateType::Active));
     }
 
     #[test]

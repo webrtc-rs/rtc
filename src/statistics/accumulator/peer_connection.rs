@@ -36,8 +36,8 @@ impl PeerConnectionStatsAccumulator {
                 typ: RTCStatsType::PeerConnection,
                 id: "RTCPeerConnection".to_string(),
             },
-            data_channels_opened: self.data_channels_opened,
-            data_channels_closed: self.data_channels_closed,
+            data_channels_opened: Some(self.data_channels_opened),
+            data_channels_closed: Some(self.data_channels_closed),
         }
     }
 }
@@ -107,8 +107,8 @@ mod tests {
         assert_eq!(stats.stats.id, "RTCPeerConnection");
         assert_eq!(stats.stats.typ, RTCStatsType::PeerConnection);
         assert_stamped_at(stats.stats.timestamp, now);
-        assert_eq!(stats.data_channels_opened, 2);
-        assert_eq!(stats.data_channels_closed, 1);
+        assert_eq!(stats.data_channels_opened, Some(2));
+        assert_eq!(stats.data_channels_closed, Some(1));
     }
 
     #[test]

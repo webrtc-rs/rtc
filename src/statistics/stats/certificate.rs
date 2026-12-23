@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 /// # Specification
 ///
 /// See [RTCCertificateStats](https://www.w3.org/TR/webrtc-stats/#certificatestats-dict*)
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RTCCertificateStats {
@@ -41,6 +41,7 @@ pub struct RTCCertificateStats {
     /// The ID of the issuer certificate stats.
     ///
     /// For certificate chains, this references the parent certificate's
-    /// statistics object. Empty if this is a root certificate.
-    pub issuer_certificate_id: String,
+    /// statistics object. `None` if the issuer is not known, as for a self-signed certificate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer_certificate_id: Option<String>,
 }

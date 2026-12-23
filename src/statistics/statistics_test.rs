@@ -18,8 +18,11 @@ use crate::statistics::accumulator::{
 use crate::statistics::report::{RTCStatsReport, RTCStatsReportEntry};
 use crate::statistics::stats::RTCStatsType;
 use crate::statistics::stats::ice_candidate_pair::RTCStatsIceCandidatePairState;
+use crate::statistics::stats::peer_connection::RTCPeerConnectionStats;
+use crate::statistics::stats::rtp_stream::received::inbound::RTCInboundRtpStreamStats;
+use rtcp::reception_report::ReceptionReport;
 use serde_json::Value;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Helper to normalize JSON by replacing timestamps with a constant value.
 fn normalize_json(json_str: &str) -> Value {
@@ -152,7 +155,7 @@ fn test_video_call_statistics_flow() {
     }
 
     // Simulate packet loss and retransmission
-    inbound_acc.on_rtcp_rr_generated(2, 0.003);
+    inbound_acc.on_rtcp_rr_generated(2, 270);
     inbound_acc.on_nack_sent();
     inbound_acc.on_rtx_received(8000);
 
@@ -160,8 +163,13 @@ fn test_video_call_statistics_flow() {
     outbound_acc.on_rtx_sent(10000);
 
     // Simulate RTCP reports
-    inbound_acc.on_rtcp_sr_received(30, 300000, now);
-    outbound_acc.on_rtcp_rr_received(28, 2, 0.003, 0.067, 0.025);
+    inbound_acc.on_rtcp_sr_received(30, 300000, 0);
+    outbound_acc.on_rtcp_report_received(
+        &ReceptionReport::default()
+            .with_last_sequence_number(30)
+            .with_total_lost(2),
+        now,
+    );
 
     // Generate stats report
     let stats = vec![
@@ -174,8 +182,8 @@ fn test_video_call_statistics_flow() {
         RTCStatsReportEntry::OutboundRtp(
             outbound_acc.snapshot(now, "RTCOutboundRTPStream_video_87654321"),
         ),
-        RTCStatsReportEntry::RemoteInboundRtp(outbound_acc.snapshot_remote(now)),
-        RTCStatsReportEntry::RemoteOutboundRtp(inbound_acc.snapshot_remote(now)),
+        RTCStatsReportEntry::RemoteInboundRtp(outbound_acc.snapshot_remote(now).unwrap()),
+        RTCStatsReportEntry::RemoteOutboundRtp(inbound_acc.snapshot_remote(now).unwrap()),
     ];
 
     let report = RTCStatsReport::new(stats);
@@ -190,37 +198,37 @@ fn test_video_call_statistics_flow() {
 
     // Verify transport stats
     let transport = report.transport().unwrap();
-    assert_eq!(transport.packets_sent, 30);
-    assert_eq!(transport.packets_received, 30);
-    assert_eq!(transport.ice_state, RTCIceTransportState::Connected);
+    assert_eq!(transport.packets_sent, Some(30));
+    assert_eq!(transport.packets_received, Some(30));
+    assert_eq!(transport.ice_state, Some(RTCIceTransportState::Connected));
     assert_eq!(transport.dtls_state, RTCDtlsTransportState::Connected);
-    assert_eq!(transport.tls_version, "FEFD");
+    assert_eq!(transport.tls_version, Some("FEFD".to_string()));
 
     // Verify candidate pair stats
     let pair = report.candidate_pairs().next().unwrap();
-    assert_eq!(pair.packets_sent, 30);
-    assert_eq!(pair.packets_received, 30);
-    assert!(pair.nominated);
+    assert_eq!(pair.packets_sent, Some(30));
+    assert_eq!(pair.packets_received, Some(30));
+    assert_eq!(pair.nominated, Some(true));
     assert_eq!(pair.state, RTCStatsIceCandidatePairState::Succeeded);
-    assert_eq!(pair.current_round_trip_time, 0.025);
+    assert_eq!(pair.current_round_trip_time, Some(0.025));
 
     // Verify inbound RTP stats
     let inbound = report.inbound_rtp_streams().next().unwrap();
-    assert_eq!(inbound.received_rtp_stream_stats.packets_received, 30);
-    assert_eq!(inbound.bytes_received, 240000); // 30 * 8000
-    assert_eq!(inbound.frames_received, 30);
-    assert_eq!(inbound.nack_count, 1);
-    assert_eq!(inbound.retransmitted_packets_received, 1);
-    assert_eq!(inbound.received_rtp_stream_stats.packets_lost, 2);
+    assert_eq!(inbound.received_rtp_stream_stats.packets_received, Some(30));
+    assert_eq!(inbound.bytes_received, Some(240000)); // 30 * 8000
+    assert_eq!(inbound.frames_received, Some(30));
+    assert_eq!(inbound.nack_count, Some(1));
+    assert_eq!(inbound.retransmitted_packets_received, Some(1));
+    assert_eq!(inbound.received_rtp_stream_stats.packets_lost, Some(2));
 
     // Verify outbound RTP stats
     let outbound = report.outbound_rtp_streams().next().unwrap();
-    assert_eq!(outbound.sent_rtp_stream_stats.packets_sent, 30);
-    assert_eq!(outbound.sent_rtp_stream_stats.bytes_sent, 300000); // 30 * 10000
-    assert_eq!(outbound.frames_sent, 30);
-    assert_eq!(outbound.huge_frames_sent, 1);
-    assert_eq!(outbound.nack_count, 1);
-    assert_eq!(outbound.retransmitted_packets_sent, 1);
+    assert_eq!(outbound.sent_rtp_stream_stats.packets_sent, Some(30));
+    assert_eq!(outbound.sent_rtp_stream_stats.bytes_sent, Some(300000)); // 30 * 10000
+    assert_eq!(outbound.frames_sent, Some(30));
+    assert_eq!(outbound.huge_frames_sent, Some(1));
+    assert_eq!(outbound.nack_count, Some(1));
+    assert_eq!(outbound.retransmitted_packets_sent, Some(1));
 }
 
 /// Test data channel statistics collection.
@@ -230,7 +238,7 @@ fn test_data_channel_statistics_flow() {
 
     let mut pc_acc = PeerConnectionStatsAccumulator::default();
     let mut dc_acc = DataChannelStatsAccumulator {
-        data_channel_identifier: 1,
+        data_channel_identifier: Some(1),
         label: "chat".to_string(),
         protocol: "".to_string(),
         state: RTCDataChannelState::Connecting,
@@ -254,17 +262,17 @@ fn test_data_channel_statistics_flow() {
     let pc_stats = pc_acc.snapshot(now);
 
     // Verify data channel stats
-    assert_eq!(dc_stats.data_channel_identifier, 1);
-    assert_eq!(dc_stats.label, "chat");
+    assert_eq!(dc_stats.data_channel_identifier, Some(1));
+    assert_eq!(dc_stats.label, Some("chat".to_string()));
     assert_eq!(dc_stats.state, RTCDataChannelState::Open);
-    assert_eq!(dc_stats.messages_sent, 10);
-    assert_eq!(dc_stats.bytes_sent, 1000);
-    assert_eq!(dc_stats.messages_received, 8);
-    assert_eq!(dc_stats.bytes_received, 960);
+    assert_eq!(dc_stats.messages_sent, Some(10));
+    assert_eq!(dc_stats.bytes_sent, Some(1000));
+    assert_eq!(dc_stats.messages_received, Some(8));
+    assert_eq!(dc_stats.bytes_received, Some(960));
 
     // Verify peer connection stats
-    assert_eq!(pc_stats.data_channels_opened, 1);
-    assert_eq!(pc_stats.data_channels_closed, 0);
+    assert_eq!(pc_stats.data_channels_opened, Some(1));
+    assert_eq!(pc_stats.data_channels_closed, Some(0));
 
     // Verify JSON serialization
     let json = serde_json::to_string(&dc_stats).expect("should serialize");
@@ -311,18 +319,24 @@ fn test_audio_stream_statistics_flow() {
     }
 
     // No packet loss for audio
-    inbound_acc.on_rtcp_rr_generated(0, 0.001);
-    outbound_acc.on_rtcp_rr_received(50, 0, 0.001, 0.0, 0.020);
+    inbound_acc.clock_rate = Some(48_000);
+    inbound_acc.on_rtcp_rr_generated(0, 48);
 
     // Generate stats
     let inbound_stats = inbound_acc.snapshot(now, "RTCInboundRTPStream_audio_11111111");
     let outbound_stats = outbound_acc.snapshot(now, "RTCOutboundRTPStream_audio_22222222");
 
     // Verify inbound audio stats
-    assert_eq!(inbound_stats.received_rtp_stream_stats.packets_received, 50);
-    assert_eq!(inbound_stats.bytes_received, 8000); // 50 * 160
-    assert_eq!(inbound_stats.received_rtp_stream_stats.packets_lost, 0);
-    assert_eq!(inbound_stats.received_rtp_stream_stats.jitter, 0.001);
+    assert_eq!(
+        inbound_stats.received_rtp_stream_stats.packets_received,
+        Some(50)
+    );
+    assert_eq!(inbound_stats.bytes_received, Some(8000)); // 50 * 160
+    assert_eq!(
+        inbound_stats.received_rtp_stream_stats.packets_lost,
+        Some(0)
+    );
+    assert_eq!(inbound_stats.received_rtp_stream_stats.jitter, Some(0.001));
     assert_eq!(
         inbound_stats
             .received_rtp_stream_stats
@@ -332,9 +346,9 @@ fn test_audio_stream_statistics_flow() {
     );
 
     // Verify outbound audio stats
-    assert_eq!(outbound_stats.sent_rtp_stream_stats.packets_sent, 50);
-    assert_eq!(outbound_stats.sent_rtp_stream_stats.bytes_sent, 8000);
-    assert!(outbound_stats.active);
+    assert_eq!(outbound_stats.sent_rtp_stream_stats.packets_sent, Some(50));
+    assert_eq!(outbound_stats.sent_rtp_stream_stats.bytes_sent, Some(8000));
+    assert_eq!(outbound_stats.active, Some(true));
 
     // Verify JSON serialization
     let inbound_json = serde_json::to_string(&inbound_stats).expect("should serialize");
@@ -379,13 +393,13 @@ fn test_stats_report_iteration() {
     let pc_acc = PeerConnectionStatsAccumulator::default();
     let transport_acc = TransportStatsAccumulator::default();
     let mut dc_acc1 = DataChannelStatsAccumulator {
-        data_channel_identifier: 1,
+        data_channel_identifier: Some(1),
         label: "channel1".to_string(),
         state: RTCDataChannelState::Open,
         ..Default::default()
     };
     let mut dc_acc2 = DataChannelStatsAccumulator {
-        data_channel_identifier: 2,
+        data_channel_identifier: Some(2),
         label: "channel2".to_string(),
         state: RTCDataChannelState::Open,
         ..Default::default()
@@ -446,7 +460,7 @@ fn test_ice_candidate_pair_state_transitions() {
     // Initial state
     let stats1 = pair_acc.snapshot(now, "pair_1");
     assert_eq!(stats1.state, RTCStatsIceCandidatePairState::Waiting);
-    assert!(!stats1.nominated);
+    assert_eq!(stats1.nominated, Some(false));
 
     // Start checking
     pair_acc.state = RTCStatsIceCandidatePairState::InProgress;
@@ -454,7 +468,7 @@ fn test_ice_candidate_pair_state_transitions() {
 
     let stats2 = pair_acc.snapshot(now, "pair_1");
     assert_eq!(stats2.state, RTCStatsIceCandidatePairState::InProgress);
-    assert_eq!(stats2.requests_sent, 1);
+    assert_eq!(stats2.requests_sent, Some(1));
 
     // Succeed and nominate
     pair_acc.state = RTCStatsIceCandidatePairState::Succeeded;
@@ -464,9 +478,9 @@ fn test_ice_candidate_pair_state_transitions() {
 
     let stats3 = pair_acc.snapshot(now, "pair_1");
     assert_eq!(stats3.state, RTCStatsIceCandidatePairState::Succeeded);
-    assert!(stats3.nominated);
-    assert_eq!(stats3.responses_received, 1);
-    assert_eq!(stats3.current_round_trip_time, 0.020);
+    assert_eq!(stats3.nominated, Some(true));
+    assert_eq!(stats3.responses_received, Some(1));
+    assert_eq!(stats3.current_round_trip_time, Some(0.020));
 
     // Verify JSON serialization
     let json = serde_json::to_string(&stats3).expect("should serialize");
@@ -500,13 +514,13 @@ fn test_accumulator_isolation() {
     let stats1 = acc1.snapshot(now, "stream_1");
     let stats2 = acc2.snapshot(now, "stream_2");
 
-    assert_eq!(stats1.received_rtp_stream_stats.packets_received, 1);
-    assert_eq!(stats1.frames_received, 1);
-    assert_eq!(stats1.nack_count, 1);
+    assert_eq!(stats1.received_rtp_stream_stats.packets_received, Some(1));
+    assert_eq!(stats1.frames_received, Some(1));
+    assert_eq!(stats1.nack_count, Some(1));
 
-    assert_eq!(stats2.received_rtp_stream_stats.packets_received, 0);
-    assert_eq!(stats2.frames_received, 0);
-    assert_eq!(stats2.nack_count, 0);
+    assert_eq!(stats2.received_rtp_stream_stats.packets_received, Some(0));
+    assert_eq!(stats2.frames_received, None);
+    assert_eq!(stats2.nack_count, Some(0));
 }
 
 /// Test large-scale statistics accumulation.
@@ -533,13 +547,13 @@ fn test_high_volume_accumulation() {
 
     let stats = outbound_acc.snapshot(now, "test");
 
-    assert_eq!(stats.sent_rtp_stream_stats.packets_sent, packet_count);
+    assert_eq!(stats.sent_rtp_stream_stats.packets_sent, Some(packet_count));
     assert_eq!(
         stats.sent_rtp_stream_stats.bytes_sent,
-        packet_count * bytes_per_packet as u64
+        Some(packet_count * bytes_per_packet as u64)
     );
-    assert_eq!(stats.frames_sent, packet_count as u32);
-    assert_eq!(stats.huge_frames_sent, 3600); // 108000 / 30
+    assert_eq!(stats.frames_sent, Some(packet_count as u32));
+    assert_eq!(stats.huge_frames_sent, Some(3600)); // 108000 / 30
 
     // Verify JSON serialization works with large numbers
     let json = serde_json::to_string(&stats).expect("should serialize");
@@ -580,7 +594,7 @@ fn test_master_accumulator_snapshot() {
         87654321,
         RtpCodecKind::Video,
         "0",
-        "",
+        None,
         0,
         Some(87654322),
         0, // transceiver_id
@@ -605,18 +619,21 @@ fn test_master_accumulator_snapshot() {
 
     // Verify stats values
     let pc = report.peer_connection().unwrap();
-    assert_eq!(pc.data_channels_opened, 1);
+    assert_eq!(pc.data_channels_opened, Some(1));
 
     let transport = report.transport().unwrap();
-    assert_eq!(transport.ice_state, RTCIceTransportState::Connected);
+    assert_eq!(transport.ice_state, Some(RTCIceTransportState::Connected));
 
     let inbound_stats = report.inbound_rtp_streams().next().unwrap();
-    assert_eq!(inbound_stats.received_rtp_stream_stats.packets_received, 1);
-    assert_eq!(inbound_stats.frames_received, 1);
+    assert_eq!(
+        inbound_stats.received_rtp_stream_stats.packets_received,
+        Some(1)
+    );
+    assert_eq!(inbound_stats.frames_received, Some(1));
 
     let outbound_stats = report.outbound_rtp_streams().next().unwrap();
-    assert_eq!(outbound_stats.sent_rtp_stream_stats.packets_sent, 1);
-    assert_eq!(outbound_stats.frames_sent, 1);
+    assert_eq!(outbound_stats.sent_rtp_stream_stats.packets_sent, Some(1));
+    assert_eq!(outbound_stats.frames_sent, Some(1));
 }
 
 /// Test RTX/FEC packet tracking via master accumulator.
@@ -663,11 +680,11 @@ fn test_rtx_fec_tracking() {
     let report = master.snapshot(now);
     let inbound = report.inbound_rtp_streams().next().unwrap();
 
-    assert_eq!(inbound.received_rtp_stream_stats.packets_received, 2);
-    assert_eq!(inbound.retransmitted_packets_received, 1);
-    assert_eq!(inbound.retransmitted_bytes_received, 1000);
-    assert_eq!(inbound.fec_packets_received, 1);
-    assert_eq!(inbound.fec_bytes_received, 500);
+    assert_eq!(inbound.received_rtp_stream_stats.packets_received, Some(2));
+    assert_eq!(inbound.retransmitted_packets_received, Some(1));
+    assert_eq!(inbound.retransmitted_bytes_received, Some(1000));
+    assert_eq!(inbound.fec_packets_received, Some(1));
+    assert_eq!(inbound.fec_bytes_received, Some(500));
 }
 
 /// Test JSON snapshot comparison for peer connection stats.
@@ -769,7 +786,7 @@ fn test_stats_selector_none_returns_all() {
         33333333,
         RtpCodecKind::Audio,
         "0",
-        "",
+        None,
         0,
         None,
         0, // transceiver_id 0
@@ -778,7 +795,7 @@ fn test_stats_selector_none_returns_all() {
         44444444,
         RtpCodecKind::Video,
         "1",
-        "",
+        None,
         0,
         None,
         1, // transceiver_id 1
@@ -816,7 +833,7 @@ fn test_stats_selector_sender_filters_outbound() {
         11111111,
         RtpCodecKind::Audio,
         "0",
-        "",
+        None,
         0,
         None,
         0, // transceiver_id 0
@@ -827,7 +844,7 @@ fn test_stats_selector_sender_filters_outbound() {
         22222222,
         RtpCodecKind::Video,
         "1",
-        "",
+        None,
         0,
         None,
         1, // transceiver_id 1
@@ -910,7 +927,7 @@ fn test_stats_selector_receiver_filters_inbound() {
     inbound1.on_rtp_received(12, 1200, now);
 
     // Also create outbound streams (should NOT be included for receiver filter)
-    master.get_or_create_outbound_rtp_streams(33333333, RtpCodecKind::Audio, "0", "", 0, None, 0);
+    master.get_or_create_outbound_rtp_streams(33333333, RtpCodecKind::Audio, "0", None, 0, None, 0);
 
     // Snapshot with Receiver(1) selector
     let receiver_id = RTCRtpReceiverId(1);
@@ -970,7 +987,7 @@ fn test_stats_selector_includes_referenced_codecs() {
         11111111,
         RtpCodecKind::Audio,
         "0",
-        "",
+        None,
         0,
         None,
         0,
@@ -1007,13 +1024,19 @@ fn test_stats_selector_sender_includes_remote_inbound() {
         11111111,
         RtpCodecKind::Video,
         "0",
-        "",
+        None,
         0,
         None,
         0,
     );
     outbound.on_rtp_sent(12, 1200, now);
-    outbound.on_rtcp_rr_received(100, 5, 0.003, 0.05, 0.025);
+    outbound.first_sequence_number = Some(1);
+    outbound.on_rtcp_report_received(
+        &ReceptionReport::default()
+            .with_last_sequence_number(105)
+            .with_total_lost(5),
+        now,
+    );
 
     // Snapshot with Sender selector
     let report = master.snapshot_with_selector(now, StatsSelector::Sender(RTCRtpSenderId(0)));
@@ -1026,8 +1049,8 @@ fn test_stats_selector_sender_includes_remote_inbound() {
     assert_eq!(remote_inbound.len(), 1);
 
     if let RTCStatsReportEntry::RemoteInboundRtp(stats) = remote_inbound[0] {
-        assert_eq!(stats.received_rtp_stream_stats.packets_received, 100);
-        assert_eq!(stats.round_trip_time, 0.025);
+        assert_eq!(stats.received_rtp_stream_stats.packets_received, Some(100));
+        assert_eq!(stats.received_rtp_stream_stats.packets_lost, Some(5));
     } else {
         panic!("Expected RemoteInboundRtp");
     }
@@ -1052,7 +1075,7 @@ fn test_stats_selector_receiver_includes_remote_outbound() {
         0,
     );
     inbound.on_rtp_received(12, 1200, now);
-    inbound.on_rtcp_sr_received(500, 600000, now);
+    inbound.on_rtcp_sr_received(500, 600000, 0);
 
     // Snapshot with Receiver selector
     let report = master.snapshot_with_selector(now, StatsSelector::Receiver(RTCRtpReceiverId(0)));
@@ -1065,8 +1088,8 @@ fn test_stats_selector_receiver_includes_remote_outbound() {
     assert_eq!(remote_outbound.len(), 1);
 
     if let RTCStatsReportEntry::RemoteOutboundRtp(stats) = remote_outbound[0] {
-        assert_eq!(stats.sent_rtp_stream_stats.packets_sent, 500);
-        assert_eq!(stats.sent_rtp_stream_stats.bytes_sent, 600000);
+        assert_eq!(stats.sent_rtp_stream_stats.packets_sent, Some(500));
+        assert_eq!(stats.sent_rtp_stream_stats.bytes_sent, Some(600000));
     } else {
         panic!("Expected RemoteOutboundRtp");
     }
@@ -1081,7 +1104,7 @@ fn test_stats_selector_no_matching_streams() {
     master.transport.transport_id = "RTCTransport_0".to_string();
 
     // Create streams for transceiver 0
-    master.get_or_create_outbound_rtp_streams(11111111, RtpCodecKind::Audio, "0", "", 0, None, 0);
+    master.get_or_create_outbound_rtp_streams(11111111, RtpCodecKind::Audio, "0", None, 0, None, 0);
 
     // Query for transceiver 5 which doesn't exist
     let report = master.snapshot_with_selector(now, StatsSelector::Sender(RTCRtpSenderId(5)));
@@ -1115,7 +1138,7 @@ fn test_stats_selector_includes_ice_candidates() {
     );
 
     // Create outbound stream
-    master.get_or_create_outbound_rtp_streams(11111111, RtpCodecKind::Video, "0", "", 0, None, 0);
+    master.get_or_create_outbound_rtp_streams(11111111, RtpCodecKind::Video, "0", None, 0, None, 0);
 
     // Snapshot with Sender selector
     let report = master.snapshot_with_selector(now, StatsSelector::Sender(RTCRtpSenderId(0)));
@@ -1163,12 +1186,9 @@ fn local_candidate_stats_report_the_relay_protocol_of_the_server_url() {
     };
     assert_eq!(
         relay_protocol_of(RTCIceCandidateType::Relay),
-        RTCIceServerTransportProtocol::Tls
+        Some(RTCIceServerTransportProtocol::Tls)
     );
-    assert_eq!(
-        relay_protocol_of(RTCIceCandidateType::Host),
-        RTCIceServerTransportProtocol::Unspecified
-    );
+    assert_eq!(relay_protocol_of(RTCIceCandidateType::Host), None);
 }
 
 // ============================================================================
@@ -1217,7 +1237,7 @@ fn test_stats_selector_bidirectional_call() {
         100000001,
         RtpCodecKind::Audio,
         "audio",
-        "",
+        None,
         0,
         None,
         0,
@@ -1243,7 +1263,7 @@ fn test_stats_selector_bidirectional_call() {
         100000002,
         RtpCodecKind::Video,
         "video",
-        "",
+        None,
         0,
         None,
         1,
@@ -1286,7 +1306,7 @@ fn test_stats_selector_bidirectional_call() {
         master.snapshot_with_selector(now, StatsSelector::Sender(RTCRtpSenderId(0)));
     assert_eq!(audio_sender_stats.outbound_rtp_streams().count(), 1);
     let audio_out_stats = audio_sender_stats.outbound_rtp_streams().next().unwrap();
-    assert_eq!(audio_out_stats.sent_rtp_stream_stats.packets_sent, 2);
+    assert_eq!(audio_out_stats.sent_rtp_stream_stats.packets_sent, Some(2));
     assert_eq!(
         audio_out_stats.sent_rtp_stream_stats.rtp_stream_stats.kind,
         RtpCodecKind::Audio
@@ -1307,8 +1327,11 @@ fn test_stats_selector_bidirectional_call() {
         master.snapshot_with_selector(now, StatsSelector::Receiver(RTCRtpReceiverId(1)));
     assert_eq!(video_receiver_stats.inbound_rtp_streams().count(), 1);
     let video_in_stats = video_receiver_stats.inbound_rtp_streams().next().unwrap();
-    assert_eq!(video_in_stats.received_rtp_stream_stats.packets_received, 1);
-    assert_eq!(video_in_stats.frames_received, 1);
+    assert_eq!(
+        video_in_stats.received_rtp_stream_stats.packets_received,
+        Some(1)
+    );
+    assert_eq!(video_in_stats.frames_received, Some(1));
     // Should have video codec only
     let codecs: Vec<_> = video_receiver_stats
         .iter()
@@ -1334,7 +1357,7 @@ fn test_stats_selector_simulcast_sender() {
         100000001,
         RtpCodecKind::Video,
         "video",
-        "l", // low quality
+        Some("l"), // low quality
         0,
         None,
         0,
@@ -1345,7 +1368,7 @@ fn test_stats_selector_simulcast_sender() {
         100000002,
         RtpCodecKind::Video,
         "video",
-        "m", // medium quality
+        Some("m"), // medium quality
         1,
         None,
         0,
@@ -1356,7 +1379,7 @@ fn test_stats_selector_simulcast_sender() {
         100000003,
         RtpCodecKind::Video,
         "video",
-        "h", // high quality
+        Some("h"), // high quality
         2,
         None,
         0,
@@ -1368,7 +1391,7 @@ fn test_stats_selector_simulcast_sender() {
         200000001,
         RtpCodecKind::Audio,
         "audio",
-        "",
+        None,
         0,
         None,
         1,
@@ -1381,7 +1404,10 @@ fn test_stats_selector_simulcast_sender() {
     assert_eq!(outbound_streams.len(), 3);
 
     // Verify all simulcast layers are present
-    let rids: Vec<_> = outbound_streams.iter().map(|s| s.rid.as_str()).collect();
+    let rids: Vec<_> = outbound_streams
+        .iter()
+        .map(|s| s.rid.as_deref().unwrap())
+        .collect();
     assert!(rids.contains(&"l"));
     assert!(rids.contains(&"m"));
     assert!(rids.contains(&"h"));
@@ -1409,7 +1435,7 @@ fn test_stats_selector_transceiver_isolation() {
             100000000 + i,
             RtpCodecKind::Video,
             &format!("mid-{}", i),
-            "",
+            None,
             0,
             None,
             i as usize,
@@ -1453,6 +1479,65 @@ fn test_stats_selector_transceiver_isolation() {
         assert_eq!(
             inbound.received_rtp_stream_stats.rtp_stream_stats.ssrc,
             200000000 + i
+        );
+    }
+}
+
+// ============================================================================
+// JSON form
+// ============================================================================
+
+/// Timestamps are a W3C `DOMHighResTimeStamp`: milliseconds since the Unix epoch.
+#[test]
+fn json_timestamps_are_in_milliseconds() {
+    let unix_millis = |time: SystemTime| {
+        let since_epoch = time.duration_since(UNIX_EPOCH).expect("after 1970");
+        since_epoch.as_secs_f64() * 1000.0
+    };
+    let before = unix_millis(SystemTime::now());
+    let stats = PeerConnectionStatsAccumulator::default().snapshot(Instant::now());
+    let after = unix_millis(SystemTime::now());
+
+    let json = serde_json::to_value(&stats).expect("should serialize");
+    let timestamp = json["timestamp"].as_f64().expect("a number");
+    assert!(
+        (before - 1.0..=after + 1.0).contains(&timestamp),
+        "{timestamp} is not between {before} and {after}"
+    );
+}
+
+#[test]
+fn json_leaves_out_members_without_a_value() {
+    let now = Instant::now();
+    let mut stream = InboundRtpStreamAccumulator {
+        ssrc: 7,
+        kind: RtpCodecKind::Audio,
+        ..Default::default()
+    };
+    stream.on_rtp_received(12, 160, now);
+    let stats = stream.snapshot(now, "stream");
+    let json = serde_json::to_value(&stats).expect("should serialize");
+    let members = json.as_object().expect("an object");
+    assert!(members.values().all(|value| !value.is_null()), "{json}");
+    assert!(!members.contains_key("jitter"));
+    assert_eq!(members["packetsReceived"], 1);
+
+    let read: RTCInboundRtpStreamStats =
+        serde_json::from_value(json.clone()).expect("should deserialize");
+    assert_eq!(read.received_rtp_stream_stats.jitter, None);
+    assert_eq!(read.estimated_playout_timestamp, None);
+    assert!(read.last_packet_received_timestamp.is_some());
+    assert_eq!(serde_json::to_value(&read).expect("should serialize"), json);
+}
+
+/// Statistics can come from another host, so a bad timestamp is an error, not a panic.
+#[test]
+fn json_with_a_bad_timestamp_is_an_error() {
+    for timestamp in ["-1.0", "1e300", "null", "\"soon\""] {
+        let json = format!(r#"{{"timestamp":{timestamp},"type":"peer-connection","id":"pc"}}"#);
+        assert!(
+            serde_json::from_str::<RTCPeerConnectionStats>(&json).is_err(),
+            "{timestamp}"
         );
     }
 }

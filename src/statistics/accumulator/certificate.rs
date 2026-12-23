@@ -1,5 +1,6 @@
 //! Certificate statistics accumulator.
 
+use crate::statistics::accumulator::text;
 use crate::statistics::stats::certificate::RTCCertificateStats;
 use crate::statistics::stats::{RTCStats, RTCStatsType};
 use shared::time::SystemInstant;
@@ -33,7 +34,7 @@ impl CertificateStatsAccumulator {
             fingerprint: self.fingerprint.clone(),
             fingerprint_algorithm: self.fingerprint_algorithm.clone(),
             base64_certificate: self.base64_certificate.clone(),
-            issuer_certificate_id: self.issuer_certificate_id.clone(),
+            issuer_certificate_id: text(&self.issuer_certificate_id),
         }
     }
 }
@@ -73,7 +74,7 @@ mod tests {
         );
         assert_eq!(stats.fingerprint_algorithm, "sha-256");
         assert_eq!(stats.base64_certificate, "MIIBkTCB+wIJAKHBfH...");
-        assert_eq!(stats.issuer_certificate_id, "");
+        assert_eq!(stats.issuer_certificate_id, None);
     }
 
     #[test]
@@ -88,7 +89,10 @@ mod tests {
 
         let stats = acc.snapshot(now, "RTCCertificate_end_entity");
 
-        assert_eq!(stats.issuer_certificate_id, "RTCCertificate_issuer");
+        assert_eq!(
+            stats.issuer_certificate_id,
+            Some("RTCCertificate_issuer".to_string())
+        );
     }
 
     #[test]

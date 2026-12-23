@@ -38,8 +38,8 @@ pub struct IceCandidatePairAccumulator {
     // RTT tracking (updated from STUN responses)
     /// Total accumulated round trip time in seconds.
     pub total_round_trip_time: f64,
-    /// Most recent round trip time measurement in seconds.
-    pub current_round_trip_time: f64,
+    /// Most recent round trip time measurement in seconds, once there is one.
+    pub current_round_trip_time: Option<f64>,
 
     // Request/response counters
     /// Number of STUN connectivity check requests sent.
@@ -53,17 +53,17 @@ pub struct IceCandidatePairAccumulator {
     /// Number of ICE consent freshness requests sent.
     pub consent_requests_sent: u64,
 
-    // Discard counters
+    // Discard counters, `None` while nothing reports them
     /// Packets discarded due to send failure.
-    pub packets_discarded_on_send: u32,
+    pub packets_discarded_on_send: Option<u32>,
     /// Bytes discarded due to send failure.
-    pub bytes_discarded_on_send: u32,
+    pub bytes_discarded_on_send: Option<u64>,
 
     // Bitrate estimation (from TWCC/congestion control)
     /// Estimated available outgoing bitrate in bits per second.
-    pub available_outgoing_bitrate: f64,
+    pub available_outgoing_bitrate: Option<f64>,
     /// Estimated available incoming bitrate in bits per second.
-    pub available_incoming_bitrate: f64,
+    pub available_incoming_bitrate: Option<f64>,
 
     // State
     /// Current state of the candidate pair.
@@ -89,7 +89,7 @@ impl IceCandidatePairAccumulator {
 
     /// Called when RTT is measured from a STUN transaction.
     pub fn on_rtt_measured(&mut self, rtt_seconds: f64) {
-        self.current_round_trip_time = rtt_seconds;
+        self.current_round_trip_time = Some(rtt_seconds);
         self.total_round_trip_time += rtt_seconds;
     }
 
@@ -120,15 +120,16 @@ impl IceCandidatePairAccumulator {
 
     /// Called when a packet send fails.
     pub fn on_packet_discarded(&mut self, bytes: usize) {
-        self.packets_discarded_on_send += 1;
-        self.bytes_discarded_on_send += bytes as u32;
+        *self.packets_discarded_on_send.get_or_insert(0) += 1;
+        *self.bytes_discarded_on_send.get_or_insert(0) += bytes as u64;
     }
 
     /// Creates a snapshot of the accumulated stats at the given timestamp.
     pub fn snapshot(&self, now: Instant, id: &str) -> RTCIceCandidatePairStats {
+        let timestamp = SystemInstant::now(now);
         RTCIceCandidatePairStats {
             stats: RTCStats {
-                timestamp: SystemInstant::now(now),
+                timestamp,
                 typ: RTCStatsType::CandidatePair,
                 id: id.to_string(),
             },
@@ -136,26 +137,26 @@ impl IceCandidatePairAccumulator {
             local_candidate_id: self.local_candidate_id.clone(),
             remote_candidate_id: self.remote_candidate_id.clone(),
             state: self.state,
-            nominated: self.nominated,
-            packets_sent: self.packets_sent,
-            packets_received: self.packets_received,
-            bytes_sent: self.bytes_sent,
-            bytes_received: self.bytes_received,
-            last_packet_sent_timestamp: SystemInstant::now(
-                self.last_packet_sent_timestamp.unwrap_or(now),
-            ),
-            last_packet_received_timestamp: SystemInstant::now(
-                self.last_packet_received_timestamp.unwrap_or(now),
-            ),
-            total_round_trip_time: self.total_round_trip_time,
+            nominated: Some(self.nominated),
+            packets_sent: Some(self.packets_sent),
+            packets_received: Some(self.packets_received),
+            bytes_sent: Some(self.bytes_sent),
+            bytes_received: Some(self.bytes_received),
+            last_packet_sent_timestamp: self
+                .last_packet_sent_timestamp
+                .map(|last| timestamp.at(last)),
+            last_packet_received_timestamp: self
+                .last_packet_received_timestamp
+                .map(|last| timestamp.at(last)),
+            total_round_trip_time: Some(self.total_round_trip_time),
             current_round_trip_time: self.current_round_trip_time,
             available_outgoing_bitrate: self.available_outgoing_bitrate,
             available_incoming_bitrate: self.available_incoming_bitrate,
-            requests_received: self.requests_received,
-            requests_sent: self.requests_sent,
-            responses_received: self.responses_received,
-            responses_sent: self.responses_sent,
-            consent_requests_sent: self.consent_requests_sent,
+            requests_received: Some(self.requests_received),
+            requests_sent: Some(self.requests_sent),
+            responses_received: Some(self.responses_received),
+            responses_sent: Some(self.responses_sent),
+            consent_requests_sent: Some(self.consent_requests_sent),
             packets_discarded_on_send: self.packets_discarded_on_send,
             bytes_discarded_on_send: self.bytes_discarded_on_send,
         }
@@ -176,7 +177,7 @@ mod tests {
         assert_eq!(acc.requests_sent, 0);
         assert_eq!(acc.responses_received, 0);
         assert_eq!(acc.total_round_trip_time, 0.0);
-        assert_eq!(acc.current_round_trip_time, 0.0);
+        assert_eq!(acc.current_round_trip_time, None);
         assert!(!acc.nominated);
     }
 
@@ -213,15 +214,15 @@ mod tests {
         let mut acc = IceCandidatePairAccumulator::default();
 
         acc.on_rtt_measured(0.050); // 50ms
-        assert_eq!(acc.current_round_trip_time, 0.050);
+        assert_eq!(acc.current_round_trip_time, Some(0.050));
         assert_eq!(acc.total_round_trip_time, 0.050);
 
         acc.on_rtt_measured(0.030); // 30ms
-        assert_eq!(acc.current_round_trip_time, 0.030);
+        assert_eq!(acc.current_round_trip_time, Some(0.030));
         assert_eq!(acc.total_round_trip_time, 0.080);
 
         acc.on_rtt_measured(0.040); // 40ms
-        assert_eq!(acc.current_round_trip_time, 0.040);
+        assert_eq!(acc.current_round_trip_time, Some(0.040));
         assert_eq!(acc.total_round_trip_time, 0.120);
     }
 
@@ -259,12 +260,12 @@ mod tests {
         let mut acc = IceCandidatePairAccumulator::default();
 
         acc.on_packet_discarded(100);
-        assert_eq!(acc.packets_discarded_on_send, 1);
-        assert_eq!(acc.bytes_discarded_on_send, 100);
+        assert_eq!(acc.packets_discarded_on_send, Some(1));
+        assert_eq!(acc.bytes_discarded_on_send, Some(100));
 
         acc.on_packet_discarded(200);
-        assert_eq!(acc.packets_discarded_on_send, 2);
-        assert_eq!(acc.bytes_discarded_on_send, 300);
+        assert_eq!(acc.packets_discarded_on_send, Some(2));
+        assert_eq!(acc.bytes_discarded_on_send, Some(300));
     }
 
     #[test]
@@ -293,7 +294,7 @@ mod tests {
 
         assert_eq!(acc.requests_sent, 1);
         assert_eq!(acc.responses_received, 1);
-        assert_eq!(acc.current_round_trip_time, 0.025);
+        assert_eq!(acc.current_round_trip_time, Some(0.025));
         assert!(acc.nominated);
         assert_eq!(acc.state, RTCStatsIceCandidatePairState::Succeeded);
         assert_eq!(acc.packets_sent, 1);
@@ -323,12 +324,12 @@ mod tests {
         assert_eq!(stats.local_candidate_id, "local_abc");
         assert_eq!(stats.remote_candidate_id, "remote_xyz");
         assert_eq!(stats.state, RTCStatsIceCandidatePairState::Succeeded);
-        assert!(stats.nominated);
-        assert_eq!(stats.packets_sent, 1);
-        assert_eq!(stats.bytes_sent, 500);
-        assert_eq!(stats.packets_received, 1);
-        assert_eq!(stats.bytes_received, 400);
-        assert_eq!(stats.current_round_trip_time, 0.020);
+        assert_eq!(stats.nominated, Some(true));
+        assert_eq!(stats.packets_sent, Some(1));
+        assert_eq!(stats.bytes_sent, Some(500));
+        assert_eq!(stats.packets_received, Some(1));
+        assert_eq!(stats.bytes_received, Some(400));
+        assert_eq!(stats.current_round_trip_time, Some(0.020));
     }
 
     #[test]

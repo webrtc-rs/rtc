@@ -307,7 +307,7 @@ fn run(offerer_closes: bool, when: When) -> Result<()> {
         let pc = stats.peer_connection().expect("peer connection stats");
         assert_eq!(
             (pc.data_channels_opened, pc.data_channels_closed),
-            (opened, closed),
+            (Some(opened), Some(closed)),
             "{name} ({when:?}): data channels opened and closed"
         );
     }

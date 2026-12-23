@@ -30,7 +30,7 @@ pub mod sent;
 /// # Specification
 ///
 /// See [RTCRtpStreamStats](https://www.w3.org/TR/webrtc-stats/#streamstats-dict*)
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RTCRtpStreamStats {
@@ -47,10 +47,12 @@ pub struct RTCRtpStreamStats {
     /// The ID of the transport used for this stream.
     ///
     /// References an [`RTCTransportStats`](super::transport::RTCTransportStats) object.
-    pub transport_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_id: Option<String>,
 
     /// The ID of the codec used for this stream.
     ///
     /// References an [`RTCCodecStats`](super::codec::RTCCodecStats) object.
-    pub codec_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codec_id: Option<String>,
 }

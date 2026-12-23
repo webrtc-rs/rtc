@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 /// # Specification
 ///
 /// See [RTCPeerConnectionStats](https://www.w3.org/TR/webrtc-stats/#pcstats-dict*)
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RTCPeerConnectionStats {
@@ -27,8 +27,10 @@ pub struct RTCPeerConnectionStats {
     ///
     /// This includes data channels that are currently open and
     /// data channels that have been closed.
-    pub data_channels_opened: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_channels_opened: Option<u32>,
 
     /// Total number of data channels that have been closed.
-    pub data_channels_closed: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_channels_closed: Option<u32>,
 }

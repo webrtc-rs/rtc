@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 /// # Specification
 ///
 /// See [RTCMediaSourceStats](https://www.w3.org/TR/webrtc-stats/#mediasourcestats-dict*)
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RTCMediaSourceStats {
@@ -29,7 +29,7 @@ pub struct RTCMediaSourceStats {
     pub stats: RTCStats,
 
     /// The identifier of the media track.
-    pub track_id: String,
+    pub track_identifier: String,
 
     /// The kind of media source (audio or video).
     pub kind: RtpCodecKind,

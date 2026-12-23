@@ -23,7 +23,7 @@ use std::collections::HashMap;
 /// An entry in the stats report representing a single statistics object.
 ///
 /// Each variant corresponds to a different W3C WebRTC stats dictionary type.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum RTCStatsReportEntry {
     /// Peer connection level statistics.
@@ -142,7 +142,7 @@ impl RTCStatsReportEntry {
 /// }
 /// # }
 /// ```
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RTCStatsReport {
     /// The stats entries indexed by their unique ID.
     entries: HashMap<String, RTCStatsReportEntry>,

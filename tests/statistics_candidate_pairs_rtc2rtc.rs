@@ -212,12 +212,11 @@ fn assert_references_resolve(report: &RTCStatsReport) {
         }
     }
     if let Some(transport) = report.transport()
-        && !transport.selected_candidate_pair_id.is_empty()
+        && let Some(selected) = &transport.selected_candidate_pair_id
     {
         assert!(
-            ids.contains(transport.selected_candidate_pair_id.as_str()),
-            "the transport's selected pair {} is not in the report",
-            transport.selected_candidate_pair_id
+            ids.contains(selected.as_str()),
+            "the transport's selected pair {selected} is not in the report"
         );
     }
 }
@@ -249,6 +248,7 @@ fn selected_pair_id(report: &RTCStatsReport) -> String {
         .expect("the report has transport stats")
         .selected_candidate_pair_id
         .clone()
+        .expect("a pair is selected")
 }
 
 #[test]
@@ -276,23 +276,25 @@ fn every_candidate_pair_is_reported() -> Result<()> {
             ),
         };
         if pair.stats.id == selected {
-            assert_eq!(remote.port, 50021);
-            assert!(pair.nominated);
+            assert_eq!(remote.port, Some(50021));
+            assert_eq!(pair.nominated, Some(true));
+            assert!(pair.current_round_trip_time.is_some());
             assert_eq!(pair.state, RTCStatsIceCandidatePairState::Succeeded);
             assert!(
-                pair.responses_received > 0,
+                pair.responses_received > Some(0),
                 "checks are synced from the agent"
             );
         } else {
-            assert_eq!(remote.port, 50099);
-            assert!(!pair.nominated);
+            assert_eq!(remote.port, Some(50099));
+            assert_eq!(pair.nominated, Some(false));
+            assert_eq!(pair.current_round_trip_time, None, "no response arrived");
             assert_ne!(pair.state, RTCStatsIceCandidatePairState::Succeeded);
             assert_ne!(pair.state, RTCStatsIceCandidatePairState::Unspecified);
             assert!(
-                pair.requests_sent > 0,
+                pair.requests_sent > Some(0),
                 "the agent checked the unreachable pair"
             );
-            assert_eq!(pair.responses_received, 0);
+            assert_eq!(pair.responses_received, Some(0));
         }
     }
     Ok(())
@@ -380,7 +382,8 @@ fn an_ice_restart_deletes_the_previous_generation() -> Result<()> {
     for entry in after.iter() {
         if let RTCStatsReportEntry::LocalCandidate(local) = entry {
             assert_eq!(
-                local.username_fragment, new_ufrag,
+                local.username_fragment.as_ref(),
+                Some(&new_ufrag),
                 "a kept local candidate belongs to the new generation"
             );
         }
@@ -415,7 +418,7 @@ fn a_pair_with_an_unselected_peer_reflexive_candidate_names_it() -> Result<()> {
     else {
         panic!("the unselected pair's remote candidate is not in the report");
     };
-    assert_eq!(remote.port, 50022);
+    assert_eq!(remote.port, Some(50022));
     assert_eq!(
         remote.candidate_type,
         rtc::peer_connection::transport::RTCIceCandidateType::Prflx
