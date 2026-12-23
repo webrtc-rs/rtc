@@ -21,7 +21,7 @@ API = "chrome_integration"
 EXAMPLES = "chrome_examples"
 # The values of the --dtls argument of the examples, and the tlsVersion that Chrome then reports.
 DTLS = {"dtls12": "FEFD", "dtls13": "FEFC", "both": "FEFC"}
-# Every case with dtls12, and those marked `all_dtls` in the manifest with all three values.
+# Every case with both, and those marked `all_dtls` in the manifest with all three values.
 PLANNED = "planned"
 
 
@@ -229,7 +229,7 @@ def dtls_modes(row, modes):
     if row["suite"] != EXAMPLES:
         return [None]
     if modes == [PLANNED]:
-        return list(DTLS) if row.get("all_dtls") else ["dtls12"]
+        return list(DTLS) if row.get("all_dtls") else ["both"]
     return modes
 
 
@@ -380,9 +380,9 @@ def main(root):
     mode.add_argument("--sources", action="store_true")
     parser.add_argument("--seed", type=int, default=417)
     parser.add_argument("--repeat", type=int, default=1)
-    parser.add_argument("--dtls", nargs="+", choices=[*DTLS, PLANNED], default=["dtls12"],
+    parser.add_argument("--dtls", nargs="+", choices=[*DTLS, PLANNED], default=["both"],
                         help="run every example case with each of these values of --dtls. planned: "
-                             "dtls12, and all three for the cases that the manifest marks")
+                             "both, and all three for the cases that the manifest marks")
     parser.add_argument("--extended", action="store_true", help="use the scheduled load profile")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--report", type=Path, default=Path("target/chrome/report.json"))

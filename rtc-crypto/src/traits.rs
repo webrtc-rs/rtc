@@ -27,6 +27,9 @@ pub trait RTCRandom: Send + Sync {
 /// Provider-neutral cryptographic operations.
 pub trait RTCCrypto: Send + Sync {
     /// Reports whether an operation is implemented.
+    ///
+    /// The method for every algorithm reported here has to work. A provider that wraps another one and
+    /// passes on its answer must therefore pass on all methods, also those with a default.
     fn supports(&self, algorithm: CryptoAlgorithm) -> bool;
 
     /// Hashes `data`.

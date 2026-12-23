@@ -482,7 +482,7 @@ pub struct SettingEngine {
     pub(crate) srtp_protection_profiles: Vec<SrtpProtectionProfile>,
     pub(crate) srtp_profile_selection: SrtpProfileSelection,
     pub(crate) dtls_cipher_suites: Vec<CipherSuiteId>,
-    /// The lowest and the highest DTLS version. `None` uses the `rtc-dtls` default (1.2 only).
+    /// The lowest and the highest DTLS version. `None` allows 1.2 and 1.3.
     pub(crate) dtls_version_range: Option<(DtlsVersion, DtlsVersion)>,
     pub(crate) dtls_named_curves: Vec<NamedCurve>,
     /// Initial DTLS handshake retransmission timeout.
@@ -697,10 +697,11 @@ impl SettingEngineBuilder {
     ///     .build();
     /// ```
     ///
-    /// Those three are suites of DTLS 1.2. DTLS 1.3 has its own, which work with every certificate:
-    /// `Tls_Aes_128_Gcm_Sha256`, `Tls_Aes_256_Gcm_Sha384` and `Tls_ChaCha20_Poly1305_Sha256`. If
-    /// [`with_dtls_version_range`](Self::with_dtls_version_range) allows both versions, a list needs
-    /// suites of both, or the version without any is left out.
+    /// Those three are suites of DTLS 1.2, so with this list a connection uses that version. DTLS 1.3 has
+    /// its own, which work with every certificate: `Tls_Aes_128_Gcm_Sha256`, `Tls_Aes_256_Gcm_Sha384`
+    /// and `Tls_ChaCha20_Poly1305_Sha256`. If
+    /// [`with_dtls_version_range`](Self::with_dtls_version_range) allows both versions, as it does by
+    /// default, a list needs suites of both, or the version without any is left out.
     ///
     /// The order is a preference order. Every suite named must be one the `dtls` crate
     /// implements, or building the transport fails with `ErrInvalidCipherSuite`; a list
@@ -710,7 +711,7 @@ impl SettingEngineBuilder {
         self
     }
 
-    /// Sets the lowest and the highest DTLS version. The default is DTLS 1.2 only.
+    /// Sets the lowest and the highest DTLS version. The default allows DTLS 1.2 and 1.3.
     ///
     /// When both are allowed, the connection uses DTLS 1.3 (RFC 9147) if the peer has it too, and
     /// DTLS 1.2 otherwise. [`with_dtls_cipher_suites`](Self::with_dtls_cipher_suites) has to leave a
@@ -719,12 +720,14 @@ impl SettingEngineBuilder {
     /// [`RTCTransportStats::tls_version`](crate::statistics::stats::transport::RTCTransportStats::tls_version)
     /// tells which version a connection uses.
     ///
+    /// This allows DTLS 1.2 only:
+    ///
     /// ```
     /// use dtls::config::DtlsVersion;
     /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
     ///
     /// let setting_engine = SettingEngineBuilder::new()
-    ///     .with_dtls_version_range(DtlsVersion::V1_2, DtlsVersion::V1_3)
+    ///     .with_dtls_version_range(DtlsVersion::V1_2, DtlsVersion::V1_2)
     ///     .build();
     /// ```
     ///
@@ -742,12 +745,10 @@ impl SettingEngineBuilder {
     /// for it. To use it with every peer that has it, put it first:
     ///
     /// ```
-    /// use dtls::config::DtlsVersion;
     /// use dtls::curve::named_curve::NamedCurve;
     /// use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
     ///
     /// let setting_engine = SettingEngineBuilder::new()
-    ///     .with_dtls_version_range(DtlsVersion::V1_2, DtlsVersion::V1_3)
     ///     .with_dtls_named_curves(vec![
     ///         NamedCurve::X25519MlKem768,
     ///         NamedCurve::X25519,
@@ -768,9 +769,9 @@ impl SettingEngineBuilder {
     /// higher. A loss-free exchange restores the initial value (RFC 6347 §4.2.4.1, RFC 9147
     /// §5.8.2).
     ///
-    /// When unset (or `Duration::ZERO`), it is 1 second, or 400 milliseconds if
-    /// [`with_dtls_version_range`](Self::with_dtls_version_range) allows DTLS 1.3, as RFC 9147
-    /// §5.8.2 recommends for DTLS-SRTP.
+    /// When unset (or `Duration::ZERO`), it is 400 milliseconds, as RFC 9147 §5.8.2 recommends
+    /// for DTLS-SRTP, or 1 second if [`with_dtls_version_range`](Self::with_dtls_version_range)
+    /// allows only DTLS 1.2.
     /// Transport preparation rejects intervals larger than `u64::MAX` nanoseconds.
     ///
     /// ```

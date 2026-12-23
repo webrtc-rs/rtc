@@ -55,11 +55,11 @@ struct RequestFrame {
     arg: String,
 }
 
-/// How DTLS runs in a case, which a prefix of its name says: `dtls13_`, `dtls13_only_`,
-/// `dtls13_lossy_`, `dtls13_hybrid_`, `dtls13_sped_` or `dtls12_sped_`. The rest is the scenario.
+/// How DTLS runs in a case, which a prefix of its name says: `dtls13_` or `dtls12_`, and
+/// then maybe `only_`, `lossy_`, `hybrid_` or `sped_`. The rest is the scenario.
 #[derive(Clone, Copy, Default)]
 struct Dtls {
-    /// The lowest and the highest version of rtc; Chrome allows both.
+    /// The lowest and the highest version of rtc, or `None` for its default. Chrome allows both.
     versions: Option<(DtlsVersion, DtlsVersion)>,
     /// Loses datagrams of the handshake in both directions.
     lossy: bool,
@@ -72,13 +72,12 @@ struct Dtls {
 impl Dtls {
     fn parse(case: &str) -> (Self, &str) {
         use DtlsVersion::{V1_2, V1_3};
-        let both = Some((V1_2, V1_3));
         let (versions, rest) = if let Some(rest) = case.strip_prefix("dtls13_only_") {
             (Some((V1_3, V1_3)), rest)
         } else if let Some(rest) = case.strip_prefix("dtls13_") {
-            (both, rest)
-        } else if let Some(rest) = case.strip_prefix("dtls12_") {
             (None, rest)
+        } else if let Some(rest) = case.strip_prefix("dtls12_") {
+            (Some((V1_2, V1_2)), rest)
         } else {
             return (Self::default(), case);
         };
@@ -106,8 +105,8 @@ impl Dtls {
     /// The version that the statistics of both sides must have.
     fn expected(self) -> &'static str {
         match self.versions {
-            Some(_) => "FEFC",
-            None => "FEFD",
+            Some((_, DtlsVersion::V1_2)) => "FEFD",
+            _ => "FEFC",
         }
     }
 }

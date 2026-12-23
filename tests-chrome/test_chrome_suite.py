@@ -101,14 +101,14 @@ class GateTests(unittest.TestCase):
             suite.aggregate(directory, self.plan, self.cases)
             path = directory / "A.json"
             original = json.loads(path.read_text())
-            for issue in ("sha", "rtc_sha", "missing", "duplicate", "failed", "blocked", "interrupted", "dtls13", "both"):
+            for issue in ("sha", "rtc_sha", "missing", "duplicate", "failed", "blocked", "interrupted", "dtls12", "dtls13"):
                 bad = deepcopy(original)
                 rows = bad["results"]
                 if issue in revision:
                     bad[issue] = "wrong"
                 elif issue == "missing":
                     rows.pop()
-                elif issue in ("dtls13", "both"):
+                elif issue in ("dtls12", "dtls13"):
                     self.assertTrue(any(r["dtls"] == issue for r in rows))
                     bad["results"] = [r for r in rows if r["dtls"] != issue]
                 elif issue == "duplicate":

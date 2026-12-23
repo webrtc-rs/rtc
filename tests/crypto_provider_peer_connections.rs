@@ -11,8 +11,8 @@ use rtc::crypto::providers::{AwsLcRsProvider, RingProvider};
 use rtc::crypto::{
     ActiveKeyExchange, AeadAlgorithm, AeadCipher, BlockCipherAlgorithm, CbcAlgorithm, CbcCipher,
     CryptoAlgorithm, CryptoError, HashAlgorithm, HmacAlgorithm, KeyExchangeAlgorithm, PublicKey,
-    RTCCrypto, RTCCryptoProvider, RTCRandom, SignatureScheme, SigningKey, StreamCipher,
-    StreamCipherAlgorithm,
+    RTCCrypto, RTCCryptoProvider, RTCRandom, RecordNumberMask, RecordNumberMaskAlgorithm,
+    SecretVec, SignatureScheme, SigningKey, StreamCipher, StreamCipherAlgorithm,
 };
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_VP8, MediaEngine};
@@ -44,6 +44,7 @@ struct Calls {
     aead: AtomicUsize,
     aead_seal: AtomicUsize,
     aead_open: AtomicUsize,
+    record_number_mask: AtomicUsize,
     key_exchange: AtomicUsize,
     signing: AtomicUsize,
     verification: AtomicUsize,
@@ -166,6 +167,28 @@ impl RTCCrypto for RecordingProvider {
         key: &[u8],
     ) -> Result<Box<dyn CbcCipher>, CryptoError> {
         self.inner.crypto().new_cbc(algorithm, key)
+    }
+
+    fn new_record_number_mask(
+        &self,
+        algorithm: RecordNumberMaskAlgorithm,
+        key: &[u8],
+    ) -> Result<Box<dyn RecordNumberMask>, CryptoError> {
+        self.calls
+            .record_number_mask
+            .fetch_add(1, Ordering::Relaxed);
+        self.inner.crypto().new_record_number_mask(algorithm, key)
+    }
+
+    fn respond_key_exchange(
+        &self,
+        algorithm: KeyExchangeAlgorithm,
+        peer_public_key: &[u8],
+    ) -> Result<(Vec<u8>, SecretVec), CryptoError> {
+        self.calls.key_exchange.fetch_add(1, Ordering::Relaxed);
+        self.inner
+            .crypto()
+            .respond_key_exchange(algorithm, peer_public_key)
     }
 
     fn start_key_exchange(
@@ -525,6 +548,10 @@ fn assert_calls(calls: &Calls) {
     assert!(
         calls.aead.load(Ordering::Relaxed) > 0,
         "provider DTLS/SRTP AEAD was bypassed"
+    );
+    assert!(
+        calls.record_number_mask.load(Ordering::Relaxed) > 0,
+        "provider DTLS 1.3 record number mask was bypassed"
     );
     assert!(
         calls.key_exchange.load(Ordering::Relaxed) > 0,

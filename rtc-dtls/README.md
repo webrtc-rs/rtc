@@ -58,7 +58,8 @@ let builder = ConfigBuilder::default().with_version_range(DtlsVersion::V1_2, Dtl
 DTLS 1.3 has no resumption, 0-RTT, connection IDs or Return Routability Check. In WebRTC, ICE does the job of the last
 two.
 
-In the [`rtc`](https://docs.rs/rtc) crate, `SettingEngineBuilder::with_dtls_version_range` sets the versions.
+In the [`rtc`](https://docs.rs/rtc) crate, both versions are allowed by default, and
+`SettingEngineBuilder::with_dtls_version_range` sets them.
 
 ## Tests with OpenSSL
 

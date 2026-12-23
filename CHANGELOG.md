@@ -10,13 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **DTLS 1.3** (RFC 9147), without resumption and 0-RTT
-  ([#149](https://github.com/webrtc-rs/rtc/issues/149)). The default is still DTLS 1.2.
-  `SettingEngineBuilder::with_dtls_version_range` turns it on, alone or together with DTLS 1.2, also
-  for the handshake in connectivity checks (SPED). `RTCTransportStats::tls_version` tells the version.
-  In `rtc-dtls`, `ConfigBuilder::with_version_range` does the same, `with_cookie_exchange` says
-  whether a server makes clients prove their address, `with_named_curves` sets the groups of the key
-  exchange, `Endpoint::update_keys` changes the keys of a connection, and `State::version` tells the
-  version.
+  ([#149](https://github.com/webrtc-rs/rtc/issues/149)). It is on by default: a
+  connection uses it if the peer has it, and DTLS 1.2 otherwise, also for the handshake in
+  connectivity checks (SPED). `SettingEngineBuilder::with_dtls_version_range` sets the versions to
+  allow, and `RTCTransportStats::tls_version` tells which one is used. The first DTLS retransmission
+  is then after 400 ms instead of 1 second. A list for `with_dtls_cipher_suites` with suites of DTLS
+  1.2 only leaves DTLS 1.3 out. In `rtc-dtls`, whose own default is DTLS 1.2 only,
+  `ConfigBuilder::with_version_range` sets the versions, `with_cookie_exchange` says whether a server
+  makes clients prove their address, `with_named_curves` sets the groups of the key exchange,
+  `Endpoint::update_keys` changes the keys of a connection, and `State::version` tells the version.
 - The hybrid key exchange X25519MLKEM768 (RFC 10024) for DTLS 1.3
   ([#149](https://github.com/webrtc-rs/rtc/issues/149)), which protects traffic recorded today from
   quantum computers of the future. It is on by default, but only used if the client has sent a key for
@@ -30,7 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `hkdf_expand_label`), the record number mask (`new_record_number_mask`) and `record_nonce`. It also
   has the TLS 1.2 PRF (`tls12_prf`) and the CBC record protection of TLS 1.2 (`new_tls12_cbc`). A
   custom provider needs no change: the new methods of `RTCCrypto` have defaults, which use the
-  provider's HMAC and CBC or report an unsupported algorithm.
+  provider's HMAC and CBC or report an unsupported algorithm. The exception is one that wraps another
+  provider and passes on its `supports`: it has to pass on `new_record_number_mask` and
+  `respond_key_exchange` too, or DTLS 1.3 handshakes fail.
 - `RtxReceiverInterceptor` and `Slot::RtxReceiver` turn RTX packets back into the packets they carry
   before the NACK generator and the jitter buffer. `configure_nack` adds it.
 - `Interceptor::reserve_header`: an interceptor that writes a header extension adds it to a packet
