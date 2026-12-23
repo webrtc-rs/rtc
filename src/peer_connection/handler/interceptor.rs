@@ -902,48 +902,39 @@ impl<'a> InterceptorHandler<'a> {
             return None;
         }
 
-        // Get MID extension ID
-        let (mid_extension_id, audio_supported, video_supported) = self
-            .media_engine
-            .get_header_extension_id(RTCRtpHeaderExtensionCapability {
-                uri: ::sdp::extmap::SDES_MID_URI.to_owned(),
-            });
-        if !audio_supported && !video_supported {
-            return None;
-        }
-
-        // Get RID extension ID. Without it a stream is identified by its MID alone.
-        let (rid_extension_id, _, _) =
+        let id_of = |uri: &str| {
             self.media_engine
                 .get_header_extension_id(RTCRtpHeaderExtensionCapability {
-                    uri: ::sdp::extmap::SDES_RTP_STREAM_ID_URI.to_owned(),
-                });
+                    uri: uri.to_owned(),
+                })
+                .map(|negotiated| negotiated.id as u8)
+        };
 
-        // Get RRID extension ID
-        let (rrid_extension_id, _, _) =
-            self.media_engine
-                .get_header_extension_id(RTCRtpHeaderExtensionCapability {
-                    uri: ::sdp::extmap::SDES_REPAIR_RTP_STREAM_ID_URI.to_owned(),
-                });
+        let mid_extension_id = id_of(::sdp::extmap::SDES_MID_URI)?;
+        // Without a RID extension a stream is identified by its MID alone.
+        let rid_extension_id = id_of(::sdp::extmap::SDES_RTP_STREAM_ID_URI);
+        let rrid_extension_id = id_of(::sdp::extmap::SDES_REPAIR_RTP_STREAM_ID_URI);
 
-        let mid = if let Some(payload) = rtp_header.get_extension(mid_extension_id as u8) {
+        let mid = if let Some(payload) = rtp_header.get_extension(mid_extension_id) {
             // Lossy, so that a malformed MID is one no section has rather than an absent one.
             String::from_utf8_lossy(&payload).into_owned()
         } else {
             String::new()
         };
 
-        let rid = if let Some(payload) = rtp_header.get_extension(rid_extension_id as u8) {
-            String::from_utf8(payload.to_vec()).unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let rid =
+            if let Some(payload) = rid_extension_id.and_then(|id| rtp_header.get_extension(id)) {
+                String::from_utf8(payload.to_vec()).unwrap_or_default()
+            } else {
+                String::new()
+            };
 
-        let rrid = if let Some(payload) = rtp_header.get_extension(rrid_extension_id as u8) {
-            String::from_utf8(payload.to_vec()).unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let rrid =
+            if let Some(payload) = rrid_extension_id.and_then(|id| rtp_header.get_extension(id)) {
+                String::from_utf8(payload.to_vec()).unwrap_or_default()
+            } else {
+                String::new()
+            };
 
         Some((mid, rid, rrid))
     }
@@ -1984,14 +1975,18 @@ mod stream_binding_tests {
         // Ask the engine which ids it assigned rather than assuming: the handler resolves mid/rid
         // through the same lookup, so a guess that disagreed would make this test fail for a
         // reason unrelated to binding.
-        let (mid_extension_id, _, _) =
-            media_engine.get_header_extension_id(RTCRtpHeaderExtensionCapability {
+        let mid_extension_id = media_engine
+            .get_header_extension_id(RTCRtpHeaderExtensionCapability {
                 uri: ::sdp::extmap::SDES_MID_URI.to_owned(),
-            });
-        let (rid_extension_id, _, _) =
-            media_engine.get_header_extension_id(RTCRtpHeaderExtensionCapability {
+            })
+            .expect("a negotiated extension")
+            .id;
+        let rid_extension_id = media_engine
+            .get_header_extension_id(RTCRtpHeaderExtensionCapability {
                 uri: ::sdp::extmap::SDES_RTP_STREAM_ID_URI.to_owned(),
-            });
+            })
+            .expect("a negotiated extension")
+            .id;
 
         // A layer whose SSRC is not yet known: the RID path is what learns it from the first packet.
         let mut transceiver = RTCRtpTransceiverInternal::new(
@@ -2149,10 +2144,12 @@ mod stream_binding_tests {
         media_engine
             .update_header_extension(1, ::sdp::extmap::SDES_MID_URI, RtpCodecKind::Video)
             .expect("negotiate mid");
-        let (mid_extension_id, _, _) =
-            media_engine.get_header_extension_id(RTCRtpHeaderExtensionCapability {
+        let mid_extension_id = media_engine
+            .get_header_extension_id(RTCRtpHeaderExtensionCapability {
                 uri: ::sdp::extmap::SDES_MID_URI.to_owned(),
-            });
+            })
+            .expect("a negotiated extension")
+            .id;
 
         let mut stats = RTCStatsAccumulator::new();
         let mut ctx = InterceptorHandlerContext {

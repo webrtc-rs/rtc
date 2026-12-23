@@ -64,8 +64,7 @@ pub struct AgentConfig {
     /// bits of output to generate the username fragment.
     pub local_pwd: String,
 
-    /// Controls mDNS query timeout
-    /// If the duration is 0, we will never go to failed.
+    /// How long an mDNS query may take. With `None` it is repeated until it is answered.
     pub multicast_dns_query_timeout: Option<Duration>,
 
     /// Controls mDNS behavior for the ICE agent.
@@ -85,9 +84,9 @@ pub struct AgentConfig {
     /// If the duration is 0, we will never go to failed.
     pub failed_timeout: Option<Duration>,
 
-    /// Determines how often should we send ICE keepalives (should be less than connection timeout
-    /// above) when this is nil, it defaults to 10 seconds.
-    /// A keepalive interval of 0 means we never send keepalive packets
+    /// How often the agent sends ICE keepalives. It should be less than
+    /// [`disconnected_timeout`](Self::disconnected_timeout). `None` is the default of 2 seconds, and
+    /// with 0 the agent never sends keepalives.
     pub keepalive_interval: Option<Duration>,
 
     /// An optional configuration for disabling or enabling support for specific candidate types.

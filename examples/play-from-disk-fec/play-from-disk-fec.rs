@@ -454,11 +454,11 @@ async fn run(
     let registry = if no_nack {
         registry
     } else {
-        configure_nack(registry, &mut media_engine)
+        configure_nack(registry, &mut media_engine)?
     };
     configure_simulcast_extension_headers(&mut media_engine)?;
     let registry =
-        configure_rtcp_reports(configure_twcc_receiver_only(registry, &mut media_engine)?);
+        configure_rtcp_reports(configure_twcc_receiver_only(registry, &mut media_engine)?)?;
 
     // Create RTC peer connection configuration
     let config = RTCConfigurationBuilder::new()

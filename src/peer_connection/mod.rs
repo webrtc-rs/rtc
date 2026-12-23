@@ -502,11 +502,9 @@ impl RTCPeerConnectionBuilder {
     ///
     /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let setting_engine = SettingEngineBuilder::new()
-    ///     .with_ice_timeouts(
-    ///         Some(Duration::from_secs(30)),
-    ///         Some(Duration::from_secs(60)),
-    ///         Some(Duration::from_millis(100)),
-    ///     )
+    ///     .with_ice_disconnected_timeout(Some(Duration::from_secs(30)))
+    ///     .with_ice_failed_timeout(Some(Duration::from_secs(60)))
+    ///     .with_ice_keepalive_interval(Some(Duration::from_millis(100)))
     ///     .build();
     ///
     /// let pc = RTCPeerConnectionBuilder::new()
