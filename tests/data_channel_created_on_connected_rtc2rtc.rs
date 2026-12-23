@@ -275,7 +275,6 @@ fn channels_created_as_the_connection_comes_up_open_on_both_sides() -> Result<()
 /// delivered, so the offerer's association closes and its DTLS transport stays up.
 #[test]
 fn a_channel_created_after_the_association_closes_does_not_open() -> Result<()> {
-    const DTLS_ALERT: u8 = 21;
     const LATE_ID: u16 = 9;
 
     let start = Instant::now();
@@ -301,10 +300,11 @@ fn a_channel_created_after_the_association_closes_does_not_open() -> Result<()> 
     answerer.pc.close(now)?;
     let mut aborts = Vec::new();
     while let Some(datagram) = answerer.pc.poll_write() {
-        if datagram.message.first() != Some(&DTLS_ALERT) {
-            aborts.push(datagram);
-        }
+        aborts.push(datagram);
     }
+    aborts
+        .pop()
+        .expect("the answerer sends a close_notify last");
     assert!(!aborts.is_empty(), "the answerer sends its SCTP ABORT");
     offerer.deliver(answerer.addr, aborts, now);
     offerer.turn(now)?;

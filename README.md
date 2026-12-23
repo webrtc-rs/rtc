@@ -130,19 +130,19 @@ validate the result against the bundled conformance suite (`rtc_crypto::conforma
 
 ### DTLS 1.3
 
-The default is DTLS 1.2. This allows DTLS 1.3 as well, which a connection then uses if the peer has it, as current
-versions of Chrome do:
+DTLS 1.2 and 1.3 are both allowed by default. A connection uses DTLS 1.3 if the peer has it, as current versions of
+Chrome, Firefox and Safari do. This allows DTLS 1.2 only:
 
 ```rust
 use rtc::dtls::config::DtlsVersion;
 use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 
 let setting_engine = SettingEngineBuilder::new()
-    .with_dtls_version_range(DtlsVersion::V1_2, DtlsVersion::V1_3)
+    .with_dtls_version_range(DtlsVersion::V1_2, DtlsVersion::V1_2)
     .build();
 ```
 
-The handshake takes fewer round trips. The hybrid key exchange X25519MLKEM768 protects traffic recorded today from
+The handshake of DTLS 1.3 takes fewer round trips. The hybrid key exchange X25519MLKEM768 protects traffic recorded today from
 quantum computers of the future, and is used if the peer sends a key for it. `with_dtls_named_curves` puts it first, or
 leaves it out. `RTCTransportStats::tls_version` tells the version of a connection: `FEFD` is DTLS 1.2, and `FEFC` is
 DTLS 1.3. Resumption and 0-RTT are not supported.
@@ -327,8 +327,8 @@ over SRTP and is subject to none of SCTP's flow control.
 ## Features
 
 - ✅ **ICE** (Interactive Connectivity Establishment) - NAT traversal with STUN/TURN, plus mDNS candidates
-- ✅ **DTLS** (Datagram Transport Layer Security) - Encryption for media and data, with DTLS 1.2, and DTLS 1.3 with
-  post-quantum key exchange when [turned on](#dtls-13)
+- ✅ **DTLS** (Datagram Transport Layer Security) - Encryption for media and data, with DTLS 1.2, and [DTLS 1.3](#dtls-13)
+  with post-quantum key exchange
 - ✅ **SCTP** (Stream Control Transmission Protocol) - Reliable data channels
 - ✅ **RTP/RTCP** - Real-time media transport and control
 - ✅ **SDP** (Session Description Protocol) - Offer/answer negotiation, Unified Plan
@@ -345,7 +345,7 @@ over SRTP and is subject to none of SCTP's flow control.
 
 ## What's New in 0.22
 
-**DTLS 1.3**, off by default, with the hybrid key exchange X25519MLKEM768. See [DTLS 1.3](#dtls-13).
+**DTLS 1.3**, used by default if the peer has it, with the hybrid key exchange X25519MLKEM768. See [DTLS 1.3](#dtls-13).
 
 **RTP padding is kept.** `rtp::Header` has a `padding_size`, the number of padding octets after the payload. A received
 packet says how much padding it carried and keeps it when it is sent on, and an application can send bandwidth probes of
@@ -556,7 +556,7 @@ This implementation follows these specifications:
 | API | [W3C WebRTC 1.0](https://www.w3.org/TR/webrtc/), [W3C WebRTC Statistics](https://www.w3.org/TR/webrtc-stats/) |
 | Signaling | [RFC 9429](https://datatracker.ietf.org/doc/html/rfc9429) (JSEP), [RFC 8866](https://datatracker.ietf.org/doc/html/rfc8866) (SDP), [RFC 8843](https://datatracker.ietf.org/doc/html/rfc8843) (BUNDLE), [RFC 8853](https://datatracker.ietf.org/doc/html/rfc8853) (Simulcast) |
 | Connectivity | [RFC 8445](https://datatracker.ietf.org/doc/html/rfc8445) (ICE), [RFC 8838](https://datatracker.ietf.org/doc/html/rfc8838) (Trickle ICE), [RFC 8839](https://datatracker.ietf.org/doc/html/rfc8839) (SDP for ICE), [RFC 8489](https://datatracker.ietf.org/doc/html/rfc8489) (STUN), [RFC 8656](https://datatracker.ietf.org/doc/html/rfc8656) (TURN) |
-| Security | [RFC 6347](https://datatracker.ietf.org/doc/html/rfc6347) (DTLS 1.2), [RFC 9147](https://datatracker.ietf.org/doc/html/rfc9147) (DTLS 1.3, off by default), [RFC 5764](https://datatracker.ietf.org/doc/html/rfc5764) (DTLS-SRTP), [RFC 3711](https://datatracker.ietf.org/doc/html/rfc3711) (SRTP) |
+| Security | [RFC 6347](https://datatracker.ietf.org/doc/html/rfc6347) (DTLS 1.2), [RFC 9147](https://datatracker.ietf.org/doc/html/rfc9147) (DTLS 1.3), [RFC 5764](https://datatracker.ietf.org/doc/html/rfc5764) (DTLS-SRTP), [RFC 3711](https://datatracker.ietf.org/doc/html/rfc3711) (SRTP) |
 | Data | [RFC 9260](https://datatracker.ietf.org/doc/html/rfc9260) (SCTP), [RFC 8261](https://datatracker.ietf.org/doc/html/rfc8261) (SCTP over DTLS), [RFC 8831](https://datatracker.ietf.org/doc/html/rfc8831) (Data Channels), [RFC 8832](https://datatracker.ietf.org/doc/html/rfc8832) (DCEP) |
 | Media | [RFC 3550](https://datatracker.ietf.org/doc/html/rfc3550) (RTP/RTCP), [RFC 4588](https://datatracker.ietf.org/doc/html/rfc4588) (RTX), [RFC 8285](https://datatracker.ietf.org/doc/html/rfc8285) (Header Extensions), [RFC 5761](https://datatracker.ietf.org/doc/html/rfc5761) (RTP/RTCP Mux) |
 

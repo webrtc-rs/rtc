@@ -659,7 +659,7 @@
 //! - [RFC 8866] - SDP: Session Description Protocol
 //! - [RFC 8445] - ICE: Interactive Connectivity Establishment
 //! - [RFC 6347] - DTLS 1.2: Datagram Transport Layer Security
-//! - [RFC 9147] - DTLS 1.3 (off by default, see
+//! - [RFC 9147] - DTLS 1.3 (used if the peer has it, see
 //!   [`with_dtls_version_range`](peer_connection::configuration::setting_engine::SettingEngineBuilder::with_dtls_version_range))
 //! - [RFC 8831] - WebRTC Data Channels
 //! - [RFC 3550] - RTP: Real-time Transport Protocol

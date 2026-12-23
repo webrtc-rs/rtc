@@ -9,10 +9,12 @@
 //! decrypting is the record header: every SCTP packet is one DTLS application-data record. A
 //! handshake has each peer send two of them (INIT and COOKIE ECHO, or INIT ACK and COOKIE ACK)
 //! before any message can arrive; without one, the answerer has sent none when the message
-//! arrives in the first it reads.
+//! arrives in the first it reads. DTLS 1.3 encrypts the content type too (RFC 9147 section 4), so
+//! only the cases with DTLS 1.2 count these records.
 
 use anyhow::Result;
 use rtc::data_channel::{RTCDataChannelId, RTCDataChannelInit};
+use rtc::dtls::config::DtlsVersion;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
 use rtc::peer_connection::configuration::setting_engine::{SctpSnapMode, SettingEngineBuilder};
 use rtc::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
@@ -44,7 +46,15 @@ const SCTP_INIT_ATTRIBUTE: &str = "a=sctp-init:";
 const DRAFT_OFFER_SCTP_INIT: &str = "AQAAHols3R0AUAAA/////+B5ZR3AAAAEgAgABoLA";
 const DRAFT_ANSWER_SCTP_INIT: &str = "AQAAHl+zdHQAUAAA/////6Gq3HTAAAAEgAgABoLA";
 
-/// DTLS application-data records a peer has read and written (RFC 6347 section 4.1: the
+/// The DTLS role of the answerer, and the highest version of DTLS that both allow.
+const ROLES_AND_VERSIONS: [(RTCDtlsRole, DtlsVersion); 4] = [
+    (RTCDtlsRole::Client, DtlsVersion::V1_2),
+    (RTCDtlsRole::Server, DtlsVersion::V1_2),
+    (RTCDtlsRole::Client, DtlsVersion::V1_3),
+    (RTCDtlsRole::Server, DtlsVersion::V1_3),
+];
+
+/// DTLS 1.2 application-data records a peer has read and written (RFC 6347 section 4.1: the
 /// record's first byte is its content type, 23 for application data).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct SctpPackets {
@@ -82,7 +92,15 @@ impl Peer {
         answering_dtls_role: RTCDtlsRole,
         now: Instant,
     ) -> Result<Self> {
-        Self::with_max_inbound_streams(name, addr, snap, answering_dtls_role, None, now)
+        Self::with_max_inbound_streams(
+            name,
+            addr,
+            snap,
+            answering_dtls_role,
+            None,
+            DtlsVersion::V1_3,
+            now,
+        )
     }
 
     /// A peer whose association accepts at most `max_inbound_streams` inbound streams, or the
@@ -93,10 +111,12 @@ impl Peer {
         snap: SctpSnapMode,
         answering_dtls_role: RTCDtlsRole,
         max_inbound_streams: Option<u16>,
+        highest_dtls: DtlsVersion,
         now: Instant,
     ) -> Result<Self> {
         let mut setting_engine = SettingEngineBuilder::new()
             .with_answering_dtls_role(answering_dtls_role)
+            .with_dtls_version_range(DtlsVersion::V1_2, highest_dtls)
             .with_sctp_snap(snap);
         if let Some(streams) = max_inbound_streams {
             setting_engine = setting_engine.with_sctp_max_inbound_streams(streams);
@@ -253,11 +273,27 @@ impl Call {
         answerer_snap: SctpSnapMode,
         answering_dtls_role: RTCDtlsRole,
     ) -> Result<Self> {
+        let highest_dtls = DtlsVersion::V1_3;
+        Self::with_highest_dtls(
+            offerer_snap,
+            answerer_snap,
+            answering_dtls_role,
+            highest_dtls,
+        )
+    }
+
+    fn with_highest_dtls(
+        offerer_snap: SctpSnapMode,
+        answerer_snap: SctpSnapMode,
+        answering_dtls_role: RTCDtlsRole,
+        highest_dtls: DtlsVersion,
+    ) -> Result<Self> {
         Self::with_max_inbound_streams(
             offerer_snap,
             answerer_snap,
             answering_dtls_role,
             [None, None],
+            highest_dtls,
         )
     }
 
@@ -267,6 +303,7 @@ impl Call {
         answerer_snap: SctpSnapMode,
         answering_dtls_role: RTCDtlsRole,
         [offerer_streams, answerer_streams]: [Option<u16>; 2],
+        highest_dtls: DtlsVersion,
     ) -> Result<Self> {
         let start = Instant::now();
         let mut offerer = Peer::with_max_inbound_streams(
@@ -276,6 +313,7 @@ impl Call {
             // Unused: only the answerer picks a role.
             RTCDtlsRole::Server,
             offerer_streams,
+            highest_dtls,
             start,
         )?;
         offerer.greeting = Some("ping");
@@ -285,6 +323,7 @@ impl Call {
             answerer_snap,
             answering_dtls_role,
             answerer_streams,
+            highest_dtls,
             start,
         )?;
         answerer.reply = Some("pong");
@@ -416,12 +455,13 @@ fn with_sctp_inits(
 /// complete.
 #[test]
 fn peers_that_both_enable_snap_exchange_messages_with_no_sctp_handshake() -> Result<()> {
-    for answering_dtls_role in [RTCDtlsRole::Client, RTCDtlsRole::Server] {
-        let case = format!("answerer is DTLS {answering_dtls_role}");
-        let mut call = Call::new(
+    for (answering_dtls_role, highest_dtls) in ROLES_AND_VERSIONS {
+        let case = format!("answerer is DTLS {answering_dtls_role}, {highest_dtls:?}");
+        let mut call = Call::with_highest_dtls(
             SctpSnapMode::Enabled,
             SctpSnapMode::Enabled,
             answering_dtls_role,
+            highest_dtls,
         )?;
 
         let descriptions = call.negotiate()?;
@@ -446,14 +486,16 @@ fn peers_that_both_enable_snap_exchange_messages_with_no_sctp_handshake() -> Res
             RTCSctpSnapOutcome::Negotiated,
             "{case}"
         );
-        assert_eq!(
-            call.answerer.sctp_packets_at_first_message,
-            Some(SctpPackets {
-                read: 1,
-                written: 0
-            }),
-            "{case}: the offerer's message must be the first SCTP packet either peer sends"
-        );
+        if highest_dtls == DtlsVersion::V1_2 {
+            assert_eq!(
+                call.answerer.sctp_packets_at_first_message,
+                Some(SctpPackets {
+                    read: 1,
+                    written: 0
+                }),
+                "{case}: the offerer's message must be the first SCTP packet either peer sends"
+            );
+        }
 
         call.offerer.pc.close(Instant::now())?;
         call.answerer.pc.close(Instant::now())?;
@@ -501,11 +543,13 @@ fn a_peer_without_snap_gets_the_sctp_handshake() -> Result<()> {
             answerer_outcome: NotNegotiated(Disabled),
         },
     ] {
-        for answering_dtls_role in [RTCDtlsRole::Client, RTCDtlsRole::Server] {
+        for (answering_dtls_role, highest_dtls) in ROLES_AND_VERSIONS {
             let case = format!(
-                "offerer {offerer:?}, answerer {answerer:?} and DTLS {answering_dtls_role}"
+                "offerer {offerer:?}, answerer {answerer:?} and DTLS {answering_dtls_role}, \
+                 {highest_dtls:?}"
             );
-            let mut call = Call::new(offerer, answerer, answering_dtls_role)?;
+            let mut call =
+                Call::with_highest_dtls(offerer, answerer, answering_dtls_role, highest_dtls)?;
 
             let descriptions = call.negotiate()?;
             assert_eq!(
@@ -528,7 +572,7 @@ fn a_peer_without_snap_gets_the_sctp_handshake() -> Result<()> {
                 .sctp_packets_at_first_message
                 .expect("the answerer received a message");
             assert!(
-                at_first_message.written >= 2,
+                highest_dtls != DtlsVersion::V1_2 || at_first_message.written >= 2,
                 "{case}: the handshake has the answerer send two SCTP packets before a message \
                  can reach it, and it had sent {}",
                 at_first_message.written
@@ -565,6 +609,7 @@ fn a_cap_on_inbound_streams_bounds_max_channels_with_and_without_snap() -> Resul
                         answerer,
                         answering_dtls_role,
                         streams,
+                        DtlsVersion::V1_3,
                     )?;
                     call.negotiate()?;
                     call.run()?;

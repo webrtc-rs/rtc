@@ -298,15 +298,16 @@ const ROLES: [RTCDtlsRole; 2] = [RTCDtlsRole::Client, RTCDtlsRole::Server];
 #[test]
 fn the_highest_version_in_common_is_used() -> Result<()> {
     for (ranges, version) in [
-        ([DEFAULT, DEFAULT], "FEFD"),
-        ([DEFAULT, BOTH], "FEFD"),
-        ([BOTH, DEFAULT], "FEFD"),
+        ([DEFAULT, DEFAULT], "FEFC"),
+        ([DEFAULT, ONLY_12], "FEFD"),
+        ([ONLY_12, DEFAULT], "FEFD"),
         ([ONLY_12, BOTH], "FEFD"),
         ([BOTH, ONLY_12], "FEFD"),
         ([BOTH, BOTH], "FEFC"),
         ([BOTH, ONLY_13], "FEFC"),
         ([ONLY_13, BOTH], "FEFC"),
         ([ONLY_13, ONLY_13], "FEFC"),
+        ([ONLY_12, ONLY_12], "FEFD"),
     ] {
         for role in ROLES {
             for rsa in [false, true] {
@@ -387,7 +388,7 @@ fn the_hybrid_key_exchange_does_not_prevent_dtls12() -> Result<()> {
 
 #[test]
 fn peers_without_a_common_version_fail_with_an_alert() -> Result<()> {
-    for (ranges, only_13) in [([DEFAULT, ONLY_13], 1), ([ONLY_13, DEFAULT], 0)] {
+    for (ranges, only_13) in [([ONLY_12, ONLY_13], 1), ([ONLY_13, ONLY_12], 0)] {
         for role in ROLES {
             let mut call = Call::new(ranges, role, Options::default())?;
             assert!(!call.run(Duration::from_secs(3))?);

@@ -35,6 +35,9 @@ pub(crate) fn default_srtp_protection_profiles() -> Vec<SrtpProtectionProfile> {
     ]
 }
 
+/// The lowest and the highest version, unless the application sets others.
+const DEFAULT_VERSION_RANGE: (DtlsVersion, DtlsVersion) = (DtlsVersion::V1_2, DtlsVersion::V1_3);
+
 /// The first retransmission timeout if DTLS 1.3 is allowed. RFC 9147 §5.8.2 recommends it for
 /// DTLS-SRTP; the default of `rtc-dtls` is the general one of 1 second.
 const DTLS13_FLIGHT_INTERVAL: Duration = Duration::from_millis(400);
@@ -277,10 +280,7 @@ impl DtlsTransport {
             Some(mtu) => builder.with_mtu(mtu),
             None => builder,
         };
-        let builder = match self.dtls_version_range {
-            Some((min, max)) => builder.with_version_range(min, max),
-            None => builder,
-        };
+        let (min_version, max_version) = self.version_range();
         let builder = match self.flight_interval() {
             Some(interval) => builder.with_flight_interval(interval),
             None => builder,
@@ -291,6 +291,7 @@ impl DtlsTransport {
         };
         let config = builder
             .with_crypto_provider(self.crypto_provider.clone())
+            .with_version_range(min_version, max_version)
             // ICE has verified the peer's address (RFC 9147 §5.1).
             .with_cookie_exchange(CookieExchange::Never)
             .with_certificates(vec![certificate])
@@ -310,10 +311,14 @@ impl DtlsTransport {
         Ok(Arc::new(config))
     }
 
+    fn version_range(&self) -> (DtlsVersion, DtlsVersion) {
+        self.dtls_version_range.unwrap_or(DEFAULT_VERSION_RANGE)
+    }
+
     /// The first retransmission timeout; `None` keeps the DTLS default.
     fn flight_interval(&self) -> Option<Duration> {
         let configured = self.dtls_flight_interval.filter(|it| !it.is_zero());
-        let allows_dtls13 = matches!(self.dtls_version_range, Some((_, DtlsVersion::V1_3)));
+        let allows_dtls13 = self.version_range().1 == DtlsVersion::V1_3;
         configured.or(allows_dtls13.then_some(DTLS13_FLIGHT_INTERVAL))
     }
 
@@ -568,7 +573,7 @@ mod tests {
         let short = Some(DTLS13_FLIGHT_INTERVAL);
         let own = Some(Duration::from_millis(700));
         for (range, configured, expected) in [
-            (None, None, None),
+            (None, None, short),
             (Some((V1_2, V1_2)), None, None),
             (Some((V1_2, V1_3)), None, short),
             (Some((V1_3, V1_3)), None, short),
@@ -660,10 +665,7 @@ mod tests {
             remote_params(),
             DtlsClientStart::OnSelectedPair,
         )?;
-        assert_eq!(
-            default_cfg.retransmit_interval(),
-            std::time::Duration::from_secs(1)
-        );
+        assert_eq!(default_cfg.retransmit_interval(), DTLS13_FLIGHT_INTERVAL);
         assert_eq!(default_cfg.maximum_retransmit_number(), 7);
 
         let mut custom = transport(vec![]);
@@ -701,7 +703,7 @@ mod tests {
             remote_params(),
             DtlsClientStart::OnSelectedPair,
         )?;
-        assert_eq!(cfg.retransmit_interval(), std::time::Duration::from_secs(1));
+        assert_eq!(cfg.retransmit_interval(), DTLS13_FLIGHT_INTERVAL);
         Ok(())
     }
 }
