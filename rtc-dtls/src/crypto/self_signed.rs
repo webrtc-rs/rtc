@@ -3,58 +3,51 @@
 use std::sync::Arc;
 
 use crypto::{HashAlgorithm, PublicKeyEncoding, RTCCrypto, SignatureScheme, SigningKey};
-use rcgen::{CertificateParams, KeyIdMethod, PublicKeyData};
+use rcgen::PublicKeyData;
 use rustls::pki_types::CertificateDer;
 use shared::error::*;
 
-use crate::crypto::crypto_error;
+use crate::crypto::{CertificateParams, crypto_error};
 
-/// The length of a serial number and of a key identifier made from a hash. RFC 5280 section
-/// 4.1.2.2 allows a serial number no more.
-const HASH_ID_LEN: usize = 20;
+/// The length of a serial number. RFC 5280 section 4.1.2.2 allows no more.
+const SERIAL_NUMBER_LEN: usize = 20;
 
 /// Writes the certificate that `params` describes and signs it with `signing_key`.
+///
+/// The serial number comes from the hash of the key, which is what rcgen makes it from by default. Without
+/// a `crypto` that can hash, it is a part of the public key itself.
 pub(crate) fn self_sign(
     params: &CertificateParams,
     scheme: SignatureScheme,
     signing_key: Arc<dyn SigningKey>,
+    crypto: Option<&dyn RTCCrypto>,
 ) -> Result<CertificateDer<'static>> {
     let key = RcgenKey::new(scheme, signing_key)?;
+    let mut serial_number = match crypto {
+        Some(crypto) => crypto
+            .hash(HashAlgorithm::Sha256, key.der_bytes())
+            .map_err(crypto_error)?,
+        None => middle(key.der_bytes()).to_vec(),
+    };
+    serial_number.truncate(SERIAL_NUMBER_LEN);
+    // A serial number is positive (RFC 5280 section 4.1.2.2).
+    if let Some(first) = serial_number.first_mut() {
+        *first &= 0x7f;
+    }
+
+    let mut params = params.to_rcgen()?;
+    params.serial_number = Some(serial_number.into());
     let certificate = params
         .self_signed(&key)
         .map_err(|error| Error::Other(error.to_string()))?;
     Ok(certificate.der().to_owned())
 }
 
-/// Fills in what rcgen would need a cryptographic backend of its own for: the serial number and,
-/// for a certificate that has one, the key identifier. What the caller set stays.
-///
-/// The values are those rcgen itself makes with its default settings.
-pub(crate) fn complete_params(
-    params: &mut CertificateParams,
-    scheme: SignatureScheme,
-    signing_key: &Arc<dyn SigningKey>,
-    crypto: &dyn RTCCrypto,
-) -> Result<()> {
-    let key = RcgenKey::new(scheme, signing_key.clone())?;
-    let hash = |data: &[u8]| -> Result<Vec<u8>> {
-        let mut hash = crypto
-            .hash(HashAlgorithm::Sha256, data)
-            .map_err(crypto_error)?;
-        hash.truncate(HASH_ID_LEN);
-        Ok(hash)
-    };
-    if params.serial_number.is_none() {
-        let mut serial_number = hash(key.der_bytes())?;
-        // A serial number is positive (RFC 5280 section 4.1.2.2).
-        serial_number[0] &= 0x7f;
-        params.serial_number = Some(serial_number.into());
-    }
-    if params.key_identifier_method == KeyIdMethod::PreSpecified(vec![]) {
-        params.key_identifier_method =
-            KeyIdMethod::PreSpecified(hash(&key.subject_public_key_info())?);
-    }
-    Ok(())
+/// The bytes of a public key that differ from key to key. The start and the end can be the same for
+/// all keys: the format byte of a point, and the header and the exponent of an RSA key.
+fn middle(public_key: &[u8]) -> &[u8] {
+    let start = public_key.len().saturating_sub(SERIAL_NUMBER_LEN) / 2;
+    &public_key[start..]
 }
 
 /// A key of the crypto provider, as rcgen takes it.
@@ -139,56 +132,36 @@ impl rcgen::SigningKey for RcgenKey {
 #[cfg(all(test, any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
 mod tests {
     use super::*;
-    use rcgen::{BasicConstraints, IsCa};
-    use x509_parser::extensions::ParsedExtension;
+    use x509_parser::num_bigint::BigUint;
 
-    fn signed(params: &mut CertificateParams) -> (Vec<u8>, Arc<dyn SigningKey>) {
-        let provider = crypto::default_provider().unwrap();
+    fn serial_number(key: &Arc<dyn SigningKey>, crypto: Option<&dyn RTCCrypto>) -> BigUint {
         let scheme = SignatureScheme::EcdsaP256Sha256;
-        let key = provider.crypto().generate_signing_key(scheme).unwrap();
-        complete_params(params, scheme, &key, provider.crypto()).unwrap();
-        let certificate = self_sign(params, scheme, key.clone()).unwrap();
-        (certificate.to_vec(), key)
+        let certificate =
+            self_sign(&CertificateParams::default(), scheme, key.clone(), crypto).unwrap();
+        let (_, parsed) = x509_parser::parse_x509_certificate(&certificate).unwrap();
+        assert!(parsed.raw_serial().len() <= SERIAL_NUMBER_LEN);
+        parsed.serial.clone()
+    }
+
+    fn positive(bytes: &[u8]) -> BigUint {
+        let mut bytes = bytes[..SERIAL_NUMBER_LEN].to_vec();
+        bytes[0] &= 0x7f;
+        BigUint::from_bytes_be(&bytes)
     }
 
     #[test]
-    fn missing_identifiers_come_from_the_hash_of_the_key() {
-        let mut params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
-        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        // What rcgen starts from when it has no cryptography.
-        params.key_identifier_method = KeyIdMethod::PreSpecified(vec![]);
-        let (certificate, key) = signed(&mut params);
-
+    fn serial_numbers_come_from_the_key() {
         let provider = crypto::default_provider().unwrap();
-        let sha256 = |data: &[u8]| provider.crypto().hash(HashAlgorithm::Sha256, data).unwrap();
-        let (_, parsed) = x509_parser::parse_x509_certificate(&certificate).unwrap();
-        let mut serial_number = sha256(key.public_key().bytes)[..HASH_ID_LEN].to_vec();
-        serial_number[0] &= 0x7f;
-        assert_eq!(
-            parsed.serial,
-            x509_parser::num_bigint::BigUint::from_bytes_be(&serial_number)
-        );
-        let identifier = parsed
-            .iter_extensions()
-            .find_map(|extension| match extension.parsed_extension() {
-                ParsedExtension::SubjectKeyIdentifier(identifier) => Some(identifier.0),
-                _ => None,
-            })
+        let crypto = provider.crypto();
+        let key = crypto
+            .generate_signing_key(SignatureScheme::EcdsaP256Sha256)
             .unwrap();
-        assert_eq!(identifier, &sha256(parsed.public_key().raw)[..HASH_ID_LEN]);
-    }
+        // An uncompressed point: a format byte, and two coordinates of 32 bytes.
+        let point = key.public_key().bytes.to_vec();
+        assert_eq!(point.len(), 65);
 
-    #[test]
-    fn identifiers_the_caller_set_stay() {
-        let mut params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
-        params.serial_number = Some(vec![0x12, 0x34].into());
-        params.key_identifier_method = KeyIdMethod::PreSpecified(vec![0x56]);
-        let (certificate, _) = signed(&mut params);
-        let (_, parsed) = x509_parser::parse_x509_certificate(&certificate).unwrap();
-        assert_eq!(parsed.raw_serial(), [0x12, 0x34]);
-        assert_eq!(
-            params.key_identifier_method,
-            KeyIdMethod::PreSpecified(vec![0x56])
-        );
+        let hash = crypto.hash(HashAlgorithm::Sha256, &point).unwrap();
+        assert_eq!(serial_number(&key, Some(crypto)), positive(&hash));
+        assert_eq!(serial_number(&key, None), positive(&point[22..]));
     }
 }

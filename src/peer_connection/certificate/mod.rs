@@ -212,14 +212,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crypto::{HashAlgorithm, RTCCrypto, SignatureScheme, SigningKey};
-/// X.509 certificate parameters — subject alt names, validity window, distinguished name.
-///
-/// Re-exported from `rcgen` because it appears in [`RTCCertificate::generate`]'s signature and
-/// must therefore be nameable without adding a direct `rcgen` dependency. Certificate *format*
-/// is deliberately not a crypto-provider concern (see `docs/crypto-provider-decisions.md`), so
-/// this type stays an rcgen type rather than being wrapped.
-pub use rcgen::CertificateParams;
-use rustls::pki_types::CertificateDer;
+pub use dtls::crypto::{CertificateDer, CertificateParams};
 
 use crate::peer_connection::transport::dtls::fingerprint::RTCDtlsFingerprint;
 use shared::error::{Error, Result};
@@ -711,11 +704,11 @@ fn crypto_error(error: crypto::CryptoError) -> Error {
     Error::Crypto(error.to_string())
 }
 
-fn certificate_expiration(not_after: impl Into<SystemTime>) -> SystemTime {
+fn certificate_expiration(not_after: SystemTime) -> SystemTime {
     if cfg!(target_arch = "arm") {
         SystemTime::now().add(Duration::from_secs(172800)) // Exemption: wall-clock is correct here to workaround for overflow issue when adding duration to instant on armv7.
     } else {
-        not_after.into()
+        not_after
     }
 }
 
@@ -752,8 +745,7 @@ mod test {
         RTCCertificate::generate(
             crypto,
             SignatureScheme::EcdsaP256Sha256,
-            CertificateParams::new(vec!["webrtc.rs".to_owned()])
-                .map_err(|e| Error::Other(e.to_string()))?,
+            CertificateParams::new(vec!["webrtc.rs".to_owned()])?,
         )
     }
 
@@ -778,8 +770,7 @@ mod test {
         let _certificate = RTCCertificate::generate(
             provider.crypto(),
             SignatureScheme::RsaPkcs1Sha256,
-            CertificateParams::new(vec!["webrtc.rs".to_owned()])
-                .map_err(|e| Error::Other(e.to_string()))?,
+            CertificateParams::new(vec!["webrtc.rs".to_owned()])?,
         )?;
 
         Ok(())
@@ -820,8 +811,7 @@ mod test {
                 "webrtc.rs".to_owned(),
                 "192.0.2.1".to_owned(),
                 "2001:db8::1".to_owned(),
-            ])
-            .map_err(|e| Error::Other(e.to_string()))?,
+            ])?,
         )?;
         // 4096-01-01
         #[cfg(not(target_arch = "arm"))]
@@ -863,8 +853,7 @@ mod test {
         let _cert = RTCCertificate::generate(
             default_test_provider()?.crypto(),
             SignatureScheme::EcdsaP256Sha256,
-            CertificateParams::new(vec!["webrtc.rs".to_owned()])
-                .map_err(|e| Error::Other(e.to_string()))?,
+            CertificateParams::new(vec!["webrtc.rs".to_owned()])?,
         )?;
 
         Ok(())
@@ -875,8 +864,7 @@ mod test {
         let _cert = RTCCertificate::generate(
             default_test_provider()?.crypto(),
             SignatureScheme::Ed25519,
-            CertificateParams::new(vec!["webrtc.rs".to_owned()])
-                .map_err(|e| Error::Other(e.to_string()))?,
+            CertificateParams::new(vec!["webrtc.rs".to_owned()])?,
         )?;
 
         Ok(())
@@ -887,15 +875,13 @@ mod test {
         let cert1 = RTCCertificate::generate(
             default_test_provider()?.crypto(),
             SignatureScheme::EcdsaP256Sha256,
-            CertificateParams::new(vec!["webrtc.rs".to_owned()])
-                .map_err(|e| Error::Other(e.to_string()))?,
+            CertificateParams::new(vec!["webrtc.rs".to_owned()])?,
         )?;
 
         let cert2 = RTCCertificate::generate(
             default_test_provider()?.crypto(),
             SignatureScheme::EcdsaP256Sha256,
-            CertificateParams::new(vec!["webrtc.rs".to_owned()])
-                .map_err(|e| Error::Other(e.to_string()))?,
+            CertificateParams::new(vec!["webrtc.rs".to_owned()])?,
         )?;
 
         assert_ne!(cert1, cert2);
@@ -908,8 +894,7 @@ mod test {
         let cert = RTCCertificate::generate(
             default_test_provider()?.crypto(),
             SignatureScheme::EcdsaP256Sha256,
-            CertificateParams::new(vec!["webrtc.rs".to_owned()])
-                .map_err(|e| Error::Other(e.to_string()))?,
+            CertificateParams::new(vec!["webrtc.rs".to_owned()])?,
         )?;
 
         let now = SystemTime::now(); // Exemption: usage in #test code
@@ -923,8 +908,7 @@ mod test {
         let cert = RTCCertificate::generate(
             default_test_provider()?.crypto(),
             SignatureScheme::EcdsaP256Sha256,
-            CertificateParams::new(vec!["webrtc.rs".to_owned()])
-                .map_err(|e| Error::Other(e.to_string()))?,
+            CertificateParams::new(vec!["webrtc.rs".to_owned()])?,
         )?;
 
         let pem = cert.serialize_pem()?;

@@ -8,7 +8,7 @@ use crypto::{SignatureScheme as KeyScheme, default_provider};
 use rtc_dtls::{
     cipher_suite::CipherSuiteId,
     config::{ClientAuthType, ConfigBuilder, CookieExchange, DtlsVersion},
-    crypto::Certificate,
+    crypto::{Certificate, CertificateParams},
     curve::named_curve::NamedCurve,
     endpoint::{Endpoint, EndpointEvent},
     extension::extension_use_srtp::SrtpProtectionProfile,
@@ -36,8 +36,7 @@ fn rsa_certificate() -> Certificate {
         .crypto()
         .import_signing_key(KeyScheme::RsaPkcs1Sha256, &der)
         .unwrap();
-    let mut params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
-    params.serial_number = Some(vec![1].into());
+    let params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
     Certificate::self_signed(params, KeyScheme::RsaPkcs1Sha256, key).unwrap()
 }
 

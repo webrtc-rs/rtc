@@ -11,10 +11,9 @@ use dtls::cipher_suite::CipherSuiteId;
 use dtls::config::{
     ClientAuthType, CookieExchange, DtlsVersion, SrtpProfileSelection, VerifyPeerCertificateFn,
 };
+use dtls::crypto::{CertificateDer, CertificateParams};
 use dtls::curve::named_curve::NamedCurve;
 use dtls::extension::extension_use_srtp::SrtpProtectionProfile;
-use rcgen::CertificateParams;
-use rustls::pki_types::CertificateDer;
 use shared::error::{Error, Result};
 use shared::{TransportContext, TransportProtocol};
 use std::sync::Arc;
@@ -126,8 +125,7 @@ impl DtlsTransport {
                     .map_err(|_| Error::ErrCertificateExpired)?;
             }
         } else {
-            let params = CertificateParams::new(vec![shared::util::math_rand_alpha(16)])
-                .map_err(|error| Error::Other(error.to_string()))?;
+            let params = CertificateParams::new(vec![shared::util::math_rand_alpha(16)])?;
             let cert = RTCCertificate::generate(
                 crypto_provider.crypto(),
                 crypto::SignatureScheme::EcdsaP256Sha256,
@@ -606,8 +604,7 @@ mod tests {
         let certificate = RTCCertificate::generate(
             default_provider.crypto(),
             crypto::SignatureScheme::EcdsaP256Sha256,
-            CertificateParams::new(vec!["webrtc.rs".to_owned()])
-                .map_err(|e| Error::Other(e.to_string()))?,
+            CertificateParams::new(vec!["webrtc.rs".to_owned()])?,
         )?;
         let provider: Arc<dyn RTCCryptoProvider> = Arc::new(ProfileFilteringProvider {
             random_provider: default_provider,
