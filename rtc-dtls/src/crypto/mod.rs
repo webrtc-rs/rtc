@@ -37,7 +37,7 @@ pub(crate) use self::chain::{verify_client_cert, verify_server_cert};
 use self::self_signed::{complete_params, self_sign};
 use crate::curve::named_curve::*;
 use crate::record_layer::record_layer_header::*;
-use crate::signature_hash_algorithm::{HashAlgorithm, SignatureAlgorithm, SignatureHashAlgorithm};
+use crate::signature_hash_algorithm::SignatureScheme;
 use shared::error::*;
 
 pub(crate) fn crypto_error(error: crypto::CryptoError) -> Error {
@@ -264,13 +264,13 @@ pub(crate) fn generate_key_signature(
     server_random: &[u8],
     public_key: &[u8],
     named_curve: NamedCurve,
-    algorithm: &SignatureHashAlgorithm,
+    scheme: SignatureScheme,
     private_key: &CryptoPrivateKey,
 ) -> Result<Vec<u8>> {
     let msg = value_key_message(client_random, server_random, public_key, named_curve);
     private_key
         .signing_key
-        .sign(algorithm.crypto_scheme()?, &msg)
+        .sign(scheme.crypto_scheme()?, &msg)
         .map_err(crypto_error)
 }
 
@@ -284,15 +284,14 @@ const OID_EC_P256: Oid<'static> = oid!(1.2.840.10045.3.1.7);
 /// The X.509 named-curve OID for NIST P-384.
 const OID_EC_P384: Oid<'static> = oid!(1.3.132.0.34);
 
-/// Picks the scheme that verifies an ECDSA signature made with `hash` by the key in
-/// `subject_pki`.
+/// Picks the scheme of the provider that verifies an ECDSA signature by the key in `subject_pki`.
 ///
-/// A TLS 1.2 ECDSA signature algorithm names only the hash (RFC 5246 section 7.4.1.4.1), so the
+/// In TLS 1.2 `scheme` names only the hash (RFC 5246 section 7.4.1.4.1), so the
 /// curve has to come from the peer certificate's key: a P-384 key may sign with SHA-256 and a
 /// P-256 key with SHA-384. BoringSSL takes the curve from the key in the same way.
 fn ecdsa_verification_scheme(
     subject_pki: &SubjectPublicKeyInfo<'_>,
-    hash: HashAlgorithm,
+    scheme: SignatureScheme,
 ) -> Result<CryptoSignatureScheme> {
     if subject_pki.algorithm.algorithm != OID_ECDSA {
         return Err(Error::ErrKeySignatureMismatch);
@@ -303,11 +302,12 @@ fn ecdsa_verification_scheme(
         .as_ref()
         .and_then(|parameters| parameters.as_oid().ok())
         .ok_or(Error::ErrKeySignatureVerifyUnimplemented)?;
-    match hash {
-        HashAlgorithm::Sha256 if curve == OID_EC_P256 => Ok(CryptoSignatureScheme::EcdsaP256Sha256),
-        HashAlgorithm::Sha384 if curve == OID_EC_P256 => Ok(CryptoSignatureScheme::EcdsaP256Sha384),
-        HashAlgorithm::Sha256 if curve == OID_EC_P384 => Ok(CryptoSignatureScheme::EcdsaP384Sha256),
-        HashAlgorithm::Sha384 if curve == OID_EC_P384 => Ok(CryptoSignatureScheme::EcdsaP384Sha384),
+    use SignatureScheme::{EcdsaWithP256AndSha256 as Sha256, EcdsaWithP384AndSha384 as Sha384};
+    match scheme {
+        Sha256 if curve == OID_EC_P256 => Ok(CryptoSignatureScheme::EcdsaP256Sha256),
+        Sha384 if curve == OID_EC_P256 => Ok(CryptoSignatureScheme::EcdsaP256Sha384),
+        Sha256 if curve == OID_EC_P384 => Ok(CryptoSignatureScheme::EcdsaP384Sha256),
+        Sha384 if curve == OID_EC_P384 => Ok(CryptoSignatureScheme::EcdsaP384Sha384),
         _ => Err(Error::ErrKeySignatureVerifyUnimplemented),
     }
 }
@@ -315,7 +315,7 @@ fn ecdsa_verification_scheme(
 fn verify_signature(
     crypto: &dyn crypto::RTCCrypto,
     message: &[u8],
-    hash_algorithm: &SignatureHashAlgorithm,
+    scheme: SignatureScheme,
     remote_key_signature: &[u8],
     raw_certificates: &[Vec<u8>],
     insecure_verification: bool,
@@ -327,22 +327,19 @@ fn verify_signature(
     let (_, certificate) = x509_parser::parse_x509_certificate(&raw_certificates[0])
         .map_err(|e| Error::Other(e.to_string()))?;
 
-    let encoding = match hash_algorithm.signature {
-        SignatureAlgorithm::Ed25519 => PublicKeyEncoding::Ed25519Raw,
-        SignatureAlgorithm::Ecdsa => PublicKeyEncoding::EcUncompressedPoint,
-        SignatureAlgorithm::Rsa => PublicKeyEncoding::RsaPkcs1Der,
-        SignatureAlgorithm::Unsupported => return Err(Error::ErrKeySignatureVerifyUnimplemented),
-    };
-    if hash_algorithm.signature == SignatureAlgorithm::Rsa
-        && remote_key_signature.len() < 256
-        && !insecure_verification
-    {
+    if scheme.is_rsa() && remote_key_signature.len() < 256 && !insecure_verification {
         return Err(Error::ErrKeySignatureMismatch);
     }
     let subject_pki = &certificate.tbs_certificate.subject_pki;
-    let scheme = match hash_algorithm.signature {
-        SignatureAlgorithm::Ecdsa => ecdsa_verification_scheme(subject_pki, hash_algorithm.hash)?,
-        _ => hash_algorithm.crypto_scheme()?,
+    let (scheme, encoding) = if scheme.is_ecdsa() {
+        (
+            ecdsa_verification_scheme(subject_pki, scheme)?,
+            PublicKeyEncoding::EcUncompressedPoint,
+        )
+    } else if scheme.is_rsa() {
+        (scheme.crypto_scheme()?, PublicKeyEncoding::RsaPkcs1Der)
+    } else {
+        (scheme.crypto_scheme()?, PublicKeyEncoding::Ed25519Raw)
     };
 
     crypto
@@ -358,7 +355,7 @@ fn verify_signature(
 pub(crate) fn verify_key_signature(
     crypto: &dyn crypto::RTCCrypto,
     message: &[u8],
-    hash_algorithm: &SignatureHashAlgorithm,
+    scheme: SignatureScheme,
     remote_key_signature: &[u8],
     raw_certificates: &[Vec<u8>],
     insecure_verification: bool,
@@ -366,7 +363,7 @@ pub(crate) fn verify_key_signature(
     verify_signature(
         crypto,
         message,
-        hash_algorithm,
+        scheme,
         remote_key_signature,
         raw_certificates,
         insecure_verification,
@@ -383,19 +380,19 @@ pub(crate) fn verify_key_signature(
 // https://tools.ietf.org/html/rfc5246#section-7.3
 pub(crate) fn generate_certificate_verify(
     handshake_bodies: &[u8],
-    algorithm: &SignatureHashAlgorithm,
+    scheme: SignatureScheme,
     private_key: &CryptoPrivateKey,
 ) -> Result<Vec<u8>> {
     private_key
         .signing_key
-        .sign(algorithm.crypto_scheme()?, handshake_bodies)
+        .sign(scheme.crypto_scheme()?, handshake_bodies)
         .map_err(crypto_error)
 }
 
 pub(crate) fn verify_certificate_verify(
     crypto: &dyn crypto::RTCCrypto,
     handshake_bodies: &[u8],
-    hash_algorithm: &SignatureHashAlgorithm,
+    scheme: SignatureScheme,
     remote_key_signature: &[u8],
     raw_certificates: &[Vec<u8>],
     insecure_verification: bool,
@@ -403,7 +400,7 @@ pub(crate) fn verify_certificate_verify(
     verify_signature(
         crypto,
         handshake_bodies,
-        hash_algorithm,
+        scheme,
         remote_key_signature,
         raw_certificates,
         insecure_verification,

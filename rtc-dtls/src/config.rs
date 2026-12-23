@@ -23,9 +23,7 @@ use crate::conn::{
 use crate::crypto::*;
 use crate::curve::named_curve::NamedCurve;
 use crate::extension::extension_use_srtp::SrtpProtectionProfile;
-use crate::signature_hash_algorithm::{
-    SignatureHashAlgorithm, SignatureScheme, parse_signature_schemes,
-};
+use crate::signature_hash_algorithm::{SignatureScheme, parse_signature_schemes};
 use crypto::RTCCryptoProvider;
 use log::warn;
 use shared::error::*;
@@ -414,17 +412,17 @@ impl ConfigBuilder {
             return Err(Error::ErrNoAvailableCipherSuites);
         }
 
-        let sigs: Vec<u16> = self.signature_schemes.iter().map(|x| *x as u16).collect();
-        let local_signature_schemes: Vec<_> = parse_signature_schemes(&sigs, self.insecure_hashes)?
-            .into_iter()
-            .filter(|algorithm| {
-                algorithm.crypto_scheme().is_ok_and(|scheme| {
-                    crypto_provider
-                        .crypto()
-                        .supports(crypto::CryptoAlgorithm::Signature(scheme))
+        let local_signature_schemes: Vec<_> =
+            parse_signature_schemes(&self.signature_schemes, self.insecure_hashes)?
+                .into_iter()
+                .filter(|algorithm| {
+                    algorithm.crypto_scheme().is_ok_and(|scheme| {
+                        crypto_provider
+                            .crypto()
+                            .supports(crypto::CryptoAlgorithm::Signature(scheme))
+                    })
                 })
-            })
-            .collect();
+                .collect();
 
         let has_non_psk_suites = local_cipher_suites.iter().any(|(_, is_psk)| !is_psk);
         if has_non_psk_suites && local_signature_schemes.is_empty() {
@@ -450,17 +448,14 @@ impl ConfigBuilder {
             local_cipher_suites.retain(|(id, is_psk)| {
                 *is_psk
                     || local_signature_schemes.iter().any(|algorithm| {
-                        let signature_family_matches =
-                            match id {
-                                CipherSuiteId::Tls_Ecdhe_Rsa_With_Aes_128_Gcm_Sha256
-                                | CipherSuiteId::Tls_Ecdhe_Rsa_With_Aes_256_Cbc_Sha
-                                | CipherSuiteId::Tls_Ecdhe_Rsa_With_ChaCha20_Poly1305_Sha256 => {
-                                    algorithm.signature
-                                        == crate::signature_hash_algorithm::SignatureAlgorithm::Rsa
-                                }
-                                _ => algorithm.signature
-                                    == crate::signature_hash_algorithm::SignatureAlgorithm::Ecdsa,
-                            };
+                        let signature_family_matches = match id {
+                            CipherSuiteId::Tls_Ecdhe_Rsa_With_Aes_128_Gcm_Sha256
+                            | CipherSuiteId::Tls_Ecdhe_Rsa_With_Aes_256_Cbc_Sha
+                            | CipherSuiteId::Tls_Ecdhe_Rsa_With_ChaCha20_Poly1305_Sha256 => {
+                                algorithm.is_rsa()
+                            }
+                            _ => algorithm.is_ecdsa(),
+                        };
                         signature_family_matches
                             && algorithm
                                 .crypto_scheme()
@@ -572,7 +567,7 @@ pub struct HandshakeConfig {
     pub(crate) local_psk_identity_hint: Option<Vec<u8>>,
     pub(crate) local_cipher_suites: Vec<CipherSuiteId>, // Available CipherSuites
     pub(crate) local_named_curves: Vec<NamedCurve>,
-    pub(crate) local_signature_schemes: Vec<SignatureHashAlgorithm>, // Available signature schemes
+    pub(crate) local_signature_schemes: Vec<SignatureScheme>, // Available signature schemes
     pub(crate) extended_master_secret: ExtendedMasterSecretType, // Policy for the Extended Master Support extension
     pub(crate) local_srtp_protection_profiles: Vec<SrtpProtectionProfile>, // Available SRTPProtectionProfiles, if empty no SRTP support
     pub(crate) srtp_profile_selection: SrtpProfileSelection, // Whose order wins when intersecting the client's use_srtp offer

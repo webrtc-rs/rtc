@@ -339,7 +339,7 @@ impl Flight for Flight3 {
     ) -> Result<Vec<Packet>, (Option<Alert>, Option<Error>)> {
         let mut extensions = vec![
             Extension::SupportedSignatureAlgorithms(ExtensionSupportedSignatureAlgorithms {
-                signature_hash_algorithms: cfg.local_signature_schemes.clone(),
+                signature_schemes: cfg.local_signature_schemes.clone(),
             }),
             Extension::RenegotiationInfo(ExtensionRenegotiationInfo {
                 renegotiated_connection: 0,
