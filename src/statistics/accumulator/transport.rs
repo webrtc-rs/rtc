@@ -40,7 +40,7 @@ pub struct TransportStatsAccumulator {
     pub dtls_state: RTCDtlsTransportState,
     /// The DTLS role (client/server).
     pub dtls_role: RTCDtlsRole,
-    /// The TLS version negotiated (e.g., "DTLS 1.2").
+    /// The TLS version negotiated, as four upper case hexadecimal digits (`FEFD` is DTLS 1.2).
     pub tls_version: String,
     /// The DTLS cipher suite name.
     pub dtls_cipher: String,
@@ -284,13 +284,13 @@ mod tests {
         let mut acc = TransportStatsAccumulator::default();
 
         acc.on_dtls_handshake_complete(
-            "DTLS 1.2".to_string(),
+            "FEFD".to_string(),
             "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256".to_string(),
             "SRTP_AES128_CM_HMAC_SHA1_80".to_string(),
             RTCDtlsRole::Client,
         );
 
-        assert_eq!(acc.tls_version, "DTLS 1.2");
+        assert_eq!(acc.tls_version, "FEFD");
         assert_eq!(acc.dtls_cipher, "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256");
         assert_eq!(acc.srtp_cipher, "SRTP_AES128_CM_HMAC_SHA1_80");
         assert_eq!(acc.dtls_role, RTCDtlsRole::Client);
@@ -335,7 +335,7 @@ mod tests {
         acc.on_ice_state_changed(RTCIceTransportState::Connected);
         acc.on_dtls_state_changed(RTCDtlsTransportState::Connected);
         acc.on_dtls_handshake_complete(
-            "DTLS 1.2".to_string(),
+            "FEFD".to_string(),
             "AES_GCM".to_string(),
             "SRTP_AES".to_string(),
             RTCDtlsRole::Server,
@@ -356,7 +356,7 @@ mod tests {
         assert_eq!(stats.bytes_received, 80);
         assert_eq!(stats.ice_state, RTCIceTransportState::Connected);
         assert_eq!(stats.dtls_state, RTCDtlsTransportState::Connected);
-        assert_eq!(stats.tls_version, "DTLS 1.2");
+        assert_eq!(stats.tls_version, "FEFD");
         assert_eq!(stats.dtls_cipher, "AES_GCM");
         assert_eq!(stats.srtp_cipher, "SRTP_AES");
         assert_eq!(stats.dtls_role, RTCDtlsRole::Server);

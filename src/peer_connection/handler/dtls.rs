@@ -143,7 +143,7 @@ impl<'a> DtlsHandler<'a> {
         self.stats.transport.srtp_cipher = srtp_cipher.to_string();
 
         // Update TLS version
-        self.stats.transport.tls_version = "DTLS 1.2".to_string();
+        self.stats.transport.tls_version = "FEFD".to_string(); // DTLS 1.2
 
         // Update DTLS cipher from the negotiated cipher suite
         if let Some(cipher) = dtls_cipher {
@@ -590,6 +590,8 @@ mod tests {
             context.dtls_transport.get_remote_certificates(),
             "the whole chain is retained, not just the first entry the stats path consumes"
         );
+        // W3C webrtc-stats: the version as four upper case hexadecimal digits.
+        assert_eq!(stats.transport.tls_version, "FEFD");
         Ok(())
     }
 }
