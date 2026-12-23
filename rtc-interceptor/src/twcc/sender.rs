@@ -1,8 +1,8 @@
 //! Tags outgoing RTP packets with transport-wide sequence numbers.
 
 use super::stream_supports_twcc;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
+use crate::{Interceptor, Role};
 use crate::{Packet, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
@@ -20,7 +20,7 @@ use std::time::Instant;
 ///
 /// let chain = Registry::new()
 ///     .with(Slot::TwccSender, TwccSenderBuilder::new().build())
-///     .build();
+///     .build().unwrap();
 /// ```
 #[derive(Default)]
 pub struct TwccSenderBuilder {
@@ -61,13 +61,13 @@ struct LocalStream {
 ///
 /// # Where this belongs in the chain
 ///
-/// **Between the pacer and the send history**, near the wire. Numbering identifies a
-/// *transmission*, not a packet, so it has to happen after the pacer has decided what actually
-/// leaves and before the history records it — a retransmission is a separate transmission and gets
-/// its own number.
+/// At [`Slot::TwccSender`](crate::Slot::TwccSender), **between the pacer and the send history**.
+/// Numbering identifies a *transmission*, not a packet, so it has to happen after the pacer has
+/// decided what actually leaves and before the history records it — a retransmission is a separate
+/// transmission and gets its own number.
 ///
-/// Under the nested chain this could not hold: a retransmission left from the NACK responder's own
-/// queue and never reached the tagger at all.
+/// The FEC encoder has protected the packet by then. The space for the number is therefore reserved
+/// before, see [`Interceptor::reserve_header`], and only filled in here.
 ///
 /// [`draft-holmer-rmcat-transport-wide-cc-extensions-01`]: http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01
 #[derive(Default)]
@@ -141,6 +141,17 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for TwccSenderInterceptor {
 }
 
 impl Interceptor for TwccSenderInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::NumbersPackets]
+    }
+
+    fn reserve_header(&self, header: &mut rtp::Header) {
+        if let Some(stream) = self.streams.get(&header.ssrc) {
+            // As in `handle_write`, a failure leaves the packet as it is.
+            let _ = header.set_extension(stream.hdr_ext_id, vec![0; 2].into());
+        }
+    }
+
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         if let Some(hdr_ext_id) = stream_supports_twcc(info)
             && hdr_ext_id != 0

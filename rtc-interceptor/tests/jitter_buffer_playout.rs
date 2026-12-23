@@ -5,9 +5,9 @@
 //! interceptor against an explicit clock — no sleeping — so the assertions are about the policy
 //! and not about how fast the machine running them happens to be.
 //!
-//! A marker interceptor sits below the buffer to record what is released and when. That placement
-//! matters: released packets must arrive through `inner.handle_read`, so a downstream interceptor
-//! sees them exactly as it would a live packet (the chain contract's rule 2).
+//! A marker on the application side of the buffer records what is released and when. That placement
+//! matters: released packets must rejoin the belt, so an interceptor there sees them exactly as it
+//! would a live packet.
 
 use rtc_interceptor::{
     AttributedPacket, Interceptor, JitterBufferBuilder, Packet, Registry, Slot, StreamInfo,
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 // Harness
 // ---------------------------------------------------------------------------------------
 
-/// One released packet, as the layer below the buffer saw it.
+/// One released packet, as the interceptor after the buffer saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Released {
     ssrc: u32,
@@ -94,8 +94,6 @@ impl Harness {
         let released = Arc::new(Mutex::new(Vec::new()));
 
         let marker_released = Arc::clone(&released);
-        // The marker sits at the application-most slot, so it records what is played out rather
-        // than what arrives.
         let chain = Registry::new()
             .with(
                 Slot::JitterBuffer,
@@ -105,8 +103,8 @@ impl Harness {
                     .build(),
             )
             .with(
-                // Application-ward of the jitter buffer at 13_000, so it records playout.
-                Slot::from(13_500),
+                // After the jitter buffer, so it records what is played out, not what arrives.
+                Slot::JitterBuffer.app_side(1),
                 Marker {
                     released: marker_released,
                     epoch,
@@ -114,7 +112,8 @@ impl Harness {
                     write_queue: VecDeque::new(),
                 },
             )
-            .build();
+            .build()
+            .unwrap();
 
         Self {
             chain: Box::new(chain),
@@ -153,12 +152,11 @@ impl Harness {
             .expect("handle_read");
     }
 
-    /// Advance the clock to `at` and let the buffer release whatever is due.
     /// Fire a timeout and then pull, which is what a driver does.
     ///
-    /// The pulling is load-bearing on the belt and was not under nesting: a released packet is
-    /// handed on by the buffer's `poll_read`, so it reaches the stages between the buffer and the
-    /// application only when the chain's `poll_read` walk runs.
+    /// The pulling matters: a released packet is handed on by the buffer's `poll_read`, so it
+    /// reaches the interceptors between the buffer and the application only when the chain's
+    /// `poll_read` walk runs.
     fn tick(&mut self, at: Duration) {
         self.chain
             .handle_timeout(self.epoch + at)
@@ -572,8 +570,8 @@ fn packets_for_unbound_streams_pass_straight_through() {
 // Chain contract
 // ---------------------------------------------------------------------------------------
 
-/// Rule 3: the released packet carries the instant it was released, so a downstream history does
-/// not record this buffer's own holding time as network delay.
+/// The released packet carries the instant it was released, so what follows does not take the time
+/// this buffer held it for network delay.
 #[test]
 fn a_released_packet_carries_the_release_instant() {
     let mut harness = Harness::new(DEPTH, 64);
@@ -639,4 +637,105 @@ fn rtcp_is_forwarded_without_being_buffered() {
     // occurred; a buffered RTCP packet would have to come out on a tick.
     harness.tick(ms(200));
     assert!(harness.released().is_empty());
+}
+
+// ---------------------------------------------------------------------------------------
+// Retransmissions
+// ---------------------------------------------------------------------------------------
+
+/// A packet that comes as RTX is played out in its place. RTX of packets from long ago, with which a
+/// sender probes, does not disturb the timeline.
+#[test]
+fn a_packet_recovered_by_rtx_takes_its_place() {
+    use rtc_interceptor::RtxReceiverInterceptor;
+
+    const SECOND: u32 = 90_000;
+    let mut chain = Registry::new()
+        .with(Slot::RtxReceiver, RtxReceiverInterceptor::new())
+        .with(
+            Slot::JitterBuffer,
+            JitterBufferBuilder::new()
+                .with_depth(Duration::from_millis(100))
+                .build(),
+        )
+        .build()
+        .unwrap();
+    let media = StreamInfo::default()
+        .with_ssrc(1)
+        .with_ssrc_rtx(2)
+        .with_payload_type(96)
+        .with_payload_type_rtx(97)
+        .with_clock_rate(SECOND);
+    chain.bind_remote_stream(&media);
+    // As `rtc` binds them: the RTX stream in its own right, too.
+    chain.bind_remote_stream(&{
+        let mut value = media.with_ssrc(2).with_payload_type(97);
+        value.ssrc_rtx = None;
+        value.payload_type_rtx = None;
+        value
+    });
+
+    let epoch = Instant::now();
+    let packet = |is_rtx: bool, sequence_number: u16, timestamp: u32| {
+        rtp::Packet::new(
+            rtp::Header::default()
+                .with_version(2)
+                .with_ssrc(if is_rtx { 2 } else { 1 })
+                .with_payload_type(if is_rtx { 97 } else { 96 })
+                .with_sequence_number(sequence_number)
+                .with_timestamp(timestamp),
+            if is_rtx {
+                sequence_number.to_be_bytes().to_vec().into()
+            } else {
+                Default::default()
+            },
+        )
+    };
+    let start = 100 * SECOND;
+    let mut played = vec![];
+    for (millis, packet) in [
+        (0, packet(true, 400, start - 5 * SECOND)),
+        (1, packet(false, 1000, start)),
+        (21, packet(false, 1001, start + 1800)),
+        (61, packet(false, 1003, start + 5400)),
+        (70, packet(true, 401, start - 20 * SECOND)),
+        // Within 10 s of the packet before it, but not of the one after it.
+        (80, packet(true, 900, start + 6300 - 10 * SECOND)),
+        (81, packet(false, 1004, start + 7200)),
+        (90, packet(true, 1002, start + 3600)),
+    ] {
+        chain
+            .handle_read(TaggedPacket::new(
+                epoch + Duration::from_millis(millis),
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtp(packet)),
+            ))
+            .unwrap();
+    }
+    while let Some(at) = chain.poll_timeout() {
+        chain.handle_timeout(at).unwrap();
+        while let Some(packet) = chain.poll_read() {
+            let Packet::Rtp(packet) = packet.message.packet else {
+                panic!("not RTP");
+            };
+            played.push((
+                at.duration_since(epoch).as_millis(),
+                packet.header.ssrc,
+                packet.header.sequence_number,
+            ));
+        }
+    }
+    let media: Vec<_> = played.iter().filter(|played| played.2 >= 1000).collect();
+    assert_eq!(
+        vec![
+            &(101, 1, 1000),
+            &(121, 1, 1001),
+            &(141, 1, 1002),
+            &(161, 1, 1003),
+            &(181, 1, 1004),
+        ],
+        media
+    );
+    let sequence_numbers: Vec<_> = played.iter().map(|played| played.2).collect();
+    assert!(sequence_numbers.is_sorted(), "{sequence_numbers:?}");
 }

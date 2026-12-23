@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `RtxReceiverInterceptor` and `Slot::RtxReceiver` turn RTX packets back into the packets they carry
+  before the NACK generator and the jitter buffer. `configure_nack` adds it.
+- `Interceptor::reserve_header`: an interceptor that writes a header extension adds it to a packet
+  before the other interceptors get it, so that the size of the header does not change any more.
+- `Interceptor::roles`: an interceptor can say what it does, such as `Role::RecordsArrivals`. The order
+  of a chain is checked for that when it is built.
+- `FlexFec03SendBuilder::with_loss_adaptation` lets the number of FlexFEC repair packets follow the
+  loss that the congestion controller measures, down to none on a path without loss
+  ([#442](https://github.com/webrtc-rs/rtc/issues/442)). An interceptor can read the loss from the
+  new `Attribute::PacketLoss`, and set the protection at runtime with `Attribute::FecProtection`.
+- `PacerBuilder::with_headroom` lets the pacer empty its queue faster than the target rate, and
+  `PacerBuilder::with_max_queue_time` limits how long it holds a packet
+  ([#440](https://github.com/webrtc-rs/rtc/issues/440)). `configure_congestion_control` sets them
+  to 2.5 and 2 s.
 - **Several frames in one RTP packet**, for payload formats that allow it, such as mpeg4-generic
   (RFC 3640) ([#323](https://github.com/webrtc-rs/rtc/issues/323)). `Payloader::payload_frames`,
   `Packetizer::packetize_frames` and `Depacketizer::depacketize_frames` take or return `Frame`s,
@@ -129,6 +143,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `NackGeneratorInterceptor` requests a packet as soon as it is missed, and again after about one
+  round-trip time, measured from the answers over RTX, instead of every 100 ms (RFC 4588 §6.3;
+  [#444](https://github.com/webrtc-rs/rtc/issues/444)). It gives up after 100 requests, where it had
+  no limit, and sets no timer while nothing is missing. `NackGeneratorBuilder::with_interval` still
+  gives a fixed cycle, and `with_max_nacks_per_packet(0)` no limit.
+- **BREAKING:** `Registry::build` returns a `Result`. It is an error if two interceptors are the wrong
+  way round for their roles. `RTCPeerConnectionBuilder::build` passes it on.
+- **BREAKING:** an interceptor of an application is placed next to a named `Slot`, with
+  `Slot::app_side(distance)` or `Slot::wire_side(distance)`, and no longer at a number. `Registry::with`
+  takes a `Slot` or such a `Place`, and `Registry::slots` returns places. For example,
+  `Slot::from(6_500)` is now `Slot::FecDecoder.app_side(1)`, and `Slot::from(14_000)` is
+  `Slot::App.wire_side(1)`. `Slot::Wire` and `Slot::App` are the two ends of a chain, and hold no
+  interceptor themselves.
 - **Every public struct and enum is `#[non_exhaustive]`**, in `rtc` and in all its subcrates
   ([#448](https://github.com/webrtc-rs/rtc/issues/448)), so that a field or variant can be added
   without a breaking release. Code outside these crates changes as follows:
@@ -252,6 +279,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
 see `docs/crypto-provider-migration.md` for before/after examples.
 
+- **BREAKING:** `Slot::Custom`, `Slot::slot`, and the conversions between `Slot` and `usize`.
 - Removed the partial `openssl` and `vendored-openssl` Cargo features from `rtc-srtp` and `rtc`; SRTP cryptography now uses the selected `rtc-crypto` provider for every protection profile. They selected only an alternate AES-CTR path and never implemented the full provider contract. An OpenSSL backend can return as a complete downstream `RTCCryptoProvider`.
 - Removed `rtc_shared::crypto::KeyingMaterialExporter`. `rtc-shared` performs no cryptography and
   no longer carries a crypto bridge.
@@ -280,6 +308,28 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- `NackGeneratorInterceptor` no longer requests a packet that RTX has already recovered, nor lost
+  RTX and FEC packets (RFC 4588 §6.3; [#436](https://github.com/webrtc-rs/rtc/issues/436)). A very
+  old packet no longer hides the loss of a newer one.
+- `JitterBufferInterceptor` puts a packet recovered by RTX in its place. It released the packet out of
+  order.
+- FlexFEC rebuilds a packet with the right payload when `TwccSenderInterceptor` numbers the packets
+  after they are protected ([#438](https://github.com/webrtc-rs/rtc/issues/438)). Repair packets
+  cover the header extensions that are written as a packet is sent as zero, and
+  `FlexFec03ReceiveInterceptor` takes them as zero, as libwebrtc does.
+- `TwccReceiverInterceptor`, `Rfc8888Interceptor` and `ReceiverReportInterceptor` report FlexFEC repair
+  packets as received, and no longer report packets as received that were lost and rebuilt by FEC
+  ([#437](https://github.com/webrtc-rs/rtc/issues/437)). Their slots are now before
+  `Slot::FecDecoder`.
+- An empty RTCP packet that carries an attribute from one interceptor to another towards the wire is
+  dropped, as documented. It led to an error in SRTP.
+- `PacerInterceptor` no longer queues audio behind video. Audio leaves at once and counts against the
+  budget ([#440](https://github.com/webrtc-rs/rtc/issues/440)). The deadline it gives for a packet is
+  no longer rounded to an instant just before the packet can leave.
+- `Gcc` no longer lowers its target to the minimum on a path with random loss below 10 %
+  ([#439](https://github.com/webrtc-rs/rtc/issues/439)). `LossController` judges the loss of at
+  least a second and 20 packets, where it judged that of each report. Loss without a growing delay
+  therefore lowers the target about a second later than before.
 - The `a=extmap` lines of a media section are in the order of their ids, instead of one that
   changed from run to run and from section to section.
 - Rolling back a remote offer no longer changes the ids of the transceivers added after those the

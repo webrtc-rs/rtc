@@ -1,14 +1,14 @@
 //! Send-side FlexFEC draft-03: which streams get protected, and what reaches the network.
 //!
-//! A marker interceptor sits below the FEC layer and records everything that passes. That
-//! placement is the point: repair packets must arrive there through `inner.handle_write`, because
-//! a repair packet is a real outgoing RTP packet that still needs the layers below it — a
-//! transport-wide sequence number, and a place in the send history congestion control reads. A
-//! repair packet returned from a local queue would skip all of that.
+//! A marker on the wire side of the encoder records everything that passes. That placement is the
+//! point: repair packets must rejoin the belt, because a repair packet is a real outgoing RTP
+//! packet that still needs the interceptors between the encoder and the wire — a transport-wide
+//! sequence number, and a place in the send history congestion control reads. A repair packet
+//! returned from a local queue would skip all of that.
 
 use rtc_interceptor::{
-    AttributedPacket, FlexFec03SendBuilder, Interceptor, Packet, Registry, Slot, StreamInfo,
-    TaggedPacket,
+    Attribute, AttributedPacket, FlexFec03SendBuilder, Interceptor, Packet, Registry, Slot,
+    StreamInfo, TaggedPacket,
 };
 use sansio::Protocol;
 use shared::TransportContext;
@@ -82,27 +82,30 @@ struct Harness {
 
 impl Harness {
     fn new(num_media_packets: u32, num_fec_packets: u32) -> Self {
+        Self::with(
+            FlexFec03SendBuilder::new()
+                .with_num_media_packets(num_media_packets)
+                .with_num_fec_packets(num_fec_packets),
+        )
+    }
+
+    fn with(builder: FlexFec03SendBuilder) -> Self {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let marker_sent = Arc::clone(&sent);
 
         let chain = Registry::new()
             .with(
-                // Wire-ward of the FEC encoder at 5_000, so it sees the repair packets it emits.
-                Slot::from(4_500),
+                // Wire-ward of the FEC encoder, so it sees the repair packets it emits.
+                Slot::FecEncoder.wire_side(1),
                 Marker {
                     sent: marker_sent,
                     read_queue: VecDeque::new(),
                     write_queue: VecDeque::new(),
                 },
             )
-            .with(
-                Slot::FecEncoder,
-                FlexFec03SendBuilder::new()
-                    .with_num_media_packets(num_media_packets)
-                    .with_num_fec_packets(num_fec_packets)
-                    .build(),
-            )
-            .build();
+            .with(Slot::FecEncoder, builder.build())
+            .build()
+            .unwrap();
 
         Self {
             chain: Box::new(chain),
@@ -408,8 +411,8 @@ fn a_block_with_a_gap_produces_no_repair_packets_and_does_not_stall() {
     );
 }
 
-/// The repair packets are re-injected through `inner`, so a downstream layer sees them exactly as
-/// it sees media. If they were returned from a local queue instead, they would reach the network
+/// The repair packets rejoin the belt, so an interceptor on the wire side sees them exactly as it
+/// sees media. If they were sent past the chain instead, they would reach the network
 /// without a transport-wide sequence number or an entry in the send history.
 #[test]
 fn repair_packets_traverse_the_layers_below() {
@@ -454,4 +457,125 @@ fn rtcp_is_not_protected() {
         .expect("handle_write");
 
     assert!(harness.repair_packets().is_empty());
+}
+
+// ---------------------------------------------------------------------------------------
+// Protection that changes (webrtc-rs/rtc#442)
+// ---------------------------------------------------------------------------------------
+
+impl Harness {
+    /// An attribute arrives with feedback.
+    fn tell(&mut self, attribute: Attribute) {
+        self.chain
+            .handle_read(TaggedPacket::new(
+                self.epoch,
+                TransportContext::default(),
+                AttributedPacket::new(Packet::Rtcp(vec![])).with(attribute),
+            ))
+            .expect("handle_read");
+        while self.chain.poll_read().is_some() {}
+    }
+
+    /// Send `count` media packets, and return how many repair packets there were.
+    fn repair_packets_for(&mut self, count: u16) -> usize {
+        let before = self.repair_packets().len();
+        let next = self.media_packets().len() as u16;
+        for sequence_number in next..next + count {
+            self.send(sequence_number);
+        }
+        self.repair_packets().len() - before
+    }
+}
+
+fn protection(num_media_packets: u32, num_fec_packets: u32) -> Attribute {
+    Attribute::FecProtection {
+        num_media_packets,
+        num_fec_packets,
+    }
+}
+
+/// The number of repair packets follows the loss, up to the configured one, and does not flap
+/// around a threshold.
+#[test]
+fn protection_follows_the_loss() {
+    let mut harness = Harness::with(
+        FlexFec03SendBuilder::new()
+            .with_num_media_packets(10)
+            .with_num_fec_packets(4)
+            .with_loss_adaptation(),
+    );
+    harness.bind_protected();
+    assert_eq!(4, harness.repair_packets_for(10), "not known yet");
+    for (fraction, expected) in [
+        (0.0, 0),
+        (0.009, 0),
+        (0.01, 1),
+        (0.05, 1),
+        (0.051, 2),
+        (0.1, 2),
+        (0.15, 3),
+        (0.5, 4),
+        (1.0, 4),
+        (0.006, 1),
+        (0.004, 0),
+        (0.006, 0),
+    ] {
+        harness.tell(Attribute::PacketLoss { fraction });
+        assert_eq!(expected, harness.repair_packets_for(10), "loss {fraction}");
+    }
+
+    // The maximum can be changed, too.
+    harness.tell(Attribute::PacketLoss { fraction: 0.5 });
+    harness.tell(protection(10, 1));
+    assert_eq!(1, harness.repair_packets_for(10));
+}
+
+/// Without adaptation, the loss changes nothing.
+#[test]
+fn fixed_protection_ignores_the_loss() {
+    let mut harness = Harness::new(5, 2);
+    harness.bind_protected();
+    for fraction in [0.0, 0.5] {
+        harness.tell(Attribute::PacketLoss { fraction });
+        assert_eq!(2, harness.repair_packets_for(5));
+    }
+}
+
+/// An interceptor can set the protection. It applies from the next block on, and the repair
+/// stream's sequence numbers go on, also after a time without protection.
+#[test]
+fn protection_can_be_set_at_runtime() {
+    let mut harness = Harness::new(5, 2);
+    harness.bind_protected();
+    assert_eq!(0, harness.repair_packets_for(3));
+    harness.tell(protection(4, 1));
+    assert_eq!(
+        2,
+        harness.repair_packets_for(2),
+        "the block goes on as it was"
+    );
+    assert_eq!(1, harness.repair_packets_for(4));
+    harness.tell(protection(4, 0));
+    assert_eq!(0, harness.repair_packets_for(9));
+
+    // With an outbound packet.
+    let mut packet = AttributedPacket::new(Packet::Rtcp(vec![]));
+    packet.add(protection(2, 1));
+    harness
+        .chain
+        .handle_write(TaggedPacket::new(
+            harness.epoch,
+            TransportContext::default(),
+            packet,
+        ))
+        .expect("handle_write");
+    assert_eq!(2, harness.repair_packets_for(4));
+
+    let numbers: Vec<_> = harness
+        .repair_packets()
+        .iter()
+        .map(|packet| packet.sequence_number)
+        .collect();
+    let expected: Vec<_> = (0..5).map(|i| numbers[0].wrapping_add(i)).collect();
+    assert_eq!(expected, numbers);
 }

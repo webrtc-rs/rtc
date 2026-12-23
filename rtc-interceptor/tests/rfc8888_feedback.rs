@@ -33,7 +33,8 @@ impl Harness {
                     .with_sender_ssrc(SENDER_SSRC)
                     .build(),
             )
-            .build();
+            .build()
+            .unwrap();
 
         Self {
             chain: Box::new(chain),

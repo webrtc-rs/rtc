@@ -8,7 +8,7 @@
 
 use rtc_interceptor::{
     Attribute, AttributedPacket, Interceptor, NackGeneratorBuilder, NackResponderBuilder, Packet,
-    RTCPFeedback, Registry, Slot, StreamInfo, TaggedPacket,
+    RTCPFeedback, Registry, RtxReceiverInterceptor, Slot, StreamInfo, TaggedPacket,
 };
 use sansio::Protocol;
 use shared::TransportContext;
@@ -117,7 +117,8 @@ fn test_nack_generator_detects_packet_loss() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
     chain.bind_remote_stream(&nack_stream_info(ssrc));
@@ -168,7 +169,8 @@ fn test_nack_generator_no_nack_for_sequential_packets() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
     chain.bind_remote_stream(&nack_stream_info(ssrc));
@@ -222,7 +224,8 @@ fn test_nack_generator_ignores_streams_without_nack_support() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
     // Bind stream WITHOUT NACK support
@@ -276,7 +279,8 @@ fn test_nack_responder_retransmits_packet() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0xABCDEF00;
     chain.bind_local_stream(&nack_stream_info(ssrc));
@@ -343,7 +347,8 @@ fn test_nack_responder_rtx_retransmission() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0xABCDEF00;
     let rtx_ssrc = 0xABCDEF01;
@@ -407,7 +412,8 @@ fn test_nack_responder_ignores_expired_packets() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(4).build(),
         ) // Small buffer
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0xABCDEF00;
     chain.bind_local_stream(&nack_stream_info(ssrc));
@@ -472,7 +478,8 @@ fn test_combined_nack_generator_and_responder() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let local_ssrc = 0x11111111;
     let remote_ssrc = 0x22222222;
@@ -572,7 +579,8 @@ fn test_nack_unbind_stops_processing() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let local_ssrc = 0x11111111;
     let remote_ssrc = 0x22222222;
@@ -644,7 +652,8 @@ fn test_nack_multiple_streams() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let video_ssrc = 0x11111111;
     let audio_ssrc = 0x22222222;
@@ -731,7 +740,8 @@ fn test_nack_example_simulation() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     sender.bind_local_stream(&nack_stream_info(SSRC));
 
@@ -745,7 +755,8 @@ fn test_nack_example_simulation() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     receiver.bind_remote_stream(&nack_stream_info(SSRC));
 
@@ -883,7 +894,8 @@ fn test_nack_example_with_rtx() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     sender.bind_local_stream(&nack_rtx_stream_info(SSRC, RTX_SSRC, RTX_PT));
 
@@ -896,7 +908,8 @@ fn test_nack_example_with_rtx() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     receiver.bind_remote_stream(&nack_stream_info(SSRC));
 
@@ -1006,7 +1019,8 @@ fn test_continuous_stream_with_nack_recovery() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
     sender.bind_local_stream(&nack_stream_info(SSRC));
 
     let mut receiver = Registry::new()
@@ -1017,7 +1031,8 @@ fn test_continuous_stream_with_nack_recovery() {
                 .with_interval(Duration::from_millis(20))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
     receiver.bind_remote_stream(&nack_stream_info(SSRC));
 
     let base_time = Instant::now();
@@ -1142,7 +1157,8 @@ fn test_nack_sequence_wraparound() {
             Slot::NackResponder,
             NackResponderBuilder::new().with_size(512).build(),
         )
-        .build();
+        .build()
+        .unwrap();
     sender.bind_local_stream(&nack_stream_info(SSRC));
 
     let mut receiver = Registry::new()
@@ -1153,7 +1169,8 @@ fn test_nack_sequence_wraparound() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
     receiver.bind_remote_stream(&nack_stream_info(SSRC));
 
     let base_time = Instant::now();
@@ -1267,7 +1284,8 @@ fn a_retransmission_is_tagged_and_an_original_is_not() {
 
     let mut chain = Registry::new()
         .with(Slot::NackResponder, NackResponderBuilder::new().build())
-        .build();
+        .build()
+        .unwrap();
     chain.bind_local_stream(&nack_stream_info(SSRC));
 
     // Send one packet, so the responder has something buffered to retransmit.
@@ -1428,7 +1446,10 @@ impl<C: Interceptor> NackSender<C> {
 
 fn nack_sender(size: u16, rtx: bool) -> NackSender<impl Interceptor> {
     let responder = NackResponderBuilder::new().with_size(size).build();
-    let chain = Registry::new().with(Slot::NackResponder, responder).build();
+    let chain = Registry::new()
+        .with(Slot::NackResponder, responder)
+        .build()
+        .unwrap();
     NackSender::new(chain, rtx)
 }
 
@@ -1491,7 +1512,10 @@ fn test_nack_generator_follows_a_renegotiation() {
         .with_size(64)
         .with_interval(interval)
         .build();
-    let mut chain = Registry::new().with(Slot::NackGenerator, generator).build();
+    let mut chain = Registry::new()
+        .with(Slot::NackGenerator, generator)
+        .build()
+        .unwrap();
     let base = Instant::now();
     let mut now = base;
     let mut nacked = |chain: &mut dyn Interceptor, sequence_numbers: &[u16]| {
@@ -1698,4 +1722,249 @@ fn test_nack_responder_repairs_the_last_packet() {
             assert_eq!(sender.nack_one(retry * 100, packet), [packet]);
         }
     }
+}
+
+// =============================================================================
+// What RTX repairs, and how requests are timed
+// =============================================================================
+
+/// Receives media on SSRC 1 and RTX on SSRC 2, and notes the NACKs sent.
+struct NackReceiver {
+    chain: Box<dyn Interceptor>,
+    base: Instant,
+    /// When a NACK was sent, in ms, for which stream and which packets.
+    nacks: Vec<(u64, u32, Vec<u16>)>,
+}
+
+impl NackReceiver {
+    fn new(builder: NackGeneratorBuilder) -> Self {
+        let mut chain = Registry::new()
+            .with(Slot::RtxReceiver, RtxReceiverInterceptor::new())
+            .with(Slot::NackGenerator, builder.build())
+            .build()
+            .unwrap();
+        // As `rtc` binds them: the RTX stream too, with the feedback of its media.
+        chain.bind_remote_stream(&nack_rtx_stream_info(1, 2, 97));
+        chain.bind_remote_stream(&nack_stream_info(2));
+        Self {
+            chain: Box::new(chain),
+            base: Instant::now(),
+            nacks: vec![],
+        }
+    }
+
+    fn collect(&mut self, millis: u64) {
+        while let Some(packet) = self.chain.poll_write() {
+            let Packet::Rtcp(rtcp_packets) = &packet.message.packet else {
+                panic!("not RTCP");
+            };
+            let nack = rtcp_packets[0]
+                .as_any()
+                .downcast_ref::<rtcp::transport_feedbacks::transport_layer_nack::TransportLayerNack>()
+                .unwrap();
+            let sequence_numbers = nack.nacks.iter().flat_map(|pair| *pair).collect();
+            self.nacks.push((millis, nack.media_ssrc, sequence_numbers));
+        }
+    }
+
+    fn media(&mut self, millis: u64, sequence_number: u16) {
+        let now = self.base + Duration::from_millis(millis);
+        let packet = create_rtp_packet_with_time(now, 1, sequence_number, 0, 10);
+        self.chain.handle_read(packet).unwrap();
+        self.collect(millis);
+    }
+
+    /// RTX, which has the original sequence number in front.
+    fn rtx(&mut self, millis: u64, rtx_sequence_number: u16, payload: &[u8]) {
+        let now = self.base + Duration::from_millis(millis);
+        let mut packet = create_rtp_packet_with_time(now, 2, rtx_sequence_number, 0, 0);
+        if let Packet::Rtp(rtp_packet) = &mut packet.message.packet {
+            rtp_packet.header.payload_type = 97;
+            rtp_packet.payload = payload.to_vec().into();
+        }
+        self.chain.handle_read(packet).unwrap();
+        self.collect(millis);
+    }
+
+    /// Lets the timers run from `from` to `to`, in ms.
+    fn run(&mut self, from: u64, to: u64) {
+        for millis in from..=to {
+            let now = self.base + Duration::from_millis(millis);
+            while self.chain.poll_timeout().is_some_and(|at| at <= now) {
+                self.chain.handle_timeout(now).unwrap();
+            }
+            self.collect(millis);
+        }
+    }
+}
+
+/// webrtc-rs/rtc#436
+#[test]
+fn test_rtx_stops_the_nacks_for_the_packet_it_carries() {
+    let fixed = NackGeneratorBuilder::new().with_interval(Duration::from_millis(100));
+    for builder in [NackGeneratorBuilder::new(), fixed] {
+        let mut receiver = NackReceiver::new(builder);
+        for sequence_number in [1, 3, 5] {
+            receiver.media(0, sequence_number);
+        }
+        receiver.rtx(1, 1, &[0, 2, 0xAA]);
+        receiver.nacks.clear();
+
+        receiver.run(2, 1000);
+        assert!(!receiver.nacks.is_empty(), "4 is still missing");
+        for (_, ssrc, sequence_numbers) in &receiver.nacks {
+            assert_eq!((1, &[4][..]), (*ssrc, &sequence_numbers[..]));
+        }
+    }
+}
+
+/// RFC 4588 section 6.3: "NACKs MUST be sent only for the original RTP stream."
+#[test]
+fn test_lost_rtx_packets_are_not_requested() {
+    let mut receiver = NackReceiver::new(NackGeneratorBuilder::new());
+    for sequence_number in 1..=3 {
+        receiver.media(0, sequence_number);
+    }
+    receiver.rtx(0, 1, &[0, 1, 0]);
+    receiver.rtx(0, 5, &[0, 2, 0]);
+    receiver.run(0, 1000);
+    assert!(receiver.nacks.is_empty(), "{:?}", receiver.nacks);
+}
+
+/// Nor are lost FEC packets, if there is no decoder that takes them.
+#[test]
+fn test_lost_fec_packets_are_not_requested() {
+    let mut receiver = NackReceiver::new(NackGeneratorBuilder::new());
+    receiver.chain.bind_remote_stream(
+        &nack_rtx_stream_info(1, 2, 97)
+            .with_ssrc_fec(3)
+            .with_payload_type_fec(49),
+    );
+    receiver.chain.bind_remote_stream(&nack_stream_info(3));
+    for sequence_number in [1, 5] {
+        let packet = create_rtp_packet_with_time(receiver.base, 3, sequence_number, 0, 10);
+        receiver.chain.handle_read(packet).unwrap();
+    }
+    receiver.run(0, 1000);
+    assert!(receiver.nacks.is_empty(), "{:?}", receiver.nacks);
+}
+
+/// A sender probes with RTX: of earlier packets before the stream starts, and with only padding.
+#[test]
+fn test_rtx_padding_does_not_make_gaps() {
+    let mut receiver = NackReceiver::new(NackGeneratorBuilder::new());
+    receiver.rtx(0, 1, &[0, 10, 0]);
+    receiver.rtx(0, 2, &[]);
+    receiver.rtx(0, 3, &[7]);
+    for sequence_number in 100..105 {
+        receiver.media(1, sequence_number);
+    }
+    receiver.run(1, 1000);
+    assert!(receiver.nacks.is_empty(), "{:?}", receiver.nacks);
+}
+
+/// A packet is requested when a later one shows that it is missing (webrtc-rs/rtc#444).
+#[test]
+fn test_first_nack_follows_the_gap() {
+    for (skip_last_n, requested_at) in [(0, 40), (2, 50)] {
+        let mut receiver =
+            NackReceiver::new(NackGeneratorBuilder::new().with_skip_last_n(skip_last_n));
+        for (millis, sequence_number) in
+            [(0, 65534), (10, 65535), (20, 0), (40, 2), (50, 3), (60, 4)]
+        {
+            receiver.media(millis, sequence_number);
+        }
+        assert_eq!(vec![(requested_at, 1, vec![1])], receiver.nacks);
+    }
+}
+
+/// Without a request to repeat, there is no wake-up.
+#[test]
+fn test_no_nack_timer_while_nothing_is_missing() {
+    let mut receiver = NackReceiver::new(NackGeneratorBuilder::new());
+    receiver.media(0, 1);
+    receiver.media(1, 2);
+    assert_eq!(None, receiver.chain.poll_timeout());
+
+    receiver.media(2, 4);
+    assert!(receiver.chain.poll_timeout().is_some());
+    receiver.media(3, 3);
+    assert_eq!(None, receiver.chain.poll_timeout());
+
+    receiver.media(4, 6);
+    receiver
+        .chain
+        .unbind_remote_stream(&nack_rtx_stream_info(1, 2, 97));
+    assert_eq!(None, receiver.chain.poll_timeout());
+}
+
+/// Once the round-trip time is known, a request is repeated only if its answer is overdue
+/// (RFC 4588 section 6.3).
+#[test]
+fn test_nack_retries_follow_the_round_trip_time() {
+    for rtt in [30, 300] {
+        let mut receiver = NackReceiver::new(NackGeneratorBuilder::new());
+        receiver.media(0, 0);
+        // Every second packet is lost, and arrives as RTX one round trip after its request.
+        let mut now = 0;
+        for i in 0..30u16 {
+            let lost = 2 * i + 1;
+            receiver.nacks.clear();
+            receiver.media(now, lost + 1);
+            receiver.run(now, now + rtt - 1);
+            now += rtt;
+            receiver.rtx(now, i, &[(lost >> 8) as u8, lost as u8, 0]);
+        }
+        assert_eq!(1, receiver.nacks.len(), "{rtt}: {:?}", receiver.nacks);
+
+        // The answer does not come.
+        receiver.nacks.clear();
+        receiver.media(now, 100);
+        receiver.run(now, now + 2 * rtt + 80);
+        let times: Vec<_> = receiver.nacks.iter().map(|nack| nack.0 - now).collect();
+        assert_eq!(0, times[0]);
+        assert!((rtt + 5..rtt + 40).contains(&times[1]), "{rtt}: {times:?}");
+    }
+}
+
+/// A packet that never comes is given up after 100 requests, or as many as are configured.
+#[test]
+fn test_nack_limit() {
+    let fixed = Duration::from_millis(100);
+    for (builder, expected) in [
+        (NackGeneratorBuilder::new(), 100),
+        (NackGeneratorBuilder::new().with_interval(fixed), 100),
+        (NackGeneratorBuilder::new().with_max_nacks_per_packet(1), 1),
+        (NackGeneratorBuilder::new().with_max_nacks_per_packet(3), 3),
+        (
+            NackGeneratorBuilder::new().with_max_nacks_per_packet(0),
+            151,
+        ),
+    ] {
+        let mut receiver = NackReceiver::new(builder);
+        receiver.media(0, 1);
+        receiver.media(0, 3);
+        receiver.run(0, 15_000);
+        assert_eq!(expected, receiver.nacks.len());
+    }
+}
+
+/// A packet that is too old for the receive log is given up.
+#[test]
+fn test_nack_ends_with_the_window() {
+    let mut receiver = NackReceiver::new(NackGeneratorBuilder::new().with_size(64));
+    receiver.media(0, 1);
+    receiver.media(0, 3);
+    for sequence_number in 4..=66 {
+        receiver.media(1, sequence_number);
+    }
+    receiver.nacks.clear();
+    receiver.run(1, 1000);
+    assert!(receiver.nacks.is_empty(), "{:?}", receiver.nacks);
+    assert_eq!(None, receiver.chain.poll_timeout());
+
+    // Nor is more requested than the log covers after a jump.
+    receiver.media(1001, 1000);
+    let requested: usize = receiver.nacks.iter().map(|nack| nack.2.len()).sum();
+    assert_eq!(63, requested);
 }

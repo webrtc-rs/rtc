@@ -612,6 +612,7 @@ impl RTCPeerConnectionBuilder {
     /// Returns an error if:
     /// - Certificates have expired
     /// - ICE server URLs are invalid
+    /// - Interceptors in the registry are in an order that does not work
     /// - Other validation checks fail
     ///
     /// # Examples
@@ -632,7 +633,7 @@ impl RTCPeerConnectionBuilder {
             self.media_engine,
             self.setting_engine,
             // The registry is a list until here; `build` freezes it into the chain.
-            Box::new(self.interceptor_registry.build()),
+            Box::new(self.interceptor_registry.build()?),
         )
     }
 }

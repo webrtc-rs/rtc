@@ -1,9 +1,9 @@
 //! Periodic Picture Loss Indication for bound remote streams.
 
 use super::stream_supports_pli;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{AttributedPacket, Packet, TaggedPacket};
+use crate::{Interceptor, Role};
 use rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
 use sansio::Protocol;
 use shared::TransportContext;
@@ -18,9 +18,8 @@ pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(3);
 ///
 /// # Where this belongs in the chain
 ///
-/// It only generates, and what it generates is RTCP, so its position is fixed by nothing except
-/// being on the application side of the pacer — as everything that generates is, so that what it
-/// produces is still metered on its way out.
+/// At [`Slot::IntervalPli`](crate::Slot::IntervalPli). It only generates, so its position is fixed
+/// by nothing except being on the application side of the pacer, as everything that generates is.
 ///
 /// Sans-I/O has no clock of its own, so the interval is measured from the first `Instant` the
 /// interceptor is handed, whether that arrives via `handle_read` or `handle_timeout`.
@@ -188,6 +187,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for IntervalPliInterceptor {
 }
 
 impl Interceptor for IntervalPliInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::GeneratesPackets]
+    }
+
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         if !stream_supports_pli(info) {
             self.unbind_remote_stream(info);

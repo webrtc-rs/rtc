@@ -6,7 +6,7 @@ use rtc::{
     shared::error::Error,
 };
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -17,6 +17,11 @@ pub struct Reports {
     pub rr: usize,
     pub inbound_sr: usize,
     pub requests: usize,
+    /// Sequence numbers that came back after they were lost, for `loss_browser`.
+    pub recovered: HashSet<u16>,
+    /// Requests for lost packets, and those for packets that were back already.
+    pub nacks: usize,
+    pub late_nacks: usize,
 }
 
 pub fn keyframe(pkt: &dyn rtcp::Packet) -> bool {
@@ -87,6 +92,15 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Observer {
                     && !rr.reports.is_empty()
                 {
                     counts.rr += 1;
+                }
+                if let Some(nack) = pkt
+                    .as_any()
+                    .downcast_ref::<rtcp::transport_feedbacks::transport_layer_nack::TransportLayerNack>()
+                {
+                    for number in nack.nacks.iter().flat_map(|pair| pair.packet_list()) {
+                        counts.nacks += 1;
+                        counts.late_nacks += usize::from(counts.recovered.contains(&number));
+                    }
                 }
             }
         }

@@ -23,8 +23,8 @@
 use anyhow::Result;
 use bytes::BytesMut;
 use rtc::interceptor::{
-    Attribute, FlexFec03ReceiveBuilder, FlexFec03SendBuilder, Interceptor, Packet, Registry, Slot,
-    StreamInfo, TaggedPacket,
+    Attribute, FlexFec03ReceiveBuilder, FlexFec03SendBuilder, Interceptor, Packet, Place, Registry,
+    Slot, StreamInfo, TaggedPacket,
 };
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::RTCPeerConnectionBuilder;
@@ -74,13 +74,13 @@ const DROP_ONE_IN: u64 = 20;
 /// Enough to exercise twenty FEC blocks, so a systematic failure cannot hide behind one lucky one.
 const MEDIA_PACKETS_TO_SEND: u16 = 200;
 
-/// The drop filter stands in for the network: below every built-in slot, so the packet is gone only
+/// The drop filter stands in for the network: closest to the wire, so the packet is gone only
 /// after everything on the sending side has already accounted for it.
-const DROP_FILTER_SLOT: usize = 500;
+const DROP_FILTER_PLACE: Place = Slot::Wire.app_side(1);
 
-/// The recorder sits immediately application-ward of `Slot::FecDecoder` (6_000) — the earliest
+/// The recorder is directly on the application side of `Slot::FecDecoder` — the earliest
 /// point at which [`Attribute::RecoveredByFec`] exists to be read.
-const RECOVERY_RECORDER_SLOT: usize = 6_500;
+const RECOVERY_RECORDER_PLACE: Place = Slot::FecDecoder.app_side(1);
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -138,7 +138,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for DropFilter {
         self.media_packets += 1;
         if self.media_packets.is_multiple_of(DROP_ONE_IN) {
             let _ = self.dropped_tx.send(rtp_packet.header.sequence_number);
-            // Not queued: nothing below this point ever sees it, exactly as if the path had lost it.
+            // Not queued, so it does not leave, exactly as if the path had lost it.
             return Ok(());
         }
 
@@ -298,10 +298,7 @@ async fn flexfec03_recovers_every_dropped_packet() -> Result<()> {
     let mut answerer_media_engine = media_engine()?;
     let answerer_registry = Registry::new()
         .with(Slot::FecDecoder, FlexFec03ReceiveBuilder::new().build())
-        .with(
-            Slot::from(RECOVERY_RECORDER_SLOT),
-            RecoveryRecorder::new(arrivals_tx),
-        );
+        .with(RECOVERY_RECORDER_PLACE, RecoveryRecorder::new(arrivals_tx));
 
     let mut answerer_pc = RTCPeerConnectionBuilder::new()
         .with_configuration(RTCConfigurationBuilder::new().build())
@@ -335,7 +332,7 @@ async fn flexfec03_recovers_every_dropped_packet() -> Result<()> {
                 .with_num_fec_packets(NUM_FEC_PACKETS)
                 .build(),
         )
-        .with(Slot::from(DROP_FILTER_SLOT), DropFilter::new(dropped_tx));
+        .with(DROP_FILTER_PLACE, DropFilter::new(dropped_tx));
 
     let mut offerer_pc = RTCPeerConnectionBuilder::new()
         .with_configuration(RTCConfigurationBuilder::new().build())

@@ -37,7 +37,7 @@ use rtc::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -210,6 +210,10 @@ pub(super) struct Peer {
     /// RTP datagrams that went out.
     rtp: usize,
     simulcast: bool,
+    /// For `loss_browser`: media and RTX packets that arrived, and the media packets among them
+    /// that were dropped before rtc saw them.
+    arrived: [usize; 2],
+    dropped: HashSet<u16>,
 }
 
 impl Peer {
@@ -263,14 +267,14 @@ impl Peer {
         // observer runs after the standard feedback consumers.
         registry = registry
             .with(
-                Slot::from(1),
+                Slot::Wire.app_side(1),
                 Observer {
                     counts: reports.clone(),
                     ..Default::default()
                 },
             )
             .with(
-                Slot::from(14_000),
+                Slot::App.wire_side(1),
                 Observer {
                     counts: Arc::default(),
                     deliver: true,
@@ -421,6 +425,8 @@ impl Peer {
             sent: 0,
             rtp: 0,
             simulcast: false,
+            arrived: [0; 2],
+            dropped: HashSet::new(),
         })
     }
 
@@ -521,6 +527,7 @@ impl Peer {
         let counts = self.reports.lock().unwrap();
         json!({"video":self.video_packets,"audio":self.audio_packets,"rtcp":self.rtcp,
             "tracks":self.receivers.len(),"opens":self.opens,"sources":self.sources,"rids":self.rids,"sent":self.sent,"rtp":self.rtp,
+            "dropped":self.dropped.len(),"recovered":counts.recovered.len(),"nacks":counts.nacks,"lateNacks":counts.late_nacks,
             "sr":counts.sr,"rr":counts.rr,"inboundSR":counts.inbound_sr,"requests":counts.requests,
             "connected":self.connected,"opened":self.opened,"closed":self.closed,"messages":self.messages,"resolved":self.resolved})
     }
@@ -596,6 +603,10 @@ impl Peer {
                         let video = receiver.track().kind() == RtpCodecKind::Video;
                         let ssrc = packet.header.ssrc;
                         *self.sources.entry(ssrc).or_default() += 1;
+                        if self.dropped.contains(&packet.header.sequence_number) {
+                            let mut counts = self.reports.lock().unwrap();
+                            counts.recovered.insert(packet.header.sequence_number);
+                        }
                         if let Some(rid) = receiver.track().rid(ssrc) {
                             let previous = self.rids.insert(rid.to_string(), ssrc);
                             ensure!(
@@ -775,9 +786,35 @@ impl Peer {
         Ok(())
     }
 
+    /// Lose one media packet in eight, and one retransmission in four, so that some packets have to
+    /// be requested more than once. The headers are readable, and the only media is one video
+    /// track: what does not have the SSRC of the track is RTX.
+    fn is_lost(&mut self, data: &[u8]) -> bool {
+        let [128..192, payload_type, a, b, _, _, _, _, ssrc @ ..] = data else {
+            return false;
+        };
+        let Some(ssrc) = ssrc.first_chunk() else {
+            return false;
+        };
+        if (64..96).contains(&(payload_type & 0x7f)) || self.sources.is_empty() {
+            return false;
+        }
+        let is_media = self.sources.contains_key(&u32::from_be_bytes(*ssrc));
+        let arrived = &mut self.arrived[usize::from(!is_media)];
+        *arrived += 1;
+        let is_lost = arrived.is_multiple_of(if is_media { 8 } else { 4 });
+        if is_lost && is_media {
+            self.dropped.insert(u16::from_be_bytes([*a, *b]));
+        }
+        is_lost
+    }
+
     pub fn receive(&mut self, data: &[u8], peer_addr: std::net::SocketAddr) -> Result<()> {
         use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
         ensure!(peer_addr.ip().is_loopback());
+        if self.case == "loss_browser" && self.is_lost(data) {
+            return Ok(());
+        }
         self.pc.handle_read(TaggedBytesMut::new(
             Instant::now(),
             TransportContext::new(self.socket.local_addr()?, peer_addr, TransportProtocol::UDP),

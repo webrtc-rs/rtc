@@ -21,9 +21,8 @@
 
 use super::buffer::{JitterBuffer as Buffer, Rejected, State};
 use super::sequence::TimestampExtender;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
-use crate::{Packet, TaggedPacket};
+use crate::{Attribute, Interceptor, Packet, Role, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::{HashMap, VecDeque};
@@ -52,7 +51,7 @@ const DISCONTINUITY: Duration = Duration::from_secs(10);
 ///
 /// let chain = Registry::new()
 ///     .with(Slot::JitterBuffer, JitterBufferBuilder::new().with_depth(Duration::from_millis(80)).build())
-///     .build();
+///     .build().unwrap();
 /// ```
 pub struct JitterBufferBuilder {
     depth: Duration,
@@ -176,6 +175,14 @@ impl Stream {
 
 /// Holds each stream's packets for a fixed span of time, then releases them in order.
 ///
+/// # Where this belongs in the chain
+///
+/// At [`Slot::JitterBuffer`](crate::Slot::JitterBuffer), on the application side of everything that
+/// reports arrivals, recovers packets or looks for loss. A packet recovered by FEC or RTX then
+/// takes its place, and nothing takes the time of release for that of arrival.
+///
+/// # Differences from upstream
+///
 /// The `jitterbuffer::receiver` module documentation covers how this differs from upstream.
 pub struct JitterBufferInterceptor {
     depth: Duration,
@@ -235,6 +242,13 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
             return Ok(());
         };
 
+        // A retransmission can be of any packet, also from before the stream started, when a sender
+        // probes with it. It has its place in the timeline, but says nothing about where that is.
+        let is_retransmission = msg.message.has(&Attribute::Retransmission);
+        if is_retransmission && stream.anchor.is_none() {
+            return Ok(());
+        }
+
         let extended_timestamp = stream.timestamps.extend(timestamp);
 
         // Anchor the timeline on the first packet, or re-anchor across a discontinuity.
@@ -255,12 +269,15 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
                 let ticks = extended_timestamp.abs_diff(anchor.previous_timestamp);
                 let elapsed = Duration::from_secs_f64(ticks as f64 / f64::from(stream.clock_rate));
                 if elapsed > DISCONTINUITY {
+                    if is_retransmission {
+                        return Ok(());
+                    }
                     stream.restart(arrived, extended_timestamp);
                 }
             }
         }
 
-        if let Some(anchor) = stream.anchor.as_mut() {
+        if !is_retransmission && let Some(anchor) = stream.anchor.as_mut() {
             anchor.previous_timestamp = extended_timestamp;
         }
         let anchor = stream.anchor.expect("just anchored");
@@ -329,8 +346,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
                 };
                 stream.deadlines.remove(&front);
                 // Rule 3 of the chain contract: the packet carries the instant it was released,
-                // not the instant it arrived, so nothing downstream counts this buffer's own
-                // holding time as network delay.
+                // not the instant it arrived.
                 packet.now = now;
                 due.push(packet);
             }
@@ -346,8 +362,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
         }
 
         // Queued for `poll_read`, which puts them back on the belt, so a released packet
-        // traverses every interceptor ahead of this one exactly as a live one would. The nested design
-        // did this by re-injecting through `inner` by hand.
+        // traverses every interceptor ahead of this one exactly as a live one would.
         self.due.extend(due);
         Ok(())
     }
@@ -358,6 +373,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for JitterBufferInterceptor {
 }
 
 impl Interceptor for JitterBufferInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::DelaysPackets]
+    }
+
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         // Keyed by SSRC, unlike upstream, whose single buffer interleaves every remote stream
         // into one sequence-number ordering.

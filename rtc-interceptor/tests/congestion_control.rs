@@ -64,7 +64,7 @@ fn chain(estimator: Recorder) -> impl Interceptor {
     Registry::new()
         // So a test can see the feedback packet the estimate rides out on. The real consumer is
         // the pacer, which reads the attribute mid-chain and needs no such thing.
-        .with(Slot::from(14_000), DeliverRtcp::new())
+        .with(Slot::App.wire_side(1), DeliverRtcp::new())
         .with(
             Slot::CongestionControl,
             CongestionControlBuilder::new(estimator).build(),
@@ -78,6 +78,7 @@ fn chain(estimator: Recorder) -> impl Interceptor {
                 .build(),
         )
         .build()
+        .unwrap()
 }
 
 fn stream() -> StreamInfo {
@@ -242,8 +243,8 @@ fn reports_carry_the_transport_wide_sequence_numbers() {
     );
 }
 
-/// A changed estimate leaves on the feedback packet that produced it, so the pacer — which sits
-/// application-ward — reads it on its way past.
+/// A changed estimate leaves on the feedback packet that produced it, so the pacer — on its
+/// application side — reads it on its way past.
 #[test]
 fn a_changed_estimate_rides_out_on_the_feedback_packet() {
     let epoch = Instant::now();
@@ -299,7 +300,8 @@ fn an_idle_interceptor_asks_for_no_wakeup() {
             Slot::CongestionControl,
             CongestionControlBuilder::new(Recorder::new(BITRATE)).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     assert_eq!(None, chain.poll_timeout());
     chain.handle_timeout(Instant::now()).expect("timeout");
@@ -323,7 +325,8 @@ fn unacknowledged_packets_are_written_off_after_the_prune_horizon() {
     let mut chain = Registry::new()
         .with(Slot::CongestionControl, interceptor)
         .with(Slot::TwccSender, TwccSenderBuilder::new().build())
-        .build();
+        .build()
+        .unwrap();
     chain.bind_local_stream(&stream());
 
     for sequence_number in 0..4 {
@@ -348,10 +351,10 @@ fn unacknowledged_packets_are_written_off_after_the_prune_horizon() {
 /// has to count it as one.
 ///
 /// This is what the plan expected `Attribute::Retransmission` to be needed for. It is not: the NACK
-/// responder is application-ward of this interceptor, so its retransmission travels the write leg
-/// and passes here like any other departing packet, picking up its own transport-wide sequence
-/// number from the TWCC sender on the way. Two departures, two history entries — by ordering, not
-/// by inspection.
+/// responder is on the application side of this interceptor, so its retransmission travels the
+/// write leg and passes here like any other departing packet, picking up its own transport-wide
+/// sequence number from the TWCC sender on the way. Two departures, two history entries — by
+/// ordering, not by inspection.
 ///
 /// The attribute still earns its place by letting an estimator *tell them apart* if it wants to;
 /// it is not needed for the byte total to be right.
@@ -363,14 +366,15 @@ fn a_retransmission_is_recorded_as_a_separate_departure() {
     let estimator = Recorder::new(BITRATE);
 
     let mut chain = Registry::new()
-        .with(Slot::from(14_000), DeliverRtcp::new())
+        .with(Slot::App.wire_side(1), DeliverRtcp::new())
         .with(
             Slot::CongestionControl,
             CongestionControlBuilder::new(estimator.clone()).build(),
         )
         .with(Slot::TwccSender, TwccSenderBuilder::new().build())
         .with(Slot::NackResponder, NackResponderBuilder::new().build())
-        .build();
+        .build()
+        .unwrap();
 
     let mut info = stream();
     info.rtcp_feedback
@@ -565,4 +569,79 @@ fn uncovered_audio_expires_on_feedback_without_a_timer() {
         .unwrap();
     assert_eq!(cc.outstanding(), 0);
     assert!(estimator.reports().is_empty());
+}
+
+/// The loss that the estimator measures reaches the FEC encoder, which adapts to it
+/// (webrtc-rs/rtc#442).
+#[test]
+fn fec_protection_follows_the_measured_loss() {
+    use rtc_interceptor::{FlexFec03SendBuilder, Gcc};
+    use rtcp::transport_feedbacks::transport_layer_cc::{
+        PacketStatusChunk, RunLengthChunk, StatusChunkTypeTcc, SymbolTypeTcc, TransportLayerCc,
+    };
+
+    const FEC_SSRC: u32 = SSRC + 1;
+    let mut chain = Registry::new()
+        .with(
+            Slot::CongestionControl,
+            CongestionControlBuilder::new(Gcc::default()).build(),
+        )
+        .with(Slot::TwccSender, TwccSenderBuilder::new().build())
+        .with(
+            Slot::FecEncoder,
+            FlexFec03SendBuilder::new()
+                .with_num_media_packets(10)
+                .with_num_fec_packets(4)
+                .with_loss_adaptation()
+                .build(),
+        )
+        .build()
+        .unwrap();
+    chain.bind_local_stream(&stream().with_ssrc_fec(FEC_SSRC).with_payload_type_fec(49));
+    chain.bind_local_stream(&stream().with_ssrc(FEC_SSRC));
+
+    // Rounds of 100 ms with 50 media packets each, of which the last tenth is lost at first.
+    let start = Instant::now();
+    let mut next_number = 0u16;
+    let mut repair_packets = vec![];
+    for round in 0..180u16 {
+        let now = start + Duration::from_millis(u64::from(round) * 100);
+        for i in 0..50 {
+            chain.handle_write(rtp(now, round * 50 + i)).expect("write");
+        }
+        let mut sent = 0;
+        let mut repair = 0;
+        while let Some(packet) = chain.poll_write() {
+            if let Packet::Rtp(packet) = packet.message.packet {
+                sent += 1;
+                repair += usize::from(packet.header.ssrc == FEC_SSRC);
+            }
+        }
+        repair_packets.push(repair);
+
+        let lost = if round < 30 { sent / 10 } else { 0 };
+        let mut feedback = twcc_feedback(now + Duration::from_millis(50), next_number, sent - lost);
+        if let Packet::Rtcp(rtcp_packets) = &mut feedback.message.packet {
+            let mut report = rtcp_packets[0]
+                .as_any()
+                .downcast_ref::<TransportLayerCc>()
+                .unwrap()
+                .clone();
+            report.packet_status_count = sent;
+            report.packet_chunks.push(PacketStatusChunk::RunLengthChunk(
+                RunLengthChunk::default()
+                    .with_type_tcc(StatusChunkTypeTcc::RunLengthChunk)
+                    .with_packet_status_symbol(SymbolTypeTcc::PacketNotReceived)
+                    .with_run_length(lost),
+            ));
+            *rtcp_packets = vec![Box::new(report)];
+        }
+        next_number = next_number.wrapping_add(sent);
+        chain.handle_read(feedback).expect("read");
+        while chain.poll_read().is_some() {}
+    }
+    assert_eq!(5 * 4, repair_packets[0], "as configured until it is known");
+    assert_eq!(5 * 2, repair_packets[29], "{repair_packets:?}");
+    // The average takes 14 s to fall below 0.5 %.
+    assert_eq!(0, repair_packets[179], "{repair_packets:?}");
 }

@@ -16,7 +16,8 @@ fn chain() -> Box<dyn Interceptor> {
     Box::new(
         Registry::new()
             .with(Slot::IntervalPli, IntervalPliInterceptor::new(INTERVAL))
-            .build(),
+            .build()
+            .unwrap(),
     )
 }
 
@@ -258,7 +259,8 @@ fn a_zero_interval_disables_periodic_requests() {
             Slot::IntervalPli,
             IntervalPliInterceptor::new(Duration::ZERO),
         )
-        .build();
+        .build()
+        .unwrap();
 
     chain.bind_remote_stream(&pli_stream(1));
     chain.handle_timeout(epoch).expect("handle_timeout");

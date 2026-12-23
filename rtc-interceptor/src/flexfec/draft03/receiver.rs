@@ -1,4 +1,5 @@
-//! Receive-side FlexFEC draft-03: recovers lost media and keeps repair packets off the wire.
+//! Receive-side FlexFEC draft-03: recovers lost media, and keeps repair packets from the
+//! application.
 //!
 //! # No upstream counterpart
 //!
@@ -7,17 +8,18 @@
 //! interceptor is new work, and the decisions it makes are ones upstream never had to:
 //!
 //! - **Repair packets are consumed, not forwarded.** They are not media; the application must
-//!   never see them, and neither should the interceptors below, which would treat their sequence
-//!   numbers as a media stream's and report gaps that do not exist.
-//! - **Recovered packets re-enter through `inner`.** A recovered packet has to look to every
-//!   layer below exactly like one that arrived normally.
+//!   never see them, and neither should the interceptors on the application side, which would
+//!   treat their sequence numbers as a media stream's and report gaps that do not exist.
+//! - **Recovered packets rejoin the belt.** A recovered packet has to look to every interceptor
+//!   after this one exactly like one that arrived normally.
 //! - **Memory is bounded** by the decoder's own retention limits; a receive path that keeps every
 //!   packet it has ever seen in case a repair packet turns up later is a leak.
 
 use super::decoder::FlexFec03Decoder;
-use crate::Interceptor;
+use super::send_time::SendTimeExtensions;
 use crate::stream_info::StreamInfo;
 use crate::{Attribute, AttributedPacket, Packet, TaggedPacket};
+use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::{HashMap, VecDeque};
@@ -32,7 +34,7 @@ use std::time::Instant;
 ///
 /// let chain = Registry::new()
 ///     .with(Slot::FecDecoder, FlexFec03ReceiveBuilder::new().build())
-///     .build();
+///     .build().unwrap();
 /// ```
 #[derive(Default)]
 #[non_exhaustive]
@@ -50,15 +52,24 @@ impl FlexFec03ReceiveBuilder {
     }
 }
 
+/// One protected media stream.
+struct ProtectedStream {
+    decoder: FlexFec03Decoder,
+    send_time_extensions: SendTimeExtensions,
+}
+
 /// Recovers media lost from streams protected by FlexFEC draft-03.
 ///
-/// Belongs **early on the read path**, close to the wire: a recovered packet must be
-/// indistinguishable from one that arrived, so recovery has to happen before anything after it
-/// inspects sequence numbers — the NACK generator should not ask for a packet FEC is about to
-/// rebuild, and the jitter buffer should order the recovered packet along with the rest.
+/// # Where this belongs in the chain
+///
+/// At [`Slot::FecDecoder`](crate::Slot::FecDecoder), between the interceptors that report arrivals
+/// to the remote and those that look for loss. The first have to see the packets as the path
+/// delivered them, repair packets included. To the others, a recovered packet must be
+/// indistinguishable from one that arrived — the NACK generator should not ask for a packet FEC is
+/// about to rebuild, and the jitter buffer should order the recovered packet along with the rest.
 pub struct FlexFec03ReceiveInterceptor {
     /// Decoders keyed by the media SSRC they protect.
-    decoders: HashMap<u32, FlexFec03Decoder>,
+    decoders: HashMap<u32, ProtectedStream>,
     /// Repair SSRC to the media SSRC it repairs, so a repair packet finds its decoder.
     repair_to_media: HashMap<u32, u32>,
     /// Inbound packets ready for the next interceptor: what passed through, plus anything the
@@ -106,7 +117,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03ReceiveInterceptor {
         // non-media stream in front of every interceptor ahead.
         if let Some(&media_ssrc) = self.repair_to_media.get(&ssrc) {
             let recovered = match self.decoders.get_mut(&media_ssrc) {
-                Some(decoder) => decoder.decode(rtp_packet.clone()),
+                Some(stream) => stream.decoder.decode(rtp_packet.clone()),
                 None => Vec::new(),
             };
             self.queue_recovered(now, transport, recovered);
@@ -116,7 +127,11 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03ReceiveInterceptor {
         // A protected media packet: the decoder needs it in order to recover its neighbours, and
         // it carries on as usual.
         let recovered = match self.decoders.get_mut(&ssrc) {
-            Some(decoder) => decoder.decode(rtp_packet.clone()),
+            Some(stream) => {
+                let mut protected = rtp_packet.clone();
+                stream.send_time_extensions.clear(&mut protected.header);
+                stream.decoder.decode(protected)
+            }
             None => {
                 self.read_queue.push_back(msg);
                 return Ok(());
@@ -153,17 +168,30 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for FlexFec03ReceiveInterceptor {
 }
 
 impl Interceptor for FlexFec03ReceiveInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::RebuildsPackets]
+    }
+
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         // Both halves, as everywhere else: without the repair SSRC there is nothing to route, and
         // without the payload type the association was never negotiated.
         if let (Some(ssrc_fec), Some(_)) = (info.ssrc_fec, info.payload_type_fec) {
+            let send_time_extensions = SendTimeExtensions::new(info);
             // If it is bound again, the decoder goes on.
-            if self.repair_to_media.get(&ssrc_fec) == Some(&info.ssrc) {
+            if self.repair_to_media.get(&ssrc_fec) == Some(&info.ssrc)
+                && let Some(stream) = self.decoders.get_mut(&info.ssrc)
+            {
+                stream.send_time_extensions = send_time_extensions;
                 return;
             }
             self.unbind_remote_stream(info);
-            self.decoders
-                .insert(info.ssrc, FlexFec03Decoder::new(ssrc_fec, info.ssrc));
+            self.decoders.insert(
+                info.ssrc,
+                ProtectedStream {
+                    decoder: FlexFec03Decoder::new(ssrc_fec, info.ssrc),
+                    send_time_extensions,
+                },
+            );
             self.repair_to_media.insert(ssrc_fec, info.ssrc);
         } else {
             self.unbind_remote_stream(info);
@@ -183,9 +211,8 @@ impl Interceptor for FlexFec03ReceiveInterceptor {
 impl FlexFec03ReceiveInterceptor {
     /// Hold recovered packets for `poll_read`, which puts them back on the belt.
     ///
-    /// They then traverse every interceptor ahead exactly as a packet that arrived normally does — which
-    /// is the point of recovery, and which the nested design achieved by re-injecting through
-    /// `inner` by hand.
+    /// They then traverse every interceptor ahead exactly as a packet that arrived normally does,
+    /// which is the point of recovery.
     fn queue_recovered(
         &mut self,
         now: std::time::Instant,

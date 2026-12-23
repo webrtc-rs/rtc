@@ -230,9 +230,9 @@ impl<'a> InterceptorHandler<'a> {
     // is created with an empty codec (see `RTCPeerConnection::start_rtp`), and which codec the peer
     // actually sends is only known from the payload type of an arriving packet.
     //
-    // That resolution used to live in the endpoint handler, which sits *application-ward* of the
-    // interceptor chain on the read walk. So the packet that resolved the codec had already traversed
-    // every interceptor by the time the bind happened, and each one missed it:
+    // That resolution used to live in the endpoint handler, which comes *after* the interceptor
+    // chain on the read walk. So the packet that resolved the codec had already traversed every
+    // interceptor by the time the bind happened, and each one missed it:
     //
     // - the FlexFEC decoder never saw packet one, then rebuilt it from the first repair packet —
     //   handing the application a duplicate of a packet that had arrived perfectly well;
@@ -931,12 +931,12 @@ impl<'a>
         {
             match &packet {
                 Packet::Rtp(rtp_packet) => {
-                    // Establish the stream *before* the chain is handed the packet. The codec can only
-                    // be resolved from an arriving payload type, so this is the first moment it can be
-                    // done — and doing it here rather than in the endpoint handler, which sits
-                    // application-ward of the chain, is what stops the first packet of every stream
-                    // from traversing interceptors that have not yet been told the stream exists.
-                    // See "Stream establishment" below.
+                    // Establish the stream *before* the chain is handed the packet. The codec can
+                    // only be resolved from an arriving payload type, so this is the first moment
+                    // it can be done — and doing it here rather than in the endpoint handler, which
+                    // comes after the chain, is what stops the first packet of every stream from
+                    // traversing interceptors that have not yet been told the stream exists. See
+                    // "Stream establishment" below.
                     self.ensure_remote_stream_bound(msg.now, &rtp_packet.header);
 
                     let ssrc = rtp_packet.header.ssrc;
@@ -1034,6 +1034,12 @@ impl<'a>
     fn poll_write(&mut self) -> Option<Self::Wout> {
         if self.ctx.is_dtls_handshake_complete {
             while let Some(packet) = self.interceptor.poll_write() {
+                // As in `poll_read`: it carried attributes between interceptors, and is not to be
+                // sent.
+                if matches!(&packet.message.packet, Packet::Rtcp(packets) if packets.is_empty()) {
+                    continue;
+                }
+
                 // Process outgoing packets for stats
                 match &packet.message.packet {
                     Packet::Rtcp(rtcp_packets) => {
@@ -1232,6 +1238,40 @@ mod boundary_tests {
             750_000.0, stats.outbound_rtp_streams[&7].target_bitrate,
             "the estimate must reach the stats, or nothing outside the chain ever learns it"
         );
+    }
+
+    /// An interceptor can send an attribute towards the wire, too. The packet that carries it stays
+    /// here: SRTP returns an error for an RTCP packet without content.
+    #[test]
+    fn a_carrier_is_not_sent() {
+        let mut ctx = connected();
+        let mut chain = FakeChain::default();
+        let mut stats = RTCStatsAccumulator::default();
+        chain
+            .handle_write(carrier(Attribute::FecProtection {
+                num_media_packets: 5,
+                num_fec_packets: 1,
+            }))
+            .expect("seed");
+        let mut packet = carrier(Attribute::Retransmission);
+        packet.message.packet = Packet::Rtp(rtp::Packet::default());
+        chain.handle_write(packet).expect("seed");
+
+        let mut transceivers = vec![];
+        let media_engine = MediaEngine::default();
+        let mut handler = InterceptorHandler::new(
+            &mut ctx,
+            &mut transceivers,
+            &media_engine,
+            &mut chain,
+            &mut stats,
+        );
+        let sent: Vec<_> = std::iter::from_fn(|| handler.poll_write()).collect();
+        assert_eq!(1, sent.len());
+        assert!(matches!(
+            &sent[0].message,
+            RTCMessageInternal::Rtp(RTPMessage::Packet(Packet::Rtp(_)))
+        ));
     }
 
     /// A per-packet attribute is chain business. `RecoveredByFec` tells the NACK generator not to

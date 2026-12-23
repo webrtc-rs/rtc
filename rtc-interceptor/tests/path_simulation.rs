@@ -116,7 +116,8 @@ fn run(
                 .with_burst_bits(PACKET_BITS)
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
     chain.bind_local_stream(&stream());
 
     let mut path = Path::new(profile, epoch);

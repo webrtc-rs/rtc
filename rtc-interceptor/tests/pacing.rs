@@ -5,8 +5,8 @@
 //! does. Upstream cannot do this without a fake clock, which is why its own tests check only that
 //! packets come out.
 //!
-//! A marker below the pacer records what the rest of the chain saw and when — that placement is
-//! the point, since everything below the pacer must observe the release instant rather than the
+//! A marker on the wire side of the pacer records what the rest of the chain saw and when — that
+//! placement is the point, since everything there must observe the release instant rather than the
 //! instant the application enqueued.
 
 use rtc_interceptor::{
@@ -97,14 +97,22 @@ impl Harness {
     }
 
     fn with_burst(burst_bits: f64) -> Self {
+        Self::with(
+            PacerBuilder::new()
+                .with_target_bitrate(BITRATE)
+                .with_burst_bits(burst_bits),
+        )
+    }
+
+    fn with(pacer: PacerBuilder) -> Self {
         let epoch = Instant::now();
         let released = Arc::new(Mutex::new(Vec::new()));
         let marker_released = Arc::clone(&released);
 
         let chain = Registry::new()
             .with(
-                // Wire-ward of the pacer at 3_000, so it sees what the pacer released.
-                Slot::from(2_500),
+                // Wire-ward of the pacer, so it sees what the pacer released.
+                Slot::Pacer.wire_side(1),
                 Marker {
                     released: marker_released,
                     epoch,
@@ -112,14 +120,9 @@ impl Harness {
                     write_queue: VecDeque::new(),
                 },
             )
-            .with(
-                Slot::Pacer,
-                PacerBuilder::new()
-                    .with_target_bitrate(BITRATE)
-                    .with_burst_bits(burst_bits)
-                    .build(),
-            )
-            .build();
+            .with(Slot::Pacer, pacer.build())
+            .build()
+            .unwrap();
 
         Self {
             chain: Box::new(chain),
@@ -133,6 +136,10 @@ impl Harness {
     }
 
     fn send_sized(&mut self, at: Duration, sequence_number: u16, payload_bytes: usize) {
+        self.send_on(1, at, sequence_number, payload_bytes);
+    }
+
+    fn send_on(&mut self, ssrc: u32, at: Duration, sequence_number: u16, payload_bytes: usize) {
         self.chain
             .handle_write(TaggedPacket::new(
                 self.epoch + at,
@@ -142,29 +149,27 @@ impl Harness {
                         .with_version(2)
                         .with_payload_type(96)
                         .with_sequence_number(sequence_number)
-                        .with_ssrc(1),
+                        .with_ssrc(ssrc),
                     vec![0u8; payload_bytes].into(),
                 ))),
             ))
             .expect("handle_write");
     }
 
-    /// Fire a timeout and then drain, which is what a driver does.
-    ///
-    /// The draining is load-bearing on the belt and was not under nesting: a released packet is
-    /// handed on by the pacer's `poll_write`, so it only reaches the stages between the pacer and
-    /// the wire when the chain's `poll_write` walk runs. `handle_timeout` alone moves a packet out
-    /// of the pacer's queue and no further.
-    /// Tell the pacer a new target rate.
-    ///
-    /// With no event channel the estimate travels as an attribute on an outgoing packet, which is
-    /// how a congestion controller application-ward of the pacer would deliver it.
+    fn bind(&mut self, ssrc: u32, mime_type: &str) {
+        self.chain.bind_local_stream(
+            &StreamInfo::default()
+                .with_ssrc(ssrc)
+                .with_mime_type(mime_type.to_owned()),
+        );
+    }
+
     /// Tell the pacer a new target rate.
     ///
     /// On the **read** leg, because that is the only one the estimate can cross on: the congestion
-    /// controller is wire-*ward* of the pacer, so on the write leg it never sees a packet before the
-    /// pacer does. It attaches the attribute to the inbound feedback packet that produced the
-    /// estimate, and the pacer reads it on the way past.
+    /// controller is on the wire side of the pacer, so on the write leg it never sees a packet
+    /// before the pacer does. It attaches the attribute to the inbound feedback packet that
+    /// produced the estimate, and the pacer reads it on the way past.
     fn retarget(&mut self, bits_per_second: f64) {
         let mut msg = TaggedPacket::new(
             self.epoch,
@@ -177,6 +182,12 @@ impl Harness {
         while self.chain.poll_read().is_some() {}
     }
 
+    /// Fire a timeout and then drain, which is what a driver does.
+    ///
+    /// The draining matters: a released packet is handed on by the pacer's `poll_write`, so it only
+    /// reaches the interceptors between the pacer and
+    /// the wire when the chain's `poll_write` walk runs. `handle_timeout` alone moves a packet out
+    /// of the pacer's queue and no further.
     fn tick(&mut self, at: Duration) {
         self.chain
             .handle_timeout(self.epoch + at)
@@ -341,9 +352,9 @@ fn packets_arriving_mid_drain_keep_their_order() {
 // The chain contract
 // ---------------------------------------------------------------------------------------
 
-/// Rule 3. Everything below the pacer must see the release instant; recording the enqueue instant
-/// would charge this queueing delay to the network, which is what makes a bandwidth estimate
-/// collapse.
+/// Everything on the wire side of the pacer must see the release instant; recording the enqueue
+/// instant would charge this queueing delay to the network, which is what makes a bandwidth
+/// estimate collapse.
 #[test]
 fn a_released_packet_carries_the_release_instant_not_the_enqueue_instant() {
     let mut harness = Harness::new();
@@ -361,7 +372,7 @@ fn a_released_packet_carries_the_release_instant_not_the_enqueue_instant() {
     );
 }
 
-/// Rule 2. Released packets travel through `inner`, so a downstream layer sees each exactly once.
+/// Released packets rejoin the belt, so an interceptor on the wire side sees each exactly once.
 #[test]
 fn each_packet_reaches_the_layer_below_exactly_once() {
     let mut harness = Harness::new();
@@ -596,7 +607,8 @@ fn the_queue_is_bounded_and_refuses_new_arrivals_when_full() {
                 .with_queue_limit(3)
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     for sequence_number in 0..10u16 {
         chain
@@ -647,4 +659,164 @@ fn pacing_meters_the_wire_size() {
         packet.marshal_size() * 8,
         "the fixture is the size the schedule assumes"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// Audio, headroom and queue time (webrtc-rs/rtc#440)
+// ---------------------------------------------------------------------------------------
+
+/// Audio is numbered from here on, video from 0.
+const AUDIO: u16 = 1000;
+
+/// Audio leaves at once and in order, though a keyframe is queued, and video makes room for it.
+#[test]
+fn audio_does_not_wait_behind_video() {
+    let mut harness = Harness::new();
+    harness.bind(1, "video/VP8");
+    harness.bind(2, "audio/opus");
+    for sequence_number in 0..20 {
+        harness.send(ms(0), sequence_number);
+    }
+    // 1500 bits every 20 ms: an eighth of a video packet, so 1.25 ms each.
+    for i in 0..8 {
+        harness.advance_to(ms(20 * u64::from(i)));
+        harness.send_on(2, ms(20 * u64::from(i)), AUDIO + i, 1500 / 8 - 12);
+        harness.drain();
+    }
+    harness.advance_to(ms(1000));
+
+    let schedule = harness.schedule();
+    let (audio, video): (Vec<_>, Vec<_>) = schedule.iter().partition(|(n, _)| *n >= AUDIO);
+    let expected: Vec<_> = (0..8).map(|i| (AUDIO + i, ms(20 * u64::from(i)))).collect();
+    assert_eq!(expected, audio);
+
+    let order: Vec<_> = video.iter().map(|(n, _)| *n).collect();
+    assert_eq!((0..20).collect::<Vec<_>>(), order);
+    // The burst of one packet, 19 packets of 10 ms each, and the audio.
+    let last = video[19].1.as_secs_f64();
+    let audio_bits = 8.0 * f64::from(1500 / 8 * 8);
+    assert!((last - 0.19 - audio_bits / BITRATE).abs() < 1e-6, "{last}");
+
+    // No longer bound, it is paced as anything else.
+    harness.bind(2, "video/VP8");
+    harness.send(ms(1000), 20);
+    harness.send_on(2, ms(1000), AUDIO + 8, PAYLOAD_BYTES);
+    harness.advance_to(ms(2000));
+    assert_eq!(ms(1010), harness.schedule().last().unwrap().1);
+}
+
+/// Audio that alone exceeds the rate does not stop video for longer than one burst takes.
+#[test]
+fn audio_above_the_rate_does_not_starve_video_for_long() {
+    let mut harness = Harness::new();
+    harness.bind(2, "audio/opus");
+    for i in 0..100 {
+        harness.send_on(2, ms(0), AUDIO + i, PAYLOAD_BYTES);
+    }
+    harness.send(ms(0), 0);
+    harness.advance_to(ms(1000));
+    assert_eq!(Some(&(0, ms(20))), harness.schedule().last());
+}
+
+/// The queue is released faster by the headroom, and the target that is reported stays the same.
+#[test]
+fn headroom_releases_faster_than_the_target() {
+    for (headroom, spacing) in [(2.5, 4), (0.5, 10)] {
+        let mut harness = Harness::with(
+            PacerBuilder::new()
+                .with_target_bitrate(BITRATE)
+                .with_burst_bits(PACKET_BITS)
+                .with_headroom(headroom),
+        );
+        for sequence_number in 0..10 {
+            harness.send(ms(0), sequence_number);
+        }
+        harness.advance_to(ms(1000));
+        let expected: Vec<_> = (0..10).map(|i| (i, ms(u64::from(i) * spacing))).collect();
+        assert_eq!(expected, harness.schedule());
+    }
+
+    let pacer = PacerBuilder::new()
+        .with_target_bitrate(BITRATE)
+        .with_headroom(2.5)
+        .build();
+    assert_eq!(BITRATE, pacer.pacer().target_bitrate());
+}
+
+/// No packet waits longer than the limit, also if the target falls or audio takes up the rate, and
+/// what is queued is spread over that time. Then the target applies again.
+#[test]
+fn the_queue_time_is_limited() {
+    for (retarget, audio) in [(false, false), (true, false), (true, true)] {
+        let mut harness = Harness::with(
+            PacerBuilder::new()
+                .with_target_bitrate(BITRATE)
+                .with_burst_bits(PACKET_BITS)
+                .with_max_queue_time(ms(200)),
+        );
+        harness.bind(2, "audio/opus");
+        // 1 s of packets at the target rate, in two frames.
+        for sequence_number in 0..50 {
+            harness.send(ms(0), sequence_number);
+        }
+        harness.advance_to(ms(30));
+        for sequence_number in 50..100 {
+            harness.send(ms(30), sequence_number);
+        }
+        if retarget {
+            harness.retarget(BITRATE / 100.0);
+        }
+        for millis in (30..300).step_by(10) {
+            harness.advance_to(ms(millis));
+            if audio {
+                harness.send_on(2, ms(millis), AUDIO, PAYLOAD_BYTES);
+            }
+        }
+
+        let schedule = harness.schedule();
+        let video: Vec<_> = schedule.iter().filter(|(n, _)| *n < AUDIO).collect();
+        assert_eq!(100, video.len());
+        for (sequence_number, at) in &video {
+            let queued = if *sequence_number < 50 { 0 } else { 30 };
+            assert!(*at <= ms(queued + 200), "{sequence_number} left at {at:?}");
+        }
+        for window in video.windows(15) {
+            assert!(window[14].1 - window[0].1 > ms(20), "a burst: {window:?}");
+        }
+
+        if !retarget {
+            harness.advance_to(ms(1000));
+            for sequence_number in 200..210 {
+                harness.send(ms(1000), sequence_number);
+            }
+            harness.advance_to(ms(2000));
+            let expected = (209, ms(1090));
+            assert_eq!(Some(&expected), harness.schedule().last());
+        }
+    }
+}
+
+/// The limit is that of every packet, not only of the last one queued, which has the most time.
+#[test]
+fn an_older_packet_is_in_time_though_a_newer_one_has_time_left() {
+    let mut harness = Harness::with(
+        PacerBuilder::new()
+            .with_target_bitrate(BITRATE)
+            .with_burst_bits(PACKET_BITS)
+            .with_max_queue_time(ms(200)),
+    );
+    harness.bind(2, "audio/opus");
+    for sequence_number in 0..50 {
+        harness.send(ms(0), sequence_number);
+    }
+    harness.advance_to(ms(190));
+    harness.send(ms(190), 50);
+    harness.advance_to(ms(195));
+    harness.send_on(2, ms(195), AUDIO, PAYLOAD_BYTES);
+    harness.send_on(2, ms(195), AUDIO + 1, PAYLOAD_BYTES);
+    harness.advance_to(ms(400));
+
+    let schedule = harness.schedule();
+    let last_of_frame = schedule.iter().find(|(n, _)| *n == 49).unwrap();
+    assert!(last_of_frame.1 <= ms(200), "{last_of_frame:?}");
 }

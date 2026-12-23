@@ -17,36 +17,46 @@
 //! there is no way out of the chain except through the interceptors that follow.
 //!
 //! The same list serves both directions, so "closest to the wire" means one thing rather than
-//! opposite things per direction — the send history and FEC decode both sit near index 0, one
-//! being the last thing on the way out and the other the first on the way in.
+//! opposite things per direction. [`Slot`](crate::Slot) names the positions, from
+//! [`Slot::Wire`](crate::Slot::Wire) to [`Slot::App`](crate::Slot::App).
 //!
 //! # Ordering
 //!
-//! | # | Interceptor | Why there |
-//! |---|---|---|
-//! | 0 | congestion control — send history, feedback ingest | records what actually left, after everything |
-//! | 1 | TWCC sender | tags every departing packet, before the history keys on it |
-//! | 2 | pacer | gates departures; everything that generates a packet sits above it |
-//! | 3 | NACK responder | its retransmissions reach 2, 1, 0 |
-//! | 4 | FEC encoder | its repair packets reach 3, 2, 1, 0 |
-//! | 5 | FEC decoder | recovery before anything inspects sequence numbers |
-//! | 6 | NACK generator | loss detected from arrivals, not from released packets |
-//! | 7–9 | TWCC receiver, RFC 8888, RTCP receiver reports | **arrival recorders — must precede the jitter buffer** |
-//! | 10–11 | RTCP sender reports, interval PLI | generators with no read-side ordering constraint |
-//! | 12 | jitter buffer | delays and re-stamps; releases toward the application |
+//! | [`Slot`](crate::Slot) | Why there |
+//! |---|---|
+//! | `Wire` | the network; holds no interceptor |
+//! | `CongestionControl` | send history and feedback ingest: records what actually left, after everything |
+//! | `TwccSender` | numbers every departing packet, before the history keys on it |
+//! | `Pacer` | gates departures; everything that generates a packet is on its application side |
+//! | `NackResponder` | its retransmissions are paced, numbered and recorded |
+//! | `FecEncoder` | so are its repair packets, and retransmissions do not break up its blocks |
+//! | `TwccReceiver`, `Rfc8888`, `ReceiverReport` | **arrival recorders — before anything adds, removes or delays a packet** |
+//! | `FecDecoder` | recovery before anything looks for loss |
+//! | `RtxReceiver` | a retransmission takes its place in the stream |
+//! | `NackGenerator` | loss detected from arrivals, not from released packets |
+//! | `SenderReport`, `IntervalPli` | generators with no read-side ordering constraint |
+//! | `JitterBuffer` | delays and re-stamps; releases toward the application |
+//! | `App` | the application; holds no interceptor |
+//!
+//! An interceptor of an application goes next to one of these, at a [`Place`](crate::Place).
+//! [`Registry::build`](crate::Registry::build) compares the [`Role`](crate::Role)s of all of them,
+//! and refuses a chain in which two are the wrong way round.
 //!
 //! TWCC receiver and RFC 8888 do the same job in different formats — a chain carries one or the
 //! other — so they are listed together; the receiver reports beside them are RFC 3550 reception
 //! quality, not congestion-control feedback. Their order relative to each other does not matter.
 //!
-//! Arrival recorders precede the jitter buffer because the buffer re-stamps a packet with its
-//! *release* instant. A recorder below it would report local playout times to the remote as
-//! arrival times, and the remote's congestion controller would read this endpoint's buffering
-//! depth as network delay variation.
+//! Arrival recorders precede the FEC decoder because it consumes the repair packets and adds the
+//! packets it rebuilds. A recorder after it would report neither as the path treated them.
+//!
+//! They precede the jitter buffer because the buffer re-stamps a packet with its *release* instant.
+//! A recorder after it would report local playout times to the remote as arrival times, and the
+//! remote's congestion controller would read this endpoint's buffering depth as network delay
+//! variation.
 
 use crate::Interceptor;
-use crate::TaggedPacket;
 use crate::stream_info::StreamInfo;
+use crate::{Packet, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::VecDeque;
@@ -164,7 +174,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Chain {
         self.read_outs.pop_front()
     }
 
-    fn handle_write(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
+    fn handle_write(&mut self, mut msg: TaggedPacket) -> Result<(), Self::Error> {
+        if let Packet::Rtp(packet) = &mut msg.message.packet {
+            self.reserve_header(&mut packet.header);
+        }
         let belt = Self::walk(
             self.interceptors.iter_mut().rev(),
             VecDeque::from([msg]),
@@ -209,6 +222,12 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Chain {
 /// A chain is itself an interceptor: it implements the same `Protocol`, and binding a stream
 /// on it binds that stream on every interceptor inside it.
 impl Interceptor for Chain {
+    fn reserve_header(&self, header: &mut rtp::Header) {
+        for interceptor in &self.interceptors {
+            interceptor.reserve_header(header);
+        }
+    }
+
     /// A local stream this endpoint is now sending.
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         for interceptor in self.interceptors.iter_mut() {

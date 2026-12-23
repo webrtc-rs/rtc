@@ -12,10 +12,10 @@
 //! # Interceptor Chain Architecture
 //!
 //! A chain is a flat list of interceptors ordered by **distance from the wire**: the first is
-//! closest to the network, the last closest to the application. Each interceptor declares that
-//! distance as a [`Slot`], so the position is a property of the
-//! interceptor rather than of the order the helpers below happened to be called in — which is what
-//! lets them be called in any order. Direction is a property of the walk rather than of the list:
+//! closest to the network, the last closest to the application. Each helper below puts its
+//! interceptors at a named [`Slot`], which decides the position, and not the order of the calls —
+//! which is what lets the helpers be called in any order. Direction is a property of the walk
+//! rather than of the list:
 //!
 //! ```text
 //! read   (network → application)   forward:  first → … → last
@@ -28,26 +28,31 @@
 //! [`register_default_interceptors`] composes this chain, listed wire-to-application:
 //!
 //! ```text
-//!   wire-most   [NACK Responder]    buffers sent RTP, retransmits on NACK
-//!               [NACK Generator]    detects gaps in inbound RTP, emits NACK
-//!               [TWCC Receiver]     records arrivals, emits TransportLayerCC
-//!               [Receiver Report]   emits RR from inbound RTP statistics
-//!    app-most   [Sender Report]     emits SR, filters hop-by-hop RTCP
-//!                     ↓
-//!               [Noop]              ends the inbound RTCP path
+//!   Slot::Wire             the network
+//!   Slot::NackResponder    buffers sent RTP, retransmits on NACK
+//!   Slot::TwccReceiver     records arrivals, emits TransportLayerCC
+//!   Slot::ReceiverReport   emits RR from inbound RTP statistics
+//!   Slot::RtxReceiver      unwraps retransmissions
+//!   Slot::NackGenerator    detects gaps in inbound RTP, emits NACK
+//!   Slot::SenderReport     emits SR, filters hop-by-hop RTCP
+//!   (NoopInterceptor)      ends the inbound RTCP path
+//!   Slot::App              the application
 //! ```
 //!
-//! The NACK responder is wire-most because its retransmissions must still pass everything between
-//! it and the network; the generator is above it because loss has to be detected from arrivals.
-//! The arrival recorders come before the report generators, and before anything that delays or
-//! re-stamps a packet.
+//! The NACK responder is closest to the wire, so that its retransmissions are paced and numbered if
+//! there is congestion control. The interceptors that report arrivals come before anything that
+//! recovers, delays or re-stamps an inbound packet.
 //!
-//! When adding an interceptor that **delays** a packet (jitter buffer, pacer) or **generates**
-//! one (FEC repair, a recovered packet), its position stops being a preference and becomes a
-//! correctness property. The named slots carry those rules; one of your own goes at
-//! `Slot::from(n)`, and they are spaced a thousand apart so there is room between any two. The
-//! rules are documented on [`Slot`],
-//! [`Registry`] and on the interceptor trait itself.
+//! # An interceptor of your own
+//!
+//! It goes next to the slot it relates to, at `slot.app_side(n)` or `slot.wire_side(n)`, with `n`
+//! from 1. The two ends hold no interceptor themselves, but `Slot::Wire.app_side(1)` is the place
+//! closest to the network and `Slot::App.wire_side(1)` the one closest to the application.
+//!
+//! For one that **delays** packets or **generates** them, the position is not a preference but a
+//! correctness property. The rules are documented on [`Slot`]. If the interceptor states its
+//! [`Role`](interceptor::Role)s, `RTCPeerConnectionBuilder::build` returns an error when they are
+//! broken.
 //!
 //! # Quick Start
 //!
@@ -116,11 +121,12 @@
 //! | Function | Description |
 //! |----------|-------------|
 //! | [`register_default_interceptors`] | Standard WebRTC setup (NACK + Reports + TWCC Receiver) |
-//! | [`configure_nack`] | NACK generator and responder for loss recovery |
+//! | [`configure_nack`] | NACK generator, RTX receiver and NACK responder for loss recovery |
 //! | [`configure_rtcp_reports`] | Sender and Receiver Reports |
 //! | [`configure_twcc`] | Full TWCC (sender + receiver) |
 //! | [`configure_twcc_sender_only`] | TWCC sender only (remote generates feedback) |
 //! | [`configure_twcc_receiver_only`] | TWCC receiver only (generates feedback for remote) |
+//! | [`configure_congestion_control`] | Bandwidth estimation, pacing and the feedback for it |
 //! | [`configure_simulcast_extension_headers`] | RTP extensions for simulcast |
 //!
 //! # References
@@ -140,8 +146,8 @@ use crate::rtp_transceiver::rtp_sender::{
 use crate::rtp_transceiver::{PayloadType, SSRC};
 use interceptor::{
     BandwidthEstimator, CongestionControlBuilder, NackGeneratorBuilder, NackResponderBuilder,
-    PacerBuilder, ReceiverReportBuilder, Rfc8888Builder, SenderReportBuilder, TwccReceiverBuilder,
-    TwccSenderBuilder,
+    PacerBuilder, ReceiverReportBuilder, Rfc8888Builder, RtxReceiverInterceptor,
+    SenderReportBuilder, TwccReceiverBuilder, TwccSenderBuilder,
 };
 
 /// The chain registry these helpers take and return, and the positions they place interceptors at.
@@ -149,13 +155,14 @@ use interceptor::{
 /// Re-exported so the helpers and the type they operate on can be named from one path — every
 /// example here reaches for both, and the definitions live in `rtc-interceptor` because the chain
 /// does.
-pub use interceptor::{Registry, Slot};
+pub use interceptor::{Place, Registry, Slot};
 use shared::error::Result;
+use std::time::Duration;
 
 /// Registers a standard set of interceptors for typical WebRTC usage.
 ///
 /// This function configures the following interceptors:
-/// - **NACK**: Detects packet loss and requests retransmissions (video only)
+/// - **NACK**: Detects packet loss, requests retransmissions and unwraps them (video only)
 /// - **RTCP Reports**: Generates Sender Reports (SR) and Receiver Reports (RR)
 /// - **Simulcast Headers**: Enables RTP extensions for multi-resolution streaming
 /// - **TWCC Receiver**: Generates transport-wide congestion control feedback
@@ -197,8 +204,7 @@ pub fn register_default_interceptors(
     registry: Registry,
     media_engine: &mut MediaEngine,
 ) -> Result<Registry> {
-    // Order is not decided here — `Registry::build` decides it. These may be called in
-    // any sequence.
+    // Order is not decided here — the slots decide it. These may be called in any sequence.
     let registry = configure_nack(registry, media_engine);
 
     configure_simulcast_extension_headers(media_engine)?;
@@ -214,6 +220,7 @@ pub fn register_default_interceptors(
 ///
 /// This function registers the following:
 /// - **NACK Generator**: Monitors incoming RTP packets and generates NACK requests for missing packets
+/// - **RTX Receiver**: Turns retransmissions back into the packets they carry
 /// - **NACK Responder**: Buffers outgoing RTP packets and retransmits them when NACK requests arrive
 /// - **RTCP Feedback**: Registers "nack" and "nack pli" feedback types for video codecs
 ///
@@ -261,6 +268,7 @@ pub fn configure_nack(registry: Registry, media_engine: &mut MediaEngine) -> Reg
 
     registry
         .with(Slot::NackResponder, NackResponderBuilder::new().build())
+        .with(Slot::RtxReceiver, RtxReceiverInterceptor::new())
         .with(Slot::NackGenerator, NackGeneratorBuilder::new().build())
 }
 
@@ -617,6 +625,14 @@ pub enum CongestionFeedback {
     Rfc8888,
 }
 
+/// How much faster than the estimate the pacer of [`configure_congestion_control`] empties its
+/// queue: `kDefaultPaceMultiplier` of libwebrtc.
+const PACER_HEADROOM: f64 = 2.5;
+
+/// How long the pacer of [`configure_congestion_control`] holds a packet at most:
+/// `kMaxExpectedQueueLength` of libwebrtc.
+const PACER_MAX_QUEUE_TIME: Duration = Duration::from_secs(2);
+
 /// Configure send-side congestion control around `estimator`.
 ///
 /// Places interceptors at the slots the chain contract reserves for them:
@@ -625,8 +641,8 @@ pub enum CongestionFeedback {
 /// |---|---|---|
 /// | [`Slot::CongestionControl`] | send history and feedback ingest | the only position that sees every byte that leaves |
 /// | [`Slot::TwccSender`] | transport-wide sequence numbers | so the history keys on a number that already exists |
-/// | [`Slot::Pacer`] | paces departures | above the two, so `packet.now` is the release instant |
-/// | [`Slot::TwccReceiver`] or [`Slot::Rfc8888`] | records arrivals, reports them to the remote | an arrival recorder, so it precedes the jitter buffer |
+/// | [`Slot::Pacer`] | paces departures | on the application side of the two, so `packet.now` is the release instant |
+/// | [`Slot::TwccReceiver`] or [`Slot::Rfc8888`] | records arrivals, reports them to the remote | before anything that recovers or delays packets |
 ///
 /// The first three are this endpoint's own control loop: number what leaves, ingest the feedback
 /// that comes back, pace to the result. The recorder is the other half — it serves the *remote's*
@@ -635,6 +651,10 @@ pub enum CongestionFeedback {
 ///
 /// The order is declared, not implied by the order these are added, so this composes with
 /// [`configure_nack`] and the rest in any sequence.
+///
+/// The pacer sends a queue at up to 2.5 times the estimate, so that a keyframe does not hold up the
+/// frames after it, and holds no packet longer than 2 s. Audio is not queued. For other values, put
+/// your own pacer at [`Slot::Pacer`] afterwards.
 ///
 /// # Not a default (D6)
 ///
@@ -658,7 +678,7 @@ pub enum CongestionFeedback {
 ///     CongestionFeedback::Twcc,
 ///     &mut media_engine,
 /// )?;
-/// let registry = registry.build();
+/// let registry = registry.build()?;
 /// # Ok(())
 /// # }
 /// ```
@@ -714,7 +734,13 @@ pub fn configure_congestion_control<E: BandwidthEstimator + 'static>(
             Slot::CongestionControl,
             CongestionControlBuilder::new(estimator).build(),
         )
-        .with(Slot::Pacer, PacerBuilder::new().build());
+        .with(
+            Slot::Pacer,
+            PacerBuilder::new()
+                .with_headroom(PACER_HEADROOM)
+                .with_max_queue_time(PACER_MAX_QUEUE_TIME)
+                .build(),
+        );
 
     // The other half of the loop: what this endpoint reports about what it *receives*, so the
     // remote's estimator has something to work with. One recorder or the other, never both —
@@ -784,9 +810,17 @@ pub(crate) fn create_stream_info(
 mod slot_order_tests {
     use super::*;
 
+    fn places<const N: usize>(slots: [Slot; N]) -> Vec<Place> {
+        slots.map(Place::from).to_vec()
+    }
+
     /// Just the positions, for the tests that are about ordering rather than identity.
-    fn slots(registry: &Registry) -> Vec<Slot> {
-        registry.slots().into_iter().map(|(slot, _)| slot).collect()
+    fn slots(registry: &Registry) -> Vec<Place> {
+        registry
+            .slots()
+            .into_iter()
+            .map(|(place, _)| place)
+            .collect()
     }
 
     /// The hazard this type exists for: with append-only helpers, TWCC spans NACK and no call
@@ -823,13 +857,14 @@ mod slot_order_tests {
             "default chain is not wire-to-application: {slots:?}"
         );
         assert_eq!(
-            vec![
+            places([
                 Slot::NackResponder,
-                Slot::NackGenerator,
                 Slot::TwccReceiver,
                 Slot::ReceiverReport,
+                Slot::RtxReceiver,
+                Slot::NackGenerator,
                 Slot::SenderReport,
-            ],
+            ]),
             slots
         );
     }
@@ -853,15 +888,78 @@ mod slot_order_tests {
         .expect("congestion control");
 
         assert_eq!(
-            vec![
+            places([
                 Slot::CongestionControl,
                 Slot::TwccSender,
                 Slot::Pacer,
                 Slot::NackResponder,
-                Slot::NackGenerator,
                 Slot::TwccReceiver,
-            ],
+                Slot::RtxReceiver,
+                Slot::NackGenerator,
+            ]),
             slots(&registry)
+        );
+    }
+
+    /// A keyframe of 100 kB leaves at 2.5 times the 1 Mb/s the pacer starts with, so in 0.3 s and
+    /// not 0.8 s, and audio does not wait for it (webrtc-rs/rtc#440).
+    #[test]
+    fn congestion_control_does_not_hold_back_a_keyframe_or_audio() {
+        use interceptor::{AttributedPacket, Gcc, Interceptor, Packet, StreamInfo, TaggedPacket};
+        use sansio::Protocol;
+        use std::time::Instant;
+
+        let mut chain = configure_congestion_control(
+            Registry::new(),
+            Gcc::default(),
+            CongestionFeedback::Twcc,
+            &mut MediaEngine::default(),
+        )
+        .expect("congestion control")
+        .build()
+        .unwrap();
+        for (ssrc, mime_type) in [(1, "video/VP8"), (2, "audio/opus")] {
+            chain.bind_local_stream(
+                &StreamInfo::default()
+                    .with_ssrc(ssrc)
+                    .with_mime_type(mime_type.to_owned()),
+            );
+        }
+
+        let start = Instant::now();
+        let packet = |ssrc, len| {
+            TaggedPacket::new(
+                start,
+                Default::default(),
+                AttributedPacket::new(Packet::Rtp(rtp::Packet::new(
+                    rtp::Header::default().with_version(2).with_ssrc(ssrc),
+                    vec![0; len].into(),
+                ))),
+            )
+        };
+        for _ in 0..84 {
+            chain.handle_write(packet(1, 1188)).unwrap();
+        }
+        chain.handle_write(packet(2, 100)).unwrap();
+
+        let mut sent = vec![];
+        let mut now = start;
+        while sent.len() < 85 {
+            while let Some(packet) = chain.poll_write() {
+                if let Packet::Rtp(rtp_packet) = packet.message.packet {
+                    sent.push((rtp_packet.header.ssrc, now - start));
+                }
+            }
+            if let Some(at) = chain.poll_timeout() {
+                now = now.max(at);
+                chain.handle_timeout(now).unwrap();
+            }
+        }
+        assert_eq!((2, Duration::ZERO), sent[0]);
+        let last = sent[84].1;
+        assert!(
+            (Duration::from_millis(200)..Duration::from_millis(320)).contains(&last),
+            "{last:?}"
         );
     }
 
@@ -882,7 +980,7 @@ mod slot_order_tests {
         .expect("congestion control");
 
         assert_eq!(
-            vec![Slot::CongestionControl, Slot::Pacer, Slot::Rfc8888],
+            places([Slot::CongestionControl, Slot::Pacer, Slot::Rfc8888]),
             slots(&registry),
             "RFC 8888 needs no transport-wide sequence numbers"
         );
@@ -898,25 +996,32 @@ mod slot_order_tests {
 
         let slots = slots(&registry);
         assert!(
-            !slots.contains(&(Slot::CongestionControl)),
+            !slots.contains(&Slot::CongestionControl.into()),
             "no estimator by default: {slots:?}"
         );
         assert!(
-            !slots.contains(&(Slot::Pacer)),
+            !slots.contains(&Slot::Pacer.into()),
             "and no pacer by default: {slots:?}"
         );
     }
 
-    /// A bare number puts an interceptor between two named slots — the reason they are spaced.
+    /// An interceptor of the application goes next to a named slot.
     #[test]
     fn a_custom_interceptor_fits_between_named_slots() {
         let mut media_engine = MediaEngine::default();
         let registry = configure_twcc(Registry::new(), &mut media_engine)
             .expect("twcc")
-            .with(Slot::from(2_500), interceptor::NoopInterceptor::new());
+            .with(
+                Slot::Pacer.wire_side(1),
+                interceptor::NoopInterceptor::new(),
+            );
 
         assert_eq!(
-            vec![Slot::TwccSender, Slot::from(2_500), Slot::TwccReceiver],
+            vec![
+                Slot::TwccSender.into(),
+                Slot::Pacer.wire_side(1),
+                Slot::TwccReceiver.into()
+            ],
             slots(&registry)
         );
     }
@@ -929,7 +1034,7 @@ mod slot_order_tests {
             .with(Slot::Pacer, interceptor::NoopInterceptor::new())
             .with(Slot::Pacer, interceptor::NoopInterceptor::new());
 
-        assert_eq!(vec![Slot::Pacer], slots(&registry));
+        assert_eq!(places([Slot::Pacer]), slots(&registry));
     }
 
     /// What the default chain is actually made of, by name. The ordering tests above prove the
@@ -943,11 +1048,30 @@ mod slot_order_tests {
 
         assert_eq!(
             vec![
-                (Slot::NackResponder, "NackResponderInterceptor".to_owned()),
-                (Slot::NackGenerator, "NackGeneratorInterceptor".to_owned()),
-                (Slot::TwccReceiver, "TwccReceiverInterceptor".to_owned()),
-                (Slot::ReceiverReport, "ReceiverReportInterceptor".to_owned()),
-                (Slot::SenderReport, "SenderReportInterceptor".to_owned()),
+                (
+                    Slot::NackResponder.into(),
+                    "NackResponderInterceptor".to_owned()
+                ),
+                (
+                    Slot::TwccReceiver.into(),
+                    "TwccReceiverInterceptor".to_owned()
+                ),
+                (
+                    Slot::ReceiverReport.into(),
+                    "ReceiverReportInterceptor".to_owned()
+                ),
+                (
+                    Slot::RtxReceiver.into(),
+                    "RtxReceiverInterceptor".to_owned()
+                ),
+                (
+                    Slot::NackGenerator.into(),
+                    "NackGeneratorInterceptor".to_owned()
+                ),
+                (
+                    Slot::SenderReport.into(),
+                    "SenderReportInterceptor".to_owned()
+                ),
             ],
             registry.slots()
         );
@@ -1003,7 +1127,7 @@ mod slot_order_tests {
         )
         .expect("congestion control");
 
-        let recorders: Vec<Slot> = registry
+        let recorders: Vec<Place> = registry
             .slots()
             .into_iter()
             .map(|(slot, _)| slot)
@@ -1011,7 +1135,7 @@ mod slot_order_tests {
             .collect();
 
         assert_eq!(
-            vec![Slot::TwccReceiver, Slot::Rfc8888],
+            places([Slot::TwccReceiver, Slot::Rfc8888]),
             recorders,
             "known gap: different slots, so nothing de-duplicates them — an RFC 8888 chain has to \
              be built without `register_default_interceptors`, or `Registry` needs a way to drop a \

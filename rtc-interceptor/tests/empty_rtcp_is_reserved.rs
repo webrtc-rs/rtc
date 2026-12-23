@@ -43,7 +43,7 @@ const TICK: Duration = Duration::from_millis(50);
 /// normally be shown.
 fn generators() -> impl Interceptor {
     Registry::new()
-        .with(Slot::from(14_000), DeliverRtcp::new())
+        .with(Slot::App.wire_side(1), DeliverRtcp::new())
         .with(
             Slot::NackGenerator,
             NackGeneratorBuilder::new().with_interval(TICK).build(),
@@ -66,6 +66,7 @@ fn generators() -> impl Interceptor {
         )
         .with(Slot::IntervalPli, IntervalPliInterceptor::new(TICK))
         .build()
+        .unwrap()
 }
 
 /// A stream that negotiates everything the generators above key off.

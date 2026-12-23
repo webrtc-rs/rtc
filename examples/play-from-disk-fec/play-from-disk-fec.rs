@@ -8,11 +8,12 @@
 //! browser receives a stream with holes in it and reconstructs the missing packets from the repair
 //! stream.
 //!
-//! The drop sits at [`DROP_FILTER_SLOT`], below every built-in interceptor, because it is standing
-//! in for the network. Anywhere higher and some sender-side mechanism would be told about a loss
-//! the network caused: above the FEC encoder, nothing would ever be protected and the example would
-//! recover nothing; above the NACK responder, dropped packets would never enter the retransmission
-//! buffer; above congestion control, the estimator would not count the bytes that were sent.
+//! The drop sits at [`DROP_FILTER_PLACE`], closest to the wire, because it is standing in for the
+//! network. Anywhere else and some sender-side mechanism would be told about a loss the network
+//! caused: on the application side of the FEC encoder, nothing would ever be protected and the
+//! example would recover nothing; on the application side of the NACK responder, dropped packets
+//! would never enter the retransmission buffer; on the application side of congestion control, the
+//! estimator would not count the bytes that were sent.
 
 use anyhow::Result;
 use bytes::BytesMut;
@@ -20,7 +21,7 @@ use clap::Parser;
 use env_logger::Target;
 use log::{error, trace};
 use rtc::interceptor::{
-    FlexFec03SendBuilder, Interceptor, Packet, Registry, Slot, StreamInfo, TaggedPacket,
+    FlexFec03SendBuilder, Interceptor, Packet, Place, Registry, Slot, StreamInfo, TaggedPacket,
 };
 use rtc::media::io::ivf_reader::IVFReader;
 use rtc::media_stream::MediaStreamTrack;
@@ -80,13 +81,13 @@ const FLEX_FEC_PAYLOAD_TYPE: u8 = 49;
 const NUM_MEDIA_PACKETS: u32 = 10;
 const NUM_FEC_PACKETS: u32 = 1;
 
-/// Where [`DropFilter`] sits: below `Slot::CongestionControl` (1_000), the lowest built-in slot.
+/// Where [`DropFilter`] sits: closest to the wire.
 ///
 /// The write walk runs from the application down to the wire, so this is the last thing a
 /// departing packet meets — which is exactly where a network loss belongs. It matches where pion's
 /// `packetDropInterceptorFactory` ends up, since pion's chain puts the first-registered interceptor
 /// closest to the wire.
-const DROP_FILTER_SLOT: usize = 500;
+const DROP_FILTER_PLACE: Place = Slot::Wire.app_side(1);
 
 #[derive(Parser)]
 #[command(name = "play-from-disk-fec")]
@@ -135,18 +136,19 @@ struct Loss {
 ///
 /// # Where it sits, and why that matters
 ///
-/// At [`DROP_FILTER_SLOT`], below every built-in interceptor. The write walk runs from the
+/// At [`DROP_FILTER_PLACE`], closest to the wire. The write walk runs from the
 /// application down to the wire, so this is the last thing a departing packet meets: the FEC
 /// encoder has already built its repair block from the complete stream, the NACK responder has
 /// already buffered the packet for retransmission, and congestion control has already counted it.
 /// Then this throws some of that media away — which is precisely what a lossy path does, and why
 /// the repair packets still go out for the receiver to rebuild from.
 ///
-/// Every slot above changes what is being demonstrated rather than how much is lost. Above the FEC
-/// encoder, nothing is ever protected and the example recovers nothing while appearing to run
-/// correctly. Above the NACK responder, dropped packets never enter the retransmission buffer, so
-/// the sender cannot answer a NACK for a packet the network lost. Above congestion control, the
-/// estimator undercounts what was actually sent.
+/// Any place further from the wire changes what is being demonstrated rather than how much is lost.
+/// On the application side of the FEC encoder, nothing is ever protected and the example recovers
+/// nothing while appearing to run correctly. On the application side of the NACK responder, dropped
+/// packets never enter the retransmission buffer, so the sender cannot answer a NACK for a packet
+/// the network lost. On the application side of congestion control, the estimator undercounts what
+/// was actually sent.
 ///
 /// Repair packets are never dropped: they are identified by the FEC SSRC the stream negotiated and
 /// pass through untouched. Dropping them too would only add a second, uninteresting variable.
@@ -245,8 +247,8 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for DropFilter {
                 rtp_packet.header.sequence_number,
                 rtp_packet.payload
             );
-            // Swallowed: the packet is not queued, so nothing below this interceptor — the pacer,
-            // the TWCC sender, the send history — ever sees it, exactly as if the path had lost it.
+            // Swallowed: the packet is not queued, so it does not leave, exactly as if the path had
+            // lost it.
             return Ok(());
         }
 
@@ -425,9 +427,9 @@ async fn run(
     // The interceptor chain. Slots decide the order, not the sequence of these calls. On the write
     // walk, from the application down to the wire:
     //
-    //   5_000  FlexFec03Send  — builds the repair block from the complete media stream
-    //   …             everything `register_default_interceptors` adds, plus congestion control
-    //     500  DropFilter     — the "network", discarding media last of all
+    //   FecEncoder        FlexFec03Send — builds the repair block from the complete media stream
+    //   …                 everything `register_default_interceptors` adds, plus congestion control
+    //   Wire.app_side(1)  DropFilter    — the "network", discarding media last of all
     let registry = Registry::new()
         .with(
             Slot::FecEncoder,
@@ -436,10 +438,7 @@ async fn run(
                 .with_num_fec_packets(NUM_FEC_PACKETS)
                 .build(),
         )
-        .with(
-            Slot::from(DROP_FILTER_SLOT),
-            DropFilter::new(drop_one_in, burst),
-        );
+        .with(DROP_FILTER_PLACE, DropFilter::new(drop_one_in, burst));
 
     // The default set of interceptors, composed step by step (the same steps
     // `register_default_interceptors` takes) so that `--no-nack` can leave out

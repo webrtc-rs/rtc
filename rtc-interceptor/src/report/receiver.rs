@@ -1,9 +1,9 @@
 //! Receiver Report Interceptor - Generates RTCP Receiver Reports.
 
 use super::receiver_stream::ReceiverStream;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{AttributedPacket, Packet, TaggedPacket};
+use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::TransportContext;
 use shared::error::Error;
@@ -21,12 +21,12 @@ use std::time::{Duration, Instant};
 /// // With default interval (1 second)
 /// let chain = Registry::new()
 ///     .with(Slot::ReceiverReport, ReceiverReportBuilder::new().build())
-///     .build();
+///     .build().unwrap();
 ///
 /// // With custom interval
 /// let chain = Registry::new()
 ///     .with(Slot::ReceiverReport, ReceiverReportBuilder::new().with_interval(Duration::from_millis(500)).build())
-///     .build();
+///     .build().unwrap();
 /// ```
 pub struct ReceiverReportBuilder {
     /// Interval between receiver reports.
@@ -102,7 +102,7 @@ impl ReceiverReportBuilder {
 ///
 /// let chain = Registry::new()
 ///     .with(Slot::ReceiverReport, ReceiverReportBuilder::new().build())
-///     .build();
+///     .build().unwrap();
 /// ```
 pub struct ReceiverReportInterceptor {
     interval: Duration,
@@ -246,6 +246,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for ReceiverReportInterceptor {
 }
 
 impl Interceptor for ReceiverReportInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::RecordsArrivals, Role::GeneratesPackets]
+    }
+
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         // If it is bound again, its counts go on.
         self.streams

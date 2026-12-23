@@ -13,18 +13,23 @@ from [pion/interceptor](https://github.com/pion/interceptor/tree/master/pkg/repo
 ## Usage
 
 ```rust
-use rtc_interceptor::{Registry, SenderReportBuilder, ReceiverReportBuilder};
+use rtc_interceptor::{ReceiverReportBuilder, Registry, SenderReportBuilder, Slot};
 use std::time::Duration;
 
 let chain = Registry::new()
-.with(SenderReportBuilder::new()
-.with_interval(Duration::from_secs(1))
-.with_use_latest_packet(true)
-.build())
-.with(ReceiverReportBuilder::new()
-.with_interval(Duration::from_secs(1))
-.build())
-.build();
+    .with(
+        Slot::SenderReport,
+        SenderReportBuilder::new()
+            .with_interval(Duration::from_secs(1))
+            .with_use_latest_packet(true)
+            .build(),
+    )
+    .with(
+        Slot::ReceiverReport,
+        ReceiverReportBuilder::new().with_interval(Duration::from_secs(1)).build(),
+    )
+    .build()
+    .unwrap();
 ```
 
 ## File Mapping (Pion to RTC)

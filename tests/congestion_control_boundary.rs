@@ -28,6 +28,7 @@ fn chain_with_congestion_control() -> impl Interceptor {
     )
     .expect("congestion control")
     .build()
+    .expect("the order of the chain")
 }
 
 fn annotated_report(attribute: Attribute) -> TaggedPacket {

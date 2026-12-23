@@ -79,7 +79,8 @@ fn test_sender_report_interceptor_generates_sr_on_timeout() {
                 .with_interval(Duration::from_millis(100))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
 
@@ -138,7 +139,8 @@ fn test_sender_report_tracks_packet_statistics() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0xABCDEF00;
     chain.bind_local_stream(&video_stream_info(ssrc));
@@ -194,7 +196,8 @@ fn test_sender_report_multiple_streams() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let video_ssrc = 0x11111111;
     let audio_ssrc = 0x22222222;
@@ -265,7 +268,8 @@ fn test_receiver_report_interceptor_generates_rr_on_timeout() {
                 .with_interval(Duration::from_millis(100))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x87654321;
 
@@ -321,7 +325,8 @@ fn test_receiver_report_tracks_sequence_numbers() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0xDEADBEEF;
     chain.bind_remote_stream(&video_stream_info(ssrc));
@@ -378,7 +383,8 @@ fn test_receiver_report_detects_packet_loss() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0xCAFEBABE;
     chain.bind_remote_stream(&video_stream_info(ssrc));
@@ -452,7 +458,8 @@ fn test_combined_sender_and_receiver_interceptors() {
                 .with_interval(Duration::from_millis(100))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let local_ssrc = 0x11111111;
     let remote_ssrc = 0x22222222;
@@ -536,7 +543,8 @@ fn test_interceptor_chain_unbind_streams() {
                 .with_interval(Duration::from_millis(50))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let local_ssrc = 0xAAAAAAAA;
     let remote_ssrc = 0xBBBBBBBB;
@@ -608,7 +616,8 @@ fn test_receiver_processes_sender_report() {
                 .with_interval(Duration::from_millis(100))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let remote_ssrc = 0x99999999;
     chain.bind_remote_stream(&video_stream_info(remote_ssrc));
@@ -682,7 +691,8 @@ fn test_report_interval_is_respected() {
             Slot::SenderReport,
             SenderReportBuilder::new().with_interval(interval).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12121212;
     chain.bind_local_stream(&video_stream_info(ssrc));
@@ -768,7 +778,8 @@ fn test_poll_timeout_returns_earliest() {
                 .with_interval(sr_interval)
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     chain.bind_local_stream(&video_stream_info(0x11111111));
     chain.bind_remote_stream(&video_stream_info(0x22222222));

@@ -269,11 +269,9 @@ async fn run_peer_connection(
     // Use the default set of Interceptors
     let registry = register_default_interceptors(registry, &mut media_engine)?;
 
-    // Application-most, so every interceptor has already seen the whole of the inbound RTCP
-    // before this one narrows it to keyframe requests.
-    // An interceptor of the application's own, so it takes a position of its own: past the
-    // report generators at 10_000 and 11_000, whose output it exists to observe.
-    let registry = registry.with(Slot::from(11_500), RtcpForwarderBuilder::new().build());
+    // Closest to the application, so every interceptor has already seen the whole of the inbound
+    // RTCP before this one narrows it to keyframe requests.
+    let registry = registry.with(Slot::App.wire_side(1), RtcpForwarderBuilder::new().build());
 
     let config = RTCConfigurationBuilder::new()
         .with_ice_servers(vec![

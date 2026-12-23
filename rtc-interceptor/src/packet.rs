@@ -56,20 +56,24 @@ pub enum Packet {
 pub enum Attribute {
     /// Rebuilt by FEC rather than received: these bytes never arrived on the wire.
     ///
-    /// Not needed by the NACK generator, despite the obvious guess. The FEC decoder is wire-ward of
-    /// it, so a rebuilt packet reaches the generator on the read walk like any other arrival and
+    /// Not needed by the NACK generator, despite the obvious guess. The FEC decoder is on its wire
+    /// side, so a rebuilt packet reaches the generator on the read walk like any other arrival and
     /// fills the gap in its receive log — there is nothing left to ask for, by ordering rather than
     /// by inspection. `tests/flexfec_receive.rs` pins that.
     ///
-    /// It matters to anything that must distinguish *arrived* from *present*: an arrival recorder
-    /// telling the remote a packet turned up, when in fact it was lost and rebuilt here, overstates
-    /// what the path delivered.
+    /// Nor is it needed by the interceptors that report arrivals to the remote: they are on the
+    /// wire side of the decoder, and never see a rebuilt packet. It matters to one on the
+    /// application side that must distinguish *arrived* from *present*, such as a counter of
+    /// recovered packets.
     RecoveredByFec,
 
     /// A retransmission answering a NACK, not a first transmission.
     ///
     /// Still new bytes on the wire, which is why a send history has to count it — counting it as
     /// an original tells a bandwidth estimator the path is carrying less than it is.
+    ///
+    /// Inbound, it is a packet that came as RTX, which
+    /// [`RtxReceiverInterceptor`](crate::RtxReceiverInterceptor) has unwrapped.
     Retransmission,
 
     /// Inbound RTCP an interceptor has decided the application should see.
@@ -88,12 +92,37 @@ pub enum Attribute {
 
     /// The congestion controller's estimate, in bits per second.
     ///
-    /// Rides outbound so the pacer reads it on the way past. A bitrate is connection state rather
-    /// than a property of the packet carrying it — it travels this way because with no event
-    /// channel there is nowhere else for it to go.
+    /// Rides inbound, on the feedback that produced it, so the pacer reads it on the way past. A
+    /// bitrate is connection state rather than a property of the packet carrying it — it travels
+    /// this way because with no event channel there is nowhere else for it to go.
     TargetBitrateChanged {
         /// The new target, in bits per second.
         bits_per_second: f64,
+    },
+
+    /// The fraction of packets that the remote reported lost, from 0 to 1, as the congestion
+    /// controller's estimator measures it.
+    ///
+    /// Attached like [`Attribute::TargetBitrateChanged`], when it has changed. An FEC encoder with
+    /// [`with_loss_adaptation`](crate::FlexFec03SendBuilder::with_loss_adaptation) follows it.
+    PacketLoss {
+        /// Lost packets, of all that were sent.
+        fraction: f64,
+    },
+
+    /// How much the FEC encoder is to protect from its next block on, for all streams.
+    ///
+    /// For an interceptor of the application to attach, to any packet it handles or to an empty
+    /// RTCP packet, on either leg. The encoder has to be further along on that leg: at
+    /// [`Slot::FecEncoder`](crate::Slot::FecEncoder), inbound packets reach it from slots on its
+    /// wire side and outbound ones from slots on its application side.
+    FecProtection {
+        /// Media packets gathered before a repair block is produced.
+        num_media_packets: u32,
+        /// Repair packets produced per block. With 0 there is no protection. With
+        /// [`with_loss_adaptation`](crate::FlexFec03SendBuilder::with_loss_adaptation), this is the
+        /// maximum.
+        num_fec_packets: u32,
     },
 
     /// Anything an application defines, so this enum is never a bottleneck on it.
@@ -113,6 +142,18 @@ impl std::fmt::Debug for Attribute {
             Self::TargetBitrateChanged { bits_per_second } => f
                 .debug_struct("TargetBitrateChanged")
                 .field("bits_per_second", bits_per_second)
+                .finish(),
+            Self::PacketLoss { fraction } => f
+                .debug_struct("PacketLoss")
+                .field("fraction", fraction)
+                .finish(),
+            Self::FecProtection {
+                num_media_packets,
+                num_fec_packets,
+            } => f
+                .debug_struct("FecProtection")
+                .field("num_media_packets", num_media_packets)
+                .field("num_fec_packets", num_fec_packets)
                 .finish(),
             // The payload is `dyn Any`, which is not `Debug`.
             Self::Custom(_) => f.write_str("Custom(..)"),

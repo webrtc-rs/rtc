@@ -26,20 +26,15 @@ use std::time::Instant;
 ///
 /// # Where this belongs in the chain
 ///
-/// **Last**, so every interceptor that reads RTCP has already seen it by the time it is dropped.
-/// Anywhere else it would starve the ones beyond it — a NACK responder placed after this would
-/// never see a NACK. [`Registry::build`](crate::Registry::build) appends it for that reason,
-/// rather than leaving the position to each caller.
+/// **Last**, at the application end, so every interceptor that reads RTCP has already seen it by
+/// the time it is dropped. Anywhere else it would starve the ones beyond it — a NACK responder
+/// placed after this would never see a NACK. [`Registry::build`](crate::Registry::build) appends it
+/// for that reason, after everything that was added, even at `Slot::App.wire_side(1)`.
 ///
 /// # Why marking is the mechanism, and not re-emitting a copy
 ///
-/// Under the nested chain an application could add an interceptor that kept a copy of each RTCP
-/// packet and returned it from its own `poll_read` ahead of delegating inward. That worked because
-/// a local `poll_read` queue was *terminal*: the copy bypassed everything below and escaped this
-/// one.
-///
-/// On the belt it does not. What an interceptor emits from `poll_read` rejoins the belt **behind
-/// itself**, so it arrives here like any other packet and is dropped like any other packet — the
+/// What an interceptor emits from `poll_read` rejoins the belt **behind itself**, so a copy arrives
+/// here like any other packet and is dropped like any other packet — the
 /// original *and* the copy, twice over. Since this is always the last interceptor, no position
 /// exists from which to forward past it. Marking the packet works precisely because it does not try
 /// to get around this one: the packet travels the whole chain as normal, and this reads the mark
@@ -47,9 +42,8 @@ use std::time::Instant;
 ///
 /// # Naming
 ///
-/// It was a no-op in the nested chain, where its job was to terminate the recursion and hand
-/// packets back. The belt needs no terminator, so all that is left is the one decision it always
-/// quietly made.
+/// It does nothing to a packet but let it pass or not. It is not a placeholder for an empty slot: a
+/// slot without an interceptor is just left out of the chain.
 #[derive(Default)]
 pub struct NoopInterceptor {
     read_queue: VecDeque<TaggedPacket>,
@@ -138,7 +132,7 @@ mod tests {
 
     #[test]
     fn inbound_rtcp_does_not_reach_the_application() {
-        let mut chain = Registry::new().build();
+        let mut chain = Registry::new().build().unwrap();
 
         chain.handle_read(packet(Packet::Rtcp(vec![]))).unwrap();
         assert!(chain.poll_read().is_none());
@@ -146,7 +140,7 @@ mod tests {
 
     #[test]
     fn inbound_rtp_passes_through() {
-        let mut chain = Registry::new().build();
+        let mut chain = Registry::new().build().unwrap();
 
         chain
             .handle_read(packet(Packet::Rtp(rtp::Packet::default())))
@@ -157,14 +151,14 @@ mod tests {
     /// Outbound RTCP is untouched: this ends the *inbound* path only.
     #[test]
     fn outbound_rtcp_is_not_affected() {
-        let mut chain = Registry::new().build();
+        let mut chain = Registry::new().build().unwrap();
 
         chain.handle_write(packet(Packet::Rtcp(vec![]))).unwrap();
         assert!(chain.poll_write().is_some());
     }
 
-    /// An interceptor wire-ward of the terminus still sees inbound RTCP — that is the whole point of it
-    /// being application-most.
+    /// An interceptor on the wire side of the terminus still sees inbound RTCP — that is the whole
+    /// point of it being last.
     #[test]
     fn stages_before_it_still_see_inbound_rtcp() {
         #[derive(Default)]
@@ -217,7 +211,10 @@ mod tests {
         }
         let counter = Counter::default();
         let seen = counter.seen.clone();
-        let mut chain = Registry::new().with(Slot::NackGenerator, counter).build();
+        let mut chain = Registry::new()
+            .with(Slot::NackGenerator, counter)
+            .build()
+            .unwrap();
 
         chain.handle_read(packet(Packet::Rtcp(vec![]))).unwrap();
 
@@ -249,7 +246,7 @@ mod carrier_tests {
     /// a bandwidth estimate reaches the application.
     #[test]
     fn an_annotated_report_passes_on_as_an_empty_carrier() {
-        let mut chain = Registry::new().build();
+        let mut chain = Registry::new().build().unwrap();
         chain
             .handle_read(annotated(Some(Attribute::TargetBitrateChanged {
                 bits_per_second: 750_000.0,
@@ -272,7 +269,7 @@ mod carrier_tests {
     /// A report nobody annotated is still dropped, exactly as before.
     #[test]
     fn an_unannotated_report_still_stops_here() {
-        let mut chain = Registry::new().build();
+        let mut chain = Registry::new().build().unwrap();
         chain.handle_read(annotated(None)).unwrap();
         assert!(chain.poll_read().is_none());
     }
@@ -281,7 +278,7 @@ mod carrier_tests {
     /// this one packet goes on **with its payload**, without turning RTCP on chain-wide.
     #[test]
     fn deliver_to_application_keeps_the_payload() {
-        let mut chain = Registry::new().build();
+        let mut chain = Registry::new().build().unwrap();
         chain
             .handle_read(annotated(Some(Attribute::DeliverToApplication)))
             .unwrap();

@@ -2,9 +2,9 @@
 
 use super::send_buffer::SendBuffer;
 use super::stream_supports_nack;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{Attribute, AttributedPacket, Packet, TaggedPacket};
+use crate::{Interceptor, Role};
 use log::debug;
 use sansio::Protocol;
 use shared::TransportContext;
@@ -37,7 +37,8 @@ const MIN_BUDGET_PACKETS: usize = 64;
 ///     .with(Slot::NackResponder, NackResponderBuilder::new()
 ///         .with_size(1024)
 ///         .build())
-///     .build();
+///     .build()
+///     .unwrap();
 /// ```
 pub struct NackResponderBuilder {
     /// Size of the send buffer (must be power of 2: 1, 2, 4, ..., 32768).
@@ -104,6 +105,11 @@ impl LocalStream {
 ///
 /// This interceptor buffers outgoing RTP packets on local streams and
 /// retransmits them when RTCP TransportLayerNack packets are received.
+///
+/// # Where this belongs in the chain
+///
+/// At [`Slot::NackResponder`](crate::Slot::NackResponder), on the application side of the pacer,
+/// the TWCC sender and the send history, so that a retransmission is paced, numbered and recorded.
 pub struct NackResponderInterceptor {
     /// Configuration
     size: u16,
@@ -196,9 +202,9 @@ impl NackResponderInterceptor {
 
             send_buffer.set_retransmitted(seq, now);
 
-            // Tagged so a send history downstream counts it as new bytes on the wire rather
-            // than as the original transmission. A bandwidth estimator that cannot tell the two
-            // apart under-counts exactly when the path is lossy — it sees fewer bytes than are
+            // Tagged so the send history, on the wire side, counts it as new bytes on the wire
+            // rather than as the original transmission. A bandwidth estimator that cannot tell the
+            // two apart under-counts exactly when the path is lossy — it sees fewer bytes than are
             // really being sent, infers headroom, and raises the target during loss.
             self.write_queue.push_back(TaggedPacket::new(
                 now,
@@ -269,6 +275,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for NackResponderInterceptor {
 }
 
 impl Interceptor for NackResponderInterceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::RetransmitsPackets]
+    }
+
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         if !stream_supports_nack(info) {
             if let Some(stream) = self.streams.get_mut(&info.ssrc) {

@@ -1,9 +1,9 @@
 //! Emits RFC 8888 congestion control feedback for the streams being received.
 
 use super::recorder::CcFeedbackRecorder;
-use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{AttributedPacket, Packet, TaggedPacket};
+use crate::{Interceptor, Role};
 use rtcp::transport_feedbacks::cc_feedback_report::Ecn;
 use sansio::Protocol;
 use shared::TransportContext;
@@ -29,7 +29,7 @@ pub const DEFAULT_MAX_REPORT_SIZE: usize = 1200;
 ///
 /// let chain = Registry::new()
 ///     .with(Slot::Rfc8888, Rfc8888Builder::new().with_interval(Duration::from_millis(50)).build())
-///     .build();
+///     .build().unwrap();
 /// ```
 pub struct Rfc8888Builder {
     interval: Duration,
@@ -84,6 +84,11 @@ impl Rfc8888Builder {
 }
 
 /// Reports when each packet of each bound remote stream arrived ([RFC 8888]).
+///
+/// # Where this belongs in the chain
+///
+/// At [`Slot::Rfc8888`](crate::Slot::Rfc8888), for the same reasons as
+/// [`TwccReceiverInterceptor`](crate::TwccReceiverInterceptor). Use one or the other.
 ///
 /// # Differences from upstream
 ///
@@ -215,6 +220,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Rfc8888Interceptor {
 }
 
 impl Interceptor for Rfc8888Interceptor {
+    fn roles(&self) -> &'static [Role] {
+        &[Role::RecordsArrivals, Role::GeneratesPackets]
+    }
+
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         self.streams.insert(info.ssrc);
     }

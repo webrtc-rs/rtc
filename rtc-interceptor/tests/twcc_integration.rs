@@ -129,7 +129,8 @@ fn extract_twcc_seq(rtp: &rtp::Packet, ext_id: u8) -> Option<u16> {
 fn test_twcc_sender_adds_sequence_numbers() {
     let mut chain = Registry::new()
         .with(Slot::TwccSender, TwccSenderBuilder::new().build())
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
     let ext_id = 5u16;
@@ -169,7 +170,8 @@ fn test_twcc_sender_adds_sequence_numbers() {
 fn test_twcc_sender_multiple_streams_share_counter() {
     let mut chain = Registry::new()
         .with(Slot::TwccSender, TwccSenderBuilder::new().build())
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc1 = 0x11111111;
     let ssrc2 = 0x22222222;
@@ -205,7 +207,8 @@ fn test_twcc_sender_multiple_streams_share_counter() {
 fn test_twcc_sender_ignores_streams_without_twcc() {
     let mut chain = Registry::new()
         .with(Slot::TwccSender, TwccSenderBuilder::new().build())
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
     // Bind stream WITHOUT TWCC support
@@ -230,7 +233,8 @@ fn test_twcc_sender_ignores_streams_without_twcc() {
 fn test_twcc_sender_sequence_wraparound() {
     let mut chain = Registry::new()
         .with(Slot::TwccSender, TwccSenderBuilder::new().build())
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
     let ext_id = 5u16;
@@ -282,7 +286,8 @@ fn test_twcc_receiver_generates_feedback_on_timeout() {
                 .with_interval(Duration::from_millis(100))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
     let ext_id = 5u16;
@@ -342,7 +347,8 @@ fn test_twcc_receiver_feedback_contains_packet_info() {
                 .with_interval(Duration::from_millis(100))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
     let ext_id = 5u16;
@@ -410,7 +416,8 @@ fn test_twcc_receiver_ignores_streams_without_twcc() {
                 .with_interval(Duration::from_millis(100))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
     // Bind stream WITHOUT TWCC support
@@ -462,7 +469,8 @@ fn test_twcc_receiver_configurable_interval() {
             Slot::TwccReceiver,
             TwccReceiverBuilder::new().with_interval(interval).build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let ssrc = 0x12345678;
     let ext_id = 5u16;
@@ -495,7 +503,8 @@ fn test_combined_twcc_sender_and_receiver() {
                 .with_interval(Duration::from_millis(100))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let local_ssrc = 0x11111111;
     let remote_ssrc = 0x22222222;
@@ -581,7 +590,8 @@ fn test_twcc_unbind_stops_processing() {
                 .with_interval(Duration::from_millis(100))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let local_ssrc = 0x11111111;
     let remote_ssrc = 0x22222222;
@@ -636,7 +646,8 @@ fn test_twcc_multiple_remote_streams() {
                 .with_interval(Duration::from_millis(100))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let video_ssrc = 0x11111111;
     let audio_ssrc = 0x22222222;
@@ -732,7 +743,8 @@ fn test_full_interceptor_chain_with_reports_and_twcc() {
                 .with_interval(Duration::from_millis(100))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let local_ssrc = 0x11111111;
     let remote_ssrc = 0x22222222;
@@ -827,7 +839,8 @@ fn test_twcc_receiver_records_unbound_ssrcs() {
                 .with_interval(Duration::from_millis(100))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let media_ssrc = 0x11111111;
     let padding_ssrc = 0x22222222; // RTX/probe padding, never bound
@@ -911,7 +924,8 @@ fn test_twcc_receiver_ignores_unbound_ssrcs_without_any_binding() {
                 .with_interval(Duration::from_millis(100))
                 .build(),
         )
-        .build();
+        .build()
+        .unwrap();
 
     let base_time = Instant::now();
     for i in 0..5u16 {

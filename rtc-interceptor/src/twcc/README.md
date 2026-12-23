@@ -149,16 +149,18 @@ Note: ➖ indicates features intentionally skipped (RTCP feedback processing is 
 ## Usage
 
 ```rust
-use rtc_interceptor::{Registry, TwccSenderBuilder, TwccReceiverBuilder};
+use rtc_interceptor::{Registry, Slot, TwccReceiverBuilder, TwccSenderBuilder};
 use std::time::Duration;
 
 // Build interceptor chain with TWCC support
 let chain = Registry::new()
-.with(TwccSenderBuilder::new().build())
-.with(TwccReceiverBuilder::new()
-.with_interval(Duration::from_millis(100))
-.build())
-.build();
+    .with(Slot::TwccSender, TwccSenderBuilder::new().build())
+    .with(
+        Slot::TwccReceiver,
+        TwccReceiverBuilder::new().with_interval(Duration::from_millis(100)).build(),
+    )
+    .build()
+    .unwrap();
 ```
 
 ## Architecture
