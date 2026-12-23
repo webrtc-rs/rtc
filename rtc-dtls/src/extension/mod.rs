@@ -181,24 +181,22 @@ pub(crate) fn unmarshal_extensions<R: Read>(reader: &mut R) -> Result<Vec<Extens
     reader.read_exact(&mut block)?;
 
     let mut extensions = vec![];
-    let mut offset = 0;
-    while offset < block.len() {
-        if offset + 4 > block.len() {
+    let mut rest = block.as_slice();
+    while !rest.is_empty() {
+        let [type_high, type_low, len_high, len_low, ..] = *rest else {
             return Err(Error::ErrBufferTooSmall);
-        }
+        };
+        let extension_len = 4 + u16::from_be_bytes([len_high, len_low]) as usize;
+        let Some((mut extension, others)) = rest.split_at_checked(extension_len) else {
+            return Err(Error::ErrBufferTooSmall);
+        };
+        rest = others;
 
-        if let Ok(extension) = Extension::unmarshal(&mut &block[offset..]) {
+        if let Ok(extension) = Extension::unmarshal(&mut extension) {
             extensions.push(extension);
         } else {
-            log::warn!(
-                "Unsupported Extension Type {} {}",
-                block[offset],
-                block[offset + 1]
-            );
+            log::warn!("Unsupported Extension Type {type_high} {type_low}");
         }
-
-        let extension_len = u16::from_be_bytes([block[offset + 2], block[offset + 3]]) as usize;
-        offset += 4 + extension_len;
     }
 
     Ok(extensions)

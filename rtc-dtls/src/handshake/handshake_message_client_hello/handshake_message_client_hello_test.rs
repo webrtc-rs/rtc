@@ -124,3 +124,13 @@ fn hello_without_extensions_is_accepted() -> Result<()> {
     assert!(hello.extensions.is_empty());
     Ok(())
 }
+
+#[test]
+fn extension_longer_than_its_block_is_refused() {
+    // An unknown extension that claims 5 bytes, of which the block has 1.
+    let raw = client_hello(&[], &[0xc0, 0x2b], &[0, 5, 0xaa, 0xaa, 0, 5, 0]);
+    assert_eq!(
+        HandshakeMessageClientHello::unmarshal(&mut raw.as_slice()),
+        Err(Error::ErrBufferTooSmall)
+    );
+}
