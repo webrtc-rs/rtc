@@ -179,7 +179,7 @@
 //!     // Process only data channel messages
 //!     for msg in messages.iter() {
 //!         if let RTCMessage::DataChannelMessage(id, data) = msg {
-//!             println!("Data on channel {}: {} bytes", id, data.data.len());
+//!             println!("Data on channel {:?}: {} bytes", id, data.data.len());
 //!         }
 //!     }
 //! }
@@ -323,7 +323,7 @@ pub(crate) mod internal;
 ///         // Process control information
 ///     }
 ///     RTCMessage::DataChannelMessage(channel_id, data) => {
-///         println!("Received data on channel {}", channel_id);
+///         println!("Received data on channel {:?}", channel_id);
 ///         // Process application data
 ///     }
 ///     // RTCMessage is #[non_exhaustive]: a wildcard arm is required.

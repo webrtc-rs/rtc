@@ -67,7 +67,7 @@ pub(crate) struct RTCDataChannelInternal {
 impl Default for RTCDataChannelInternal {
     fn default() -> Self {
         Self {
-            id: 0,
+            id: RTCDataChannelId::default(),
             stream_id: None,
             label: "".to_string(),
             ordered: false,
@@ -98,7 +98,7 @@ impl RTCDataChannelInternal {
     /// [`DataChannelRegistry::insert`]: crate::data_channel::registry::DataChannelRegistry::insert
     pub(crate) fn new(params: DataChannelParameters) -> Self {
         Self {
-            id: 0,
+            id: RTCDataChannelId::default(),
             stream_id: params.negotiated,
             label: params.label,
             protocol: params.protocol,

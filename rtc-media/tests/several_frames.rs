@@ -184,6 +184,7 @@ fn a_frame_of_another_duration_ends_a_packet() -> Result<()> {
 }
 
 /// Has a frame for every two bytes: its data, and how many times 480 units it lasts.
+#[derive(Debug)]
 struct Script;
 
 impl Depacketizer for Script {

@@ -171,6 +171,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `RTCRtpTransceiverId` and `RTCDataChannelId` are types of their own, as `RTCRtpSenderId`
+  and `RTCRtpReceiverId` are. They were both `usize`, so one could be passed as the other. The number in
+  them is private: take an id from the object, an event or `RTCPeerConnection::get_transceivers`, and
+  print it with `{:?}`. They have no order, so keep them in a `HashMap`, not in a `BTreeMap`.
+- **BREAKING:** `RTCConfigurationBuilder::with_peer_identitys` is now called `with_peer_identity`, and
+  `Kind::Unknow` of `rtc-shared` is called `Unknown`.
+- **BREAKING:** a `Depacketizer` of `rtc-rtp` is `Send`, `Sync` and `Debug`, as a `Payloader` is. A type
+  that implements it may need `#[derive(Debug)]`.
 - **BREAKING:** `CertificateParams` is a type of rtc, in `rtc::peer_connection::certificate` and
   `rtc_dtls::crypto`, and not the one of `rcgen` any more. It has the names and the validity of a
   certificate. Code that only calls `CertificateParams::new` needs no change, and the certificates that
@@ -377,6 +385,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
 see `docs/crypto-provider-migration.md` for before/after examples.
 
+- **BREAKING:** types that nothing used: `RTCSdpSemantics`, `ICEGatherPolicy` (an alias of
+  `RTCIceTransportPolicy`), `MediaTrackSupportConstraints`, `RepairedStreamId`, and
+  `Error::ErrNatRequriesMapping` of `rtc-shared`.
+- **BREAKING:** `Timeout`, `DataChannel`, `Candidates` and `ReplayProtection` of `setting_engine`, which are
+  private now. No method took or returned one. Use the methods of `SettingEngineBuilder`.
 - **BREAKING:** `ERROR_REASONS` of `rtc-stun`. Use the new `ErrorCode::reason`.
 - **BREAKING:** `OID_ED25519` and `OID_ECDSA` of `rtc-dtls`, which are private now.
 - **BREAKING:** the parts that the interceptors of `rtc-interceptor` are made of are private now. Use the

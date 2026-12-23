@@ -1111,6 +1111,7 @@ mod tests {
     //! packet reaches `write_outs` instead of being lost.
 
     use super::*;
+    use crate::data_channel::RTCDataChannelId;
     use crate::data_channel::registry::DataChannelRegistry;
     use crate::peer_connection::configuration::setting_engine::SctpMaxMessageSize;
     use crate::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
@@ -4038,7 +4039,7 @@ mod tests {
             .push_back(TaggedRTCMessage {
                 now,
                 message: RTCMessage::DataChannelMessage(
-                    7,
+                    RTCDataChannelId(7),
                     crate::data_channel::message::RTCDataChannelMessage {
                         is_string: false,
                         data: BytesMut::from(&b"final response"[..]),
@@ -4047,12 +4048,12 @@ mod tests {
             });
         peer.pipeline_context.event_outs.push_back(
             crate::peer_connection::event::RTCPeerConnectionEvent::OnDataChannel(
-                RTCDataChannelEvent::OnClose(7),
+                RTCDataChannelEvent::OnClose(RTCDataChannelId(7)),
             ),
         );
         peer.pipeline_context.event_outs.push_back(
             crate::peer_connection::event::RTCPeerConnectionEvent::OnDataChannel(
-                RTCDataChannelEvent::OnOpen(9),
+                RTCDataChannelEvent::OnOpen(RTCDataChannelId(9)),
             ),
         );
         assert!(
@@ -4060,7 +4061,7 @@ mod tests {
                 peer.poll_event(),
                 Some(
                     crate::peer_connection::event::RTCPeerConnectionEvent::OnDataChannel(
-                        RTCDataChannelEvent::OnOpen(9)
+                        RTCDataChannelEvent::OnOpen(RTCDataChannelId(9))
                     )
                 )
             ),
@@ -4073,7 +4074,7 @@ mod tests {
         assert!(matches!(
             peer.poll_read(),
             Some(TaggedRTCMessage {
-                message: RTCMessage::DataChannelMessage(7, _),
+                message: RTCMessage::DataChannelMessage(RTCDataChannelId(7), _),
                 ..
             })
         ));
@@ -4081,7 +4082,7 @@ mod tests {
             peer.poll_event(),
             Some(
                 crate::peer_connection::event::RTCPeerConnectionEvent::OnDataChannel(
-                    RTCDataChannelEvent::OnClose(7)
+                    RTCDataChannelEvent::OnClose(RTCDataChannelId(7))
                 )
             )
         ));

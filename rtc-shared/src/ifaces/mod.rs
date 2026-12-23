@@ -25,7 +25,7 @@ pub enum Kind {
     /// An IPv6 address.
     Ipv6,
     /// An address family this crate does not recognise, carrying the raw OS value.
-    Unknow(i32),
+    Unknown(i32),
 }
 
 #[derive(Debug, Clone)]

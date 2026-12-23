@@ -31,7 +31,7 @@ use rtc::peer_connection::transport::{
 use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
 use rtc::sansio::Protocol;
 use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
@@ -144,7 +144,7 @@ async fn test_accepted_unreliable_channel_is_not_blocked_by_a_lost_message() -> 
     answer_pc.set_local_description(Instant::now(), answer.clone())?;
     offer_pc.set_remote_description(Instant::now(), answer)?;
 
-    let mut offer_opened: BTreeSet<RTCDataChannelId> = BTreeSet::new();
+    let mut offer_opened: HashSet<RTCDataChannelId> = HashSet::new();
     let mut answer_lossy: Option<RTCDataChannelId> = None;
     let mut answer_control: Option<RTCDataChannelId> = None;
 

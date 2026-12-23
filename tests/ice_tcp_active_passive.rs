@@ -231,7 +231,7 @@ async fn test_ice_tcp_active_passive_connection() -> Result<()> {
                     }
                 }
                 RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(channel_id)) => {
-                    log::info!("[Offer] Data channel opened: {}", channel_id);
+                    log::info!("[Offer] Data channel opened: {:?}", channel_id);
                     offer_dc_id = Some(channel_id);
                 }
                 _ => {}
@@ -248,7 +248,7 @@ async fn test_ice_tcp_active_passive_connection() -> Result<()> {
                     }
                 }
                 RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(channel_id)) => {
-                    log::info!("[Answer] Data channel opened: {}", channel_id);
+                    log::info!("[Answer] Data channel opened: {:?}", channel_id);
                     answer_dc_open = true;
                 }
                 _ => {}

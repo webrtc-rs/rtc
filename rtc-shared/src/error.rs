@@ -84,9 +84,6 @@ pub enum Error {
     /// No address assigned.
     #[error("no address assigned")]
     ErrNoAddressAssigned,
-    /// 1:1 NAT requires more than one mapping.
-    #[error("1:1 NAT requires more than one mapping")]
-    ErrNatRequriesMapping,
     /// Length mismtach between mappedIPs and localIPs.
     #[error("length mismtach between mappedIPs and localIPs")]
     ErrMismatchLengthIp,

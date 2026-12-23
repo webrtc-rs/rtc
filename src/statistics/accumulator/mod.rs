@@ -219,7 +219,7 @@ impl RTCStatsAccumulator {
         // Data channel stats
         for (id, channel) in &self.data_channels {
             entries.push(RTCStatsReportEntry::DataChannel(
-                channel.snapshot(now, format!("RTCDataChannel_{}", id)),
+                channel.snapshot(now, format!("RTCDataChannel_{}", id.0)),
             ));
         }
 
@@ -296,8 +296,10 @@ impl RTCStatsAccumulator {
     ) -> RTCStatsReport {
         match selector {
             StatsSelector::None => self.snapshot(now),
-            StatsSelector::Sender(sender_id) => self.snapshot_for_sender(now, sender_id.0),
-            StatsSelector::Receiver(receiver_id) => self.snapshot_for_receiver(now, receiver_id.0),
+            StatsSelector::Sender(sender_id) => self.snapshot_for_sender(now, sender_id.into()),
+            StatsSelector::Receiver(receiver_id) => {
+                self.snapshot_for_receiver(now, receiver_id.into())
+            }
         }
     }
 

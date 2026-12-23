@@ -263,6 +263,7 @@ pub struct SampleBuilderTest {
     extra_pop_attempts: usize,
 }
 
+#[derive(Debug)]
 pub struct FakeDepacketizer {
     head_checker: bool,
     head_bytes: Vec<bytes::Bytes>,

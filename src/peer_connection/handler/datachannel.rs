@@ -221,13 +221,13 @@ impl<'a> DataChannelHandler<'a> {
                 .filter(|dc| dc.data_channel.is_none() && dc.stream_id.is_some_and(|id| id >= max))
                 .map(|dc| dc.id),
         );
-        failed.sort_unstable();
+        failed.sort_unstable_by_key(|id| id.0);
         for id in failed {
             let Some(mut dc) = self.data_channels.remove(&id) else {
                 continue;
             };
             let message = format!("no stream id below the {max} streams negotiated");
-            warn!("closing data channel {id}: {message}");
+            warn!("closing data channel {}: {message}", id.0);
             dc.ready_state = RTCDataChannelState::Closed;
             self.emit_error(now, id, RTCErrorDetailType::DataChannelFailure, message);
             self.announce_closed(now, dc);
@@ -1163,7 +1163,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        closes.sort_unstable();
+        closes.sort_unstable_by_key(|id| id.0);
         assert_eq!(handles, closes);
     }
 
@@ -1341,7 +1341,7 @@ mod tests {
                 RTCDataChannelEvent::OnClose(closed),
             ] = events
             else {
-                panic!("{handle} had {events:?}");
+                panic!("{handle:?} had {events:?}");
             };
             assert_eq!((event.channel_id, *closed), (handle, handle));
             assert_eq!(
@@ -1398,7 +1398,7 @@ mod tests {
             None,
         );
         let err = handler
-            .emit_data_channel_opened(now, TransportContext::default(), 99)
+            .emit_data_channel_opened(now, TransportContext::default(), RTCDataChannelId(99))
             .unwrap_err();
         assert_eq!(err, Error::ErrDataChannelNotExisted);
     }

@@ -215,14 +215,12 @@ pub mod interceptor_registry;
 pub mod media_engine;
 pub(crate) mod offer_answer_options;
 pub(crate) mod rtcp_mux_policy;
-pub(crate) mod sdp_semantics;
 pub mod setting_engine;
 
 pub use bundle_policy::RTCBundlePolicy;
-pub use ice_transport_policy::{ICEGatherPolicy, RTCIceTransportPolicy};
+pub use ice_transport_policy::RTCIceTransportPolicy;
 pub use offer_answer_options::{RTCAnswerOptions, RTCOfferOptions};
 pub use rtcp_mux_policy::RTCRtcpMuxPolicy;
-pub use sdp_semantics::RTCSdpSemantics;
 
 pub(crate) const UNSPECIFIED_STR: &str = "Unspecified";
 
@@ -613,10 +611,10 @@ impl RTCConfigurationBuilder {
     /// use rtc::peer_connection::configuration::RTCConfigurationBuilder;
     ///
     /// let config = RTCConfigurationBuilder::new()
-    ///     .with_peer_identitys("peer@example.com".to_string())
+    ///     .with_peer_identity("peer@example.com".to_string())
     ///     .build();
     /// ```
-    pub fn with_peer_identitys(mut self, peer_identity: String) -> Self {
+    pub fn with_peer_identity(mut self, peer_identity: String) -> Self {
         self.0.peer_identity = peer_identity;
         self
     }
