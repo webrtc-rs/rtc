@@ -99,7 +99,7 @@
 //! let registry = Registry::new();
 //!
 //! // Only enable NACK (no TWCC, no reports)
-//! let registry = configure_nack(registry, &mut media_engine);
+//! let registry = configure_nack(registry, &mut media_engine)?;
 //!
 //! // Or enable full TWCC for bandwidth estimation
 //! let registry = configure_twcc(registry, &mut media_engine)?;
@@ -205,15 +205,13 @@ pub fn register_default_interceptors(
     media_engine: &mut MediaEngine,
 ) -> Result<Registry> {
     // Order is not decided here — the slots decide it. These may be called in any sequence.
-    let registry = configure_nack(registry, media_engine);
+    let registry = configure_nack(registry, media_engine)?;
 
     configure_simulcast_extension_headers(media_engine)?;
 
     let registry = configure_twcc_receiver_only(registry, media_engine)?;
 
-    let registry = configure_rtcp_reports(registry);
-
-    Ok(registry)
+    configure_rtcp_reports(registry)
 }
 
 /// Configures NACK (Negative Acknowledgement) interceptors for packet loss recovery.
@@ -235,6 +233,10 @@ pub fn register_default_interceptors(
 /// * `registry` - The interceptor registry to configure
 /// * `media_engine` - The media engine to register NACK feedback capability
 ///
+/// # Errors
+///
+/// It cannot fail today, and returns a `Result` as the other functions of this module do.
+///
 /// # Examples
 ///
 /// ```
@@ -242,15 +244,18 @@ pub fn register_default_interceptors(
 /// use rtc::peer_connection::configuration::interceptor_registry::configure_nack;
 /// use rtc::peer_connection::configuration::media_engine::MediaEngine;
 ///
+/// # fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut media_engine = MediaEngine::default();
 /// let registry = Registry::new();
-/// let registry = configure_nack(registry, &mut media_engine);
+/// let registry = configure_nack(registry, &mut media_engine)?;
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// # References
 ///
 /// - [RFC 4585](https://datatracker.ietf.org/doc/html/rfc4585) - Extended RTP Profile for RTCP-Based Feedback
-pub fn configure_nack(registry: Registry, media_engine: &mut MediaEngine) -> Registry {
+pub fn configure_nack(registry: Registry, media_engine: &mut MediaEngine) -> Result<Registry> {
     media_engine.register_feedback(
         RTCPFeedback {
             typ: TYPE_RTCP_FB_NACK.to_owned(),
@@ -266,10 +271,10 @@ pub fn configure_nack(registry: Registry, media_engine: &mut MediaEngine) -> Reg
         RtpCodecKind::Video,
     );
 
-    registry
+    Ok(registry
         .with(Slot::NackResponder, NackResponderBuilder::new().build())
         .with(Slot::RtxReceiver, RtxReceiverInterceptor::new())
-        .with(Slot::NackGenerator, NackGeneratorBuilder::new().build())
+        .with(Slot::NackGenerator, NackGeneratorBuilder::new().build()))
 }
 
 /// Configures RTCP Sender and Receiver Report interceptors.
@@ -298,23 +303,30 @@ pub fn configure_nack(registry: Registry, media_engine: &mut MediaEngine) -> Reg
 ///
 /// * `registry` - The interceptor registry to configure
 ///
+/// # Errors
+///
+/// It cannot fail today, and returns a `Result` as the other functions of this module do.
+///
 /// # Examples
 ///
 /// ```
 /// use rtc::interceptor::Registry;
 /// use rtc::peer_connection::configuration::interceptor_registry::configure_rtcp_reports;
 ///
+/// # fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let registry = Registry::new();
-/// let registry = configure_rtcp_reports(registry);
+/// let registry = configure_rtcp_reports(registry)?;
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// # References
 ///
 /// - [RFC 3550 Section 6](https://datatracker.ietf.org/doc/html/rfc3550#section-6) - RTCP Sender and Receiver Reports
-pub fn configure_rtcp_reports(registry: Registry) -> Registry {
-    registry
+pub fn configure_rtcp_reports(registry: Registry) -> Result<Registry> {
+    Ok(registry
         .with(Slot::ReceiverReport, ReceiverReportBuilder::new().build())
-        .with(Slot::SenderReport, SenderReportBuilder::new().build())
+        .with(Slot::SenderReport, SenderReportBuilder::new().build()))
 }
 
 /// Registers RTP header extensions required for simulcast streaming.
@@ -830,7 +842,7 @@ mod slot_order_tests {
         let mut media_engine = MediaEngine::default();
 
         let nack_first = configure_twcc(
-            configure_nack(Registry::new(), &mut media_engine),
+            configure_nack(Registry::new(), &mut media_engine).expect("nack"),
             &mut media_engine,
         )
         .expect("twcc");
@@ -839,7 +851,8 @@ mod slot_order_tests {
         let twcc_first = configure_nack(
             configure_twcc(Registry::new(), &mut media_engine).expect("twcc"),
             &mut media_engine,
-        );
+        )
+        .expect("nack");
 
         assert_eq!(slots(&nack_first), slots(&twcc_first));
     }
@@ -878,7 +891,7 @@ mod slot_order_tests {
 
         let mut media_engine = MediaEngine::default();
         // Deliberately after another helper, to show the order does not matter.
-        let registry = configure_nack(Registry::new(), &mut media_engine);
+        let registry = configure_nack(Registry::new(), &mut media_engine).expect("nack");
         let registry = configure_congestion_control(
             registry,
             Gcc::default(),
