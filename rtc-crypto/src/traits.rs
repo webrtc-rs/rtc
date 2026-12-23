@@ -180,6 +180,31 @@ pub trait RTCCrypto: Send + Sync {
         ))
     }
 
+    /// Answers the public key of a peer that has started a key exchange: returns the public value
+    /// to send to it, and the shared secret.
+    ///
+    /// The default starts an exchange of our own and completes it. That is right for Diffie-Hellman,
+    /// but not for [`KeyExchangeAlgorithm::X25519MlKem768`], whose answer depends on the key of the
+    /// peer. A provider with that algorithm has to implement this method.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoError::InvalidPublicKey`] if the key of the peer is malformed.
+    fn respond_key_exchange(
+        &self,
+        algorithm: KeyExchangeAlgorithm,
+        peer_public_key: &[u8],
+    ) -> Result<(Vec<u8>, SecretVec), CryptoError> {
+        if algorithm == KeyExchangeAlgorithm::X25519MlKem768 {
+            return Err(CryptoError::UnsupportedAlgorithm(
+                CryptoAlgorithm::KeyExchange(algorithm),
+            ));
+        }
+        let exchange = self.start_key_exchange(algorithm)?;
+        let public_key = exchange.public_key().to_vec();
+        Ok((public_key, exchange.complete(peer_public_key)?))
+    }
+
     /// Generates an exportable signing key.
     fn generate_signing_key(
         &self,
@@ -331,6 +356,11 @@ pub trait ActiveKeyExchange: Send {
     fn public_key(&self) -> &[u8];
 
     /// Consumes the private key and derives the shared secret.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoError::InvalidPublicKey`] if the public value of the peer is malformed, and another
+    /// error if anything else fails.
     fn complete(self: Box<Self>, peer_public_key: &[u8]) -> Result<SecretVec, CryptoError>;
 }
 

@@ -100,6 +100,12 @@ pub enum KeyExchangeAlgorithm {
     P384,
     /// X25519.
     X25519,
+    /// ML-KEM-768 and X25519 together (RFC 10024), against attackers that record traffic now and
+    /// have a quantum computer later.
+    ///
+    /// This one is not symmetric: the client starts the exchange, and the server answers with
+    /// [`respond_key_exchange`](crate::RTCCrypto::respond_key_exchange).
+    X25519MlKem768,
 }
 
 /// Signature schemes currently used by DTLS.

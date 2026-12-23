@@ -1,5 +1,6 @@
 use crate::common;
 use crate::common::check_tag_len;
+use crate::hybrid;
 use crate::{
     ActiveKeyExchange, AeadAlgorithm, AeadCipher, BlockCipherAlgorithm, CbcAlgorithm, CbcCipher,
     CryptoAlgorithm, CryptoError, HashAlgorithm, HmacAlgorithm, KeyExchangeAlgorithm, Mac,
@@ -8,6 +9,7 @@ use crate::{
     StreamCipherAlgorithm, constant_time_eq,
 };
 use ::hmac::{KeyInit as _, Mac as RustCryptoMac};
+use ml_kem::{Decapsulate as _, Encapsulate as _, Generate as _, KeyExport as _, TryKeyInit as _};
 use ring::aead;
 use ring::agreement;
 use ring::digest;
@@ -17,6 +19,7 @@ use ring::rand::SystemRandom;
 use ring::signature::{self, KeyPair};
 use sha1::Sha1;
 use std::sync::Arc;
+use zeroize::Zeroize as _;
 
 /// The built-in Ring provider bundle.
 #[derive(Default)]
@@ -51,7 +54,10 @@ impl RTCCryptoProvider for RingProvider {
 }
 
 /// Ring-backed cryptographic operations, with documented RustCrypto fallbacks for primitives Ring
-/// does not expose (MD5, AES block/CTR/CBC, and AES-CCM).
+/// does not expose (MD5, AES block/CTR/CBC, AES-CCM, and ML-KEM).
+///
+/// The `ml-kem` crate says that it has never been audited. Here it is only used together with
+/// X25519 from Ring, so that the shared secret is at least as strong as that of X25519.
 #[derive(Default)]
 #[non_exhaustive]
 pub struct RingCrypto;
@@ -94,7 +100,8 @@ impl RTCCrypto for RingCrypto {
                 | CryptoAlgorithm::KeyExchange(
                     KeyExchangeAlgorithm::P256
                         | KeyExchangeAlgorithm::P384
-                        | KeyExchangeAlgorithm::X25519,
+                        | KeyExchangeAlgorithm::X25519
+                        | KeyExchangeAlgorithm::X25519MlKem768,
                 )
                 | CryptoAlgorithm::Signature(
                     SignatureScheme::Ed25519
@@ -225,7 +232,25 @@ impl RTCCrypto for RingCrypto {
         &self,
         algorithm: KeyExchangeAlgorithm,
     ) -> Result<Box<dyn ActiveKeyExchange>, CryptoError> {
+        if algorithm == KeyExchangeAlgorithm::X25519MlKem768 {
+            let x25519 = RingKeyExchange::start(KeyExchangeAlgorithm::X25519)?;
+            return start_hybrid(x25519);
+        }
         RingKeyExchange::start(algorithm)
+    }
+
+    fn respond_key_exchange(
+        &self,
+        algorithm: KeyExchangeAlgorithm,
+        peer_public_key: &[u8],
+    ) -> Result<(Vec<u8>, SecretVec), CryptoError> {
+        if algorithm == KeyExchangeAlgorithm::X25519MlKem768 {
+            let x25519 = RingKeyExchange::start(KeyExchangeAlgorithm::X25519)?;
+            return hybrid::respond(peer_public_key, encapsulate, x25519);
+        }
+        let exchange = RingKeyExchange::start(algorithm)?;
+        let public_key = exchange.public_key().to_vec();
+        Ok((public_key, exchange.complete(peer_public_key)?))
     }
 
     fn generate_signing_key(
@@ -456,6 +481,36 @@ impl ActiveKeyExchange for RingKeyExchange {
     }
 }
 
+/// Starts X25519MLKEM768 on the side of the client. Ring does not have ML-KEM.
+fn start_hybrid(
+    x25519: Box<dyn ActiveKeyExchange>,
+) -> Result<Box<dyn ActiveKeyExchange>, CryptoError> {
+    let key = ml_kem::ml_kem_768::DecapsulationKey::generate_from_rng(&mut rand::rng());
+    let encapsulation_key = key.encapsulation_key().to_bytes();
+    Ok(hybrid::start(&encapsulation_key, Box::new(key), x25519))
+}
+
+impl hybrid::Decapsulate for ml_kem::ml_kem_768::DecapsulationKey {
+    fn decapsulate(&self, ciphertext: &[u8]) -> Result<SecretVec, CryptoError> {
+        let mut secret = self
+            .decapsulate_slice(ciphertext)
+            .map_err(|_| CryptoError::InvalidPublicKey)?;
+        let result = SecretVec::new(secret.to_vec());
+        secret.as_mut_slice().zeroize();
+        Ok(result)
+    }
+}
+
+/// Makes a secret for `key`, after the checks of FIPS 203 section 7.2.
+fn encapsulate(key: &[u8]) -> Result<(Vec<u8>, SecretVec), CryptoError> {
+    let key = ml_kem::ml_kem_768::EncapsulationKey::new_from_slice(key)
+        .map_err(|_| CryptoError::InvalidPublicKey)?;
+    let (ciphertext, mut secret) = key.encapsulate_with_rng(&mut rand::rng());
+    let result = SecretVec::new(secret.to_vec());
+    secret.as_mut_slice().zeroize();
+    Ok((ciphertext.to_vec(), result))
+}
+
 /// The ECDSA signing algorithm for `scheme`; callers pass only ECDSA signing schemes.
 fn ecdsa_signing_algorithm(scheme: SignatureScheme) -> &'static signature::EcdsaSigningAlgorithm {
     match scheme {
@@ -612,7 +667,8 @@ fn agreement_algorithm(algorithm: KeyExchangeAlgorithm) -> &'static agreement::A
     match algorithm {
         KeyExchangeAlgorithm::P256 => &agreement::ECDH_P256,
         KeyExchangeAlgorithm::P384 => &agreement::ECDH_P384,
-        KeyExchangeAlgorithm::X25519 => &agreement::X25519,
+        // Of the hybrid, this is the part that is an agreement.
+        KeyExchangeAlgorithm::X25519 | KeyExchangeAlgorithm::X25519MlKem768 => &agreement::X25519,
     }
 }
 

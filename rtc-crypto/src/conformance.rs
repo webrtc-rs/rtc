@@ -772,6 +772,29 @@ pub fn assert_key_exchange(crypto: &dyn RTCCrypto) {
             invalid.complete(&[0; 1]),
             Err(CryptoError::InvalidPublicKey)
         ));
+
+        // The other side can also answer in one step.
+        let client = crypto.start_key_exchange(algorithm).unwrap();
+        let (public_key, secret) = crypto
+            .respond_key_exchange(algorithm, client.public_key())
+            .unwrap();
+        let client_secret = client.complete(&public_key).unwrap();
+        assert_eq!(client_secret.as_ref(), secret.as_ref());
+        assert!(matches!(
+            crypto.respond_key_exchange(algorithm, &[0; 1]),
+            Err(CryptoError::InvalidPublicKey)
+        ));
+    }
+
+    // A provider need not have the hybrid, but then it has to say so.
+    let hybrid = KeyExchangeAlgorithm::X25519MlKem768;
+    if crypto.supports(CryptoAlgorithm::KeyExchange(hybrid)) {
+        assert_hybrid_key_exchange(crypto);
+    } else {
+        assert!(matches!(
+            crypto.start_key_exchange(hybrid),
+            Err(CryptoError::UnsupportedAlgorithm(_))
+        ));
     }
 
     // A public key of small order gives an all-zero secret, whatever the private key. That must be
@@ -789,6 +812,78 @@ pub fn assert_key_exchange(crypto: &dyn RTCCrypto) {
             Err(CryptoError::InvalidPublicKey)
         ));
     }
+}
+
+/// Checks X25519MLKEM768 (RFC 10024): the sizes of its parts, and malformed public values.
+pub fn assert_hybrid_key_exchange(crypto: &dyn RTCCrypto) {
+    const ENCAPSULATION_KEY: usize = 1184;
+    const CIPHERTEXT: usize = 1088;
+    let hybrid = KeyExchangeAlgorithm::X25519MlKem768;
+    let start = || crypto.start_key_exchange(hybrid).unwrap();
+
+    let client = start();
+    assert_eq!(client.algorithm(), hybrid);
+    let client_public = client.public_key().to_vec();
+    assert_eq!(client_public.len(), ENCAPSULATION_KEY + 32);
+    let (server_public, server_secret) =
+        crypto.respond_key_exchange(hybrid, &client_public).unwrap();
+    assert_eq!(server_public.len(), CIPHERTEXT + 32);
+    let client_secret = client.complete(&server_public).unwrap();
+    assert_eq!(client_secret.len(), 64);
+    assert_eq!(client_secret.as_ref(), server_secret.as_ref());
+
+    // Keys and secrets are new every time.
+    assert_ne!(start().public_key(), client_public);
+    let (_, other_secret) = crypto.respond_key_exchange(hybrid, &client_public).unwrap();
+    assert_ne!(other_secret.as_ref(), server_secret.as_ref());
+
+    let refuses_client = |public_key: &[u8]| {
+        assert!(matches!(
+            crypto.respond_key_exchange(hybrid, public_key),
+            Err(CryptoError::InvalidPublicKey)
+        ));
+    };
+    let refuses_server = |public_key: &[u8]| {
+        assert!(matches!(
+            start().complete(public_key),
+            Err(CryptoError::InvalidPublicKey)
+        ));
+    };
+    // The wrong length, also that of only one part.
+    for len in [0, 32, ENCAPSULATION_KEY, ENCAPSULATION_KEY + 31] {
+        refuses_client(&client_public[..len]);
+    }
+    refuses_client(&[client_public.as_slice(), &[0]].concat());
+    for len in [0, 32, CIPHERTEXT, CIPHERTEXT + 31] {
+        refuses_server(&server_public[..len]);
+    }
+    refuses_server(&[server_public.as_slice(), &[0]].concat());
+
+    // Numbers in the ML-KEM key that are too big (FIPS 203 section 7.2). Each has 12 bits.
+    for index in [0, ENCAPSULATION_KEY - 32 - 3] {
+        let mut public_key = client_public.clone();
+        public_key[index..index + 3].fill(0xff);
+        refuses_client(&public_key);
+    }
+    // An X25519 key that gives an all-zero secret (RFC 9846 section 7.4.2).
+    let mut public_key = client_public;
+    public_key[ENCAPSULATION_KEY..].fill(0);
+    refuses_client(&public_key);
+    let mut public_key = server_public.clone();
+    public_key[CIPHERTEXT..].fill(0);
+    refuses_server(&public_key);
+
+    // Another ciphertext of the right length gives another secret, but no error.
+    let client = start();
+    let (mut server_public, server_secret) = crypto
+        .respond_key_exchange(hybrid, client.public_key())
+        .unwrap();
+    server_public[0] ^= 1;
+    let client_secret = client.complete(&server_public).unwrap();
+    assert_ne!(client_secret.as_ref(), server_secret.as_ref());
+    // Only the part of ML-KEM, which comes first, is different.
+    assert_ne!(client_secret.as_ref()[..32], server_secret.as_ref()[..32]);
+    assert_eq!(client_secret.as_ref()[32..], server_secret.as_ref()[32..]);
 }
 
 /// Checks signing, verification, key import/export, and invalid signatures and encodings.
