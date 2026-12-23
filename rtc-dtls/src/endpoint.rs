@@ -85,13 +85,7 @@ impl Endpoint {
             );
         }
         for conn in self.connections.values_mut() {
-            // If the new deadline overflows, keep the previous timer. The
-            // driver can then observe the error through handle_timeout.
-            if conn.current_retransmit_timer.is_some()
-                && let Ok(deadline) = conn.retransmit_deadline(now)
-            {
-                conn.current_retransmit_timer = Some(deadline);
-            }
+            conn.restart_retransmit_timer(now);
         }
     }
 
@@ -192,49 +186,6 @@ impl Endpoint {
         Ok(())
     }
 
-    /// Feeds one datagram to `conn` and advances its handshake, recording a completed handshake
-    /// in `messages`. Draining application data and transmits is left to the caller, which does it
-    /// whether or not this fails.
-    fn read_into(
-        conn: &mut DTLSConn,
-        now: Instant,
-        data: &[u8],
-        messages: &mut Vec<EndpointEvent>,
-    ) -> Result<()> {
-        let is_handshake_completed_before = conn.is_handshake_completed();
-        conn.read(data)?;
-        if !conn.is_handshake_completed() {
-            conn.handshake(now)?;
-            // Drain any queued future-epoch packets (e.g. Finished that arrived
-            // before ChangeCipherSpec bumped remote_epoch). If draining sets
-            // handshake_rx, run handshake() again so the FSM can advance.
-            let is_handshake = conn.handle_incoming_queued_packets()?;
-            if is_handshake && !conn.is_handshake_completed() {
-                conn.handshake(now)?;
-            }
-        } else if conn.received_handshake_in_last_datagram {
-            // RFC 6347 4.2.4: this datagram carried an authenticated repeat of the peer's
-            // Finished, so our final flight may have been lost and has to be sent again.
-            // The gate is this datagram's accepted handshake record, not
-            // the sticky `handshake_rx` flag, so ordinary post-handshake application data can
-            // never provoke a spurious flight (certificate included, for a client). The
-            // association is complete, so the FSM above is skipped, and `send()` never arms
-            // `current_retransmit_timer` on the completed path, so `handle_timeout` cannot fire
-            // for it either. `handshake_timeout`'s Finished branch regenerates the flight — with
-            // fresh record sequence numbers, since a verbatim replay would be dropped by the
-            // peer's replay window (4.1.2.6) — during the recovery window.
-            // Clear `handshake_rx` first so
-            // that retransmission re-sends the buffered flight instead of re-parsing the whole
-            // transcript in `finish()`.
-            conn.handshake_rx = None;
-            conn.handshake_timeout(now)?;
-        }
-        if !is_handshake_completed_before && conn.is_handshake_completed() {
-            messages.push(EndpointEvent::HandshakeComplete)
-        }
-        Ok(())
-    }
-
     /// Process an incoming UDP datagram
     pub fn read(
         &mut self,
@@ -256,7 +207,11 @@ impl Endpoint {
         // Handle packet on existing association, if any
         let mut messages = vec![];
         if let Some(conn) = self.connections.get_mut(&remote) {
-            let result = Self::read_into(conn, now, &data, &mut messages);
+            let was_completed = conn.is_handshake_completed();
+            let result = conn.read(now, &data);
+            if !was_completed && conn.is_handshake_completed() {
+                messages.push(EndpointEvent::HandshakeComplete);
+            }
             // Whatever the outcome, deliver the data that arrived and send what the connection
             // queued: an alert in reply to the peer's (its close_notify, or a fatal alert) has to
             // go out even though this read is ending in an error.
@@ -310,24 +265,20 @@ impl Endpoint {
     /// Fails if the handshake has exhausted its retransmissions.
     pub fn handle_timeout(&mut self, remote: SocketAddr, now: Instant) -> Result<()> {
         if let Some(conn) = self.connections.get_mut(&remote) {
-            if let Some(current_retransmit_timer) = &self
-                .retransmission
-                .timer_deadline(conn.current_retransmit_timer)
-                && now >= *current_retransmit_timer
-            {
-                if conn.current_retransmit_timer.take().is_some() && !conn.is_handshake_completed()
-                {
-                    conn.handshake_timeout(now)?;
-                }
-                while let Some(payload) = conn.outgoing_raw_packet() {
-                    self.transmits.push_back(TransportMessage::new(
-                        now,
-                        TransportContext::new(self.local_addr, remote, self.transport_protocol),
-                        payload,
-                    ));
-                }
+            let deadline = self.retransmission.timer_deadline(conn.poll_timeout());
+            if deadline.is_none_or(|deadline| now < deadline) {
+                return Ok(());
             }
-            Ok(())
+            let result = conn.handle_timeout(now);
+            // A connection that fails may still have an alert to send.
+            while let Some(payload) = conn.outgoing_raw_packet() {
+                self.transmits.push_back(TransportMessage::new(
+                    now,
+                    TransportContext::new(self.local_addr, remote, self.transport_protocol),
+                    payload,
+                ));
+            }
+            result
         } else {
             Err(Error::InvalidRemoteAddress(remote))
         }
@@ -336,8 +287,7 @@ impl Endpoint {
     /// When `remote`'s association next needs [`Self::handle_timeout`].
     pub fn poll_timeout(&self, remote: &SocketAddr) -> Option<Instant> {
         if let Some(conn) = self.connections.get(remote) {
-            self.retransmission
-                .timer_deadline(conn.current_retransmit_timer)
+            self.retransmission.timer_deadline(conn.poll_timeout())
         } else {
             None
         }
@@ -347,6 +297,7 @@ impl Endpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::alert::{AlertDescription, AlertLevel};
     use crate::cipher_suite::CipherSuiteId;
     use crate::config::ConfigBuilder;
     use crate::conn::DEFAULT_MAXIMUM_RETRANSMIT_NUMBER;
@@ -971,6 +922,36 @@ mod tests {
             transfer(&mut server, &mut client, server_addr()),
             Err(Error::ErrVerifyDataMismatch)
         ));
+        Ok(())
+    }
+
+    /// A handshake that ends by a timeout can have an alert for the peer, which has to go out even
+    /// though the timeout is reported as an error.
+    #[test]
+    fn a_timeout_that_fails_still_sends_what_is_queued() -> Result<()> {
+        let provider =
+            crypto::default_provider().map_err(|error| Error::Crypto(error.to_string()))?;
+        let config = ConfigBuilder::default()
+            .with_crypto_provider(provider)
+            .with_insecure_skip_verify(true)
+            .with_maximum_retransmit_number(0)
+            .build(true, None)?;
+        let mut client = Endpoint::new(client_addr(), TransportProtocol::UDP, None);
+        client.connect(Instant::now(), server_addr(), Arc::new(config), None)?;
+        while client.poll_transmit().is_some() {}
+        client
+            .connections
+            .get_mut(&server_addr())
+            .expect("the client is connecting")
+            .notify(AlertLevel::Fatal, AlertDescription::HandshakeFailure);
+
+        let deadline = client
+            .poll_timeout(&server_addr())
+            .expect("the ClientHello is waiting for an answer");
+        assert!(client.handle_timeout(server_addr(), deadline).is_err());
+        let alert = client.poll_transmit().expect("the alert is sent");
+        assert_eq!(alert.message[0], 21);
+        assert_eq!(client.poll_timeout(&server_addr()), None);
         Ok(())
     }
 

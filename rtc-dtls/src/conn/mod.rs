@@ -504,7 +504,82 @@ impl DTLSConn {
         self.handshake_completed_at.is_some()
     }
 
-    /// Feeds one received datagram into the connection.
+    /// Feeds one received datagram into the connection, and goes on with the handshake.
+    ///
+    /// What there is to send, an alert included, comes from [`Self::outgoing_raw_packet`]
+    /// whether or not this fails.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a record is malformed, the peer sent a fatal alert or closed the connection, or
+    /// the handshake cannot go on.
+    pub fn read(&mut self, now: Instant, buf: &[u8]) -> Result<()> {
+        self.read_records(buf)?;
+        if !self.is_handshake_completed() {
+            self.handshake(now)?;
+            // Drain any queued future-epoch packets (e.g. Finished that arrived
+            // before ChangeCipherSpec bumped remote_epoch). If draining sets
+            // handshake_rx, run handshake() again so the FSM can advance.
+            let is_handshake = self.handle_incoming_queued_packets()?;
+            if is_handshake && !self.is_handshake_completed() {
+                self.handshake(now)?;
+            }
+        } else if self.received_handshake_in_last_datagram {
+            // RFC 6347 4.2.4: this datagram carried an authenticated repeat of the peer's
+            // Finished, so our final flight may have been lost and has to be sent again.
+            // The gate is this datagram's accepted handshake record, not
+            // the sticky `handshake_rx` flag, so ordinary post-handshake application data can
+            // never provoke a spurious flight (certificate included, for a client). The
+            // association is complete, so the FSM above is skipped, and `send()` never arms
+            // `current_retransmit_timer` on the completed path, so `handle_timeout` cannot fire
+            // for it either. `handshake_timeout`'s Finished branch regenerates the flight — with
+            // fresh record sequence numbers, since a verbatim replay would be dropped by the
+            // peer's replay window (4.1.2.6) — during the recovery window.
+            // Clear `handshake_rx` first so
+            // that retransmission re-sends the buffered flight instead of re-parsing the whole
+            // transcript in `finish()`.
+            self.handshake_rx = None;
+            self.handshake_timeout(now)?;
+        }
+        Ok(())
+    }
+
+    /// When the connection next needs [`Self::handle_timeout`].
+    pub fn poll_timeout(&self) -> Option<Instant> {
+        self.current_retransmit_timer
+    }
+
+    /// Does what is due at `now`: sends the last handshake flight again if the peer has not
+    /// answered it in time.
+    ///
+    /// What there is to send comes from [`Self::outgoing_raw_packet`] whether or not this fails.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the handshake has exhausted its retransmissions.
+    pub fn handle_timeout(&mut self, now: Instant) -> Result<()> {
+        if self.poll_timeout().is_none_or(|deadline| now < deadline) {
+            return Ok(());
+        }
+        self.current_retransmit_timer = None;
+        if self.is_handshake_completed() {
+            return Ok(());
+        }
+        self.handshake_timeout(now)
+    }
+
+    /// Starts the retransmission timer again from `now`, if it runs.
+    pub(crate) fn restart_retransmit_timer(&mut self, now: Instant) {
+        // If the new deadline overflows, keep the previous timer. The
+        // driver can then observe the error through handle_timeout.
+        if self.current_retransmit_timer.is_some()
+            && let Ok(deadline) = self.retransmit_deadline(now)
+        {
+            self.current_retransmit_timer = Some(deadline);
+        }
+    }
+
+    /// Takes in the records of one received datagram.
     ///
     /// Records whether this datagram carried a handshake record in
     /// `received_handshake_in_last_datagram`, which a completed association uses to tell an
@@ -513,7 +588,7 @@ impl DTLSConn {
     /// # Errors
     ///
     /// Fails if the record is malformed or fails authentication.
-    pub fn read(&mut self, buf: &[u8]) -> Result<()> {
+    fn read_records(&mut self, buf: &[u8]) -> Result<()> {
         // Per RFC 6347: buffer future-epoch packets only until Finished is received
         // (i.e. until handshake completes). After that, discard them.
         let enqueue = !self.is_handshake_completed();
