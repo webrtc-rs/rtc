@@ -11,6 +11,7 @@ use crypto::RTCCryptoProvider;
 use crypto::SecretVec;
 use rkyv::{Archive, Deserialize, Serialize};
 use shared::error::*;
+use std::fmt;
 use std::io::{BufWriter, Cursor};
 use std::sync::Arc;
 
@@ -68,7 +69,7 @@ pub(crate) struct Established13 {
     pub(crate) exporter_secret: SecretVec,
 }
 
-#[derive(Archive, Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Archive, Serialize, Deserialize, PartialEq)]
 struct SerializedState {
     local_epoch: u16,
     remote_epoch: u16,
@@ -81,6 +82,41 @@ struct SerializedState {
     peer_certificates: Vec<Vec<u8>>,
     identity_hint: Vec<u8>,
     is_client: bool,
+}
+
+/// Prints only the length of the master secret, so that it does not end up in a log.
+impl fmt::Debug for SerializedState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            local_epoch,
+            remote_epoch,
+            local_random,
+            remote_random,
+            cipher_suite_id,
+            master_secret,
+            sequence_number,
+            srtp_protection_profile,
+            peer_certificates,
+            identity_hint,
+            is_client,
+        } = self;
+        f.debug_struct("SerializedState")
+            .field("local_epoch", local_epoch)
+            .field("remote_epoch", remote_epoch)
+            .field("local_random", local_random)
+            .field("remote_random", remote_random)
+            .field("cipher_suite_id", cipher_suite_id)
+            .field(
+                "master_secret",
+                &format_args!("[REDACTED; {} bytes]", master_secret.len()),
+            )
+            .field("sequence_number", sequence_number)
+            .field("srtp_protection_profile", srtp_protection_profile)
+            .field("peer_certificates", peer_certificates)
+            .field("identity_hint", identity_hint)
+            .field("is_client", is_client)
+            .finish()
+    }
 }
 
 impl State {
@@ -401,6 +437,27 @@ impl State {
 #[cfg(all(test, any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_does_not_print_the_master_secret() {
+        let state = SerializedState {
+            local_epoch: 1,
+            remote_epoch: 1,
+            local_random: [0; HANDSHAKE_RANDOM_LENGTH],
+            remote_random: [0; HANDSHAKE_RANDOM_LENGTH],
+            cipher_suite_id: 0xc02b,
+            master_secret: vec![201; 48],
+            sequence_number: 7,
+            srtp_protection_profile: 1,
+            peer_certificates: vec![],
+            identity_hint: vec![],
+            is_client: true,
+        };
+        let text = format!("{state:?}");
+        assert!(!text.contains("201"), "{text}");
+        assert!(text.contains("master_secret: [REDACTED; 48 bytes]"));
+        assert!(text.contains("sequence_number: 7"));
+    }
 
     #[test]
     fn exports_keying_material_with_the_randoms_in_the_same_order_on_both_sides() -> Result<()> {

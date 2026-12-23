@@ -138,6 +138,7 @@ evidence = "scenario assertions in the named integration function"
 "chrome_msid_without_appdata::msid_new_ssrc" = { id = "api/chrome_msid_without_appdata/msid_new_ssrc", capabilities = [], risk = false }
 "chrome_msid_without_appdata::msid_reordered" = { id = "api/chrome_msid_without_appdata/msid_reordered", capabilities = [], risk = false }
 "chrome_packet_loss::loss_browser" = { id = "api/chrome_packet_loss/loss_browser", capabilities = [], risk = false }
+"chrome_packet_loss::loss_rtc" = { id = "api/chrome_packet_loss/loss_rtc", capabilities = [], risk = false }
 "chrome_play_from_disk_remote_first::disk_after" = { id = "api/chrome_play_from_disk_remote_first/disk_after", capabilities = [], risk = false }
 "chrome_play_from_disk_vpx::disk_before" = { id = "api/chrome_play_from_disk_vpx/disk_before", capabilities = [], risk = false }
 "chrome_reflect_browser_to_rtc::reflect_browser" = { id = "api/chrome_reflect_browser_to_rtc/reflect_browser", capabilities = [], risk = false }

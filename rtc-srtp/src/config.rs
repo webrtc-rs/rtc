@@ -1,11 +1,12 @@
 use crate::{option::*, protection_profile::*};
 use shared::error::{Error, Result};
+use std::fmt;
 
 /// RFC 5764 exporter label used to derive SRTP master keys and salts from DTLS.
 pub const LABEL_EXTRACTOR_DTLS_SRTP: &str = "EXTRACTOR-dtls_srtp";
 
 /// SessionKeys bundles the keys required to setup an SRTP session
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Clone)]
 #[non_exhaustive]
 pub struct SessionKeys {
     /// The master key used to protect outbound packets.
@@ -16,6 +17,28 @@ pub struct SessionKeys {
     pub remote_master_key: Vec<u8>,
     /// The master salt used to unprotect inbound packets.
     pub remote_master_salt: Vec<u8>,
+}
+
+/// Prints the lengths only, so that the keys do not end up in a log.
+impl fmt::Debug for SessionKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            local_master_key,
+            local_master_salt,
+            remote_master_key,
+            remote_master_salt,
+        } = self;
+        let mut out = f.debug_struct("SessionKeys");
+        for (name, value) in [
+            ("local_master_key", local_master_key),
+            ("local_master_salt", local_master_salt),
+            ("remote_master_key", remote_master_key),
+            ("remote_master_salt", remote_master_salt),
+        ] {
+            out.field(name, &format_args!("[REDACTED; {} bytes]", value.len()));
+        }
+        out.finish()
+    }
 }
 
 /// Config is used to configure a session.
@@ -194,5 +217,22 @@ mod tests {
             server.keys.local_master_salt
         );
         Ok(())
+    }
+
+    #[test]
+    fn debug_does_not_print_the_keys() {
+        let keys = SessionKeys {
+            local_master_key: vec![201; 16],
+            local_master_salt: vec![202; 14],
+            remote_master_key: vec![203; 16],
+            remote_master_salt: vec![],
+        };
+        for text in [format!("{keys:?}"), format!("{keys:#?}")] {
+            for byte in ["201", "202", "203"] {
+                assert!(!text.contains(byte), "{text}");
+            }
+            assert!(text.contains("local_master_key: [REDACTED; 16 bytes]"));
+            assert!(text.contains("remote_master_salt: [REDACTED; 0 bytes]"));
+        }
     }
 }

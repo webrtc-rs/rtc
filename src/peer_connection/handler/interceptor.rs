@@ -143,7 +143,7 @@ impl<'a> InterceptorHandler<'a> {
 
                         stream.on_rtcp_rr_received(
                             report.last_sequence_number as u64,
-                            report.total_lost as u64,
+                            report.total_lost as i64,
                             report.jitter as f64,
                             fraction_lost,
                             0.0, // RTT calculation would require additional tracking

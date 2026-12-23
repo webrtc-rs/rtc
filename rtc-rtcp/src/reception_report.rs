@@ -16,6 +16,9 @@ pub(crate) const JITTER_OFFSET: usize = 12;
 pub(crate) const LAST_SR_OFFSET: usize = 16;
 pub(crate) const DELAY_OFFSET: usize = 20;
 
+const MIN_TOTAL_LOST: i32 = -0x80_0000;
+const MAX_TOTAL_LOST: i32 = 0x7F_FFFF;
+
 /// A ReceptionReport block conveys statistics on the reception of RTP packets
 /// from a single synchronization source.
 #[derive(Debug, PartialEq, Eq, Default, Clone)]
@@ -29,8 +32,12 @@ pub struct ReceptionReport {
     /// number with the binary point at the left edge of the field.
     pub fraction_lost: u8,
     /// The total number of RTP data packets from source SSRC that have
-    /// been lost since the beginning of reception.
-    pub total_lost: u32,
+    /// been lost since the beginning of reception: the number expected less the number received.
+    /// It is negative if there are more duplicates than lost packets (RFC 3550 section 6.4.1).
+    ///
+    /// A packet has 24 bits for it. A number outside -8,388,608 to 8,388,607 is written as the
+    /// nearest of these two (RFC 3550 appendix A.3).
+    pub total_lost: i32,
     /// The least significant 16 bits contain the highest sequence number received
     /// in an RTP data packet from source SSRC, and the most significant 16 bits extend
     /// that sequence number with the corresponding count of sequence number cycles.
@@ -63,7 +70,7 @@ impl ReceptionReport {
     }
 
     /// Sets [`total_lost`](Self::total_lost).
-    pub fn with_total_lost(mut self, total_lost: u32) -> Self {
+    pub fn with_total_lost(mut self, total_lost: i32) -> Self {
         self.total_lost = total_lost;
         self
     }
@@ -161,14 +168,9 @@ impl Marshal for ReceptionReport {
 
         buf.put_u8(self.fraction_lost);
 
-        // pack TotalLost into 24 bits
-        if self.total_lost >= (1 << 25) {
-            return Err(Error::InvalidTotalLost);
-        }
-
-        buf.put_u8(((self.total_lost >> 16) & 0xFF) as u8);
-        buf.put_u8(((self.total_lost >> 8) & 0xFF) as u8);
-        buf.put_u8((self.total_lost & 0xFF) as u8);
+        // A signed number in 24 bits, limited to what fits (RFC 3550 appendix A.3).
+        let total_lost = self.total_lost.clamp(MIN_TOTAL_LOST, MAX_TOTAL_LOST);
+        buf.put_slice(&total_lost.to_be_bytes()[1..]);
 
         buf.put_u32(self.last_sequence_number);
         buf.put_u32(self.jitter);
@@ -216,18 +218,8 @@ impl Unmarshal for ReceptionReport {
         let t0 = raw_packet.get_u8();
         let t1 = raw_packet.get_u8();
         let t2 = raw_packet.get_u8();
-        // TODO: The type of `total_lost` should be `i32`, per the RFC:
-        // The total number of RTP data packets from source SSRC_n that have
-        // been lost since the beginning of reception.  This number is
-        // defined to be the number of packets expected less the number of
-        // packets actually received, where the number of packets received
-        // includes any which are late or duplicates.  Thus, packets that
-        // arrive late are not counted as lost, and the loss may be negative
-        // if there are duplicates.  The number of packets expected is
-        // defined to be the extended last sequence number received, as
-        // defined next, less the initial sequence number received.  This may
-        // be calculated as shown in Appendix A.3.
-        let total_lost = (t2 as u32) | (t1 as u32) << 8 | (t0 as u32) << 16;
+        // A signed number in 24 bits (RFC 3550 section 6.4.1): the shift back extends the sign.
+        let total_lost = i32::from_be_bytes([t0, t1, t2, 0]) >> 8;
 
         let last_sequence_number = raw_packet.get_u32();
         let jitter = raw_packet.get_u32();
@@ -243,5 +235,36 @@ impl Unmarshal for ReceptionReport {
             last_sender_report,
             delay,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn total_lost_is_a_signed_number_in_24_bits() {
+        for (total_lost, bytes, read) in [
+            (0, [0x00, 0x00, 0x00], 0),
+            (12345, [0x00, 0x30, 0x39], 12345),
+            (-1, [0xFF, 0xFF, 0xFF], -1),
+            (0x7F_FFFF, [0x7F, 0xFF, 0xFF], 0x7F_FFFF),
+            (-0x80_0000, [0x80, 0x00, 0x00], -0x80_0000),
+            // Limited to what fits.
+            (0x80_0000, [0x7F, 0xFF, 0xFF], 0x7F_FFFF),
+            (i32::MAX, [0x7F, 0xFF, 0xFF], 0x7F_FFFF),
+            (-0x80_0001, [0x80, 0x00, 0x00], -0x80_0000),
+            (i32::MIN, [0x80, 0x00, 0x00], -0x80_0000),
+        ] {
+            let report = ReceptionReport::default()
+                .with_fraction_lost(0xAB)
+                .with_total_lost(total_lost);
+            let mut data = report.marshal().unwrap();
+            assert_eq!(data[FRACTION_LOST_OFFSET], 0xAB);
+            assert_eq!(data[TOTAL_LOST_OFFSET..LAST_SEQ_OFFSET], bytes);
+            let report = ReceptionReport::unmarshal(&mut data).unwrap();
+            assert_eq!(report.total_lost, read, "{total_lost}");
+            assert_eq!(report.fraction_lost, 0xAB);
+        }
     }
 }

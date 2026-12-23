@@ -216,7 +216,7 @@ pub(super) struct Peer {
     rtp: usize,
     simulcast: bool,
     /// For `loss_browser`: media and RTX packets that arrived, and the media packets among them
-    /// that were dropped before rtc saw them.
+    /// that were dropped before rtc saw them. For `loss_rtc`: the media packets that never went out.
     arrived: [usize; 2],
     dropped: HashSet<u16>,
     dtls: super::Dtls,
@@ -327,7 +327,7 @@ impl Peer {
                 add_track(&mut pc, false, 1002)?;
             }
             "reports_custom" | "reports_default" | "sender_report" | "feedback" | "reflect_rtc"
-            | "reflect_browser" | "exact_echo" => add_track(&mut pc, true, 1001)?,
+            | "loss_rtc" | "reflect_browser" | "exact_echo" => add_track(&mut pc, true, 1001)?,
             "replace" | "replace_renegotiate" | "replace_refused" => {
                 add_track(&mut pc, true, 1001)?
             }
@@ -550,11 +550,24 @@ impl Peer {
         Ok(Value::Null)
     }
 
-    pub fn snapshot(&self) -> Value {
+    pub fn snapshot(&mut self) -> Value {
+        // The loss in Chrome's reports, as in the statistics.
+        let remote_lost = self
+            .pc
+            .get_stats(Instant::now(), StatsSelector::None)
+            .iter()
+            .filter_map(|entry| match entry {
+                RTCStatsReportEntry::RemoteInboundRtp(stream) => {
+                    Some(stream.received_rtp_stream_stats.packets_lost)
+                }
+                _ => None,
+            })
+            .sum::<i64>();
         let counts = self.reports.lock().unwrap();
         json!({"video":self.video_packets,"audio":self.audio_packets,"rtcp":self.rtcp,
             "tracks":self.receivers.len(),"opens":self.opens,"sources":self.sources,"rids":self.rids,"sent":self.sent,"rtp":self.rtp,
             "dropped":self.dropped.len(),"recovered":counts.recovered.len(),"nacks":counts.nacks,"lateNacks":counts.late_nacks,
+            "reportedLost":self.sources.keys().filter_map(|ssrc| counts.reported_lost.get(ssrc)).sum::<i32>(),"remoteLost":remote_lost,
             "sr":counts.sr,"rr":counts.rr,"inboundSR":counts.inbound_sr,"requests":counts.requests,
             "connected":self.connected,"state":self.state.to_string(),"opened":self.opened,"errors":self.errors,"closed":self.closed,"messages":self.messages,"resolved":self.resolved})
     }
@@ -729,7 +742,9 @@ impl Peer {
                     {
                         self.rtp += 1;
                     }
-                    if !self.is_lost_handshake(&packet.message) {
+                    if !self.is_lost_handshake(&packet.message)
+                        && !self.is_lost_video(&packet.message)
+                    {
                         self.socket.send_to(&packet.message, addr).await?;
                     }
                 }
@@ -857,6 +872,21 @@ impl Peer {
         let is_lost = arrived.is_multiple_of(if is_media { 8 } else { 4 });
         if is_lost && is_media {
             self.dropped.insert(u16::from_be_bytes([*a, *b]));
+        }
+        is_lost
+    }
+
+    /// In `loss_rtc`, one video packet in eight never reaches Chrome, however often it is sent again.
+    fn is_lost_video(&mut self, data: &[u8]) -> bool {
+        let [128..192, payload_type, a, b, _, _, _, _, 0, 0, 3, 0xe9, ..] = data else {
+            return false;
+        };
+        let number = u16::from_be_bytes([*a, *b]);
+        let is_lost = self.case == "loss_rtc"
+            && !(64..96).contains(&(payload_type & 0x7f))
+            && number % 8 == 0;
+        if is_lost {
+            self.dropped.insert(number);
         }
         is_lost
     }

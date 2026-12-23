@@ -40,6 +40,9 @@ const snapshot = () => call("snapshot");
 const received = async (kind, field) => [...(await pc.getStats()).values()]
     .filter(s => s.type === "inbound-rtp" && s.kind === kind)
     .reduce((n, s) => n + (s[field] || 0), 0);
+const reported = async type => [...(await pc.getStats()).values()]
+    .filter(s => s.type === type && s.kind === "video")
+    .reduce((n, s) => n + (s.packetsLost || 0), 0);
 const audio = () => received("audio", "packetsReceived");
 const frames = () => received("video", "framesDecoded");
 

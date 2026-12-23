@@ -15,7 +15,7 @@ pub(crate) const PRF_KEY_EXPANSION_LABEL: &str = "key expansion";
 pub(crate) const PRF_VERIFY_DATA_CLIENT_LABEL: &str = "client finished";
 pub(crate) const PRF_VERIFY_DATA_SERVER_LABEL: &str = "server finished";
 
-#[derive(PartialEq, Debug, Clone)]
+#[derive(PartialEq, Clone)]
 pub(crate) struct EncryptionKeys {
     pub(crate) master_secret: Vec<u8>,
     pub(crate) client_mac_key: Vec<u8>,
@@ -26,19 +26,37 @@ pub(crate) struct EncryptionKeys {
     pub(crate) server_write_iv: Vec<u8>,
 }
 
+/// Prints the lengths only, so that the keys do not end up in a log.
+impl fmt::Debug for EncryptionKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            master_secret,
+            client_mac_key,
+            server_mac_key,
+            client_write_key,
+            server_write_key,
+            client_write_iv,
+            server_write_iv,
+        } = self;
+        let mut out = f.debug_struct("EncryptionKeys");
+        for (name, value) in [
+            ("master_secret", master_secret),
+            ("client_mac_key", client_mac_key),
+            ("server_mac_key", server_mac_key),
+            ("client_write_key", client_write_key),
+            ("server_write_key", server_write_key),
+            ("client_write_iv", client_write_iv),
+            ("server_write_iv", server_write_iv),
+        ] {
+            out.field(name, &format_args!("[REDACTED; {} bytes]", value.len()));
+        }
+        out.finish()
+    }
+}
+
 impl fmt::Display for EncryptionKeys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = "EncryptionKeys:\n".to_string();
-
-        out += format!("- master_secret: {:?}\n", self.master_secret).as_str();
-        out += format!("- client_mackey: {:?}\n", self.client_mac_key).as_str();
-        out += format!("- server_mackey: {:?}\n", self.server_mac_key).as_str();
-        out += format!("- client_write_key: {:?}\n", self.client_write_key).as_str();
-        out += format!("- server_write_key: {:?}\n", self.server_write_key).as_str();
-        out += format!("- client_write_iv: {:?}\n", self.client_write_iv).as_str();
-        out += format!("- server_write_iv: {:?}\n", self.server_write_iv).as_str();
-
-        write!(f, "{out}")
+        write!(f, "{self:?}")
     }
 }
 

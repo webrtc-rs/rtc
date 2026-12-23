@@ -196,10 +196,6 @@ pub enum Error {
     /// Wrong marshal size.
     #[error("Wrong marshal size")]
     WrongMarshalSize,
-    /// Packet lost exceeds maximum amount of packets
-    /// that can possibly be lost.
-    #[error("Invalid total lost count")]
-    InvalidTotalLost,
     /// Packet contains an invalid header.
     #[error("Invalid header")]
     InvalidHeader,

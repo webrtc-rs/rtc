@@ -169,6 +169,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `ReceptionReport::total_lost` and `with_total_lost` of `rtc-rtcp` are `i32`, as the loss
+  is negative if a receiver got more duplicates than it lost packets (RFC 3550 §6.4.1). A number that
+  does not fit into the 24 bits of the packet is written as the nearest one that does, and
+  `Error::InvalidTotalLost` is gone.
 - **BREAKING:** `DTLSConn::write` of `rtc-dtls` takes the time.
 - **BREAKING:** `rtc-dtls` names a signature scheme by its 16-bit code point, as DTLS 1.3 does
   ([#149](https://github.com/webrtc-rs/rtc/issues/149)). `SignatureScheme` has `Unknown` for others
@@ -358,6 +362,9 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 
 ### Fixed
 
+- A remote that reports a loss of -1 no longer appears with 16,777,215 lost packets in the statistics.
+- `ReceiverReportInterceptor` reports at most 8,388,607 lost packets, the most that fits. A stream that
+  lost more reported a negative number.
 - The alert of a DTLS handshake that times out is sent at once, not with the next packet.
 - A DTLS 1.2 client no longer ends the handshake when the answer to its first ClientHello arrives in
   pieces or out of order, from a server that does not ask for a cookie.
@@ -808,6 +815,10 @@ tables and methodology.
 
 ### Security
 
+- `Debug` no longer prints secrets: the keys and salts of `SessionKeys` in `rtc-srtp`, the credential of
+  `RTCIceServer`, and so of `RTCConfiguration`, and the passwords of `RTCIceParameters` and of `Url` in
+  `rtc-ice`. Logs of an application that printed one of them with an earlier version contain the
+  secrets.
 - An SCTP receiver counts at most its receive buffer plus two `max_message_size` of incomplete
   messages against the receive buffer, each chunk at least 256 bytes. A message that would take
   more aborts the association with an Out of Resource cause (`ErrOutOfResource`). Received DATA

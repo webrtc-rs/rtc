@@ -6,7 +6,7 @@ use rtc::{
     shared::error::Error,
 };
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -22,6 +22,8 @@ pub struct Reports {
     /// Requests for lost packets, and those for packets that were back already.
     pub nacks: usize,
     pub late_nacks: usize,
+    /// The loss in the last report rtc sent, by SSRC.
+    pub reported_lost: HashMap<u32, i32>,
 }
 
 pub fn keyframe(pkt: &dyn rtcp::Packet) -> bool {
@@ -92,6 +94,9 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Observer {
                     && !rr.reports.is_empty()
                 {
                     counts.rr += 1;
+                    for report in &rr.reports {
+                        counts.reported_lost.insert(report.ssrc, report.total_lost);
+                    }
                 }
                 if let Some(nack) = pkt
                     .as_any()

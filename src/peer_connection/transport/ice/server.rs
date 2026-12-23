@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 use shared::error::{Error, Result};
 
@@ -10,7 +11,7 @@ use shared::error::{Error, Result};
 /// * [W3C]
 ///
 /// [W3C]: https://www.w3.org/TR/webrtc/#dom-rtciceserver
-#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Hash)]
+#[derive(Default, Clone, PartialEq, Serialize, Deserialize, Hash)]
 #[non_exhaustive]
 pub struct RTCIceServer {
     /// The URLs representing the STUN or TURN servers.
@@ -19,6 +20,27 @@ pub struct RTCIceServer {
     pub username: String,
     /// The credential (password or token) to use when authenticating with a TURN server.
     pub credential: String,
+}
+
+/// Prints `[REDACTED]` for the credential, so that it does not end up in a log.
+impl fmt::Debug for RTCIceServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            urls,
+            username,
+            credential,
+        } = self;
+        let credential = if credential.is_empty() {
+            ""
+        } else {
+            "[REDACTED]"
+        };
+        f.debug_struct("RTCIceServer")
+            .field("urls", urls)
+            .field("username", username)
+            .field("credential", &credential)
+            .finish()
+    }
 }
 
 impl RTCIceServer {
@@ -85,6 +107,21 @@ impl RTCIceServer {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn debug_does_not_print_the_credential() {
+        let server = RTCIceServer::default()
+            .with_urls(vec!["turn:example.org".to_owned()])
+            .with_username("alice".to_owned())
+            .with_credential("wonderland".to_owned());
+        let text = format!("{server:?}");
+        assert!(!text.contains("wonderland"), "{text}");
+        assert!(text.contains("alice") && text.contains("[REDACTED]"));
+
+        // A missing credential can still be seen.
+        let text = format!("{:?}", server.with_credential(String::new()));
+        assert!(text.contains("credential: \"\""), "{text}");
+    }
 
     #[test]
     fn test_ice_server_validate_success() {

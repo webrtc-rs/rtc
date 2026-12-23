@@ -140,3 +140,22 @@ fn test_parse_url_failure() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_debug_does_not_print_the_password() {
+    let mut url = Url {
+        scheme: SchemeType::Turn,
+        host: "example.org".to_owned(),
+        port: 3478,
+        username: "alice".to_owned(),
+        password: "wonderland".to_owned(),
+        proto: ProtoType::Udp,
+    };
+    let text = format!("{url:?}");
+    assert!(!text.contains("wonderland"), "{text}");
+    assert!(text.contains("alice") && text.contains("[REDACTED]"));
+
+    // A missing password can still be seen.
+    url.password.clear();
+    assert!(format!("{url:?}").contains("password: \"\""));
+}
