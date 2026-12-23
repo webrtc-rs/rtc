@@ -84,3 +84,21 @@ fn test_attr_type_range() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_attributes_get_returns_the_first_of_a_type() {
+    let attribute = |typ, value: &[u8]| RawAttribute {
+        typ,
+        value: value.to_vec(),
+        ..Default::default()
+    };
+    let attributes = Attributes::new(vec![
+        attribute(ATTR_DATA, b"first"),
+        attribute(ATTR_DATA, b"second"),
+    ]);
+    assert_eq!(
+        attributes.get(ATTR_DATA),
+        Some(attribute(ATTR_DATA, b"first"))
+    );
+    assert_eq!(attributes.get(ATTR_SOFTWARE), None);
+}

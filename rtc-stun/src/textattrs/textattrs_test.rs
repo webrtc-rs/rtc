@@ -21,8 +21,7 @@ fn test_software_get_from() -> Result<()> {
     let software = TextAttribute::get_from_as(&m, ATTR_SOFTWARE)?;
     assert_eq!(software.to_string(), v, "Expected {v}, got {software}.");
 
-    let (s_attr, ok) = m.attributes.get(ATTR_SOFTWARE);
-    assert!(ok, "sowfware attribute should be found");
+    let s_attr = m.attributes.get(ATTR_SOFTWARE).expect("the attribute");
 
     let s = s_attr.to_string();
     assert!(s.starts_with("SOFTWARE:"), "bad string representation {s}");
@@ -176,8 +175,7 @@ fn test_realm_get_from() -> Result<()> {
     let r = TextAttribute::get_from_as(&m, ATTR_REALM)?;
     assert_eq!(r.to_string(), v, "Expected {v}, got {r}.");
 
-    let (r_attr, ok) = m.attributes.get(ATTR_REALM);
-    assert!(ok, "realm attribute should be found");
+    let r_attr = m.attributes.get(ATTR_REALM).expect("the attribute");
 
     let s = r_attr.to_string();
     assert!(s.starts_with("REALM:"), "bad string representation {s}");
@@ -249,8 +247,7 @@ fn test_nonce_get_from() -> Result<()> {
     let r = TextAttribute::get_from_as(&m, ATTR_NONCE)?;
     assert_eq!(r.to_string(), v, "Expected {v}, got {r}.");
 
-    let (r_attr, ok) = m.attributes.get(ATTR_NONCE);
-    assert!(ok, "realm attribute should be found");
+    let r_attr = m.attributes.get(ATTR_NONCE).expect("the attribute");
 
     let s = r_attr.to_string();
     assert!(s.starts_with("NONCE:"), "bad string representation {s}");
