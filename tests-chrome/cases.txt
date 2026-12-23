@@ -1,3 +1,5 @@
+chrome_audio_red::red_browser
+chrome_audio_red::red_rtc
 chrome_codec_preferences::prefs_answer
 chrome_codec_preferences::prefs_browser
 chrome_codec_preferences::prefs_bundle

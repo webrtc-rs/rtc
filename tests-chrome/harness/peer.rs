@@ -15,7 +15,7 @@ use rtc::{
         RTCPeerConnection, RTCPeerConnectionBuilder,
         configuration::{
             interceptor_registry::register_default_interceptors,
-            media_engine::MediaEngine,
+            media_engine::{MIME_TYPE_RED, MediaEngine},
             setting_engine::{IceSpedMode, SettingEngineBuilder},
         },
         event::{RTCDataChannelEvent, RTCErrorDetailType, RTCPeerConnectionEvent, RTCTrackEvent},
@@ -26,6 +26,11 @@ use rtc::{
             CandidateConfig, CandidateHostConfig, RTCIceCandidate, RTCIceCandidateInit,
             RTCIceCandidateType, RTCIceSpedOutcome,
         },
+    },
+    rtp::{
+        codec::red::{RedPayloader, depacketize_packet},
+        packetizer::{Packetizer, new_packetizer},
+        sequence::new_fixed_sequencer,
     },
     rtp_transceiver::{
         RTCRtpReceiverId, RTCRtpTransceiverDirection as Dir, RTCRtpTransceiverId,
@@ -46,6 +51,16 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::net::UdpSocket;
+
+fn red_and_opus_pts(codecs: &[RTCRtpCodecParameters]) -> Option<(u8, u8)> {
+    let find = |mime: &str| {
+        codecs
+            .iter()
+            .find(|c| c.rtp_codec.mime_type.eq_ignore_ascii_case(mime))
+            .map(|c| c.payload_type)
+    };
+    Some((find(MIME_TYPE_RED)?, find("audio/opus")?))
+}
 
 fn add_track(pc: &mut RTCPeerConnection, video: bool, ssrc: u32) -> Result<()> {
     pc.add_track(track("stream", &format!("track{ssrc}"), video, ssrc))?;
@@ -221,6 +236,11 @@ pub(super) struct Peer {
     /// go out, or not at first.
     arrived: [usize; 2],
     dropped: HashSet<u16>,
+    /// For `red_browser` / `red_rtc`: RFC 2198 packetizer, seen `(pt, ts)` set, and counters.
+    red_packetizer: Option<Box<dyn Packetizer>>,
+    red_seen: HashSet<(u8, u32)>,
+    red_primary: usize,
+    red_recovered: usize,
     dtls: super::Dtls,
     handshake_datagrams: usize,
 }
@@ -259,6 +279,20 @@ impl Peer {
             )?;
         } else {
             me.register_default_codecs()?;
+            if matches!(case, "red_browser" | "red_rtc") {
+                me.register_codec(
+                    RTCRtpCodecParameters::default()
+                        .with_rtp_codec(
+                            RTCRtpCodec::default()
+                                .with_mime_type(MIME_TYPE_RED.into())
+                                .with_clock_rate(48000)
+                                .with_channels(2)
+                                .with_sdp_fmtp_line("111/111".into()),
+                        )
+                        .with_payload_type(63),
+                    RtpCodecKind::Audio,
+                )?;
+            }
         }
         if case.ends_with("layers") || case == "three_tracks" || case.starts_with("msid_") {
             for ext in ["mid", "rtp-stream-id", "repaired-rtp-stream-id"] {
@@ -343,6 +377,27 @@ impl Peer {
             "disk_before" => {
                 add_track(&mut pc, true, 1001)?;
                 add_track(&mut pc, false, 1002)?;
+            }
+            "red_rtc" => {
+                pc.add_track(MediaStreamTrack::new(
+                    "stream".into(),
+                    "track1002".into(),
+                    "track1002".into(),
+                    RtpCodecKind::Audio,
+                    vec![
+                        RTCRtpEncodingParameters::default()
+                            .with_rtp_coding_parameters(
+                                RTCRtpCodingParameters::default().with_ssrc(1002),
+                            )
+                            .with_codec(
+                                RTCRtpCodec::default()
+                                    .with_mime_type(MIME_TYPE_RED.into())
+                                    .with_clock_rate(48000)
+                                    .with_channels(2)
+                                    .with_sdp_fmtp_line("111/111".into()),
+                            ),
+                    ],
+                ))?;
             }
             "reports_custom" | "reports_default" | "sender_report" | "feedback" | "reflect_rtc"
             | "loss_rtc" | "reflect_browser" | "exact_echo" => add_track(&mut pc, true, 1001)?,
@@ -482,6 +537,10 @@ impl Peer {
             simulcast: false,
             arrived: [0; 2],
             dropped: HashSet::new(),
+            red_packetizer: None,
+            red_seen: HashSet::new(),
+            red_primary: 0,
+            red_recovered: 0,
             dtls,
             handshake_datagrams: 0,
         })
@@ -604,6 +663,7 @@ impl Peer {
             "tracks":self.receivers.len(),"opens":self.opens,"sources":self.sources,"rids":self.rids,"sent":self.sent,"rtp":self.rtp,
             "dropped":self.dropped.len(),"recovered":counts.recovered.len(),"nacks":counts.nacks,"lateNacks":counts.late_nacks,
             "reportedLost":self.sources.keys().filter_map(|ssrc| counts.reported_lost.get(ssrc)).sum::<i32>(),"remoteLost":remote_lost,"stats":stats,
+            "redPrimary":self.red_primary,"redRecovered":self.red_recovered,
             "sr":counts.sr,"rr":counts.rr,"inboundSR":counts.inbound_sr,"requests":counts.requests,
             "connected":self.connected,"state":self.state.to_string(),"opened":self.opened,"errors":self.errors,"closed":self.closed,"messages":self.messages,"resolved":self.resolved})
     }
@@ -687,7 +747,7 @@ impl Peer {
                             .receivers
                             .get(&track)
                             .context("RTP before track opened")?;
-                        let receiver = self.pc.rtp_receiver(id).context("missing receiver")?;
+                        let mut receiver = self.pc.rtp_receiver(id).context("missing receiver")?;
                         let video = receiver.track().kind() == RtpCodecKind::Video;
                         let ssrc = packet.header.ssrc;
                         *self.sources.entry(ssrc).or_default() += 1;
@@ -709,6 +769,32 @@ impl Peer {
                             self.video_packets += 1;
                         } else {
                             self.audio_packets += 1;
+                            if self.case == "red_browser" {
+                                let (red_pt, opus_pt) = red_and_opus_pts(
+                                    &receiver.get_parameters().rtp_parameters.codecs,
+                                )
+                                .context("missing negotiated audio/red or audio/opus")?;
+                                ensure!(
+                                    packet.header.payload_type == red_pt,
+                                    "expected RED PT {red_pt}, got {}",
+                                    packet.header.payload_type
+                                );
+                                for block in depacketize_packet(&packet)? {
+                                    if block.payload_type != opus_pt
+                                        || !self
+                                            .red_seen
+                                            .insert((block.payload_type, block.timestamp))
+                                    {
+                                        continue;
+                                    }
+                                    ensure!(!block.payload.is_empty(), "empty Opus RED block");
+                                    if block.is_primary {
+                                        self.red_primary += 1;
+                                    } else {
+                                        self.red_recovered += 1;
+                                    }
+                                }
+                            }
                         }
                         if let Some(rec) = &mut self.recording {
                             rec.push(video, &packet)?;
@@ -773,13 +859,19 @@ impl Peer {
                     }
                 } else if addr.ip().is_loopback() {
                     // Version 2, and not RTCP (RFC 5761 section 4), whose headers are readable.
-                    if let [128..192, payload_type, ..] = packet.message[..]
-                        && !(64..96).contains(&(payload_type & 0x7f))
-                    {
+                    let is_rtp = matches!(packet.message[..], [128..192, payload_type, ..] if !(64..96).contains(&(payload_type & 0x7f)));
+                    if is_rtp {
                         self.rtp += 1;
                     }
+                    // For `red_rtc`, drop every 5th outbound RED RTP packet after warmup so Chrome
+                    // must recover lost Opus frames from the redundant blocks we send.
+                    let drop_outbound_red = self.case == "red_rtc"
+                        && is_rtp
+                        && self.rtp > 5
+                        && self.rtp.is_multiple_of(5);
                     if !self.is_lost_handshake(&packet.message)
                         && !self.is_lost_video(&packet.message)
+                        && !drop_outbound_red
                     {
                         self.socket.send_to(&packet.message, addr).await?;
                     }
@@ -807,6 +899,32 @@ impl Peer {
             };
             let video = ssrc != 1002;
             if video && self.playback.is_none() && !seq.is_multiple_of(5) {
+                continue;
+            }
+            if self.case == "red_rtc" {
+                let Some((red_pt, opus_pt)) =
+                    red_and_opus_pts(&sender.get_parameters().rtp_parameters.codecs)
+                else {
+                    continue;
+                };
+                if self.red_packetizer.is_none() {
+                    let payloader = RedPayloader::new(opus_pt)?.with_depth(2);
+                    self.red_packetizer = Some(Box::new(new_packetizer(
+                        now,
+                        1200,
+                        red_pt,
+                        ssrc,
+                        Box::new(payloader),
+                        Box::new(new_fixed_sequencer(1)),
+                        48000,
+                    )));
+                }
+                let packetizer = self.red_packetizer.as_mut().unwrap();
+                let opus = bytes::Bytes::from_static(&[0xf8, 0xff, 0xfe]);
+                for pkt in packetizer.packetize(now, &opus, 960)? {
+                    sender.write_rtp(now, pkt)?;
+                    self.sent += 1;
+                }
                 continue;
             }
             let Some(pt) = sender
@@ -897,13 +1015,16 @@ impl Peer {
     /// be requested more than once. The headers are readable, and the only media is one video
     /// track: what does not have the SSRC of the track is RTX.
     fn is_lost(&mut self, data: &[u8]) -> bool {
-        let [128..192, payload_type, a, b, _, _, _, _, ssrc @ ..] = data else {
+        let [first @ 128..192, payload_type, a, b, _, _, _, _, ssrc @ ..] = data else {
             return false;
         };
         let Some(ssrc) = ssrc.first_chunk() else {
             return false;
         };
-        if (64..96).contains(&(payload_type & 0x7f)) || self.sources.is_empty() {
+        if (64..96).contains(&(payload_type & 0x7f))
+            || self.sources.is_empty()
+            || (self.case == "red_browser" && first & 0x20 != 0)
+        {
             return false;
         }
         let is_media = self.sources.contains_key(&u32::from_be_bytes(*ssrc));
@@ -939,7 +1060,9 @@ impl Peer {
     pub fn receive(&mut self, data: &[u8], peer_addr: std::net::SocketAddr) -> Result<()> {
         use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
         ensure!(peer_addr.ip().is_loopback());
-        if self.is_lost_handshake(data) || self.case == "loss_browser" && self.is_lost(data) {
+        if self.is_lost_handshake(data)
+            || matches!(self.case.as_str(), "loss_browser" | "red_browser") && self.is_lost(data)
+        {
             return Ok(());
         }
         self.pc.handle_read(TaggedBytesMut::new(

@@ -57,6 +57,25 @@ pub trait Payloader: Send + Sync + fmt::Debug {
             None => Ok((0, vec![])),
         }
     }
+    /// Like [`payload_frames`](Self::payload_frames), with the RTP `timestamp` of the first frame
+    /// in `frames`.
+    ///
+    /// Formats whose wire headers carry timestamp offsets relative to the packet timestamp (such
+    /// as RFC 2198 RED) override this so offsets stay aligned with the packetizer's clock across
+    /// [`Packetizer::skip_samples`] and multi-frame batches. By default this delegates to
+    /// [`payload_frames`](Self::payload_frames).
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`payload_frames`](Self::payload_frames).
+    fn payload_frames_at(
+        &mut self,
+        mtu: usize,
+        _timestamp: u32,
+        frames: &[Frame],
+    ) -> Result<(usize, Vec<Bytes>)> {
+        self.payload_frames(mtu, frames)
+    }
     /// Clones this payloader behind a trait object.
     fn clone_to(&self) -> Box<dyn Payloader>;
 }
@@ -208,11 +227,19 @@ impl Packetizer for PacketizerImpl {
     }
 
     fn packetize_frames(&mut self, now: Instant, frames: &[Frame]) -> Result<Vec<Packet>> {
-        // Nothing is numbered before all payloads are made, so an error leaves no gap.
+        // Nothing is numbered or committed before all payloads are made, so an error leaves
+        // neither a sequence/timestamp gap nor partially mutated payloader state.
+        let mut staged = (frames.len() > 1).then(|| self.payloader.clone_to());
+        let payloader: &mut dyn Payloader = match staged.as_deref_mut() {
+            Some(p) => p,
+            None => &mut *self.payloader,
+        };
         let mut groups = vec![];
         let mut rest = frames;
+        let mut elapsed: u32 = 0;
         while !rest.is_empty() {
-            let (count, payloads) = self.payloader.payload_frames(self.mtu - 12, rest)?;
+            let timestamp = self.timestamp.wrapping_add(elapsed);
+            let (count, payloads) = payloader.payload_frames_at(self.mtu - 12, timestamp, rest)?;
             // Payloads with one timestamp can only be the fragments of one frame.
             let several = count > 1 && payloads.len() > 1;
             if count == 0 || count > rest.len() || several {
@@ -225,7 +252,11 @@ impl Packetizer for PacketizerImpl {
             let (taken, left) = rest.split_at(count);
             let samples = taken.iter().fold(0u32, |n, f| n.wrapping_add(f.samples));
             groups.push((payloads, samples));
+            elapsed = elapsed.wrapping_add(samples);
             rest = left;
+        }
+        if let Some(committed) = staged {
+            self.payloader = committed;
         }
 
         let send_time = if self.abs_send_time_ext_id != 0 {

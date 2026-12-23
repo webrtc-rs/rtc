@@ -158,6 +158,10 @@ impl RTCRtpCodec {
             Ok(Box::<rtp::codec::vp9::Vp9Payloader>::default())
         } else if mime_type == MIME_TYPE_OPUS.to_lowercase() {
             Ok(Box::<rtp::codec::opus::OpusPayloader>::default())
+        } else if is_audio_red(self) {
+            let primary_pt =
+                parse_red_primary(&self.sdp_fmtp_line).ok_or(Error::ErrNoPayloaderForCodec)?;
+            Ok(Box::new(rtp::codec::red::RedPayloader::new(primary_pt)?))
         } else if mime_type == MIME_TYPE_G722.to_lowercase()
             || mime_type == MIME_TYPE_PCMU.to_lowercase()
             || mime_type == MIME_TYPE_PCMA.to_lowercase()
@@ -345,6 +349,14 @@ pub(crate) fn with_registered_red_format<'a>(
                 && parse_red_payload_types(&registered.sdp_fmtp_line).is_some()
         })
         .unwrap_or(codec)
+}
+
+/// Parses a homogeneous RFC 2198 `audio/red` `sdp_fmtp_line` (for example `"111/111"` -> `Some(111)`).
+/// Returns `None` if the line is empty, malformed, or names more than one distinct payload type.
+pub(crate) fn parse_red_primary(sdp_fmtp_line: &str) -> Option<PayloadType> {
+    let pts = parse_red_payload_types(sdp_fmtp_line)?;
+    let first = *pts.first()?;
+    pts.iter().all(|&pt| pt == first).then_some(first)
 }
 
 /// Parses the ordered 7-bit payload types named in an RFC 2198 `audio/red` `sdp_fmtp_line`

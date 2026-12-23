@@ -11,6 +11,7 @@ macro_rules! chrome_test {
     };
 }
 
+mod chrome_audio_red;
 mod chrome_codec_preferences;
 mod chrome_data_channels;
 mod chrome_data_channels_close_by_browser;

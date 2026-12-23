@@ -14,6 +14,7 @@ pub mod h264;
 pub mod h265;
 /// Opus payload format ([RFC 7587]), one packet per frame.
 pub mod opus;
+pub mod red;
 /// SMPTE ST 336 (KLV) payload ([RFC 6597]).
 pub mod smpte336m;
 /// VP8 payload format ([RFC 7741]).
