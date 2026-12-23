@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use crate::{
     AeadAlgorithm, BlockCipherAlgorithm, CbcAlgorithm, CryptoAlgorithm, CryptoError, HashAlgorithm,
-    HmacAlgorithm, KeyExchangeAlgorithm, PublicKey, SecretVec, SignatureScheme,
-    StreamCipherAlgorithm, kdf,
+    HmacAlgorithm, KeyExchangeAlgorithm, PublicKey, RecordNumberMaskAlgorithm, SecretVec,
+    SignatureScheme, StreamCipherAlgorithm, kdf,
 };
 
 /// A bundle of cryptographic operations and cryptographically secure randomness.
@@ -145,6 +145,17 @@ pub trait RTCCrypto: Send + Sync {
         )))
     }
 
+    /// Creates a keyed record number mask.
+    fn new_record_number_mask(
+        &self,
+        algorithm: RecordNumberMaskAlgorithm,
+        _key: &[u8],
+    ) -> Result<Box<dyn RecordNumberMask>, CryptoError> {
+        Err(CryptoError::UnsupportedAlgorithm(
+            CryptoAlgorithm::RecordNumberMask(algorithm),
+        ))
+    }
+
     /// Starts a one-shot ephemeral key exchange.
     fn start_key_exchange(
         &self,
@@ -254,6 +265,15 @@ pub trait CbcCipher: Send {
 
     /// Decrypts whole blocks in place without removing padding.
     fn decrypt_blocks(&mut self, iv: &[u8], blocks: &mut [u8]) -> Result<(), CryptoError>;
+}
+
+/// Hides and reveals the record numbers of DTLS 1.3 (RFC 9147 §4.2.3) with a reusable key.
+pub trait RecordNumberMask: Send {
+    /// XORs `number`, the sequence number as it is in the record header, with the mask made from
+    /// `sample`, the first 16 bytes of the ciphertext. Doing it again undoes it.
+    ///
+    /// `number` is 1 or 2 bytes, the two lengths a DTLS 1.3 record header has.
+    fn apply(&mut self, sample: &[u8; 16], number: &mut [u8]) -> Result<(), CryptoError>;
 }
 
 /// Provider-owned one-shot ephemeral key exchange.

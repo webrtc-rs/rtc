@@ -78,6 +78,18 @@ pub enum CbcAlgorithm {
     Aes256Cbc,
 }
 
+/// Algorithms that hide the record number of DTLS 1.3.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecordNumberMaskAlgorithm {
+    /// AES-128, for the AES-128 cipher suites.
+    Aes128,
+    /// AES-256, for the AES-256 cipher suites.
+    Aes256,
+    /// ChaCha20, for ChaCha20-Poly1305.
+    ChaCha20,
+}
+
 /// Ephemeral key-agreement algorithms.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -170,6 +182,8 @@ pub enum CryptoAlgorithm {
     BlockCipher(BlockCipherAlgorithm),
     /// CBC encryption and decryption.
     Cbc(CbcAlgorithm),
+    /// Record number encryption of DTLS 1.3.
+    RecordNumberMask(RecordNumberMaskAlgorithm),
     /// Ephemeral key agreement.
     KeyExchange(KeyExchangeAlgorithm),
     /// Signature verification.

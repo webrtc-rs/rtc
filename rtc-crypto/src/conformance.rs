@@ -3,7 +3,7 @@
 use crate::{
     AeadAlgorithm, BlockCipherAlgorithm, CbcAlgorithm, CryptoAlgorithm, CryptoError, HashAlgorithm,
     HmacAlgorithm, KeyExchangeAlgorithm, PublicKey, PublicKeyEncoding, RTCCrypto,
-    RTCCryptoProvider, SignatureScheme, StreamCipherAlgorithm, kdf,
+    RTCCryptoProvider, RecordNumberMaskAlgorithm, SignatureScheme, StreamCipherAlgorithm, kdf,
 };
 
 /// Exercises the complete initial RTC crypto contract implemented by the built-in providers.
@@ -17,6 +17,7 @@ pub fn assert_provider(provider: &dyn RTCCryptoProvider) {
     assert_block_and_stream_ciphers(provider.crypto());
     assert_cbc(provider.crypto());
     assert_aead(provider.crypto());
+    assert_record_number_mask(provider.crypto());
     assert_key_exchange(provider.crypto());
     assert_signatures(provider.crypto());
     assert_random(provider);
@@ -560,6 +561,62 @@ pub fn assert_aead(crypto: &dyn RTCCrypto) {
             wrong_key_cipher.open_in_place(&[3; 12], b"aad", &mut ciphertext, &valid_tag),
             Err(CryptoError::AuthenticationFailed)
         );
+    }
+}
+
+/// Checks the DTLS 1.3 record number mask, for the algorithms the provider supports.
+///
+/// Optional: only DTLS 1.3 needs it.
+pub fn assert_record_number_mask(crypto: &dyn RTCCrypto) {
+    // RFC 9001 A.2 and A.5, whose header protection makes the same mask; AES-256 made by OpenSSL.
+    for (algorithm, key, sample, mask) in [
+        (
+            RecordNumberMaskAlgorithm::Aes128,
+            "9f50449e04a0e810283a1e9933adedd2",
+            "d1b1c98dd7689fb8ec11d242b123dc9b",
+            "437b",
+        ),
+        (
+            RecordNumberMaskAlgorithm::Aes256,
+            "25a282b9e82f06f21f488917a4fc8f1b73573685608597d0efcb076b0ab7a7a4",
+            "d1b1c98dd7689fb8ec11d242b123dc9b",
+            "2c13",
+        ),
+        (
+            RecordNumberMaskAlgorithm::ChaCha20,
+            "25a282b9e82f06f21f488917a4fc8f1b73573685608597d0efcb076b0ab7a7a4",
+            "5e5cd55c41f69080575d7999c25a5bfb",
+            "aefe",
+        ),
+    ] {
+        if !crypto.supports(CryptoAlgorithm::RecordNumberMask(algorithm)) {
+            continue;
+        }
+        let key = bytes(key);
+        let sample: [u8; 16] = bytes(sample).try_into().unwrap();
+        let mask = bytes(mask);
+        let mut cipher = crypto.new_record_number_mask(algorithm, &key).unwrap();
+
+        let mut number = [0; 2];
+        cipher.apply(&sample, &mut number).unwrap();
+        assert_eq!(number.as_slice(), mask);
+        cipher.apply(&sample, &mut number).unwrap();
+        assert_eq!(number, [0; 2], "applying the mask twice must undo it");
+
+        let mut short = [0x5a];
+        cipher.apply(&sample, &mut short).unwrap();
+        assert_eq!(short, [0x5a ^ mask[0]]);
+
+        for number in [&mut [][..], &mut [0; 3][..]] {
+            assert!(matches!(
+                cipher.apply(&sample, number),
+                Err(CryptoError::LengthOutOfRange { .. })
+            ));
+        }
+        assert!(matches!(
+            crypto.new_record_number_mask(algorithm, &key[1..]),
+            Err(CryptoError::InvalidKeyLength { .. })
+        ));
     }
 }
 

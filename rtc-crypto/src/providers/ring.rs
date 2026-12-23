@@ -3,8 +3,9 @@ use crate::common::check_tag_len;
 use crate::{
     ActiveKeyExchange, AeadAlgorithm, AeadCipher, BlockCipherAlgorithm, CbcAlgorithm, CbcCipher,
     CryptoAlgorithm, CryptoError, HashAlgorithm, HmacAlgorithm, KeyExchangeAlgorithm, Mac,
-    PublicKey, PublicKeyEncoding, RTCCrypto, RTCCryptoProvider, RTCRandom, SecretVec,
-    SignatureScheme, SigningKey, StreamCipher, StreamCipherAlgorithm, constant_time_eq,
+    PublicKey, PublicKeyEncoding, RTCCrypto, RTCCryptoProvider, RTCRandom, RecordNumberMask,
+    RecordNumberMaskAlgorithm, SecretVec, SignatureScheme, SigningKey, StreamCipher,
+    StreamCipherAlgorithm, constant_time_eq,
 };
 use ::hmac::{KeyInit as _, Mac as RustCryptoMac};
 use ring::aead;
@@ -85,6 +86,11 @@ impl RTCCrypto for RingCrypto {
             ) | CryptoAlgorithm::BlockCipher(
                 BlockCipherAlgorithm::Aes128 | BlockCipherAlgorithm::Aes256,
             ) | CryptoAlgorithm::Cbc(CbcAlgorithm::Aes256Cbc)
+                | CryptoAlgorithm::RecordNumberMask(
+                    RecordNumberMaskAlgorithm::Aes128
+                        | RecordNumberMaskAlgorithm::Aes256
+                        | RecordNumberMaskAlgorithm::ChaCha20,
+                )
                 | CryptoAlgorithm::KeyExchange(
                     KeyExchangeAlgorithm::P256
                         | KeyExchangeAlgorithm::P384
@@ -197,6 +203,22 @@ impl RTCCrypto for RingCrypto {
         key: &[u8],
     ) -> Result<Box<dyn CbcCipher>, CryptoError> {
         common::new_cbc(algorithm, key)
+    }
+
+    fn new_record_number_mask(
+        &self,
+        algorithm: RecordNumberMaskAlgorithm,
+        key: &[u8],
+    ) -> Result<Box<dyn RecordNumberMask>, CryptoError> {
+        let algorithm = match algorithm {
+            RecordNumberMaskAlgorithm::Aes128 => &aead::quic::AES_128,
+            RecordNumberMaskAlgorithm::Aes256 => &aead::quic::AES_256,
+            RecordNumberMaskAlgorithm::ChaCha20 => &aead::quic::CHACHA20,
+        };
+        common::check_key_len(algorithm.key_len(), key.len())?;
+        let key = aead::quic::HeaderProtectionKey::new(algorithm, key)
+            .map_err(|_| CryptoError::InvalidPrivateKey)?;
+        Ok(Box::new(RingRecordNumberMask { key }))
     }
 
     fn start_key_exchange(
@@ -370,6 +392,22 @@ impl AeadCipher for RingAead {
             )
             .map(|_| ())
             .map_err(|_| CryptoError::AuthenticationFailed)
+    }
+}
+
+/// The mask of a DTLS 1.3 record number is made as QUIC makes that of a packet number: AES-ECB of
+/// the sample, or ChaCha20 with the sample as counter and nonce (RFC 9147 §4.2.3, RFC 9001 §5.4).
+struct RingRecordNumberMask {
+    key: aead::quic::HeaderProtectionKey,
+}
+
+impl RecordNumberMask for RingRecordNumberMask {
+    fn apply(&mut self, sample: &[u8; 16], number: &mut [u8]) -> Result<(), CryptoError> {
+        let mask = self
+            .key
+            .new_mask(sample)
+            .map_err(|_| CryptoError::Provider("record number mask failed".into()))?;
+        common::mask_record_number(&mask, number)
     }
 }
 

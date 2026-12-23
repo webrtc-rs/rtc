@@ -7,6 +7,7 @@ mod algorithm;
 mod error;
 mod kdf;
 mod provider;
+mod record;
 mod secret;
 mod traits;
 
@@ -20,6 +21,7 @@ pub mod conformance;
 pub use algorithm::*;
 pub use error::CryptoError;
 pub use provider::default_provider;
+pub use record::record_nonce;
 pub use secret::SecretVec;
 pub use traits::*;
 
@@ -42,6 +44,7 @@ const _: () = {
         _stream: &dyn StreamCipher,
         _aead: &dyn AeadCipher,
         _cbc: &dyn CbcCipher,
+        _mask: &dyn RecordNumberMask,
         _exchange: &dyn ActiveKeyExchange,
         _signing_key: &dyn SigningKey,
     ) {
