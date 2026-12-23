@@ -214,6 +214,18 @@ impl MediaEngineHeaderExtension {
     }
 }
 
+/// A header extension that was negotiated, from [`MediaEngine::get_header_extension_id`].
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NegotiatedHeaderExtension {
+    /// The id of the extension in the header of an RTP packet.
+    pub id: u16,
+    /// Whether it was negotiated for audio.
+    pub is_audio: bool,
+    /// Whether it was negotiated for video.
+    pub is_video: bool,
+}
+
 /// Media engine managing codecs and RTP capabilities for peer connections.
 ///
 /// MediaEngine defines which audio/video codecs are supported and how they're
@@ -717,23 +729,21 @@ impl MediaEngine {
         }
     }
 
-    /// Returns the negotiated id for a header extension.
-    /// If the Header Extension isn't enabled ok will be false
+    /// Returns the id that a header extension was negotiated with, and for which kinds of media.
+    ///
+    /// `None` if the extension was not negotiated.
     pub fn get_header_extension_id(
         &self,
         extension: RTCRtpHeaderExtensionCapability,
-    ) -> (u16, bool, bool) {
-        if self.negotiated_header_extensions.is_empty() {
-            return (0, false, false);
-        }
-
-        for (id, h) in &self.negotiated_header_extensions {
-            if extension.uri == h.uri {
-                return (*id, h.is_audio, h.is_video);
-            }
-        }
-
-        (0, false, false)
+    ) -> Option<NegotiatedHeaderExtension> {
+        self.negotiated_header_extensions
+            .iter()
+            .find(|(_, negotiated)| negotiated.uri == extension.uri)
+            .map(|(id, negotiated)| NegotiatedHeaderExtension {
+                id: *id,
+                is_audio: negotiated.is_audio,
+                is_video: negotiated.is_video,
+            })
     }
 
     /// clone_to copies any user modifiable state of the MediaEngine
@@ -1525,5 +1535,38 @@ mod register_feedback_test {
 
         assert_eq!(1, count(&me, "transport-cc", ""));
         assert!(me.audio_codecs[0].rtp_codec.rtcp_feedback.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod header_extension_test {
+    use super::*;
+
+    #[test]
+    fn an_extension_has_an_id_once_it_is_negotiated() {
+        let capability = || RTCRtpHeaderExtensionCapability {
+            uri: ::sdp::extmap::SDES_MID_URI.to_owned(),
+        };
+        let mut media_engine = MediaEngine::default();
+        media_engine
+            .register_header_extension(capability(), RtpCodecKind::Video, None)
+            .unwrap();
+        assert_eq!(media_engine.get_header_extension_id(capability()), None);
+
+        media_engine
+            .update_header_extension(7, ::sdp::extmap::SDES_MID_URI, RtpCodecKind::Video)
+            .unwrap();
+        assert_eq!(
+            media_engine.get_header_extension_id(capability()),
+            Some(NegotiatedHeaderExtension {
+                id: 7,
+                is_audio: false,
+                is_video: true,
+            })
+        );
+        let other = RTCRtpHeaderExtensionCapability {
+            uri: ::sdp::extmap::SDES_RTP_STREAM_ID_URI.to_owned(),
+        };
+        assert_eq!(media_engine.get_header_extension_id(other), None);
     }
 }
