@@ -224,6 +224,22 @@ pub(super) struct Peer {
     handshake_datagrams: usize,
 }
 
+/// The JSON of what the `statistics` case compares with Chrome.
+fn stats_json(entry: &RTCStatsReportEntry) -> Option<Value> {
+    match entry {
+        RTCStatsReportEntry::InboundRtp(stats) => serde_json::to_value(stats),
+        RTCStatsReportEntry::OutboundRtp(stats) => serde_json::to_value(stats),
+        RTCStatsReportEntry::RemoteInboundRtp(stats) => serde_json::to_value(stats),
+        RTCStatsReportEntry::RemoteOutboundRtp(stats) => serde_json::to_value(stats),
+        RTCStatsReportEntry::Codec(stats) => serde_json::to_value(stats),
+        RTCStatsReportEntry::Transport(stats) => serde_json::to_value(stats),
+        RTCStatsReportEntry::IceCandidatePair(stats) => serde_json::to_value(stats),
+        RTCStatsReportEntry::LocalCandidate(stats) => serde_json::to_value(stats),
+        _ => return None,
+    }
+    .ok()
+}
+
 impl Peer {
     pub async fn new(case: &str, dtls: super::Dtls, dir: &Path) -> Result<Self> {
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
@@ -348,7 +364,7 @@ impl Peer {
                 add_track(&mut pc, true, 1003)?;
                 set_feedback_preferences(&mut pc, 1, &["transport-cc"])?;
             }
-            "offer_new_type" => {
+            "offer_new_type" | "statistics" => {
                 add_track(&mut pc, true, 1001)?;
                 add_track(&mut pc, false, 1002)?;
             }
@@ -564,14 +580,18 @@ impl Peer {
     }
 
     pub fn snapshot(&mut self) -> Value {
+        let report = self.pc.get_stats(Instant::now(), StatsSelector::None);
+        let stats: Vec<Value> = if self.case == "statistics" {
+            report.iter().filter_map(stats_json).collect()
+        } else {
+            vec![]
+        };
         // The loss in Chrome's reports, as in the statistics.
-        let remote_lost = self
-            .pc
-            .get_stats(Instant::now(), StatsSelector::None)
+        let remote_lost = report
             .iter()
             .filter_map(|entry| match entry {
                 RTCStatsReportEntry::RemoteInboundRtp(stream) => {
-                    Some(stream.received_rtp_stream_stats.packets_lost)
+                    stream.received_rtp_stream_stats.packets_lost
                 }
                 _ => None,
             })
@@ -580,7 +600,7 @@ impl Peer {
         json!({"video":self.video_packets,"audio":self.audio_packets,"rtcp":self.rtcp,
             "tracks":self.receivers.len(),"opens":self.opens,"sources":self.sources,"rids":self.rids,"sent":self.sent,"rtp":self.rtp,
             "dropped":self.dropped.len(),"recovered":counts.recovered.len(),"nacks":counts.nacks,"lateNacks":counts.late_nacks,
-            "reportedLost":self.sources.keys().filter_map(|ssrc| counts.reported_lost.get(ssrc)).sum::<i32>(),"remoteLost":remote_lost,
+            "reportedLost":self.sources.keys().filter_map(|ssrc| counts.reported_lost.get(ssrc)).sum::<i32>(),"remoteLost":remote_lost,"stats":stats,
             "sr":counts.sr,"rr":counts.rr,"inboundSR":counts.inbound_sr,"requests":counts.requests,
             "connected":self.connected,"state":self.state.to_string(),"opened":self.opened,"errors":self.errors,"closed":self.closed,"messages":self.messages,"resolved":self.resolved})
     }
@@ -589,12 +609,10 @@ impl Peer {
         if self.connected || self.responder.is_some() {
             let stats = self.pc.get_stats(Instant::now(), StatsSelector::None);
             let transport = stats.transport().context("no transport")?;
-            eprintln!("DTLS {} {}", transport.tls_version, transport.dtls_cipher);
-            ensure!(
-                transport.tls_version == self.dtls.expected(),
-                "DTLS version"
-            );
-            let selected = &transport.selected_candidate_pair_id;
+            let tls_version = transport.tls_version.as_deref().unwrap_or_default();
+            eprintln!("DTLS {tls_version} {:?}", transport.dtls_cipher);
+            ensure!(tls_version == self.dtls.expected(), "DTLS version");
+            let selected = transport.selected_candidate_pair_id.as_deref();
             if self.dtls.sped {
                 let sctp = self.pc.sctp().context("no SCTP transport")?;
                 let outcome = sctp.transport().ice_sped_outcome();
@@ -602,7 +620,7 @@ impl Peer {
             }
             let pair = stats
                 .candidate_pairs()
-                .find(|p| p.stats.id == *selected)
+                .find(|p| Some(p.stats.id.as_str()) == selected)
                 .context("no selected pair")?;
             let Some(RTCStatsReportEntry::RemoteCandidate(remote)) =
                 stats.get(&pair.remote_candidate_id)
@@ -814,6 +832,10 @@ impl Peer {
             p.header.ssrc = ssrc;
             p.header.payload_type = pt;
             p.header.sequence_number = if video { seq / 5 } else { seq } as u16;
+            if self.case == "statistics" {
+                // Wraps soon, so that it is not the number of packets.
+                p.header.sequence_number = p.header.sequence_number.wrapping_add(65_500);
+            }
             p.header.timestamp = seq * if video { 1800 } else { 960 };
             p.header.marker = video;
 

@@ -51,6 +51,71 @@ const LAYERS = [
     {rid:"high", maxBitrate:130000, scaleResolutionDownBy:2}
 ];
 
+// The statistics of rtc next to those of Chrome, for audio and video in both directions.
+async function checkStatistics() {
+    const find = (stats, type, kind) => stats.find(s => s.type === type && s.kind === kind);
+    const kinds = ["audio", "video"];
+    let rtc, chrome;
+    // Chrome reports about audio every five seconds or so.
+    await waitFor(async () => {
+        rtc = (await snapshot()).stats;
+        chrome = [...(await pc.getStats()).values()];
+        return kinds.every(kind => [rtc, chrome].every(stats => {
+            const remote = find(stats, "remote-inbound-rtp", kind);
+            return remote?.roundTripTimeMeasurements >= 2 && find(stats, "remote-outbound-rtp", kind)
+                && find(stats, "inbound-rtp", kind)?.jitter !== undefined;
+        }));
+    }, "round trip times", 40);
+    const show = (...stats) => JSON.stringify(stats);
+
+    for (const kind of kinds) {
+        // What one side sends and the other receives, and the report about it.
+        for (const [sender, receiver] of [[rtc, chrome], [chrome, rtc]]) {
+            const sent = find(sender, "outbound-rtp", kind);
+            const remote = find(sender, "remote-inbound-rtp", kind);
+            const got = find(receiver, "inbound-rtp", kind);
+            const all = show(sent, remote, got);
+            check(sent.remoteId === remote.id && remote.localId === sent.id, "references: " + all);
+            // On one host both take no time. In timestamp units a jitter of 1 ms is 48 or 90.
+            for (const s of [remote, got]) check(s.jitter >= 0 && s.jitter < 0.2, "jitter: " + all);
+            check(remote.roundTripTime >= 0 && remote.roundTripTime < 0.2 &&
+                remote.totalRoundTripTime < 0.2 * remote.roundTripTimeMeasurements, "round trip time: " + all);
+            if (remote.packetsReceived !== undefined) {
+                // The report is older than the count of the receiver: at most ten seconds.
+                const most = sent.packetsSent, least = most - (kind === "audio" ? 600 : 1500);
+                check(remote.packetsReceived > 0 && remote.packetsReceived <= most &&
+                    remote.packetsReceived >= least, "packets received: " + all);
+            } else check(sender === chrome, "no packet count: " + all);
+        }
+        const from = find(rtc, "remote-outbound-rtp", kind);
+        check(Math.abs(from.remoteTimestamp - Date.now()) < 20000, "remote timestamp: " + show(from));
+
+        // rtc sends one frame per packet, and knows nothing of codecs and playout.
+        const videoOnly = /^(frame|keyFrames|qpSum|firCount|pliCount|encodingIndex|rid|huge|quality|pause|freeze|total(Decode|Encode|InterFrame))/;
+        for (const s of rtc.filter(s => s.kind === "audio")) {
+            const extra = Object.keys(s).filter(name => videoOnly.test(name));
+            check(extra.length === 0, "video members of audio: " + extra);
+        }
+        check(find(rtc, "outbound-rtp", "video").pliCount !== undefined, "no pliCount for video");
+    }
+
+    // A member that both have is of one type, and a time is in milliseconds.
+    for (const ours of rtc) {
+        check(Math.abs(ours.timestamp - Date.now()) < 20000, "timestamp: " + show(ours));
+        check(Object.values(ours).every(value => value !== ""), "empty member: " + show(ours));
+        const theirs = chrome.filter(s => s.type === ours.type && s.kind === ours.kind);
+        for (const [name, value] of Object.entries(ours)) for (const s of theirs) {
+            check(s[name] === undefined || s[name] === null || typeof s[name] === typeof value,
+                `type of ${name}: ` + show(ours, s));
+        }
+    }
+
+    // The priority is the one in the candidate line (RFC 8839 section 5.1), not a part of it.
+    const line = pc.remoteDescription.sdp.match(/^a=candidate:\S+ 1 udp (\d+) /mi);
+    const local = rtc.find(s => s.type === "local-candidate");
+    check(line && local.priority === Number(line[1]), "priority: " + show(local, line?.[0]));
+}
+
 async function mediaTest(mode) {
     const sources = [];
     const video = document.createElement("video");
@@ -65,7 +130,7 @@ async function mediaTest(mode) {
         if (track.kind === "video") video.srcObject = new MediaStream([track]);
     };
     const rtcOffers = ["rtcp_rtc", "reflect_rtc", "reports_custom", "sender_report",
-        "reports_default", "send_layers", "feedback", "loss_rtc", "nack_rtc"].includes(mode);
+        "reports_default", "send_layers", "feedback", "loss_rtc", "nack_rtc", "statistics"].includes(mode);
     const loop = ["reflect_rtc", "reports_custom", "reports_default"].includes(mode);
     function transmit(source, init = {}) {
         sources.push(source);
@@ -94,6 +159,13 @@ async function mediaTest(mode) {
                 sources.push(source);
                 t.direction = "sendonly";
                 await t.sender.replaceTrack(source.track);
+            } else if (mode === "statistics") {
+                for (const t of pc.getTransceivers()) {
+                    const source = t.receiver.track.kind === "video" ? pattern() : tone();
+                    sources.push(source);
+                    t.direction = "sendrecv";
+                    await t.sender.replaceTrack(source.track);
+                }
             } else if (loop) {
                 t.direction = "sendrecv";
                 await t.sender.replaceTrack(t.receiver.track);
@@ -225,6 +297,9 @@ async function mediaTest(mode) {
             }, "retransmissions of rtc", 30);
             break;
         }
+        case "statistics":
+            await checkStatistics();
+            break;
         case "feedback":
             await waitFor(async () => (await snapshot()).rtcp >= 2, "sender keyframe feedback");
             break;

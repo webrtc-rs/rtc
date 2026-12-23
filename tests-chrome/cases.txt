@@ -84,6 +84,7 @@ chrome_save_to_disk_vpx::record
 chrome_simulcast_browser_to_rtc::receive_layers
 chrome_simulcast_browser_to_rtc::three_tracks
 chrome_simulcast_rtc_to_browser::send_layers
+chrome_statistics::statistics
 chrome_transceiver_stop::before
 chrome_transceiver_stop::hold
 chrome_transceiver_stop::recycle
