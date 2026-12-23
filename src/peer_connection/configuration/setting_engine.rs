@@ -315,7 +315,7 @@ pub struct Candidates {
 /// Replay attack protection window sizes.
 ///
 /// Larger windows provide better protection against packet reordering
-/// but consume more memory. Set to 0 to disable replay protection (not recommended).
+/// but consume more memory. It cannot be disabled: 0 is the default of 64.
 #[derive(Default, Copy, Clone)]
 #[non_exhaustive]
 pub struct ReplayProtection {
@@ -1334,11 +1334,11 @@ impl SettingEngineBuilder {
     ///
     /// The replay protection window prevents attackers from re-sending captured
     /// packets. Larger windows protect against more packet reordering but use
-    /// more memory. Set to 0 to disable (not recommended).
+    /// more memory.
     ///
     /// # Parameters
     ///
-    /// * `n` - Window size in packets (0 = disabled)
+    /// * `n` - Window size in packets (default: 64, which 0 also means)
     ///
     /// # Examples
     ///
@@ -1370,7 +1370,7 @@ impl SettingEngineBuilder {
     ///
     /// # Parameters
     ///
-    /// * `n` - Window size in packets (0 = disabled, not recommended)
+    /// * `n` - Window size in packets (default: 64, which 0 also means)
     ///
     /// # Examples
     ///
@@ -1401,7 +1401,7 @@ impl SettingEngineBuilder {
     ///
     /// # Parameters
     ///
-    /// * `n` - Window size in packets (0 = disabled, not recommended)
+    /// * `n` - Window size in packets (default: 64, which 0 also means)
     ///
     /// # Examples
     ///
