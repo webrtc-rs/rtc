@@ -130,8 +130,7 @@ pub(crate) const RECEIVE_MTU: usize = 1460;
 /// and when to send keepalive packets. Adjust these for different network
 /// conditions (mobile, satellite, etc.).
 #[derive(Default, Clone)]
-#[non_exhaustive]
-pub struct Timeout {
+pub(crate) struct Timeout {
     /// Duration without network activity before ICE is considered disconnected.
     /// Default: 5 seconds.
     pub ice_disconnected_timeout: Option<Duration>,
@@ -171,8 +170,7 @@ pub struct Timeout {
 
 /// Data-channel configuration for in-band channels.
 #[derive(Clone)]
-#[non_exhaustive]
-pub struct DataChannel {
+pub(crate) struct DataChannel {
     /// Maximum time to wait for a peer's `DATA_CHANNEL_ACK` before failing an
     /// in-band data channel. `None` disables the timeout.
     pub dcep_handshake_timeout: Option<Duration>,
@@ -285,8 +283,7 @@ impl IceCandidateFilters {
 /// Controls which types of candidates are gathered, NAT mappings,
 /// and custom network filtering.
 #[derive(Default, Clone)]
-#[non_exhaustive]
-pub struct Candidates {
+pub(crate) struct Candidates {
     /// Enable ICE Lite mode (only respond to connectivity checks, don't initiate).
     pub ice_lite: bool,
 
@@ -317,8 +314,7 @@ pub struct Candidates {
 /// Larger windows provide better protection against packet reordering
 /// but consume more memory. It cannot be disabled: 0 is the default of 64.
 #[derive(Default, Copy, Clone)]
-#[non_exhaustive]
-pub struct ReplayProtection {
+pub(crate) struct ReplayProtection {
     /// DTLS replay protection window size (in packets).
     pub dtls: usize,
 

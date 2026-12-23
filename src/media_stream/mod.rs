@@ -15,7 +15,6 @@
 //! - **[`MediaTrackConstraints`]**: Constraints to apply to a track
 //! - **[`MediaStreamTrackState`]**: The lifecycle state of a track (live or ended)
 //! - **[`MediaTrackSettings`]**: Current settings of a track
-//! - **[`MediaTrackSupportConstraints`]**: Indicates which constraints are supported by the user agent
 //!
 //! # Examples
 //!
@@ -124,7 +123,6 @@ pub(crate) mod track_capabilities;
 pub(crate) mod track_constraints;
 pub(crate) mod track_settings;
 pub(crate) mod track_state;
-pub(crate) mod track_supported_constraints;
 
 use crate::rtp_transceiver::rtp_sender::RtpCodecKind;
 use std::collections::HashMap;
@@ -134,7 +132,6 @@ pub use track_capabilities::MediaTrackCapabilities;
 pub use track_constraints::{MediaTrackConstraintSet, MediaTrackConstraints};
 pub use track_settings::MediaTrackSettings;
 pub use track_state::MediaStreamTrackState;
-pub use track_supported_constraints::MediaTrackSupportConstraints;
 
 /// Unique identifier for a media stream.
 ///

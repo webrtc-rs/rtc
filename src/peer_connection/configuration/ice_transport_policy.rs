@@ -88,12 +88,6 @@ pub enum RTCIceTransportPolicy {
     Relay = 2,
 }
 
-/// ORTC-compatible alias for ICETransportPolicy.
-///
-/// In ORTC terminology, this is called ICEGatherPolicy, but it serves
-/// the same purpose as ICETransportPolicy in WebRTC.
-pub type ICEGatherPolicy = RTCIceTransportPolicy;
-
 const ICE_TRANSPORT_POLICY_RELAY_STR: &str = "relay";
 const ICE_TRANSPORT_POLICY_ALL_STR: &str = "all";
 

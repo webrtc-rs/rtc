@@ -140,15 +140,6 @@ pub type PayloadType = u8;
 /// See [RFC 8852 Section 3.1](https://datatracker.ietf.org/doc/html/rfc8852#section-3.1).
 pub type RtpStreamId = String;
 
-/// Repaired RTP stream identifier.
-///
-/// Is used to identify which stream is to be repaired using a redundancy RTP stream
-///
-/// # Specification
-///
-/// See [RFC 8852 Section 3.2](https://datatracker.ietf.org/doc/html/rfc8852#section-3.2).
-pub type RepairedStreamId = String;
-
 /// Internal identifier for an RTP transceiver.
 pub type RTCRtpTransceiverId = usize;
 
