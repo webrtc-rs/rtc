@@ -171,6 +171,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `RTCDataChannelEvent::OnError` says what went wrong: it has an
+  `RTCDataChannelErrorEvent` with the channel and an `RTCError`, as in W3C webrtc-pc §11.
+  `RTCErrorDetailType` tells a transport that was closed with an error from a channel without a stream.
+- **BREAKING:** `RTCTrackEvent::OnClose` is now called `OnEnded`, as the event is in W3C mediacapture
+  and in the `webrtc` crate.
 - **BREAKING:** the optional members of the statistics are `Option`s, as in W3C webrtc-stats. A value
   that rtc does not know is `None`, and is missing in the JSON. It was 0 or an empty string, which
   could not be told from a real one. The members that are only for video or only for audio are `None`
@@ -350,6 +355,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
 see `docs/crypto-provider-migration.md` for before/after examples.
 
+- **BREAKING:** `RTCTrackEvent::OnError` and `OnClosing`, which were never raised.
 - **BREAKING:** `RTCOutboundRtpStreamStats::total_encoded_bytes_target`, which W3C webrtc-stats does
   not have any more. There is no replacement: it was always 0.
 - **BREAKING:** `SignatureHashAlgorithm`, `HashAlgorithm` and `SignatureAlgorithm` of `rtc-dtls`. Use
@@ -545,7 +551,7 @@ see `docs/crypto-provider-migration.md` for before/after examples.
   a renegotiation after it no longer presents the remote with a second track on the same RTP
   streams. A sender always has a track: to stop sending, as W3C `replaceTrack(null)` does, use
   `RTCPeerConnection::remove_track`.
-- `RTCTrackEvent::OnClose` is now emitted
+- `RTCTrackEvent::OnClose`, now called `OnEnded`, is emitted
   ([#382](https://github.com/webrtc-rs/rtc/issues/382)). A remote track that opened ends once its
   transceiver stops, through `RTCRtpTransceiver::stop`, a session description that rejects its
   media section, or `close()` (W3C webrtc-pc, "stop sending and receiving"). Before, `OnOpen` was
