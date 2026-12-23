@@ -65,7 +65,7 @@ ffmpeg -f lavfi -t 10 -i "sine=frequency=480" \
 ```
 -a, --addr <ADDR>                Server address [default: 127.0.0.1:8080]
 -d, --debug                      Enable debug logging
---dtls <DTLS>                    DTLS versions to allow: dtls12 (default), dtls13 or both
+--dtls <DTLS>                    DTLS versions to allow: dtls12, dtls13 or both (default)
 -l, --log-level <LOG_LEVEL>      Log level [default: INFO]
 -o, --output-log-file <FILE>     Output log to file
 -p, --playlist-file <FILE>       Playlist OGG file [default: playlist.ogg]

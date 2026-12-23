@@ -58,20 +58,20 @@ lazy_static! {
 ///     dtls: DtlsVersions,
 /// }
 ///
-/// assert_eq!(Cli::parse_from(["example"]).dtls, DtlsVersions::Dtls12);
-/// assert_eq!(Cli::parse_from(["example", "--dtls", "both"]).dtls, DtlsVersions::Both);
+/// assert_eq!(Cli::parse_from(["example"]).dtls, DtlsVersions::Both);
+/// assert_eq!(Cli::parse_from(["example", "--dtls", "dtls12"]).dtls, DtlsVersions::Dtls12);
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 #[non_exhaustive]
 pub enum DtlsVersions {
     /// Only DTLS 1.2.
-    #[default]
     #[value(alias = "1.2")]
     Dtls12,
     /// Only DTLS 1.3.
     #[value(alias = "1.3")]
     Dtls13,
     /// DTLS 1.3 if the other side has it, and DTLS 1.2 otherwise.
+    #[default]
     Both,
 }
 
