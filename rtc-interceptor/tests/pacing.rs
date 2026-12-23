@@ -720,7 +720,7 @@ fn audio_above_the_rate_does_not_starve_video_for_long() {
     assert_eq!(Some(&(0, ms(20))), harness.schedule().last());
 }
 
-/// The queue is released faster by the headroom, and the target that is reported stays the same.
+/// The queue is released faster by the headroom.
 #[test]
 fn headroom_releases_faster_than_the_target() {
     for (headroom, spacing) in [(2.5, 4), (0.5, 10)] {
@@ -737,12 +737,6 @@ fn headroom_releases_faster_than_the_target() {
         let expected: Vec<_> = (0..10).map(|i| (i, ms(u64::from(i) * spacing))).collect();
         assert_eq!(expected, harness.schedule());
     }
-
-    let pacer = PacerBuilder::new()
-        .with_target_bitrate(BITRATE)
-        .with_headroom(2.5)
-        .build();
-    assert_eq!(BITRATE, pacer.pacer().target_bitrate());
 }
 
 /// No packet waits longer than the limit, also if the target falls or audio takes up the rate, and

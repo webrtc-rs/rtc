@@ -257,6 +257,10 @@
 
 use std::time::Instant;
 
+// `tests/path_simulator` is also part of the unit tests, and uses the crate by its name.
+#[cfg(test)]
+extern crate self as rtc_interceptor;
+
 pub(crate) mod chain;
 pub(crate) mod noop;
 pub(crate) mod registry;

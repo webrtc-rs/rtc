@@ -362,3 +362,18 @@ impl Interceptor for PacerInterceptor {
 
     fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The headroom is not part of the target.
+    #[test]
+    fn headroom_does_not_change_the_target() {
+        let pacer = PacerBuilder::new()
+            .with_target_bitrate(1_200_000.0)
+            .with_headroom(2.5)
+            .build();
+        assert_eq!(1_200_000.0, pacer.pacer.target_bitrate());
+    }
+}
