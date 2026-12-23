@@ -380,9 +380,14 @@ fn my_provider_conforms() {
 ```
 
 `assert_provider` runs the whole suite. Individual sections are also public
-(`assert_hashes_and_hmac`, `assert_aead`, `assert_cbc`, `assert_block_and_stream_ciphers`,
-`assert_key_exchange`, `assert_signatures`, `assert_random`) for a provider that implements only
-part of the surface.
+(`assert_hashes_and_hmac`, `assert_key_derivation`, `assert_aead`, `assert_cbc`, `assert_tls12_cbc`,
+`assert_block_and_stream_ciphers`, `assert_record_number_mask`, `assert_key_exchange`,
+`assert_signatures`, `assert_random`) for a provider that implements only part of the surface.
+
+HKDF, the TLS 1.2 PRF and the TLS 1.2 CBC record protection are provided methods of `RTCCrypto`,
+built on `new_hmac` and `new_cbc`. Implement them only to use a faster or validated version; the
+suite then compares it with the provided one. SHA-384, RSA-PSS and the record number mask are
+optional: the suite tests them when `supports` reports them.
 
 The suite covers RFC known-answer vectors, round trips, tag-length and nonce-length validation,
 and unsupported-algorithm reporting. `cargo test --package rtc-crypto --no-default-features
@@ -397,9 +402,9 @@ stalled handshake.
 ## Provider performance
 
 The built-in providers are **composite**: each uses its primary backend where that backend is
-strong and RustCrypto elsewhere. `ring` supplies SHA-256, AEAD, key exchange and signatures;
-AES-CTR, CCM, CBC, MD5 and HMAC-SHA1 come from RustCrypto because `ring`'s SHA-1 does not use the
-ARMv8 instructions. `aws-lc-rs` keeps its own SHA-1, which is faster than both.
+strong and RustCrypto elsewhere. `ring` supplies SHA-256, SHA-384, HKDF, AEAD, key exchange and
+signatures; AES-CTR, CCM, CBC, MD5 and HMAC-SHA1 come from RustCrypto because `ring`'s SHA-1 does
+not use the ARMv8 instructions. `aws-lc-rs` keeps its own SHA-1, which is faster than both.
 
 Randomness for protocol values — DTLS randoms and record IVs, cookies, transaction IDs — comes
 from an OS-seeded, periodically reseeded thread-local CSPRNG rather than a per-call read of the

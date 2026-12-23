@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `rtc-crypto` has what DTLS 1.3 needs ([#149](https://github.com/webrtc-rs/rtc/issues/149)):
+  SHA-384 and HMAC-SHA-384, RSA-PSS signatures, HKDF (`hkdf_extract`, `hkdf_expand`,
+  `hkdf_expand_label`), the record number mask (`new_record_number_mask`) and `record_nonce`. It also
+  has the TLS 1.2 PRF (`tls12_prf`) and the CBC record protection of TLS 1.2 (`new_tls12_cbc`). A
+  custom provider needs no change: the new methods of `RTCCrypto` have defaults, which use the
+  provider's HMAC and CBC or report an unsupported algorithm.
 - `RtxReceiverInterceptor` and `Slot::RtxReceiver` turn RTX packets back into the packets they carry
   before the NACK generator and the jitter buffer. `configure_nack` adds it.
 - `Interceptor::reserve_header`: an interceptor that writes a header extension adds it to a packet
