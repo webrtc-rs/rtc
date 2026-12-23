@@ -2,7 +2,7 @@
 //!
 //! OpenSSL has it since version 4.1, which is not everywhere yet, so these tests only run when asked:
 //! `cargo test -p rtc-dtls --test openssl_dtls13 -- --ignored`. `OPENSSL` names another executable.
-//! Its server has no option for cookies with DTLS 1.3, so only ours sends them here.
+//! Its server always sends a cookie, so every test as its client has a retry.
 
 use crypto::{SignatureScheme as KeyScheme, default_provider};
 use rtc_dtls::{
