@@ -147,6 +147,21 @@ impl TestCa {
             subject_alt_names,
             &[&rustls::version::TLS13, &rustls::version::TLS12],
             Some(serial),
+            built_in_provider(),
+        ))
+    }
+
+    /// Returns a server offering TLS 1.3 and 1.2 that uses `provider` for its cryptography.
+    pub fn server_with_crypto_provider(
+        &self,
+        subject_alt_names: &[&str],
+        provider: Arc<rustls::crypto::CryptoProvider>,
+    ) -> TestTlsServer {
+        TestTlsServer::new(self.server_config_with(
+            subject_alt_names,
+            &[&rustls::version::TLS13, &rustls::version::TLS12],
+            None,
+            provider,
         ))
     }
 
@@ -174,7 +189,7 @@ impl TestCa {
         subject_alt_names: &[&str],
         versions: &[&'static rustls::SupportedProtocolVersion],
     ) -> rustls::ServerConfig {
-        self.server_config_with(subject_alt_names, versions, None)
+        self.server_config_with(subject_alt_names, versions, None, built_in_provider())
     }
 
     fn server_config_with(
@@ -182,6 +197,7 @@ impl TestCa {
         subject_alt_names: &[&str],
         versions: &[&'static rustls::SupportedProtocolVersion],
         serial: Option<u64>,
+        provider: Arc<rustls::crypto::CryptoProvider>,
     ) -> rustls::ServerConfig {
         let names: Vec<String> = subject_alt_names.iter().map(|&n| n.to_owned()).collect();
         let key = KeyPair::generate().expect("generate server key");
@@ -191,7 +207,7 @@ impl TestCa {
             .signed_by(&key, &self.issuer)
             .expect("issue server certificate");
         let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
-        let mut config = rustls::ServerConfig::builder_with_provider(built_in_provider())
+        let mut config = rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(versions)
             .expect("server protocol versions")
             .with_no_client_auth()

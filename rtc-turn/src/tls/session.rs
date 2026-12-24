@@ -18,7 +18,7 @@ pub struct TurnTlsHandshake {
 /// [`take_outgoing`](Self::take_outgoing) returns, including after `decrypt`, which can produce
 /// bytes of its own such as an alert.
 pub struct TurnTlsStream {
-    connection: rustls::ClientConnection,
+    pub(super) connection: rustls::ClientConnection,
     received: Vec<u8>,
     ending: Option<TurnTlsClosed>,
 }

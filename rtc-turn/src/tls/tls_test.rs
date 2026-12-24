@@ -344,6 +344,66 @@ mod with_test_server {
         assert_eq!(format!("{:?}", provider.secure_random), "Ring");
     }
 
+    /// The key exchange group of a connection, and whether it took a second round trip.
+    fn key_exchange(stream: &TurnTlsStream) -> (rustls::NamedGroup, rustls::HandshakeKind) {
+        let connection = &stream.connection;
+        (
+            connection.negotiated_key_exchange_group().unwrap().name(),
+            connection.handshake_kind().unwrap(),
+        )
+    }
+
+    /// The server here also has the built-in provider, so this covers its side of our group too.
+    #[test]
+    fn the_key_exchange_is_post_quantum() {
+        let ca = TestCa::generate();
+        let mut server = ca.server(&["turn.example.com"]);
+        let stream = handshake(&ca.config(), "turn.example.com", &mut server).unwrap();
+        assert_eq!(
+            key_exchange(&stream),
+            (
+                rustls::NamedGroup::X25519MLKEM768,
+                rustls::HandshakeKind::Full
+            )
+        );
+    }
+
+    /// The implementation of `aws-lc-rs` is not ours, so this checks that both compute the same.
+    #[cfg(all(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+    #[test]
+    fn the_post_quantum_key_exchange_works_with_another_implementation() {
+        let ca = TestCa::generate();
+        let mut server = ca.server_with_crypto_provider(
+            &["turn.example.com"],
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        );
+        let mut stream = handshake(&ca.config(), "turn.example.com", &mut server).unwrap();
+        assert_eq!(
+            key_exchange(&stream),
+            (
+                rustls::NamedGroup::X25519MLKEM768,
+                rustls::HandshakeKind::Full
+            )
+        );
+        server.send(b"hello");
+        assert_eq!(stream.decrypt(&server.take_outgoing()).unwrap(), b"hello");
+    }
+
+    /// The client sends a classical key share too, so such a server needs no second round trip.
+    #[test]
+    fn a_server_without_the_post_quantum_group_gets_a_classical_one() {
+        let ca = TestCa::generate();
+        let mut provider = (*built_in_provider()).clone();
+        provider
+            .kx_groups
+            .retain(|group| !group.name().post_quantum_secure());
+        let mut server = ca.server_with_crypto_provider(&["turn.example.com"], Arc::new(provider));
+        let stream = handshake(&ca.config(), "turn.example.com", &mut server).unwrap();
+        let (group, kind) = key_exchange(&stream);
+        assert!(!group.post_quantum_secure(), "{group:?}");
+        assert_eq!(kind, rustls::HandshakeKind::Full);
+    }
+
     #[test]
     fn a_verifier_can_replace_the_root_store() {
         let ca = TestCa::generate();

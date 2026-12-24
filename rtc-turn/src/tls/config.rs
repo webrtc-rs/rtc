@@ -56,6 +56,9 @@ impl TurnTlsConfig {
     ///
     /// That is `ring` if the feature `crypto-ring` is on, and `aws-lc-rs` if only `crypto-aws-lc-rs`
     /// is. To choose another one, use [`with_crypto_provider`](Self::with_crypto_provider).
+    ///
+    /// With both, TLS 1.3 prefers the key exchange X25519MLKEM768 (RFC 10024), which protects traffic
+    /// recorded today from quantum computers of the future. A server without it uses another group.
     #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
     pub fn new(trust: TurnTlsTrust) -> Result<Self, TurnTlsConfigError> {
         Self::with_crypto_provider(trust, built_in_provider())
@@ -145,10 +148,17 @@ impl std::error::Error for TurnTlsConfigError {
 
 /// Returns the rustls backend of this crate's crypto features: ring if `crypto-ring` is on, as in
 /// [`crypto::default_provider`].
+///
+/// X25519MLKEM768 is added in front, as in the backend for aws-lc-rs. rustls sends a key for it and
+/// one for the first classical group.
 #[cfg(feature = "crypto-ring")]
 #[allow(deprecated)]
 pub(crate) fn built_in_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider
+        .kx_groups
+        .insert(0, &super::key_exchange::X25519MlKem768);
+    Arc::new(provider)
 }
 
 /// Returns the rustls backend of this crate's crypto features: aws-lc-rs if only

@@ -2,6 +2,8 @@
 mod tls_test;
 
 mod config;
+#[cfg(feature = "crypto-ring")]
+mod key_exchange;
 mod server_name;
 mod session;
 
