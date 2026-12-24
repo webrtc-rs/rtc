@@ -53,6 +53,9 @@ impl fmt::Debug for TurnTlsConfig {
 impl TurnTlsConfig {
     /// Builds a configuration that trusts servers according to `trust`, using this crate's built-in
     /// rustls backend.
+    ///
+    /// That is `ring` if the feature `crypto-ring` is on, and `aws-lc-rs` if only `crypto-aws-lc-rs`
+    /// is. To choose another one, use [`with_crypto_provider`](Self::with_crypto_provider).
     #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
     pub fn new(trust: TurnTlsTrust) -> Result<Self, TurnTlsConfigError> {
         Self::with_crypto_provider(trust, built_in_provider())
@@ -140,15 +143,17 @@ impl std::error::Error for TurnTlsConfigError {
     }
 }
 
-/// Returns the rustls backend selected by this crate's crypto features, preferring aws-lc-rs.
-#[cfg(feature = "crypto-aws-lc-rs")]
-pub(crate) fn built_in_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
-}
-
-/// Returns the rustls backend selected by this crate's crypto features, preferring aws-lc-rs.
-#[cfg(all(feature = "crypto-ring", not(feature = "crypto-aws-lc-rs")))]
+/// Returns the rustls backend of this crate's crypto features: ring if `crypto-ring` is on, as in
+/// [`crypto::default_provider`].
+#[cfg(feature = "crypto-ring")]
 #[allow(deprecated)]
 pub(crate) fn built_in_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// Returns the rustls backend of this crate's crypto features: aws-lc-rs if only
+/// `crypto-aws-lc-rs` is on.
+#[cfg(all(feature = "crypto-aws-lc-rs", not(feature = "crypto-ring")))]
+pub(crate) fn built_in_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }

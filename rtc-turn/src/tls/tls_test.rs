@@ -333,6 +333,17 @@ mod with_test_server {
         assert!(handshake(&ca.config(), "192.0.2.8", &mut ca.server(&["192.0.2.7"])).is_err());
     }
 
+    /// Cargo adds up the features of all dependents, so a dependency that turns on
+    /// `crypto-aws-lc-rs` must not change the backend. `crypto::default_provider` has the same
+    /// order.
+    #[cfg(feature = "crypto-ring")]
+    #[test]
+    fn ring_is_the_backend_whenever_its_feature_is_on() {
+        let config = TestCa::generate().config();
+        let provider = config.client_config.crypto_provider();
+        assert_eq!(format!("{:?}", provider.secure_random), "Ring");
+    }
+
     #[test]
     fn a_verifier_can_replace_the_root_store() {
         let ca = TestCa::generate();
