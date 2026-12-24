@@ -635,10 +635,8 @@ impl MediaStreamTrack {
             return;
         }
 
-        if let Some(constraints) = constraints {
-            //TODO: https://www.w3.org/TR/mediacapture-streams/#dom-mediastreamtrack-applyconstraints
-            self.constraints = constraints;
-        }
+        //TODO: https://www.w3.org/TR/mediacapture-streams/#dom-mediastreamtrack-applyconstraints
+        self.constraints = constraints.unwrap_or_default();
     }
 
     /// Moves the track to another stream. Its identity and what it learned from RTP stay.

@@ -494,6 +494,7 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 ### Fixed
 
 - `HevcPayloader` skips a NAL unit that is shorter than its two-byte header. It panicked.
+- `MediaStreamTrack::apply_constraints(None)` removes the constraints, as documented. It did nothing.
 - `jitter` in the statistics is in seconds. It was in units of the RTP timestamp.
 - `packets_received` of `remote-inbound-rtp` is the number of packets. It was the highest sequence
   number.
