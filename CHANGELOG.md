@@ -110,11 +110,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   draft-01 §3.3.2.1. The default,
   `IceSpedMode::Disabled`, leaves the SDP and every datagram unchanged.
   `RTCDtlsTransport::ice_sped_outcome` reports whether the handshake was carried and, if not, why.
-- The pieces SPED is built from are public for standalone users: `rtc_stun::dtls_in_stun` (the
-  `DTLS-IN-STUN` and `DTLS-IN-STUN-ACK` attributes), `rtc_ice::Agent::start_sped` and the
-  `rtc_ice::sped` types with `rtc_ice::Event::EmbeddedDtlsPacket`, and
+- Two of the pieces SPED is built from are public for standalone users: `rtc_stun::dtls_in_stun` (the
+  `DTLS-IN-STUN` and `DTLS-IN-STUN-ACK` attributes), and
   `rtc_dtls::Endpoint::set_handshake_retransmission` / `poll_handshake_flight` for handing
-  handshake flights to a carrier outside DTLS.
+  handshake flights to a carrier outside DTLS. The part in `rtc-ice` is hidden from the docs, and the
+  stability policy does not cover it.
 - **SNAP: data channels can come up without the SCTP handshake**
   ([draft-hancke-tsvwg-snap](https://datatracker.ietf.org/doc/draft-hancke-tsvwg-snap/)). With
   `SettingEngineBuilder::with_sctp_snap(SctpSnapMode::Enabled)` each peer puts its SCTP INIT chunk
@@ -144,11 +144,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reusable conformance suite (`rtc_crypto::conformance::assert_provider`, behind the
   `test-support` feature) validates any implementation against the same RFC vectors the built-ins
   pass.
-- `SettingEngine::set_crypto_provider` selects the provider per peer connection. Two peer
+- `SettingEngineBuilder::with_crypto_provider` selects the provider per peer connection. Two peer
   connections in one process may use different providers. There is no process-global provider to
   install.
 - Explicit provider constructors on the standalone protocol crates:
-  `rtc_dtls::ConfigBuilder::with_crypto_provider`, `rtc_srtp::Context::new_with_provider`, and
+  `rtc_dtls::ConfigBuilder::with_crypto_provider`, `rtc_srtp::Context::new`, and
   `MessageIntegrity::{new_raw,new_short_term,new_long_term}_integrity_with_provider`.
 - Provider-neutral certificate construction: `RTCCertificate::generate`,
   `RTCCertificate::generate_from_signing_key`, and `RTCCertificate::from_pkcs8`.
@@ -161,8 +161,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#327](https://github.com/webrtc-rs/rtc/issues/327)). `Packet::unmarshal` sets it, and
   `Packet::marshal` writes that many, so that a received packet keeps its padding and an
   application can send bandwidth probes of the size it chooses. With `padding` set and a
-  `padding_size` of 0, the payload is padded to a multiple of four octets as before. **This breaks
-  struct literals** of `Header` that name every field instead of using `..Default::default()`.
+  `padding_size` of 0, the payload is padded to a multiple of four octets as before. Set it with
+  `Header::with_padding_size`.
 - `H264Payloader::with_preserve_nalus` sends AUD, filler data, SPS and PPS NAL units on their own
   and in input order, instead of dropping AUD and filler data and aggregating SPS and PPS into a
   STAP-A. The depacketized access unit is then the one that was packetized. Off by default.
@@ -366,18 +366,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `error_code` is the server's STUN error code for a rejected allocation and 701 otherwise, and
   `error_text` a fixed description. `RTCPeerConnectionIceErrorEvent::cause()` reads the cause back
   from `error_code` and `error_text`, and returns `None` for an event whose values match no cause.
-  The event's fields, `Default` and struct-literal construction are unchanged.
+  The event's fields and `Default` are unchanged.
 - An SCTP receiver counts each held chunk at least 256 bytes against its receive buffer, so a burst
   of more than about buffer/256 unread small messages is dropped and retransmitted rather than held.
 - **No library code resolves a default crypto provider.** `crypto::default_provider()` is now
   called in exactly one place — peer-connection construction — where the application either
-  supplied one via `SettingEngine::set_crypto_provider` or gets the feature-selected built-in.
+  supplied one via `SettingEngineBuilder::with_crypto_provider` or gets the feature-selected built-in.
   Every constructor below that takes an `Arc<dyn RTCCryptoProvider>` from its caller, so a
   `--no-default-features` build fails at configuration time instead of deep inside a handshake.
   The `*_with_provider` constructor pairs are collapsed into single provider-taking constructors
   (`Context::new`, `Client::new`, `Agent::new`, `Certificate::generate_self_signed`,
-  `Certificate::from_pem`, `RTCCertificate::from_pem`, `RTCCertificate::get_fingerprints`, the
-  `MessageIntegrity` constructors). `Default` impls that resolved a provider — `HandshakeConfig`,
+  `Certificate::from_pem`, `RTCCertificate::from_pem`, `RTCCertificate::get_fingerprints`). Those of
+  `MessageIntegrity` keep the names with `_with_provider`. `Default` impls that resolved a provider — `HandshakeConfig`,
   `rtc_dtls::State`, `Agent`, `RTCDtlsTransport` — are removed in favour of those constructors,
   and `ConfigBuilder::build` errors when no provider was configured rather than inventing one.
 - Each protocol crate re-exports the crypto API (`rtc_srtp::crypto`, `rtc_stun::crypto`,
@@ -424,8 +424,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
-see `docs/crypto-provider-migration.md` for before/after examples.
+These are deliberate pre-1.0 API removals, not behaviour changes. An entry names the replacement if there is
+one. `docs/crypto-provider-migration.md` has before/after examples for the crypto API.
 
 - **BREAKING:** The Cargo features `ifaces`, `marshal` and `replay` of rtc-shared, whose modules are always there
   now, and `metrics` of rtc-turn and `bench` of rtc-stun, which did nothing.
@@ -459,7 +459,7 @@ see `docs/crypto-provider-migration.md` for before/after examples.
 - **BREAKING:** `RTCOutboundRtpStreamStats::total_encoded_bytes_target`, which W3C webrtc-stats does
   not have any more. There is no replacement: it was always 0.
 - **BREAKING:** `SignatureHashAlgorithm`, `HashAlgorithm` and `SignatureAlgorithm` of `rtc-dtls`. Use
-  `SignatureScheme`.
+  `SignatureSchemeId`.
 - **BREAKING:** `Slot::Custom`, `Slot::slot`, and the conversions between `Slot` and `usize`.
 - **BREAKING:** `rtc_dtls::config::RustlsVerifierAdapter`,
   `ConfigBuilder::with_rustls_verifier_adapter` and `gen_self_signed_root_cert`. Chains are checked

@@ -121,7 +121,7 @@ rtc = { version = "0.22.0-alpha.1", default-features = false, features = ["crypt
 ```
 
 There is **no process-global provider to install**. The provider is selected per peer connection through
-`SettingEngine::set_crypto_provider`, so two peer connections in one process may use different ones. Applications
+`SettingEngineBuilder::with_crypto_provider`, so two peer connections in one process may use different ones. Applications
 needing OpenSSL, a FIPS-validated module, an HSM, or a platform backend can implement the public traits themselves and
 validate the result against the bundled conformance suite (`rtc_crypto::conformance::assert_provider`, behind the
 `test-support` feature).
@@ -354,8 +354,14 @@ the size it chooses, up to 255 octets.
 
 **Breaking changes.**
 
-- A `Header` struct literal that names every field needs `padding_size: 0`, or `..Default::default()`. With `padding`
-  set and a `padding_size` of 0, the payload is padded to a multiple of four octets as before.
+- Every public struct and enum is `#[non_exhaustive]`. A struct is not built with a literal any more, not even with
+  `..Default::default()`: start from `default()` or `new(..)`, and call the `with_` methods or set the fields. A `match`
+  on an enum needs a `_` arm.
+- Optional members of W3C webrtc-pc and webrtc-stats are `Option`s. The timestamps in the JSON of the statistics are in
+  milliseconds, not in seconds, which the compiler does not tell.
+- `RTCDataChannelId` and `RTCRtpTransceiverId` are types of their own instead of `usize`.
+- `RTCTrackEvent::OnClose` is called `OnEnded`, and `RTCDataChannelEvent::OnError` has an `RTCError`.
+- An interceptor is placed next to a named `Slot`, and `Registry::build` returns a `Result`.
 - `Packet::unmarshal` rejects a packet with the padding bit set and a padding count of 0, which RFC 3550 does not allow.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list.
