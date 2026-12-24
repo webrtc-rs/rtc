@@ -20,7 +20,6 @@
 //! * [`state`] — connection and gathering states, and the checklist state machine.
 //! * [`url`] — parsing `stun:`/`turn:` server URLs into something the agent can gather from.
 //! * [`network_type`], [`tcp_type`] — UDP/TCP and active/passive/simultaneous-open.
-//! * [`stats`] — per-candidate and per-pair counters, surfaced through `getStats`.
 //! * [`mdns`] — mDNS candidate handling, for hiding private addresses.
 //!
 //! # Example
@@ -68,21 +67,19 @@ mod external_ip_mapper;
 pub mod mdns;
 /// UDP/TCP over IPv4/IPv6, as a candidate's transport.
 pub mod network_type;
-/// Random ICE credentials and identifiers.
-pub mod rand;
+mod rand;
 /// DTLS packets embedded in connectivity checks (SPED).
+#[doc(hidden)]
 pub mod sped;
 /// Connection and gathering states.
 pub mod state;
-/// Per-candidate and per-pair counters, surfaced through `getStats`.
-pub mod stats;
 /// Active, passive and simultaneous-open, for ICE-TCP candidates.
 pub mod tcp_type;
 /// Parsing `stun:`/`turn:` server URLs.
 pub mod url;
 
 pub use agent::{
-    Agent, Credentials, Event,
+    Agent, Credentials, Event, Role,
     agent_config::AgentConfig,
     agent_stats::{CandidatePairStats, CandidateStats},
 };

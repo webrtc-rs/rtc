@@ -94,12 +94,8 @@ impl TransportStatsAccumulator {
     }
 
     /// Called when the ICE role switches due to a role conflict.
-    pub fn on_ice_role_changed(&mut self, is_controlling: bool) {
-        self.ice_role = if is_controlling {
-            RTCIceRole::Controlling
-        } else {
-            RTCIceRole::Controlled
-        };
+    pub fn on_ice_role_changed(&mut self, role: RTCIceRole) {
+        self.ice_role = role;
     }
 
     /// Called when DTLS state changes.
@@ -275,10 +271,10 @@ mod tests {
     fn test_on_ice_role_changed() {
         let mut acc = TransportStatsAccumulator::default();
 
-        acc.on_ice_role_changed(true);
+        acc.on_ice_role_changed(RTCIceRole::Controlling);
         assert_eq!(acc.ice_role, RTCIceRole::Controlling);
 
-        acc.on_ice_role_changed(false);
+        acc.on_ice_role_changed(RTCIceRole::Controlled);
         assert_eq!(acc.ice_role, RTCIceRole::Controlled);
     }
 

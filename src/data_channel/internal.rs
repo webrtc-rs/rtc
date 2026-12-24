@@ -142,8 +142,8 @@ impl RTCDataChannelInternal {
 
         let mut data_channel =
             ::datachannel::data_channel::DataChannel::dial(config, association_handle, stream_id)?;
-        data_channel.set_buffered_amount_low_threshold(self.buffered_amount_low_threshold)?;
-        data_channel.set_buffered_amount_high_threshold(self.buffered_amount_high_threshold)?;
+        data_channel.set_buffered_amount_low_threshold(self.buffered_amount_low_threshold);
+        data_channel.set_buffered_amount_high_threshold(self.buffered_amount_high_threshold);
 
         self.data_channel = Some(data_channel);
 

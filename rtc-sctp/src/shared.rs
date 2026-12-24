@@ -1,4 +1,4 @@
-use crate::Payload;
+use crate::packet::PartialDecode;
 use ::shared::TransportMessage;
 use std::fmt::{Debug, Formatter};
 
@@ -8,7 +8,7 @@ pub struct AssociationEvent(pub(crate) AssociationEventInner);
 
 pub(crate) enum AssociationEventInner {
     /// A datagram has been received for the Association
-    Datagram(TransportMessage<Payload>),
+    Datagram(TransportMessage<PartialDecode>),
     // New Association identifiers have been issued for the Association
     //NewIdentifiers(Vec<IssuedAid>, Instant),
 }

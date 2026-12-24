@@ -13,6 +13,7 @@ pub mod sample_reader;
 
 pub use sample_reader::{H26xSample, H26xSampleReader};
 
+use crate::io::H26xCodec;
 use bytes::{BufMut, BytesMut};
 use shared::error::{Error, Result};
 use std::fmt;
@@ -388,10 +389,10 @@ impl H26xNAL {
 }
 
 /// H26xReader reads data from stream and constructs H264 or H265 NAL units
-/// based on the is_hevc flag
+/// based on the codec
 pub struct H26xReader<R: Read> {
     reader: R,
-    is_hevc: bool,
+    codec: H26xCodec,
     // reading buffers
     buffer: ReadBuffer,
     // for reading
@@ -402,11 +403,10 @@ pub struct H26xReader<R: Read> {
 
 impl<R: Read> H26xReader<R> {
     /// new creates new `H26xReader` with `capacity` sized read buffer.
-    /// is_hevc: true for H265, false for H264
-    pub fn new(reader: R, capacity: usize, is_hevc: bool) -> H26xReader<R> {
+    pub fn new(reader: R, capacity: usize, codec: H26xCodec) -> H26xReader<R> {
         H26xReader {
             reader,
-            is_hevc,
+            codec,
             nal_prefix_parsed: false,
             buffer: ReadBuffer::new(capacity),
             count_of_consecutive_zero_bytes: 0,
@@ -457,7 +457,7 @@ impl<R: Read> H26xReader<R> {
         }
 
         if n < 3 {
-            return Err(if self.is_hevc {
+            return Err(if self.codec == H26xCodec::H265 {
                 Error::ErrDataIsNotH265Stream
             } else {
                 Error::ErrDataIsNotH264Stream
@@ -469,7 +469,7 @@ impl<R: Read> H26xReader<R> {
             if nal_prefix3bytes_found {
                 return Err(Error::ErrIoEOF);
             }
-            return Err(if self.is_hevc {
+            return Err(if self.codec == H26xCodec::H265 {
                 Error::ErrDataIsNotH265Stream
             } else {
                 Error::ErrDataIsNotH264Stream
@@ -486,7 +486,7 @@ impl<R: Read> H26xReader<R> {
         if nal_prefix4bytes_found {
             Ok(4)
         } else {
-            Err(if self.is_hevc {
+            Err(if self.codec == H26xCodec::H265 {
                 Error::ErrDataIsNotH265Stream
             } else {
                 Error::ErrDataIsNotH264Stream
@@ -510,7 +510,7 @@ impl<R: Read> H26xReader<R> {
 
             let nal_found = self.process_byte(read_byte);
             if nal_found {
-                if self.is_hevc {
+                if self.codec == H26xCodec::H265 {
                     // H.265 NAL unit type is in the first byte, bits 1-6
                     if !self.nal_buffer.is_empty() {
                         let nal_unit_type = H265NalUnitType::from((self.nal_buffer[0] & 0x7E) >> 1);
@@ -543,7 +543,7 @@ impl<R: Read> H26xReader<R> {
             return Err(Error::ErrIoEOF);
         }
 
-        if self.is_hevc {
+        if self.codec == H26xCodec::H265 {
             let mut nal = H265NAL::new(self.nal_buffer.split());
             nal.parse_header();
             Ok(H26xNAL::H265(nal))

@@ -4,6 +4,7 @@ use clap::Parser;
 use env_logger::Target;
 use log::{debug, error, trace};
 use rtc::interceptor::Registry;
+use rtc::media::io::H26xCodec;
 use rtc::media::io::h26x_reader::H26xSampleReader;
 use rtc::media::io::ogg_reader::OggReader;
 use rtc::media_stream::MediaStreamTrack;
@@ -43,6 +44,7 @@ use std::{
 use tokio::net::UdpSocket;
 use tokio::sync::{
     Notify,
+    futures::OwnedNotified,
     mpsc::{Receiver, Sender, channel},
 };
 
@@ -327,8 +329,10 @@ async fn run(
     let (message_tx, mut message_rx) = channel::<(RTCRtpSenderId, rtp::Packet)>(8);
     let (_event_tx, mut event_rx) = channel::<RTCEvent>(8);
     let notify_tx = Arc::new(Notify::new());
-    let video_notify_rx = notify_tx.clone();
-    let audio_notify_rx = notify_tx.clone();
+    // Created before the tasks start, so that a task which is still opening its file when the
+    // connection is established does not miss it.
+    let video_connected = notify_tx.clone().notified_owned();
+    let audio_connected = notify_tx.clone().notified_owned();
 
     // Spawn video streaming task
     let (video_done_tx, mut video_done_rx) = channel::<()>(1);
@@ -343,7 +347,7 @@ async fn run(
                 (ssrc, codec),
                 video_file_name,
                 video_sender_id,
-                video_notify_rx,
+                video_connected,
                 video_done_tx,
                 video_message_tx,
                 is_hevc,
@@ -370,7 +374,7 @@ async fn run(
                 (ssrc, codec),
                 audio_file_name,
                 audio_sender_id,
-                audio_notify_rx,
+                audio_connected,
                 audio_done_tx,
                 audio_message_tx,
             )
@@ -528,13 +532,13 @@ async fn stream_video(
     (ssrc, codec): (SSRC, RTCRtpCodecParameters),
     video_file_name: String,
     video_sender_id: RTCRtpSenderId,
-    video_notify_rx: Arc<Notify>,
+    video_connected: OwnedNotified,
     video_done_tx: Sender<()>,
     video_message_tx: Sender<(RTCRtpSenderId, rtp::Packet)>,
     is_hevc: bool,
 ) -> Result<()> {
     // Wait for connection established
-    video_notify_rx.notified().await;
+    video_connected.await;
 
     println!("play video from disk file {video_file_name}");
 
@@ -553,7 +557,12 @@ async fn stream_video(
     // Open video file
     let file = File::open(&video_file_name)?;
     let reader = BufReader::new(file);
-    let mut video_reader = H26xSampleReader::new(reader, 1_048_576, is_hevc);
+    let h26x_codec = if is_hevc {
+        H26xCodec::H265
+    } else {
+        H26xCodec::H264
+    };
+    let mut video_reader = H26xSampleReader::new(reader, 1_048_576, h26x_codec);
 
     // It is important to use a time.Ticker instead of time.Sleep because
     // * avoids accumulating skew, just calling time.Sleep didn't compensate for the time spent parsing the data
@@ -598,7 +607,7 @@ async fn stream_audio(
     (ssrc, codec): (SSRC, RTCRtpCodecParameters),
     audio_file_name: String,
     audio_sender_id: RTCRtpSenderId,
-    audio_notify_rx: Arc<Notify>,
+    audio_connected: OwnedNotified,
     audio_done_tx: Sender<()>,
     audio_message_tx: Sender<(RTCRtpSenderId, rtp::Packet)>,
 ) -> Result<()> {
@@ -614,7 +623,7 @@ async fn stream_audio(
     };
 
     // Wait for connection established
-    audio_notify_rx.notified().await;
+    audio_connected.await;
 
     println!("play audio from disk file {audio_file_name}");
 

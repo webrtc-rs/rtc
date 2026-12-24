@@ -1,27 +1,74 @@
 use super::*;
 use sansio::Protocol;
 use std::collections::HashSet;
-use std::net::UdpSocket;
+use std::net::{ToSocketAddrs, UdpSocket};
 
 /// Tests may resolve the built-in provider; library code never does.
 fn test_crypto_provider() -> std::sync::Arc<dyn crypto::RTCCryptoProvider> {
     crypto::default_provider().expect("a built-in crypto provider must be enabled for tests")
 }
 
-fn create_listening_test_client(rto_in_ms: u64) -> Result<(UdpSocket, Client)> {
+/// An IPv4 address of a public STUN server.
+fn public_stun_server() -> Result<SocketAddr> {
+    "stun1.l.google.com:19302"
+        .to_socket_addrs()?
+        .find(SocketAddr::is_ipv4)
+        .ok_or_else(|| Error::Other("no IPv4 address".to_owned()))
+}
+
+/// The first retransmission is due after `rto`, and the next ones after twice the time each.
+#[test]
+fn test_rto_is_the_first_retransmission_interval() -> Result<()> {
+    let ms = Duration::from_millis;
+    for (rto, first) in [
+        (None, ms(200)),
+        (Some(Duration::ZERO), ms(200)),
+        (Some(ms(500)), ms(500)),
+    ] {
+        let (_conn, mut client) = create_listening_test_client(rto)?;
+        let now = Instant::now();
+        client.send_binding_request_to(now, addr("127.0.0.1:9"))?;
+        assert_eq!(client.poll_timeout(), Some(now + first), "{rto:?}");
+        client.handle_timeout(now + first)?;
+        assert_eq!(client.poll_timeout(), Some(now + first * 3), "{rto:?}");
+    }
+    Ok(())
+}
+
+/// A socket of one address family cannot send to a server of the other one.
+#[test]
+fn test_a_server_of_another_address_family_is_refused() {
+    let local = ClientConfig::default().with_local_addr(addr("192.0.2.9:50000"));
+    let server = addr("[2001:db8::1]:3478");
+    for config in [
+        ClientConfig {
+            stun_serv_addr: Some(server),
+            ..Default::default()
+        }
+        .with_local_addr(local.local_addr),
+        local.with_turn_serv_addr(server),
+    ] {
+        assert_eq!(
+            Client::new(config, test_crypto_provider()).err(),
+            Some(Error::ErrAddressFamilyMismatch)
+        );
+    }
+}
+
+fn create_listening_test_client(rto: Option<Duration>) -> Result<(UdpSocket, Client)> {
     let udp_socket = UdpSocket::bind("0.0.0.0:0")?;
 
     let client = Client::new(
         ClientConfig {
-            stun_serv_addr: String::new(),
-            turn_serv_addr: String::new(),
+            stun_serv_addr: None,
+            turn_serv_addr: None,
             local_addr: udp_socket.local_addr()?,
             transport_protocol: TransportProtocol::UDP,
             username: String::new(),
             password: String::new(),
             realm: String::new(),
             software: "TEST SOFTWARE".to_owned(),
-            rto_in_ms,
+            rto,
             allocation_refresh_interval_cap: None,
         },
         test_crypto_provider(),
@@ -35,15 +82,15 @@ fn create_listening_test_client_with_stun_serv() -> Result<(UdpSocket, Client)> 
 
     let client = Client::new(
         ClientConfig {
-            stun_serv_addr: "stun1.l.google.com:19302".to_owned(),
-            turn_serv_addr: String::new(),
+            stun_serv_addr: Some(public_stun_server()?),
+            turn_serv_addr: None,
             local_addr: udp_socket.local_addr()?,
             transport_protocol: TransportProtocol::UDP,
             username: String::new(),
             password: String::new(),
             realm: String::new(),
             software: "TEST SOFTWARE".to_owned(),
-            rto_in_ms: 0,
+            rto: None,
             allocation_refresh_interval_cap: None,
         },
         test_crypto_provider(),
@@ -57,7 +104,7 @@ fn create_listening_test_client_with_stun_serv() -> Result<(UdpSocket, Client)> 
 /// owner. See webrtc-rs/webrtc#890.
 #[test]
 fn test_has_transaction_reports_outstanding_requests() -> Result<()> {
-    let (_conn, mut client) = create_listening_test_client(0)?;
+    let (_conn, mut client) = create_listening_test_client(None)?;
     let server = "127.0.0.1:3478".parse::<std::net::SocketAddr>().unwrap();
 
     let unknown = TransactionId::new();
@@ -121,10 +168,10 @@ fn test_client_with_stun_send_binding_request() -> Result<()> {
 fn test_client_with_stun_send_binding_request_to_parallel() -> Result<()> {
     //env_logger::init();
 
-    let (conn, mut client) = create_listening_test_client(0)?;
+    let (conn, mut client) = create_listening_test_client(None)?;
     let local_addr = conn.local_addr()?;
 
-    let to = lookup_host(true, "stun1.l.google.com:19302")?;
+    let to = public_stun_server()?;
 
     let tid1 = client.send_binding_request_to(Instant::now(), to)?;
     let tid2 = client.send_binding_request_to(Instant::now(), to)?;
@@ -164,9 +211,9 @@ fn test_client_with_stun_send_binding_request_to_parallel() -> Result<()> {
 fn test_client_with_stun_send_binding_request_to_timeout() -> Result<()> {
     //env_logger::init();
 
-    let (conn, mut client) = create_listening_test_client(10)?;
+    let (conn, mut client) = create_listening_test_client(Some(Duration::from_millis(10)))?;
 
-    let to = lookup_host(true, "127.0.0.1:9")?;
+    let to = addr("127.0.0.1:9");
 
     let tid = client.send_binding_request_to(Instant::now(), to)?;
     while let Some(transmit) = client.poll_write() {
@@ -202,15 +249,15 @@ fn test_relay_refresh_timers_run_on_injected_time() -> Result<()> {
     let udp_socket = UdpSocket::bind("0.0.0.0:0")?;
     let mut client = Client::new(
         ClientConfig {
-            stun_serv_addr: String::new(),
-            turn_serv_addr: "127.0.0.1:3478".to_owned(),
+            stun_serv_addr: None,
+            turn_serv_addr: Some(addr("127.0.0.1:3478")),
             local_addr: udp_socket.local_addr()?,
             transport_protocol: TransportProtocol::UDP,
             username: "user".to_owned(),
             password: "pass".to_owned(),
             realm: "realm".to_owned(),
             software: "TEST SOFTWARE".to_owned(),
-            rto_in_ms: 0,
+            rto: None,
             allocation_refresh_interval_cap: None,
         },
         test_crypto_provider(),
@@ -283,15 +330,15 @@ fn test_allocation_refresh_interval_cap_is_applied() -> Result<()> {
     let udp_socket = UdpSocket::bind("0.0.0.0:0")?;
     let mut client = Client::new(
         ClientConfig {
-            stun_serv_addr: String::new(),
-            turn_serv_addr: "127.0.0.1:3478".to_owned(),
+            stun_serv_addr: None,
+            turn_serv_addr: Some(addr("127.0.0.1:3478")),
             local_addr: udp_socket.local_addr()?,
             transport_protocol: TransportProtocol::UDP,
             username: "user".to_owned(),
             password: "pass".to_owned(),
             realm: "realm".to_owned(),
             software: "TEST SOFTWARE".to_owned(),
-            rto_in_ms: 0,
+            rto: None,
             allocation_refresh_interval_cap: Some(Duration::from_secs(30)),
         },
         test_crypto_provider(),
@@ -350,15 +397,15 @@ fn test_overdue_relay_refreshes_are_rescheduled_from_now() -> Result<()> {
     let udp_socket = UdpSocket::bind("0.0.0.0:0")?;
     let mut client = Client::new(
         ClientConfig {
-            stun_serv_addr: String::new(),
-            turn_serv_addr: "127.0.0.1:3478".to_owned(),
+            stun_serv_addr: None,
+            turn_serv_addr: Some(addr("127.0.0.1:3478")),
             local_addr: udp_socket.local_addr()?,
             transport_protocol: TransportProtocol::UDP,
             username: "user".to_owned(),
             password: "pass".to_owned(),
             realm: "realm".to_owned(),
             software: "TEST SOFTWARE".to_owned(),
-            rto_in_ms: 0,
+            rto: None,
             allocation_refresh_interval_cap: None,
         },
         test_crypto_provider(),
@@ -417,15 +464,15 @@ fn test_zero_lifetime_relay_does_not_freeze_its_deadline() -> Result<()> {
     let udp_socket = UdpSocket::bind("0.0.0.0:0")?;
     let mut client = Client::new(
         ClientConfig {
-            stun_serv_addr: String::new(),
-            turn_serv_addr: "127.0.0.1:3478".to_owned(),
+            stun_serv_addr: None,
+            turn_serv_addr: Some(addr("127.0.0.1:3478")),
             local_addr: udp_socket.local_addr()?,
             transport_protocol: TransportProtocol::UDP,
             username: "user".to_owned(),
             password: "pass".to_owned(),
             realm: "realm".to_owned(),
             software: "TEST SOFTWARE".to_owned(),
-            rto_in_ms: 0,
+            rto: None,
             allocation_refresh_interval_cap: None,
         },
         test_crypto_provider(),
@@ -476,15 +523,15 @@ fn test_refresh_response_reschedules_shorter_lifetime_from_response_time() -> Re
     let udp_socket = UdpSocket::bind("0.0.0.0:0")?;
     let mut client = Client::new(
         ClientConfig {
-            stun_serv_addr: String::new(),
-            turn_serv_addr: "127.0.0.1:3478".to_owned(),
+            stun_serv_addr: None,
+            turn_serv_addr: Some(addr("127.0.0.1:3478")),
             local_addr: udp_socket.local_addr()?,
             transport_protocol: TransportProtocol::UDP,
             username: "user".to_owned(),
             password: "pass".to_owned(),
             realm: "realm".to_owned(),
             software: "TEST SOFTWARE".to_owned(),
-            rto_in_ms: 0,
+            rto: None,
             allocation_refresh_interval_cap: None,
         },
         test_crypto_provider(),
@@ -533,15 +580,15 @@ fn test_refresh_response_reschedule_applies_interval_cap() -> Result<()> {
     let udp_socket = UdpSocket::bind("0.0.0.0:0")?;
     let mut client = Client::new(
         ClientConfig {
-            stun_serv_addr: String::new(),
-            turn_serv_addr: "127.0.0.1:3478".to_owned(),
+            stun_serv_addr: None,
+            turn_serv_addr: Some(addr("127.0.0.1:3478")),
             local_addr: udp_socket.local_addr()?,
             transport_protocol: TransportProtocol::UDP,
             username: "user".to_owned(),
             password: "pass".to_owned(),
             realm: "realm".to_owned(),
             software: "TEST SOFTWARE".to_owned(),
-            rto_in_ms: 0,
+            rto: None,
             allocation_refresh_interval_cap: Some(Duration::from_secs(20)),
         },
         test_crypto_provider(),
@@ -596,15 +643,15 @@ fn test_zero_lifetime_response_drops_the_relay() -> Result<()> {
     let udp_socket = UdpSocket::bind("0.0.0.0:0")?;
     let mut client = Client::new(
         ClientConfig {
-            stun_serv_addr: String::new(),
-            turn_serv_addr: "127.0.0.1:3478".to_owned(),
+            stun_serv_addr: None,
+            turn_serv_addr: Some(addr("127.0.0.1:3478")),
             local_addr: udp_socket.local_addr()?,
             transport_protocol: TransportProtocol::UDP,
             username: "user".to_owned(),
             password: "pass".to_owned(),
             realm: "realm".to_owned(),
             software: "TEST SOFTWARE".to_owned(),
-            rto_in_ms: 0,
+            rto: None,
             allocation_refresh_interval_cap: None,
         },
         test_crypto_provider(),
@@ -669,15 +716,15 @@ fn test_zero_lifetime_allocate_response_is_an_error() -> Result<()> {
     let udp_socket = UdpSocket::bind("0.0.0.0:0")?;
     let mut client = Client::new(
         ClientConfig {
-            stun_serv_addr: String::new(),
-            turn_serv_addr: "127.0.0.1:3478".to_owned(),
+            stun_serv_addr: None,
+            turn_serv_addr: Some(addr("127.0.0.1:3478")),
             local_addr: udp_socket.local_addr()?,
             transport_protocol: TransportProtocol::UDP,
             username: "user".to_owned(),
             password: "pass".to_owned(),
             realm: "realm".to_owned(),
             software: "TEST SOFTWARE".to_owned(),
-            rto_in_ms: 0,
+            rto: None,
             allocation_refresh_interval_cap: None,
         },
         test_crypto_provider(),
@@ -725,7 +772,7 @@ fn test_zero_lifetime_allocate_response_is_an_error() -> Result<()> {
 fn test_allocate_over_tcp_requests_a_udp_relay() -> Result<()> {
     let mut client = Client::new(
         ClientConfig {
-            turn_serv_addr: "127.0.0.1:3478".to_owned(),
+            turn_serv_addr: Some(addr("127.0.0.1:3478")),
             local_addr: "127.0.0.1:50000".parse().unwrap(),
             transport_protocol: TransportProtocol::TCP,
             ..Default::default()
@@ -757,7 +804,7 @@ fn test_a_request_over_tcp_is_sent_once_and_times_out_at_ti() -> Result<()> {
     let start = Instant::now();
     let mut client = Client::new(
         ClientConfig {
-            turn_serv_addr: "127.0.0.1:3478".to_owned(),
+            turn_serv_addr: Some(addr("127.0.0.1:3478")),
             local_addr: "127.0.0.1:50000".parse().unwrap(),
             transport_protocol: TransportProtocol::TCP,
             ..Default::default()
@@ -800,7 +847,7 @@ fn test_a_request_over_udp_is_still_retransmitted() -> Result<()> {
     let start = Instant::now();
     let mut client = Client::new(
         ClientConfig {
-            turn_serv_addr: "127.0.0.1:3478".to_owned(),
+            turn_serv_addr: Some(addr("127.0.0.1:3478")),
             local_addr: "127.0.0.1:50000".parse().unwrap(),
             transport_protocol: TransportProtocol::UDP,
             ..Default::default()
@@ -831,7 +878,7 @@ fn test_an_allocate_that_is_never_answered_times_out_under_the_id_allocate_retur
         let start = Instant::now();
         let mut client = Client::new(
             ClientConfig {
-                turn_serv_addr: "127.0.0.1:3478".to_owned(),
+                turn_serv_addr: Some(addr("127.0.0.1:3478")),
                 local_addr: "127.0.0.1:50000".parse().unwrap(),
                 transport_protocol,
                 ..Default::default()
@@ -890,7 +937,7 @@ fn test_an_error_reply_without_a_nonce_is_reported_under_the_id_allocate_returne
         let server_addr: SocketAddr = "127.0.0.1:3478".parse().unwrap();
         let mut client = Client::new(
             ClientConfig {
-                turn_serv_addr: server_addr.to_string(),
+                turn_serv_addr: Some(server_addr),
                 local_addr,
                 transport_protocol: TransportProtocol::UDP,
                 ..Default::default()
@@ -962,7 +1009,7 @@ const STALE_NONCE_PEER: &str = "127.0.0.1:60000";
 fn client_with_allocation(now: Instant) -> Result<(Client, RelayedAddr)> {
     let mut client = Client::new(
         ClientConfig {
-            turn_serv_addr: STALE_NONCE_SERVER.to_owned(),
+            turn_serv_addr: Some(addr(STALE_NONCE_SERVER)),
             local_addr: STALE_NONCE_LOCAL.parse().unwrap(),
             transport_protocol: TransportProtocol::UDP,
             username: "user".to_owned(),
@@ -1678,7 +1725,7 @@ fn test_the_authenticated_retry_carries_a_fresh_id_and_reports_under_the_one_all
         let server_addr: SocketAddr = "127.0.0.1:3478".parse().unwrap();
         let mut client = Client::new(
             ClientConfig {
-                turn_serv_addr: server_addr.to_string(),
+                turn_serv_addr: Some(server_addr),
                 local_addr,
                 transport_protocol: TransportProtocol::UDP,
                 username: "user".to_owned(),
@@ -1818,7 +1865,7 @@ fn a_rejected_allocate_reports_its_stun_error_code() -> Result<()> {
     let server_addr: SocketAddr = "127.0.0.1:3478".parse().unwrap();
     let mut client = Client::new(
         ClientConfig {
-            turn_serv_addr: server_addr.to_string(),
+            turn_serv_addr: Some(server_addr),
             local_addr,
             transport_protocol: TransportProtocol::UDP,
             username: "user".to_owned(),
@@ -1898,7 +1945,7 @@ fn a_rejected_anonymous_allocate_reports_its_stun_error_code() -> Result<()> {
     let server_addr: SocketAddr = "127.0.0.1:3478".parse().unwrap();
     let mut client = Client::new(
         ClientConfig {
-            turn_serv_addr: server_addr.to_string(),
+            turn_serv_addr: Some(server_addr),
             local_addr,
             transport_protocol: TransportProtocol::UDP,
             username: "user".to_owned(),
@@ -1956,7 +2003,7 @@ fn an_allocate_error_outside_the_stun_range_is_not_a_typed_rejection() -> Result
     for (class, number) in [(7u8, 1u8), (2, 0), (4, 150)] {
         let mut client = Client::new(
             ClientConfig {
-                turn_serv_addr: server_addr.to_string(),
+                turn_serv_addr: Some(server_addr),
                 local_addr,
                 transport_protocol: TransportProtocol::UDP,
                 username: "user".to_owned(),
@@ -2018,8 +2065,8 @@ impl TestClient {
     fn new() -> Result<Self> {
         let client = Client::new(
             ClientConfig {
-                stun_serv_addr: STUN_SERVER.to_owned(),
-                turn_serv_addr: TURN_SERVER.to_owned(),
+                stun_serv_addr: Some(addr(STUN_SERVER)),
+                turn_serv_addr: Some(addr(TURN_SERVER)),
                 local_addr: addr("192.0.2.9:50000"),
                 username: "user".to_owned(),
                 password: "pass".to_owned(),
@@ -2796,7 +2843,7 @@ impl AllocateHarness {
         Ok(Self {
             client: Client::new(
                 ClientConfig {
-                    turn_serv_addr: ALLOCATE_SERVER.to_owned(),
+                    turn_serv_addr: Some(addr(ALLOCATE_SERVER)),
                     local_addr: addr(ALLOCATE_LOCAL),
                     transport_protocol: TransportProtocol::UDP,
                     username: "user".to_owned(),

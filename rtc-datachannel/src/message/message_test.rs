@@ -50,14 +50,19 @@ fn test_message_unmarshal_invalid_message_type() {
     assert_eq!(actual, expected);
 }
 
+/// The types 0x00 and 0x01 are not DCEP messages, whatever follows them.
 #[test]
-fn test_message_unmarshal_short_threshold_is_an_error() {
-    // Message type 0x00 (threshold, internal) with fewer than the 5 bytes
-    // its body needs.
-    for len in 1..6 {
-        let data = [0u8; 6];
-        let mut bytes = Bytes::copy_from_slice(&data[..len]);
-        assert!(Message::unmarshal(&mut bytes).is_err(), "length {len}");
+fn test_message_unmarshal_refuses_types_that_dcep_does_not_have() {
+    for message_type in [0x00, 0x01] {
+        for len in 1..8 {
+            let mut data = [0u8; 8];
+            data[0] = message_type;
+            assert_eq!(
+                Message::unmarshal(&mut &data[..len]),
+                Err(Error::InvalidMessageType(message_type)),
+                "length {len}"
+            );
+        }
     }
 }
 

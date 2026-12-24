@@ -526,17 +526,6 @@ impl<'a> DtlsHandler<'a> {
         };
 
         let mut srtp_config = srtp::config::Config::default().with_profile(profile);
-        if replay_protection.srtp != 0 {
-            srtp_config.remote_rtp_options =
-                Some(srtp::option::srtp_replay_protection(replay_protection.srtp));
-        }
-
-        if replay_protection.srtcp != 0 {
-            srtp_config.remote_rtcp_options = Some(srtp::option::srtcp_replay_protection(
-                replay_protection.srtcp,
-            ));
-        }
-
         let keying_material = state.export_keying_material(
             srtp::config::LABEL_EXTRACTOR_DTLS_SRTP,
             &[],
@@ -549,31 +538,24 @@ impl<'a> DtlsHandler<'a> {
             &srtp_config.keys.local_master_key,
             &srtp_config.keys.local_master_salt,
             srtp_config.profile,
-            srtp_config.local_rtp_options,
-            srtp_config.local_rtcp_options,
             crypto_provider.crypto(),
         )?;
 
+        let window = |configured, default| if configured != 0 { configured } else { default };
         let remote_context = srtp::context::Context::new(
             &srtp_config.keys.remote_master_key,
             &srtp_config.keys.remote_master_salt,
             srtp_config.profile,
-            if srtp_config.remote_rtp_options.is_none() {
-                Some(srtp_replay_protection(
-                    Self::DEFAULT_SESSION_SRTP_REPLAY_PROTECTION_WINDOW,
-                ))
-            } else {
-                srtp_config.remote_rtp_options
-            },
-            if srtp_config.remote_rtcp_options.is_none() {
-                Some(srtcp_replay_protection(
-                    Self::DEFAULT_SESSION_SRTCP_REPLAY_PROTECTION_WINDOW,
-                ))
-            } else {
-                srtp_config.remote_rtcp_options
-            },
             crypto_provider.crypto(),
-        )?;
+        )?
+        .with_srtp_replay_protection(srtp_replay_protection(window(
+            replay_protection.srtp,
+            Self::DEFAULT_SESSION_SRTP_REPLAY_PROTECTION_WINDOW,
+        )))
+        .with_srtcp_replay_protection(srtcp_replay_protection(window(
+            replay_protection.srtcp,
+            Self::DEFAULT_SESSION_SRTCP_REPLAY_PROTECTION_WINDOW,
+        )));
 
         Ok((local_context, remote_context))
     }

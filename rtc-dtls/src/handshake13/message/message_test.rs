@@ -58,7 +58,7 @@ fn client_hello_of_rfc_8448() -> Result<()> {
     assert_eq!(extensions.supported_groups.unwrap()[..2], [0x001d, 0x0017]);
     assert_eq!(
         extensions.signature_schemes.unwrap()[0],
-        SignatureScheme::EcdsaWithP256AndSha256
+        SignatureSchemeId::EcdsaWithP256AndSha256
     );
     Ok(())
 }
@@ -135,7 +135,7 @@ fn the_other_messages_of_rfc_8448() -> Result<()> {
         let Message::CertificateVerify(verify) = read_back(message)? else {
             panic!("not a CertificateVerify");
         };
-        assert_eq!(verify.scheme, SignatureScheme::PssWithSha256);
+        assert_eq!(verify.scheme, SignatureSchemeId::PssWithSha256);
         assert_eq!(verify.signature.len(), 128);
     }
 

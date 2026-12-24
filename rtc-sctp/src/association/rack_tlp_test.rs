@@ -130,9 +130,7 @@ impl Peer {
         let mut packets = vec![];
         if let Some(association) = self.association.as_mut() {
             while let Some(transmit) = association.poll_transmit(now) {
-                if let Payload::RawEncode(contents) = transmit.message {
-                    packets.extend(contents);
-                }
+                packets.extend(transmit.message);
             }
         }
         packets
@@ -372,10 +370,10 @@ impl Sim {
         let association = self.client.association.as_mut().expect("association");
         let mut stats = association.stats;
         Reading {
-            cuts: stats.get_num_cwnd_cuts(),
-            undone: stats.get_num_cwnd_cuts_undone(),
-            probes: stats.get_num_loss_probes(),
-            t3: stats.get_num_t3timeouts(),
+            cuts: stats.num_cwnd_cuts(),
+            undone: stats.num_cwnd_cuts_undone(),
+            probes: stats.num_loss_probes(),
+            t3: stats.num_t3timeouts(),
             cwnd: association.cwnd,
             bytes_read: self.bytes_read,
         }
@@ -667,7 +665,7 @@ fn sender_waiting_for_duplicate(t0: Instant) -> Result<(Association, u32)> {
         t0 + ms(40),
     )?;
     a.gather_outbound(t0 + ms(40));
-    assert_eq!(1, a.stats.get_num_cwnd_cuts(), "the gap reads as a loss");
+    assert_eq!(1, a.stats.num_cwnd_cuts(), "the gap reads as a loss");
     let mut stream = a.stream(STREAM)?;
     for _ in 0..2 {
         stream.write_sctp(t0 + ms(40), &Bytes::from(vec![0; 1000]), ppi)?;
@@ -685,7 +683,7 @@ fn a_repeat_in_a_sack_older_than_the_ack_point_proves_the_resend_needless() -> R
     let (mut a, first) = sender_waiting_for_duplicate(t0)?;
     // The SACK naming the repeat left the peer before the newer one, which overtook it.
     a.handle_sack(&sack(first.wrapping_add(5), None, vec![first]), t0 + ms(91))?;
-    assert_eq!(1, a.stats.get_num_cwnd_cuts_undone());
+    assert_eq!(1, a.stats.num_cwnd_cuts_undone());
     assert!(a.cwnd >= 100_000, "the window is back: {}", a.cwnd);
     Ok(())
 }
@@ -700,7 +698,7 @@ fn late_duplicates_cannot_undo_a_cut_on_current_or_stale_sacks() -> Result<()> {
             &sack(first.wrapping_add(offset), None, vec![first]),
             t0 + ms(2091),
         )?;
-        assert_eq!(a.stats.get_num_cwnd_cuts_undone(), 0, "offset {offset}");
+        assert_eq!(a.stats.num_cwnd_cuts_undone(), 0, "offset {offset}");
         assert!(a.cwnd < 100_000);
     }
     Ok(())
@@ -807,7 +805,7 @@ fn rack_and_gap_reports_share_the_first_recovery_packet() -> Result<()> {
     assert_eq!(second.len(), 1);
     assert_eq!(second[0].tsn, initial.wrapping_add(4));
     assert_eq!(
-        sender.stats.get_num_fast_retrans(),
+        sender.stats.num_fast_retrans(),
         1,
         "RACK retries are counted separately"
     );
@@ -833,10 +831,10 @@ fn fast_recovery_ends_the_probe_without_a_second_window_cut() -> Result<()> {
     let at = a.timers.get(Timer::Probe).unwrap();
     a.handle_timeout(at);
     a.gather_outbound(at);
-    assert_eq!(a.stats.get_num_loss_probes(), 1);
+    assert_eq!(a.stats.num_loss_probes(), 1);
     a.handle_sack(&sack(first, Some((2, 2)), vec![]), at + ms(40))?;
     a.gather_outbound(at + ms(40));
-    assert_eq!(a.stats.get_num_cwnd_cuts(), 1);
+    assert_eq!(a.stats.num_cwnd_cuts(), 1);
     a.handle_sack(&sack(first.wrapping_add(2), None, vec![]), at + ms(80))?;
     assert!(!a.in_fast_recovery);
 
@@ -844,7 +842,7 @@ fn fast_recovery_ends_the_probe_without_a_second_window_cut() -> Result<()> {
     a.stream(STREAM)?.write_sctp(at + ms(90), &data, ppi)?;
     a.gather_outbound(at + ms(90));
     a.handle_sack(&sack(first.wrapping_add(3), None, vec![]), at + ms(130))?;
-    assert_eq!(a.stats.get_num_cwnd_cuts(), 1);
+    assert_eq!(a.stats.num_cwnd_cuts(), 1);
     Ok(())
 }
 
@@ -876,7 +874,7 @@ fn a_probe_needs_an_rtt_sample_and_skipping_it_rearms_t3() -> Result<()> {
     assert_eq!(a.timers.get(Timer::Probe), Some(at));
     a.handle_timeout(at);
     a.gather_outbound(at);
-    assert_eq!(a.stats.get_num_loss_probes(), 0);
+    assert_eq!(a.stats.num_loss_probes(), 0);
     let deadline = at + ms(2000);
     for elapsed in [0, 10, 500, 1500] {
         a.handle_sack(&duplicate, at + ms(elapsed))?;
@@ -918,13 +916,13 @@ fn a_due_probe_cannot_retransmit_new_data_in_the_same_poll() -> Result<()> {
             a.inflight_queue.get(first.wrapping_add(2)).unwrap().nsent,
             1
         );
-        assert_eq!(a.stats.get_num_loss_probes(), 0);
+        assert_eq!(a.stats.num_loss_probes(), 0);
         // A fresh timeout must still be able to probe the new flight.
         let next = a.timers.get(Timer::Probe).unwrap();
         assert!(next > at);
         a.handle_timeout(next);
         a.gather_outbound(next);
-        assert_eq!(a.stats.get_num_loss_probes(), 1);
+        assert_eq!(a.stats.num_loss_probes(), 1);
     }
     Ok(())
 }
@@ -952,12 +950,12 @@ fn a_duplicate_after_both_a_probe_and_a_rack_resend_cannot_undo_loss() -> Result
     a.handle_sack(&sack(first, Some((2, 2)), vec![]), at + ms(60))?;
     a.gather_outbound(at + ms(60));
     assert_eq!(a.inflight_queue.get(lost).unwrap().nsent, 3);
-    assert_eq!(a.stats.get_num_cwnd_cuts(), 1);
+    assert_eq!(a.stats.num_cwnd_cuts(), 1);
     // Both resends arrive. Their duplicate is not evidence that the original arrived.
     a.handle_sack(&sack(first.wrapping_add(2), None, vec![]), at + ms(100))?;
     a.handle_sack(&sack(first.wrapping_add(2), None, vec![lost]), at + ms(110))?;
     assert!(a.cwnd < 100_000);
-    assert_eq!(a.stats.get_num_cwnd_cuts_undone(), 0);
+    assert_eq!(a.stats.num_cwnd_cuts_undone(), 0);
     Ok(())
 }
 
@@ -976,7 +974,7 @@ fn sender_with_duplicate_during_recovery(t0: Instant) -> Result<(Association, u3
     }
     a.handle_sack(&sack(first, Some((2, 2)), vec![]), t0 + ms(110))?;
     a.gather_outbound(t0 + ms(110));
-    assert_eq!(a.stats.get_num_cwnd_cuts(), 1);
+    assert_eq!(a.stats.num_cwnd_cuts(), 1);
     assert_eq!(
         a.inflight_queue.get(first.wrapping_add(1)).unwrap().nsent,
         2
@@ -989,7 +987,7 @@ fn sender_with_duplicate_during_recovery(t0: Instant) -> Result<(Association, u3
         t0 + ms(150),
     )?;
     assert!(a.in_fast_recovery);
-    assert_eq!(a.stats.get_num_cwnd_cuts_undone(), 0);
+    assert_eq!(a.stats.num_cwnd_cuts_undone(), 0);
     assert!(a.cwnd < 100_000);
 
     Ok((a, first))
@@ -1011,7 +1009,7 @@ fn a_later_loss_in_the_same_recovery_blocks_undo() -> Result<()> {
     );
     a.handle_sack(&sack(first.wrapping_add(4), None, vec![]), t0 + ms(195))?;
     assert!(!a.in_fast_recovery);
-    assert_eq!(a.stats.get_num_cwnd_cuts_undone(), 0);
+    assert_eq!(a.stats.num_cwnd_cuts_undone(), 0);
     assert!(a.cwnd < 100_000);
     Ok(())
 }
@@ -1023,7 +1021,7 @@ fn early_duplicate_evidence_still_counts_when_recovery_ends() -> Result<()> {
     // Both C and D arrived without retransmission. The only resend was A.
     a.handle_sack(&sack(first.wrapping_add(4), None, vec![]), t0 + ms(155))?;
     assert!(!a.in_fast_recovery);
-    assert_eq!(a.stats.get_num_cwnd_cuts_undone(), 1);
+    assert_eq!(a.stats.num_cwnd_cuts_undone(), 1);
     assert!(a.cwnd >= 100_000);
     Ok(())
 }

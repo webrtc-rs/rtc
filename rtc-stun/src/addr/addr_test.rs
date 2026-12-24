@@ -36,7 +36,10 @@ fn test_mapped_address() -> Result<()> {
             }
             //"Bad family"
             {
-                let (mut v, _) = m.attributes.get(ATTR_MAPPED_ADDRESS);
+                let mut v = m
+                    .attributes
+                    .get(ATTR_MAPPED_ADDRESS)
+                    .expect("the attribute");
                 v.value[0] = 32;
                 got.get_from(&m)?
             }

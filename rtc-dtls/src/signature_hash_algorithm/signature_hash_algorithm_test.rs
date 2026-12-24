@@ -4,9 +4,9 @@ use super::*;
 fn test_code_points_round_trip() {
     let mut known = 0;
     for code_point in 0..=u16::MAX {
-        let scheme = SignatureScheme::from(code_point);
+        let scheme = SignatureSchemeId::from(code_point);
         assert_eq!(u16::from(scheme), code_point);
-        known += usize::from(!matches!(scheme, SignatureScheme::Unknown(_)));
+        known += usize::from(!matches!(scheme, SignatureSchemeId::Unknown(_)));
     }
     assert_eq!(known, 12);
 }
@@ -23,25 +23,25 @@ fn test_select_signature_scheme() {
         let key = provider.crypto().import_signing_key(scheme, &der).unwrap();
         let key = CryptoPrivateKey::from_signing_key(key);
         for expected in [
-            SignatureScheme::PssWithSha256,
-            SignatureScheme::Pkcs1WithSha256,
+            SignatureSchemeId::PssWithSha256,
+            SignatureSchemeId::Pkcs1WithSha256,
         ] {
-            let offered = [SignatureScheme::EcdsaWithP256AndSha256, expected];
+            let offered = [SignatureSchemeId::EcdsaWithP256AndSha256, expected];
             assert_eq!(select_signature_scheme(&offered, &key).unwrap(), expected);
         }
         let defaults = default_signature_schemes();
         assert_eq!(
             select_signature_scheme(&defaults, &key).unwrap(),
-            SignatureScheme::Pkcs1WithSha256
+            SignatureSchemeId::Pkcs1WithSha256
         );
     }
 }
 
 #[test]
 fn test_parse_signature_schemes() {
-    use SignatureScheme::{EcdsaWithP256AndSha256, EcdsaWithSha1, Pkcs1WithSha1, PssWithSha256};
+    use SignatureSchemeId::{EcdsaWithP256AndSha256, EcdsaWithSha1, Pkcs1WithSha1, PssWithSha256};
 
-    let parse = |schemes: &[SignatureScheme], insecure_hashes| {
+    let parse = |schemes: &[SignatureSchemeId], insecure_hashes| {
         parse_signature_schemes(schemes, insecure_hashes).map_err(|error| error.to_string())
     };
     assert_eq!(parse(&[], false), Ok(default_signature_schemes()));

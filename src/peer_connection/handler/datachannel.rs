@@ -135,11 +135,11 @@ impl<'a> DataChannelHandler<'a> {
         // The DATA_CHANNEL_ACK
         while data_channel.poll_write().is_some() {}
         data_channel.close(())?;
-        while let Some(data_channel_message) = data_channel.poll_write() {
+        while let Some(output) = data_channel.poll_write() {
             self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
                 now,
                 transport: TransportContext::default(),
-                message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(data_channel_message)),
+                message: RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output)),
             });
         }
         Ok(())
@@ -325,7 +325,7 @@ impl<'a>
         let now = msg.now;
         self.ctx.observe(now);
 
-        if let RTCMessageInternal::Dtls(DTLSMessage::Sctp(message)) = msg.message {
+        if let RTCMessageInternal::Dtls(DTLSMessage::SctpRead(message)) = msg.message {
             debug!(
                 "recv SCTP DataChannelMessage from {:?}",
                 msg.transport.peer_addr
@@ -474,12 +474,12 @@ impl<'a>
                 }
             }
 
-            while let Some(data_channel_message) = data_channel.poll_write() {
+            while let Some(output) = data_channel.poll_write() {
                 debug!("send data channel message from handle_read");
                 self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
                     now,
                     transport: TransportContext::default(),
-                    message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(data_channel_message)),
+                    message: RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output)),
                 });
             }
         } else {
@@ -526,12 +526,12 @@ impl<'a>
                     dc_stats.on_message_sent(data_len);
                 }
 
-                while let Some(data_channel_message) = data_channel.poll_write() {
+                while let Some(output) = data_channel.poll_write() {
                     debug!("send data channel message from handle_write");
                     self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
                         now,
                         transport: TransportContext::default(),
-                        message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(data_channel_message)),
+                        message: RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output)),
                     });
                 }
             } else {
@@ -551,12 +551,12 @@ impl<'a>
     fn poll_write(&mut self) -> Option<Self::Wout> {
         for data_channel_internal in self.data_channels.values_mut() {
             if let Some(data_channel) = data_channel_internal.data_channel.as_mut() {
-                while let Some(data_channel_message) = data_channel.poll_write() {
+                while let Some(output) = data_channel.poll_write() {
                     debug!("send data channel message from poll_write");
                     self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
                         now: self.ctx.now,
                         transport: TransportContext::default(),
-                        message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(data_channel_message)),
+                        message: RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output)),
                     });
                 }
             }
@@ -618,14 +618,12 @@ impl<'a>
                         .as_mut()
                         .ok_or(Error::ErrDataChannelNotExisted)?;
 
-                    while let Some(data_channel_message) = data_channel.poll_write() {
+                    while let Some(output) = data_channel.poll_write() {
                         debug!("send data channel message from handle_event");
                         self.ctx.write_outs.push_back(TaggedRTCMessageInternal {
                             now,
                             transport: TransportContext::default(),
-                            message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(
-                                data_channel_message,
-                            )),
+                            message: RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output)),
                         });
                     }
                 }
@@ -644,9 +642,8 @@ impl<'a>
                     self.ctx.write_outs.retain(|out| {
                         !matches!(
                             &out.message,
-                            RTCMessageInternal::Dtls(DTLSMessage::Sctp(message))
-                                if message.association_handle == association_handle
-                                    && message.stream_id == stream_id
+                            RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output))
+                                if output.stream() == (association_handle, stream_id)
                         )
                     });
                     let dropped = queued - self.ctx.write_outs.len();
@@ -816,7 +813,7 @@ mod tests {
     use crate::data_channel::parameters::DataChannelParameters;
     use crate::statistics::accumulator::RTCStatsAccumulator;
     use bytes::BytesMut;
-    use datachannel::data_channel::DataChannelMessage;
+    use datachannel::data_channel::{DataChannelMessage, DataChannelOutput};
     use datachannel::message::Message;
     use datachannel::message::message_channel_ack::DataChannelAck;
     use sansio::Protocol;
@@ -954,7 +951,7 @@ mod tests {
                 .handle_read(TaggedRTCMessageInternal {
                     now,
                     transport: TransportContext::default(),
-                    message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(ack(0, 1))),
+                    message: RTCMessageInternal::Dtls(DTLSMessage::SctpRead(ack(0, 1))),
                 })
                 .unwrap();
         }
@@ -1079,7 +1076,7 @@ mod tests {
             .write_outs
             .iter()
             .filter_map(|m| match &m.message {
-                RTCMessageInternal::Dtls(DTLSMessage::Sctp(message)) => Some(message.stream_id),
+                RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output)) => Some(output.stream().1),
                 _ => None,
             })
             .collect();
@@ -1238,20 +1235,26 @@ mod tests {
             data_channels.get(&handles[0]).is_none(),
             "the in-band channel is removed on the next inbound call"
         );
-        // DCEP message types: OPEN 0x03, and the internal threshold 0x00 and close 0x01.
-        let written: Vec<u8> = ctx
+        let written: Vec<&DataChannelOutput> = ctx
             .write_outs
             .iter()
             .filter_map(|m| match &m.message {
-                RTCMessageInternal::Dtls(DTLSMessage::Sctp(message)) if message.stream_id == 1 => {
-                    message.payload.first().copied()
+                RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output))
+                    if output.stream().1 == 1 =>
+                {
+                    Some(output)
                 }
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            (Some(&0x03), Some(&0x01)),
-            (written.first(), written.last()),
+        assert!(
+            matches!(
+                (written.first(), written.last()),
+                (
+                    Some(DataChannelOutput::Message(open)),
+                    Some(DataChannelOutput::Close { .. })
+                ) if open.payload.first() == Some(&0x03) // DATA_CHANNEL_OPEN
+            ),
             "the negotiated channel's stream is opened, then reset: {written:?}"
         );
         assert!(
@@ -1486,7 +1489,7 @@ mod tests {
             .handle_read(TaggedRTCMessageInternal {
                 now,
                 transport: TransportContext::default(),
-                message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(ack(0, 1))),
+                message: RTCMessageInternal::Dtls(DTLSMessage::SctpRead(ack(0, 1))),
             })
             .unwrap();
 
@@ -1656,7 +1659,7 @@ mod tests {
                 .handle_read(TaggedRTCMessageInternal {
                     now,
                     transport: TransportContext::default(),
-                    message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(data_message(
+                    message: RTCMessageInternal::Dtls(DTLSMessage::SctpRead(data_message(
                         0, 1, b"hello",
                     ))),
                 })
@@ -1686,7 +1689,7 @@ mod tests {
                 .handle_read(TaggedRTCMessageInternal {
                     now,
                     transport: TransportContext::default(),
-                    message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(ack(0, 1))),
+                    message: RTCMessageInternal::Dtls(DTLSMessage::SctpRead(ack(0, 1))),
                 })
                 .unwrap();
         }
@@ -1744,7 +1747,7 @@ mod tests {
                 .handle_read(TaggedRTCMessageInternal {
                     now,
                     transport: TransportContext::default(),
-                    message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(data_message(
+                    message: RTCMessageInternal::Dtls(DTLSMessage::SctpRead(data_message(
                         0, 1, b"bye",
                     ))),
                 })
@@ -1823,16 +1826,16 @@ mod tests {
                 handler.handle_read(TaggedRTCMessageInternal {
                     now,
                     transport: TransportContext::default(),
-                    message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(message)),
+                    message: RTCMessageInternal::Dtls(DTLSMessage::SctpRead(message)),
                 })
             };
             let written = |handler: &mut DataChannelHandler<'_>| {
                 let mut written = vec![];
                 while let Some(message) = handler.poll_write() {
-                    if let RTCMessageInternal::Dtls(DTLSMessage::Sctp(message)) = message.message {
-                        use shared::marshal::Unmarshal;
-                        let dcep = Message::unmarshal(&mut &message.payload[..]).unwrap();
-                        written.push((message.stream_id, dcep));
+                    if let RTCMessageInternal::Dtls(DTLSMessage::SctpWrite(output)) =
+                        message.message
+                    {
+                        written.push(output);
                     }
                 }
                 written
@@ -1845,7 +1848,7 @@ mod tests {
                 // Its stream is reset, and the channel not acknowledged.
                 let written = written(&mut handler);
                 assert!(
-                    matches!(&written[..], [(id, Message::DataChannelClose(_))] if *id == stream_id),
+                    matches!(&written[..], [DataChannelOutput::Close { stream_id: id, .. }] if *id == stream_id),
                     "{role}: {stream_id}: {written:?}"
                 );
                 // What follows doesn't bring it back.
@@ -1857,7 +1860,7 @@ mod tests {
                 assert!(handler.poll_read().is_some(), "{role}: {stream_id}");
                 let written = written(&mut handler);
                 assert!(
-                    matches!(&written[..], [(id, Message::DataChannelAck(_))] if *id == stream_id),
+                    matches!(&written[..], [DataChannelOutput::Message(ack)] if ack.stream_id == stream_id && ack.payload[..] == [0x02]),
                     "{role}: {stream_id}: {written:?}"
                 );
             }
@@ -1876,7 +1879,7 @@ mod tests {
         let _ = handler.handle_read(TaggedRTCMessageInternal {
             now: Instant::now(),
             transport: TransportContext::default(),
-            message: RTCMessageInternal::Dtls(DTLSMessage::Sctp(message)),
+            message: RTCMessageInternal::Dtls(DTLSMessage::SctpRead(message)),
         });
     }
 

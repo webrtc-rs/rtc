@@ -25,8 +25,6 @@ fn benchmark_encrypt_rtp_aes_128_cm_hmac_sha1(g: &mut BenchmarkGroup<WallTime>) 
         MASTER_KEY,
         MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .unwrap();
@@ -68,8 +66,6 @@ fn benchmark_decrypt_rtp_aes_128_cm_hmac_sha1(g: &mut BenchmarkGroup<WallTime>) 
         MASTER_KEY,
         MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .unwrap();
@@ -78,8 +74,6 @@ fn benchmark_decrypt_rtp_aes_128_cm_hmac_sha1(g: &mut BenchmarkGroup<WallTime>) 
         MASTER_KEY,
         MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .unwrap();
@@ -119,8 +113,6 @@ fn benchmark_encrypt_rtcp_aes_128_cm_hmac_sha1(g: &mut BenchmarkGroup<WallTime>)
         MASTER_KEY,
         MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .unwrap();
@@ -137,8 +129,6 @@ fn benchmark_decrypt_rtcp_aes_128_cm_hmac_sha1(g: &mut BenchmarkGroup<WallTime>)
         MASTER_KEY,
         MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .unwrap()
@@ -149,8 +139,6 @@ fn benchmark_decrypt_rtcp_aes_128_cm_hmac_sha1(g: &mut BenchmarkGroup<WallTime>)
         MASTER_KEY,
         MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .unwrap();
@@ -200,8 +188,6 @@ fn benchmark_context_setup(g: &mut BenchmarkGroup<WallTime>) {
                         MASTER_KEY,
                         &master_salt_for(profile),
                         profile,
-                        None,
-                        None,
                         provider.crypto(),
                     )
                     .unwrap()
@@ -216,10 +202,8 @@ fn benchmark_aead_aes_128_gcm(g: &mut BenchmarkGroup<WallTime>) {
     for (name, provider) in providers() {
         let profile = ProtectionProfile::AeadAes128Gcm;
         let salt = master_salt_for(profile);
-        let mut encrypt_ctx =
-            Context::new(MASTER_KEY, &salt, profile, None, None, provider.crypto()).unwrap();
-        let mut decrypt_ctx =
-            Context::new(MASTER_KEY, &salt, profile, None, None, provider.crypto()).unwrap();
+        let mut encrypt_ctx = Context::new(MASTER_KEY, &salt, profile, provider.crypto()).unwrap();
+        let mut decrypt_ctx = Context::new(MASTER_KEY, &salt, profile, provider.crypto()).unwrap();
 
         let mut pld = BytesMut::new();
         for i in 0..1200 {
@@ -286,15 +270,8 @@ fn benchmark_in_place_vs_allocating(g: &mut BenchmarkGroup<WallTime>) {
         ProtectionProfile::AeadAes128Gcm,
     ] {
         let salt = master_salt_for(profile);
-        let mut ctx = Context::new(
-            MASTER_KEY,
-            &salt,
-            profile,
-            None,
-            None,
-            test_crypto_provider().crypto(),
-        )
-        .unwrap();
+        let mut ctx =
+            Context::new(MASTER_KEY, &salt, profile, test_crypto_provider().crypto()).unwrap();
 
         let mut pld = BytesMut::new();
         for i in 0..1200 {
@@ -374,11 +351,10 @@ fn benchmark_in_place_vs_allocating(g: &mut BenchmarkGroup<WallTime>) {
             MASTER_KEY,
             &master_salt_for(profile),
             profile,
-            Some(Box::new(rtc_srtp::option::srtp_no_replay_protection())),
-            None,
             test_crypto_provider().crypto(),
         )
-        .unwrap();
+        .unwrap()
+        .with_srtp_replay_protection(Box::new(rtc_srtp::option::srtp_no_replay_protection()));
         let mut protected_run: Vec<Vec<u8>> = Vec::new();
         for seq in 1..=4096u16 {
             header.sequence_number = seq;

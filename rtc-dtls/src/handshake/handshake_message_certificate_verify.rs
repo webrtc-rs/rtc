@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// A signature over the handshake so far, proving possession of the certificate's private key.
 pub struct HandshakeMessageCertificateVerify {
-    pub(crate) algorithm: SignatureScheme,
+    pub(crate) algorithm: SignatureSchemeId,
     pub(crate) signature: Vec<u8>,
 }
 

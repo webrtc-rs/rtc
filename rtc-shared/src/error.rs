@@ -1,6 +1,6 @@
 //! The error type shared across the stack.
 //!
-//! One [`Error`](crate::error::Error) enum spans every layer — buffers, UDP, ICE, DTLS, SCTP, SRTP, RTP/RTCP, SDP and
+//! One [`Error`](crate::error::Error) enum spans every layer — ICE, DTLS, SCTP, SRTP, RTP/RTCP, SDP and
 //! the data channel — so a value can propagate from the innermost codec to the application
 //! without conversion at each boundary. The higher-level crates re-export it, which is why an
 //! application only ever imports one error type.
@@ -12,7 +12,6 @@ use std::net::SocketAddr;
 use std::num::ParseIntError;
 use std::string::FromUtf8Error;
 use std::time::SystemTimeError;
-use substring::Substring;
 use thiserror::Error;
 
 /// A type alias for `std::result::Result` with this crate's [`enum@Error`] type.
@@ -30,144 +29,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Error, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
-    /// Buffer: full.
-    #[error("buffer: full")]
-    ErrBufferFull,
-    /// Buffer: closed.
-    #[error("buffer: closed")]
-    ErrBufferClosed,
-    /// Buffer: short.
-    #[error("buffer: short")]
-    ErrBufferShort,
     /// Packet too big.
     #[error("packet too big")]
     ErrPacketTooBig,
     /// I/O timeout.
     #[error("i/o timeout")]
     ErrTimeout,
-    /// UDP: listener closed.
-    #[error("udp: listener closed")]
-    ErrClosedListener,
-    /// UDP: listen queue exceeded.
-    #[error("udp: listen queue exceeded")]
-    ErrListenQueueExceeded,
-    /// UDP: listener accept ch closed.
-    #[error("udp: listener accept ch closed")]
-    ErrClosedListenerAcceptCh,
-    /// Obs cannot be nil.
-    #[error("obs cannot be nil")]
-    ErrObsCannotBeNil,
-    /// Se of closed network connection.
-    #[error("se of closed network connection")]
-    ErrUseClosedNetworkConn,
-    /// Addr is not a net.UDPAddr.
-    #[error("addr is not a net.UDPAddr")]
-    ErrAddrNotUdpAddr,
-    /// Something went wrong with locAddr.
-    #[error("something went wrong with locAddr")]
-    ErrLocAddr,
-    /// Already closed.
-    #[error("already closed")]
-    ErrAlreadyClosed,
-    /// No remAddr defined.
-    #[error("no remAddr defined")]
-    ErrNoRemAddr,
-    /// Address already in use.
-    #[error("address already in use")]
-    ErrAddressAlreadyInUse,
-    /// No such UDPConn.
-    #[error("no such UDPConn")]
-    ErrNoSuchUdpConn,
-    /// Cannot remove unspecified IP by the specified IP.
-    #[error("cannot remove unspecified IP by the specified IP")]
-    ErrCannotRemoveUnspecifiedIp,
-    /// No address assigned.
-    #[error("no address assigned")]
-    ErrNoAddressAssigned,
-    /// Length mismtach between mappedIPs and localIPs.
-    #[error("length mismtach between mappedIPs and localIPs")]
-    ErrMismatchLengthIp,
-    /// Non-udp translation is not supported yet.
-    #[error("non-udp translation is not supported yet")]
-    ErrNonUdpTranslationNotSupported,
-    /// No associated local address.
-    #[error("no associated local address")]
-    ErrNoAssociatedLocalAddress,
-    /// No NAT binding found.
-    #[error("no NAT binding found")]
-    ErrNoNatBindingFound,
-    /// Has no permission.
-    #[error("has no permission")]
-    ErrHasNoPermission,
-    /// Host name must not be empty.
-    #[error("host name must not be empty")]
-    ErrHostnameEmpty,
-    /// Failed to parse IP address.
-    #[error("failed to parse IP address")]
-    ErrFailedToParseIpaddr,
-    /// No interface is available.
-    #[error("no interface is available")]
-    ErrNoInterface,
-    /// Not found.
-    #[error("not found")]
-    ErrNotFound,
-    /// Unexpected network.
-    #[error("unexpected network")]
-    ErrUnexpectedNetwork,
-    /// Can't assign requested address.
-    #[error("can't assign requested address")]
-    ErrCantAssignRequestedAddr,
-    /// Unknown network.
-    #[error("unknown network")]
-    ErrUnknownNetwork,
-    /// No router linked.
-    #[error("no router linked")]
-    ErrNoRouterLinked,
-    /// Invalid port number.
-    #[error("invalid port number")]
-    ErrInvalidPortNumber,
-    /// Unexpected type-switch failure.
-    #[error("unexpected type-switch failure")]
-    ErrUnexpectedTypeSwitchFailure,
     /// Bind failed.
     #[error("bind failed")]
     ErrBindFailed,
-    /// End port is less than the start.
-    #[error("end port is less than the start")]
-    ErrEndPortLessThanStart,
-    /// Port space exhausted.
-    #[error("port space exhausted")]
-    ErrPortSpaceExhausted,
-    /// Vnet is not enabled.
-    #[error("vnet is not enabled")]
-    ErrVnetDisabled,
-    /// Invalid local IP in static_ips.
-    #[error("invalid local IP in static_ips")]
-    ErrInvalidLocalIpInStaticIps,
-    /// Mapped in static_ips is beyond subnet.
-    #[error("mapped in static_ips is beyond subnet")]
-    ErrLocalIpBeyondStaticIpsSubset,
-    /// All static_ips must have associated local IPs.
-    #[error("all static_ips must have associated local IPs")]
-    ErrLocalIpNoStaticsIpsAssociated,
-    /// Router already started.
-    #[error("router already started")]
-    ErrRouterAlreadyStarted,
-    /// Router already stopped.
-    #[error("router already stopped")]
-    ErrRouterAlreadyStopped,
-    /// Static IP is beyond subnet.
-    #[error("static IP is beyond subnet")]
-    ErrStaticIpIsBeyondSubnet,
-    /// Address space exhausted.
-    #[error("address space exhausted")]
-    ErrAddressSpaceExhausted,
-    /// No IP address is assigned for eth0.
-    #[error("no IP address is assigned for eth0")]
-    ErrNoIpaddrEth0,
-    /// Invalid mask.
-    #[error("Invalid mask")]
-    ErrInvalidMask,
 
     //ExportKeyingMaterial errors
     /// TLS handshake is in progress.
@@ -190,9 +60,6 @@ pub enum Error {
     PoisonError(String),
 
     //RTCP errors
-    /// Wrong marshal size.
-    #[error("Wrong marshal size")]
-    WrongMarshalSize,
     /// Packet contains an invalid header.
     #[error("Invalid header")]
     InvalidHeader,
@@ -242,24 +109,12 @@ pub enum Error {
     /// Invalid padding value.
     #[error("Invalid padding value")]
     WrongPadding,
-    /// Wrong feedback message type.
-    #[error("Wrong feedback message type")]
-    WrongFeedbackType,
-    /// Wrong payload type.
-    #[error("Wrong payload type")]
-    WrongPayloadType,
-    /// Header length is too small.
-    #[error("Header length is too small")]
-    HeaderTooSmall,
     /// Media ssrc was defined as zero.
     #[error("Media SSRC must be 0")]
     SsrcMustBeZero,
     /// Missing REMB identifier.
     #[error("Missing REMB identifier")]
     MissingRembIdentifier,
-    /// SSRC number and length mismatches.
-    #[error("SSRC num and length do not match")]
-    SsrcNumAndLengthMismatch,
     /// Invalid size or start index.
     #[error("Invalid size or startIndex")]
     InvalidSizeOrStartIndex,
@@ -275,12 +130,6 @@ pub enum Error {
     /// Wrong chunk type.
     #[error("Wrong chunk type")]
     WrongChunkType,
-    /// Struct contains unexpected member type.
-    #[error("Struct contains unexpected member type")]
-    BadStructMemberType,
-    /// Cannot read into non-pointer.
-    #[error("Cannot read into non-pointer")]
-    BadReadParameter,
     /// Invalid block size.
     #[error("Invalid block size")]
     InvalidBlockSize,
@@ -323,9 +172,6 @@ pub enum Error {
     /// Packet is not large enough.
     #[error("packet is not large enough")]
     ErrShortPacket,
-    /// Invalid nil packet.
-    #[error("invalid nil packet")]
-    ErrNilPacket,
     /// Too many PDiff.
     #[error("too many PDiff")]
     ErrTooManyPDiff,
@@ -362,9 +208,6 @@ pub enum Error {
     /// Playout delay overflow.
     #[error("playout delay overflow")]
     PlayoutDelayOverflow,
-    /// Payload is not large enough.
-    #[error("payload is not large enough")]
-    PayloadIsNotLargeEnough,
     /// STAP-A declared size is larger than buffer.
     #[error("STAP-A declared size({0}) is larger than buffer({1})")]
     StapASizeLargerThanBuffer(usize, usize),
@@ -373,30 +216,9 @@ pub enum Error {
     NaluTypeIsNotHandled(u8),
 
     //SRTP
-    /// Duplicated packet.
-    #[error("duplicated packet")]
-    ErrDuplicated,
-    /// SRTP master key is not long enough.
-    #[error("SRTP master key is not long enough")]
-    ErrShortSrtpMasterKey,
-    /// SRTP master salt is not long enough.
-    #[error("SRTP master salt is not long enough")]
-    ErrShortSrtpMasterSalt,
     /// No such SRTP Profile.
     #[error("no such SRTP Profile")]
     ErrNoSuchSrtpProfile,
-    /// IndexOverKdr > 0 is not supported yet.
-    #[error("indexOverKdr > 0 is not supported yet")]
-    ErrNonZeroKdrNotSupported,
-    /// Exporter called with wrong label.
-    #[error("exporter called with wrong label")]
-    ErrExporterWrongLabel,
-    /// No config provided.
-    #[error("no config provided")]
-    ErrNoConfig,
-    /// No conn provided.
-    #[error("no conn provided")]
-    ErrNoConn,
     /// Failed to verify auth tag.
     #[error("failed to verify auth tag")]
     ErrFailedToVerifyAuthTag,
@@ -406,24 +228,6 @@ pub enum Error {
     /// Packet is too short to be RTCP packet.
     #[error("packet is too short to be RTCP packet")]
     ErrTooShortRtcp,
-    /// Payload differs.
-    #[error("payload differs")]
-    ErrPayloadDiffers,
-    /// Started channel used incorrectly, should only be closed.
-    #[error("started channel used incorrectly, should only be closed")]
-    ErrStartedChannelUsedIncorrectly,
-    /// Stream has not been inited, unable to close.
-    #[error("stream has not been inited, unable to close")]
-    ErrStreamNotInited,
-    /// Stream is already closed.
-    #[error("stream is already closed")]
-    ErrStreamAlreadyClosed,
-    /// Stream is already inited.
-    #[error("stream is already inited")]
-    ErrStreamAlreadyInited,
-    /// Failed to cast child.
-    #[error("failed to cast child")]
-    ErrFailedTypeAssertion,
     /// Exceeded the maximum number of packets.
     #[error("exceeded the maximum number of packets")]
     ErrExceededMaxPackets,
@@ -446,30 +250,12 @@ pub enum Error {
     /// SRTP Salt must be len , got.
     #[error("SRTP Salt must be len {0}, got {1}")]
     SrtpSaltLength(usize, usize),
-    /// SyntaxError.
-    #[error("SyntaxError: {0}")]
-    ExtMapParse(String),
-    /// SSRC not exist in SRTP_SSRC_state.
-    #[error("ssrc {0} not exist in srtp_ssrc_state")]
-    SsrcMissingFromSrtp(u32),
     /// SRTP SSRC= index=: duplicated.
     #[error("srtp ssrc={0} index={1}: duplicated")]
     SrtpSsrcDuplicated(u32, u16),
     /// Srtcp SSRC= index=: duplicated.
     #[error("srtcp ssrc={0} index={1}: duplicated")]
     SrtcpSsrcDuplicated(u32, usize),
-    /// SSRC not exist in srtcp_SSRC_state.
-    #[error("ssrc {0} not exist in srtcp_ssrc_state")]
-    SsrcMissingFromSrtcp(u32),
-    /// Stream with SSRC exists.
-    #[error("Stream with ssrc {0} exists")]
-    StreamWithSsrcExists(u32),
-    /// Session RTP/RTCP type must be same as input buffer.
-    #[error("Session RTP/RTCP type must be same as input buffer")]
-    SessionRtpRtcpTypeMismatch,
-    /// Session EOF.
-    #[error("Session EOF")]
-    SessionEof,
     /// Too short SRTP packet: only bytes, expected > bytes.
     #[error("too short SRTP packet: only {0} bytes, expected > {1} bytes")]
     SrtpTooSmall(usize, usize),
@@ -479,21 +265,9 @@ pub enum Error {
     /// Failed to verify RTP auth tag.
     #[error("failed to verify rtp auth tag")]
     RtpFailedToVerifyAuthTag,
-    /// Too short auth tag: only bytes, expected > bytes.
-    #[error("too short auth tag: only {0} bytes, expected > {1} bytes")]
-    RtcpInvalidLengthAuthTag(usize, usize),
     /// Failed to verify RTCP auth tag.
     #[error("failed to verify rtcp auth tag")]
     RtcpFailedToVerifyAuthTag,
-    /// SessionSRTP has been closed.
-    #[error("SessionSRTP has been closed")]
-    SessionSrtpAlreadyClosed,
-    /// This stream is not a RTPStream.
-    #[error("this stream is not a RTPStream")]
-    InvalidRtpStream,
-    /// This stream is not a RTCPStream.
-    #[error("this stream is not a RTCPStream")]
-    InvalidRtcpStream,
 
     //STUN errors
     /// Attribute not found.
@@ -535,9 +309,6 @@ pub enum Error {
     /// Attribute size overflow.
     #[error("attribute size overflow")]
     ErrAttributeSizeOverflow,
-    /// Attempt to decode to nil message.
-    #[error("attempt to decode to nil message")]
-    ErrDecodeToNil,
     /// Unexpected EOF: not enough bytes to read header.
     #[error("unexpected EOF: not enough bytes to read header")]
     ErrUnexpectedHeaderEof,
@@ -553,24 +324,9 @@ pub enum Error {
     /// Bad UNKNOWN-ATTRIBUTES size.
     #[error("bad UNKNOWN-ATTRIBUTES size")]
     ErrBadUnknownAttrsSize,
-    /// Invalid length of IP value.
-    #[error("invalid length of IP value")]
-    ErrBadIpLength,
-    /// No connection provided.
-    #[error("no connection provided")]
-    ErrNoConnection,
     /// Client is closed.
     #[error("client is closed")]
     ErrClientClosed,
-    /// No agent is set.
-    #[error("no agent is set")]
-    ErrNoAgent,
-    /// Collector is closed.
-    #[error("collector is closed")]
-    ErrCollectorClosed,
-    /// Unsupported network.
-    #[error("unsupported network")]
-    ErrUnsupportedNetwork,
     /// Invalid URL.
     #[error("invalid url")]
     ErrInvalidUrl,
@@ -582,72 +338,15 @@ pub enum Error {
     ErrHost,
 
     // TURN errors
-    /// TURN: RelayAddress must be valid IP to use RelayAddressGeneratorStatic.
-    #[error("turn: RelayAddress must be valid IP to use RelayAddressGeneratorStatic")]
-    ErrRelayAddressInvalid,
-    /// TURN: PacketConnConfigs and ConnConfigs are empty, unable to proceed.
-    #[error("turn: PacketConnConfigs and ConnConfigs are empty, unable to proceed")]
-    ErrNoAvailableConns,
-    /// TURN: PacketConnConfig must have a non-nil Conn.
-    #[error("turn: PacketConnConfig must have a non-nil Conn")]
-    ErrConnUnset,
-    /// TURN: ListenerConfig must have a non-nil Listener.
-    #[error("turn: ListenerConfig must have a non-nil Listener")]
-    ErrListenerUnset,
-    /// TURN: RelayAddressGenerator has invalid ListeningAddress.
-    #[error("turn: RelayAddressGenerator has invalid ListeningAddress")]
-    ErrListeningAddressInvalid,
-    /// TURN: RelayAddressGenerator in RelayConfig is unset.
-    #[error("turn: RelayAddressGenerator in RelayConfig is unset")]
-    ErrRelayAddressGeneratorUnset,
-    /// TURN: max retries exceeded.
-    #[error("turn: max retries exceeded")]
-    ErrMaxRetriesExceeded,
-    /// TURN: MaxPort must be not 0.
-    #[error("turn: MaxPort must be not 0")]
-    ErrMaxPortNotZero,
-    /// TURN: MaxPort must be not 0.
-    #[error("turn: MaxPort must be not 0")]
-    ErrMinPortNotZero,
-    /// TURN: MaxPort less than MinPort.
-    #[error("turn: MaxPort less than MinPort")]
-    ErrMaxPortLessThanMinPort,
-    /// TURN: relay_conn cannot not be nil.
-    #[error("turn: relay_conn cannot not be nil")]
-    ErrNilConn,
-    /// TURN: TODO.
-    #[error("turn: TODO")]
-    ErrTodo,
-    /// TURN: already listening.
-    #[error("turn: already listening")]
-    ErrAlreadyListening,
-    /// TURN: Server failed to close.
-    #[error("turn: Server failed to close")]
-    ErrFailedToClose,
-    /// TURN: failed to retransmit transaction.
-    #[error("turn: failed to retransmit transaction")]
-    ErrFailedToRetransmitTransaction,
-    /// All retransmissions failed.
-    #[error("all retransmissions failed")]
-    ErrAllRetransmissionsFailed,
     /// No binding found for channel.
     #[error("no binding found for channel")]
     ErrChannelBindNotFound,
     /// STUN server address is not set for the client.
     #[error("STUN server address is not set for the client")]
     ErrStunserverAddressNotSet,
-    /// Only one Allocate caller is allowed.
-    #[error("only one Allocate() caller is allowed")]
-    ErrOneAllocateOnly,
-    /// Already allocated.
-    #[error("already allocated")]
-    ErrAlreadyAllocated,
     /// Non-STUN message from STUN server.
     #[error("non-STUN message from STUN server")]
     ErrNonStunmessage,
-    /// Failed to decode STUN message.
-    #[error("failed to decode STUN message")]
-    ErrFailedToDecodeStun,
     /// Unexpected STUN request message.
     #[error("unexpected STUN request message")]
     ErrUnexpectedStunrequestMessage,
@@ -660,132 +359,24 @@ pub enum Error {
     /// Invalid value for requested family attribute.
     #[error("invalid value for requested family attribute")]
     ErrInvalidRequestedFamilyValue,
-    /// Fake error.
-    #[error("fake error")]
-    ErrFakeErr,
     /// Use of closed network connection.
     #[error("use of closed network connection")]
     ErrClosed,
-    /// Addr is not a net.UDPAddr.
-    #[error("addr is not a net.UDPAddr")]
-    ErrUdpaddrCast,
-    /// Try-lock is already locked.
-    #[error("try-lock is already locked")]
-    ErrDoubleLock,
-    /// Transaction closed.
-    #[error("transaction closed")]
-    ErrTransactionClosed,
-    /// Wait_for_result called on non-result transaction.
-    #[error("wait_for_result called on non-result transaction")]
-    ErrWaitForResultOnNonResultTransaction,
-    /// Failed to build refresh request.
-    #[error("failed to build refresh request")]
-    ErrFailedToBuildRefreshRequest,
-    /// Failed to refresh allocation.
-    #[error("failed to refresh allocation")]
-    ErrFailedToRefreshAllocation,
-    /// Failed to get lifetime from refresh response.
-    #[error("failed to get lifetime from refresh response")]
-    ErrFailedToGetLifetime,
     /// Too short buffer.
     #[error("too short buffer")]
     ErrShortBuffer,
     /// Unexpected response type.
     #[error("unexpected response type")]
     ErrUnexpectedResponse,
-    /// AllocatePacketConn must be set.
-    #[error("AllocatePacketConn must be set")]
-    ErrAllocatePacketConnMustBeSet,
-    /// AllocateConn must be set.
-    #[error("AllocateConn must be set")]
-    ErrAllocateConnMustBeSet,
-    /// LeveledLogger must be set.
-    #[error("LeveledLogger must be set")]
-    ErrLeveledLoggerMustBeSet,
-    /// You cannot use the same channel number with different peer.
-    #[error("you cannot use the same channel number with different peer")]
-    ErrSameChannelDifferentPeer,
-    /// Allocations must not be created with nil FivTuple.
-    #[error("allocations must not be created with nil FivTuple")]
-    ErrNilFiveTuple,
-    /// Allocations must not be created with nil FiveTuple.src_addr.
-    #[error("allocations must not be created with nil FiveTuple.src_addr")]
-    ErrNilFiveTupleSrcAddr,
-    /// Allocations must not be created with nil FiveTuple.dst_addr.
-    #[error("allocations must not be created with nil FiveTuple.dst_addr")]
-    ErrNilFiveTupleDstAddr,
     /// Allocations must not be created with nil turnSocket.
     #[error("allocations must not be created with nil turnSocket")]
     ErrNilTurnSocket,
-    /// Allocations must not be created with a lifetime of 0.
-    #[error("allocations must not be created with a lifetime of 0")]
-    ErrLifetimeZero,
-    /// Allocation attempt created with duplicate FiveTuple.
-    #[error("allocation attempt created with duplicate FiveTuple")]
-    ErrDupeFiveTuple,
-    /// Failed to cast net.Addr to *net.UDPAddr.
-    #[error("failed to cast net.Addr to *net.UDPAddr")]
-    ErrFailedToCastUdpaddr,
-    /// Failed to generate nonce.
-    #[error("failed to generate nonce")]
-    ErrFailedToGenerateNonce,
-    /// Failed to send error message.
-    #[error("failed to send error message")]
-    ErrFailedToSendError,
-    /// Duplicated Nonce generated, discarding request.
-    #[error("duplicated Nonce generated, discarding request")]
-    ErrDuplicatedNonce,
-    /// No such user exists.
-    #[error("no such user exists")]
-    ErrNoSuchUser,
-    /// Unexpected class.
-    #[error("unexpected class")]
-    ErrUnexpectedClass,
-    /// Unexpected method.
-    #[error("unexpected method")]
-    ErrUnexpectedMethod,
-    /// Failed to handle.
-    #[error("failed to handle")]
-    ErrFailedToHandle,
     /// Unhandled STUN packet.
     #[error("unhandled STUN packet")]
     ErrUnhandledStunpacket,
-    /// Unable to handle ChannelData.
-    #[error("unable to handle ChannelData")]
-    ErrUnableToHandleChannelData,
-    /// Failed to create STUN message from packet.
-    #[error("failed to create stun message from packet")]
-    ErrFailedToCreateStunpacket,
-    /// Failed to create channel data from packet.
-    #[error("failed to create channel data from packet")]
-    ErrFailedToCreateChannelData,
-    /// Relay already allocated for 5-TUPLE.
-    #[error("relay already allocated for 5-TUPLE")]
-    ErrRelayAlreadyAllocatedForFiveTuple,
-    /// RequestedTransport must be UDP.
-    #[error("RequestedTransport must be UDP")]
-    ErrRequestedTransportMustBeUdp,
-    /// No support for DONT-FRAGMENT.
-    #[error("no support for DONT-FRAGMENT")]
-    ErrNoDontFragmentSupport,
-    /// Request must not contain RESERVATION-TOKEN and EVEN-PORT.
-    #[error("Request must not contain RESERVATION-TOKEN and EVEN-PORT")]
-    ErrRequestWithReservationTokenAndEvenPort,
-    /// No allocation found.
-    #[error("no allocation found")]
-    ErrNoAllocationFound,
     /// Unable to handle send-indication, no permission added.
     #[error("unable to handle send-indication, no permission added")]
     ErrNoPermission,
-    /// Packet write smaller than packet.
-    #[error("packet write smaller than packet")]
-    ErrShortWrite,
-    /// No such channel bind.
-    #[error("no such channel bind")]
-    ErrNoSuchChannelBind,
-    /// Failed writing to socket.
-    #[error("failed writing to socket")]
-    ErrFailedWriteSocket,
 
     // ICE errors
     /// Indicates an error with Unknown info.
@@ -828,10 +419,6 @@ pub enum Error {
     #[error("invalid transport protocol type")]
     ErrProtoType,
 
-    /// Indicates agent does not have a valid candidate pair.
-    #[error("no candidate pairs available")]
-    ErrNoCandidatePairs,
-
     /// Indicates agent connection was canceled by the caller.
     #[error("connecting canceled by caller")]
     ErrCanceledByCaller,
@@ -852,18 +439,13 @@ pub enum Error {
     #[error("no on_candidate provided")]
     ErrNoOnCandidateHandler,
 
-    /// Indicates GatherCandidates has been called multiple times.
-    #[error("attempting to gather candidates during gathering state")]
-    ErrMultipleGatherAttempted,
-
-    /// Indicates agent was give TURN URL with an empty Username.
-    #[error("username is empty")]
-    ErrUsernameEmpty,
-
     /// Indicates agent was give TURN URL with an empty Password.
     #[error("password is empty")]
     ErrPasswordEmpty,
 
+    /// A server and the local address are not of the same address family.
+    #[error("the addresses are not of the same family")]
+    ErrAddressFamilyMismatch,
     /// Indicates we were unable to parse a candidate address.
     #[error("failed to parse address")]
     ErrAddressParseFailed,
@@ -871,10 +453,6 @@ pub enum Error {
     /// Indicates that non host candidates were selected for a lite agent.
     #[error("lite agents must only use host candidates")]
     ErrLiteUsingNonHostCandidates,
-
-    /// Indicates that current ice agent supports Lite only
-    #[error("lite support only")]
-    ErrLiteSupportOnly,
 
     /// Indicates that one or more URL was provided to the agent but no host candidate required them.
     #[error("agent does not need URL with selected candidate types")]
@@ -887,10 +465,6 @@ pub enum Error {
     /// Indicates that the given 1:1 NAT IP mapping is invalid.
     #[error("invalid 1:1 NAT IP mapping")]
     ErrInvalidNat1to1IpMapping,
-
-    /// IPNotFound in NAT1To1IPMapping.
-    #[error("external mapped IP not found")]
-    ErrExternalMappedIpNotFound,
 
     /// Indicates that the mDNS gathering cannot be used along with 1:1 NAT IP mapping for host
     /// candidate.
@@ -911,41 +485,16 @@ pub enum Error {
     #[error("invalid mDNS HostName, must end with .local and can only contain a single '.'")]
     ErrInvalidMulticastDnshostName,
 
-    /// Indicates mdns is not supported.
-    #[error("mdns is not supported")]
-    ErrMulticastDnsNotSupported,
-
     /// Indicates Restart was called when Agent is in GatheringStateGathering.
     #[error("ICE Agent can not be restarted when gathering")]
     ErrRestartWhenGathering,
 
-    /// Indicates a run operation was canceled by its individual done.
-    #[error("run was canceled by done")]
-    ErrRunCanceled,
-
-    /// Initialized Indicates TCPMux is not initialized and that invalidTCPMux is used.
-    #[error("TCPMux is not initialized")]
-    ErrTcpMuxNotInitialized,
-
-    /// Indicates we already have the connection with same remote addr.
-    #[error("conn with same remote addr already exists")]
-    ErrTcpRemoteAddrAlreadyExists,
-
-    /// Failed to send packet.
-    #[error("failed to send packet")]
-    ErrSendPacket,
     /// Attribute not long enough to be ICE candidate.
     #[error("attribute not long enough to be ICE candidate")]
     ErrAttributeTooShortIceCandidate,
     /// Could not parse component.
     #[error("could not parse component")]
     ErrParseComponent,
-    /// Could not parse priority.
-    #[error("could not parse priority")]
-    ErrParsePriority,
-    /// Could not parse port.
-    #[error("could not parse port")]
-    ErrParsePort,
     /// Could not parse related addresses.
     #[error("could not parse related addresses")]
     ErrParseRelatedAddr,
@@ -955,48 +504,15 @@ pub enum Error {
     /// Unknown candidate type.
     #[error("unknown candidate type")]
     ErrUnknownCandidateType,
-    /// Failed to get XOR-MAPPED-ADDRESS response.
-    #[error("failed to get XOR-MAPPED-ADDRESS response")]
-    ErrGetXorMappedAddrResponse,
-    /// Connection with same remote address already exists.
-    #[error("connection with same remote address already exists")]
-    ErrConnectionAddrAlreadyExist,
-    /// Error reading streaming packet.
-    #[error("error reading streaming packet")]
-    ErrReadingStreamingPacket,
-    /// Error writing to.
-    #[error("error writing to")]
-    ErrWriting,
-    /// Error closing connection.
-    #[error("error closing connection")]
-    ErrClosingConnection,
     /// Unable to determine networkType.
     #[error("unable to determine networkType")]
     ErrDetermineNetworkType,
-    /// Missing protocol scheme.
-    #[error("missing protocol scheme")]
-    ErrMissingProtocolScheme,
-    /// Too many colons in address.
-    #[error("too many colons in address")]
-    ErrTooManyColonsAddr,
-    /// Unexpected error trying to read.
-    #[error("unexpected error trying to read")]
-    ErrRead,
-    /// Unknown role.
-    #[error("unknown role")]
-    ErrUnknownRole,
     /// Username mismatch.
     #[error("username mismatch")]
     ErrMismatchUsername,
-    /// The ICE conn can't write STUN messages.
-    #[error("the ICE conn can't write STUN messages")]
-    ErrIceWriteStunMessage,
     /// URL parse: relative URL without a base.
     #[error("url parse: relative URL without a base")]
     ErrUrlParse,
-    /// Candidate IP could not be found.
-    #[error("Candidate IP could not be found")]
-    ErrCandidateIpNotFound,
 
     // DTLS errors
     /// Conn is closed.
@@ -1047,9 +563,6 @@ pub enum Error {
     /// Client required Extended Master Secret extension, but server does not support it.
     #[error("client required Extended Master Secret extension, but server does not support it")]
     ErrClientRequiredButNoServerEms,
-    /// Server hello can not be created without a compression method.
-    #[error("server hello can not be created without a compression method")]
-    ErrCompressionMethodUnset,
     /// Client+server cookie does not match.
     #[error("client+server cookie does not match")]
     ErrCookieMismatch,
@@ -1071,27 +584,12 @@ pub enum Error {
     /// Unable to determine if ClientKeyExchange is a public key or PSK Identity.
     #[error("unable to determine if ClientKeyExchange is a public key or PSK Identity")]
     ErrInvalidClientKeyExchange,
-    /// Invalid or unknown compression method.
-    #[error("invalid or unknown compression method")]
-    ErrInvalidCompressionMethod,
-    /// ECDSA signature contained zero or negative values.
-    #[error("ECDSA signature contained zero or negative values")]
-    ErrInvalidEcdsasignature,
-    /// Invalid or unknown elliptic curve type.
-    #[error("invalid or unknown elliptic curve type")]
-    ErrInvalidEllipticCurveType,
     /// Invalid extension type.
     #[error("invalid extension type")]
     ErrInvalidExtensionType,
-    /// Invalid hash algorithm.
-    #[error("invalid hash algorithm")]
-    ErrInvalidHashAlgorithm,
     /// Invalid named curve.
     #[error("invalid named curve")]
     ErrInvalidNamedCurve,
-    /// Invalid private key type.
-    #[error("invalid private key type")]
-    ErrInvalidPrivateKey,
     /// Named curve and private key type does not match.
     #[error("named curve and private key type does not match")]
     ErrNamedCurveAndPrivateKeyMismatch,
@@ -1104,9 +602,6 @@ pub enum Error {
     /// Expected and actual key signature do not match.
     #[error("expected and actual key signature do not match")]
     ErrKeySignatureMismatch,
-    /// Conn can not be created with a nil nextConn.
-    #[error("Conn can not be created with a nil nextConn")]
-    ErrNilNextConn,
     /// Connection can not be created, no CipherSuites satisfy this Config.
     #[error("connection can not be created, no CipherSuites satisfy this Config")]
     ErrNoAvailableCipherSuites,
@@ -1116,9 +611,6 @@ pub enum Error {
     /// No certificates configured.
     #[error("no certificates configured")]
     ErrNoCertificates,
-    /// No config provided.
-    #[error("no config provided")]
-    ErrNoConfigProvided,
     /// Client requested zero or more elliptic curves that are not supported by the server.
     #[error("client requested zero or more elliptic curves that are not supported by the server")]
     ErrNoSupportedEllipticCurves,
@@ -1148,15 +640,6 @@ pub enum Error {
     /// Expected and actual verify data does not match.
     #[error("expected and actual verify data does not match")]
     ErrVerifyDataMismatch,
-    /// Handshake message unset, unable to marshal.
-    #[error("handshake message unset, unable to marshal")]
-    ErrHandshakeMessageUnset,
-    /// Invalid flight number.
-    #[error("invalid flight number")]
-    ErrInvalidFlight,
-    /// Unable to generate key signature, unimplemented.
-    #[error("unable to generate key signature, unimplemented")]
-    ErrKeySignatureGenerateUnimplemented,
     /// Unable to verify key signature, unimplemented.
     #[error("unable to verify key signature, unimplemented")]
     ErrKeySignatureVerifyUnimplemented,
@@ -1172,9 +655,6 @@ pub enum Error {
     /// Sequence number overflow.
     #[error("sequence number overflow")]
     ErrSequenceNumberOverflow,
-    /// Unable to marshal fragmented handshakes.
-    #[error("unable to marshal fragmented handshakes")]
-    ErrUnableToMarshalFragmented,
     /// Invalid state machine transition.
     #[error("invalid state machine transition")]
     ErrInvalidFsmTransition,
@@ -1184,9 +664,6 @@ pub enum Error {
     /// Unhandled contentType.
     #[error("unhandled contentType")]
     ErrUnhandledContextType,
-    /// Context canceled.
-    #[error("context canceled")]
-    ErrContextCanceled,
     /// Empty fragment.
     #[error("empty fragment")]
     ErrEmptyFragment,
@@ -1203,31 +680,12 @@ pub enum Error {
         /// The configured maximum.
         max_size: usize,
     },
-    /// Client transport is not set yet.
-    #[error("Client transport is not set yet")]
-    ErrClientTransportNotSet,
 
-    /// The endpoint can no longer create new connections
-    ///
-    /// Indicates that a necessary component of the endpoint has been dropped or otherwise disabled.
-    #[error("endpoint stopping")]
-    EndpointStopping,
-    /// The number of active connections on the local endpoint is at the limit
-    ///
-    /// Try using longer connection IDs.
-    #[error("too many connections")]
-    TooManyConnections,
-    /// The domain name supplied was malformed
-    #[error("invalid DNS name: {0}")]
-    InvalidDnsName(String),
     /// The remote [`SocketAddr`] supplied was malformed
     ///
     /// Examples include attempting to connect to port 0, or using an inappropriate address family.
     #[error("invalid remote address: {0}")]
     InvalidRemoteAddress(SocketAddr),
-    /// No client configuration was set up
-    #[error("no client config")]
-    NoClientConfig,
     /// No server configuration was set up
     #[error("no server config")]
     NoServerConfig,
@@ -1249,9 +707,6 @@ pub enum Error {
     /// ChunkType is not of type ABORT.
     #[error("ChunkType is not of type ABORT")]
     ErrChunkTypeNotAbort,
-    /// Failed build Abort Chunk.
-    #[error("failed build Abort Chunk")]
-    ErrBuildAbortChunkFailed,
     /// ChunkType is not of type COOKIEACK.
     #[error("ChunkType is not of type COOKIEACK")]
     ErrChunkTypeNotCookieAck,
@@ -1261,12 +716,6 @@ pub enum Error {
     /// ChunkType is not of type ctError.
     #[error("ChunkType is not of type ctError")]
     ErrChunkTypeNotCt,
-    /// Failed build Error Chunk.
-    #[error("failed build Error Chunk")]
-    ErrBuildErrorChunkFailed,
-    /// Failed to marshal stream.
-    #[error("failed to marshal stream")]
-    ErrMarshalStreamFailed,
     /// Chunk too short.
     #[error("chunk too short")]
     ErrChunkTooShort,
@@ -1282,27 +731,15 @@ pub enum Error {
     /// Heartbeat is not long enough to contain Heartbeat Info.
     #[error("heartbeat is not long enough to contain Heartbeat Info")]
     ErrHeartbeatNotLongEnoughInfo,
-    /// Failed to parse param type.
-    #[error("failed to parse param type")]
-    ErrParseParamTypeFailed,
     /// Heartbeat should only have HEARTBEAT param.
     #[error("heartbeat should only have HEARTBEAT param")]
     ErrHeartbeatParam,
-    /// Failed unmarshalling param in Heartbeat Chunk.
-    #[error("failed unmarshalling param in Heartbeat Chunk")]
-    ErrHeartbeatChunkUnmarshal,
-    /// Unimplemented.
-    #[error("unimplemented")]
-    ErrUnimplemented,
     /// Heartbeat Ack must have one param.
     #[error("heartbeat Ack must have one param")]
     ErrHeartbeatAckParams,
     /// Heartbeat Ack must have one param, and it should be a HeartbeatInfo.
     #[error("heartbeat Ack must have one param, and it should be a HeartbeatInfo")]
     ErrHeartbeatAckNotHeartbeatInfo,
-    /// Unable to marshal parameter for Heartbeat Ack.
-    #[error("unable to marshal parameter for Heartbeat Ack")]
-    ErrHeartbeatAckMarshalParam,
 
     /// Raw is too small for error cause.
     #[error("raw is too small for error cause")]
@@ -1322,25 +759,10 @@ pub enum Error {
     /// Param header too short.
     #[error("param header too short")]
     ErrParamHeaderTooShort,
-    /// Param self reported length is shorter than header length.
-    #[error("param self reported length is shorter than header length")]
-    ErrParamHeaderSelfReportedLengthShorter,
-    /// Param self reported length is longer than header length.
-    #[error("param self reported length is longer than header length")]
-    ErrParamHeaderSelfReportedLengthLonger,
-    /// Failed to parse param type.
-    #[error("failed to parse param type")]
-    ErrParamHeaderParseFailed,
 
-    /// Packet to short.
-    #[error("packet to short")]
-    ErrParamPacketTooShort,
     /// Outgoing SSN reset request parameter too short.
     #[error("outgoing SSN reset request parameter too short")]
     ErrSsnResetRequestParamTooShort,
-    /// Failed unmarshalling SSN reset request parameter in RE-CONFIG chunk.
-    #[error("failed unmarshalling SSN reset request parameter in RE-CONFIG chunk")]
-    ErrUnmarshalSsnResetRequestParam,
     /// Reconfig response parameter too short.
     #[error("reconfig response parameter too short")]
     ErrReconfigRespParamTooShort,
@@ -1350,16 +772,6 @@ pub enum Error {
     /// Invalid algorithm type.
     #[error("invalid algorithm type")]
     ErrInvalidAlgorithmType,
-
-    /// Failed to parse param type.
-    #[error("failed to parse param type")]
-    ErrInitChunkParseParamTypeFailed,
-    /// Failed unmarshalling param in Init Chunk.
-    #[error("failed unmarshalling param in Init Chunk")]
-    ErrInitChunkUnmarshalParam,
-    /// Unable to marshal parameter for INIT/INITACK.
-    #[error("unable to marshal parameter for INIT/INITACK")]
-    ErrInitAckMarshalParam,
 
     /// ChunkType is not of type INIT.
     #[error("ChunkType is not of type INIT")]
@@ -1373,9 +785,6 @@ pub enum Error {
     /// Failed to unmarshal INIT body.
     #[error("failed to unmarshal INIT body")]
     ErrChunkTypeInitUnmarshalFailed,
-    /// Failed marshaling INIT common data.
-    #[error("failed marshaling INIT common data")]
-    ErrChunkTypeInitMarshalFailed,
     /// ChunkType of type INIT ACK InitiateTag must not be 0.
     #[error("ChunkType of type INIT ACK InitiateTag must not be 0")]
     ErrChunkTypeInitInitiateTagZero,
@@ -1404,16 +813,6 @@ pub enum Error {
     /// ChunkReconfig has invalid ParamA.
     #[error("ChunkReconfig has invalid ParamA")]
     ErrChunkReconfigInvalidParamA,
-
-    /// Failed to parse param type.
-    #[error("failed to parse param type")]
-    ErrChunkParseParamTypeFailed,
-    /// Unable to marshal parameter A for reconfig.
-    #[error("unable to marshal parameter A for reconfig")]
-    ErrChunkMarshalParamAReconfigFailed,
-    /// Unable to marshal parameter B for reconfig.
-    #[error("unable to marshal parameter B for reconfig")]
-    ErrChunkMarshalParamBReconfigFailed,
 
     /// ChunkType is not of type SACK.
     #[error("ChunkType is not of type SACK")]
@@ -1455,15 +854,6 @@ pub enum Error {
     #[error("checksum mismatch theirs")]
     ErrChecksumMismatch,
 
-    /// Unexpected chunk popped (unordered).
-    #[error("unexpected chunk popped (unordered)")]
-    ErrUnexpectedChuckPoppedUnordered,
-    /// Unexpected chunk popped (ordered).
-    #[error("unexpected chunk popped (ordered)")]
-    ErrUnexpectedChuckPoppedOrdered,
-    /// Unexpected q state (should've been selected).
-    #[error("unexpected q state (should've been selected)")]
-    ErrUnexpectedQState,
     /// Try again.
     #[error("try again")]
     ErrTryAgain,
@@ -1477,18 +867,6 @@ pub enum Error {
     /// Shutdown called in non-Established state.
     #[error("shutdown called in non-Established state")]
     ErrShutdownNonEstablished,
-    /// Association closed before connecting.
-    #[error("association closed before connecting")]
-    ErrAssociationClosedBeforeConn,
-    /// Association init failed.
-    #[error("association init failed")]
-    ErrAssociationInitFailed,
-    /// Association handshake closed.
-    #[error("association handshake closed")]
-    ErrAssociationHandshakeClosed,
-    /// Silently discard.
-    #[error("silently discard")]
-    ErrSilentlyDiscard,
     /// The init not stored to send.
     #[error("the init not stored to send")]
     ErrInitNotStoredToSend,
@@ -1559,18 +937,6 @@ pub enum Error {
     /// Association not existed.
     #[error("Association not existed")]
     ErrAssociationNotExisted,
-    /// Transport not existed.
-    #[error("Transport not existed")]
-    ErrTransportNoExisted,
-    /// Io EOF.
-    #[error("Io EOF")]
-    ErrEof,
-    /// Invalid SystemTime.
-    #[error("Invalid SystemTime")]
-    ErrInvalidSystemTime,
-    /// Net Conn read error.
-    #[error("Net Conn read error")]
-    ErrNetConnRead,
     /// Max Data Channel ID.
     #[error("Max Data Channel ID")]
     ErrMaxDataChannelID,
@@ -1595,23 +961,8 @@ pub enum Error {
     /// Unknown PayloadProtocolIdentifier.
     #[error("Unknown PayloadProtocolIdentifier {0}")]
     InvalidPayloadProtocolIdentifier(u8),
-    /// Unknow Protocol.
-    #[error("Unknow Protocol")]
-    UnknownProtocol,
 
     //Media
-    /// Stream is nil.
-    #[error("stream is nil")]
-    ErrNilStream,
-    /// Incomplete frame header.
-    #[error("incomplete frame header")]
-    ErrIncompleteFrameHeader,
-    /// Incomplete frame data.
-    #[error("incomplete frame data")]
-    ErrIncompleteFrameData,
-    /// Incomplete file header.
-    #[error("incomplete file header")]
-    ErrIncompleteFileHeader,
     /// IVF signature mismatch.
     #[error("IVF signature mismatch")]
     ErrSignatureMismatch,
@@ -1622,9 +973,6 @@ pub enum Error {
     /// File not opened.
     #[error("file not opened")]
     ErrFileNotOpened,
-    /// Invalid nil packet.
-    #[error("invalid nil packet")]
-    ErrInvalidNilPacket,
 
     /// Bad header signature.
     #[error("bad header signature")]
@@ -1638,9 +986,6 @@ pub enum Error {
     /// Bad payload signature.
     #[error("bad payload signature")]
     ErrBadIDPagePayloadSignature,
-    /// Not enough data for payload header.
-    #[error("not enough data for payload header")]
-    ErrShortPageHeader,
     /// Bad OpusTags signature.
     #[error("bad OpusTags signature")]
     ErrBadOpusTagsSignature,
@@ -1659,15 +1004,6 @@ pub enum Error {
     ErrIoEOF,
 
     // mDNS
-    /// MDNS: port not support, only 5353 is supported.
-    #[error("mDNS: port not support, only 5353 is supported")]
-    ErrMDNSPortNotSupported,
-    /// MDNS: connection is closed.
-    #[error("mDNS: connection is closed")]
-    ErrMDNSConnectionClosed,
-    /// MDNS: query not found.
-    #[error("mDNS: query not found")]
-    ErrMDNSQueryNotFound,
     /// MDNS: parsing/packing of this type isn't available yet.
     #[error("mDNS: parsing/packing of this type isn't available yet")]
     ErrNotStarted,
@@ -1779,11 +1115,6 @@ pub enum Error {
     #[error("turn server credentials required")]
     ErrNoTurnCredentials,
 
-    /// ErrTurnCredentials indicates that provided TURN credentials are partial
-    /// or malformed.
-    #[error("invalid turn server credentials")]
-    ErrTurnCredentials,
-
     /// ErrTurnAllocateRejected indicates that a TURN server answered an Allocate
     /// request with an error response carrying an ERROR-CODE attribute.
     #[error("Allocate rejected with STUN error {code}: {reason}")]
@@ -1795,17 +1126,8 @@ pub enum Error {
     },
 
     /// ErrExistingTrack indicates that a track already exists.
-    #[error("track already exists")]
-    ErrExistingTrack,
-
-    /// ErrExistingTrack indicates that a track already exists.
     #[error("track not existed")]
     ErrTrackNotExisted,
-
-    /// ErrPrivateKeyType indicates that a particular private key encryption
-    /// chosen to generate a certificate is not supported.
-    #[error("private key type not supported")]
-    ErrPrivateKeyType,
 
     /// ErrModifyingPeerIdentity indicates that an attempt to modify
     /// PeerIdentity was made after PeerConnection has been initialized.
@@ -1836,17 +1158,6 @@ pub enum Error {
     #[error("ice candidate pool size cannot be modified")]
     ErrModifyingICECandidatePoolSize,
 
-    /// ErrStringSizeLimit indicates that the character size limit of string is
-    /// exceeded. The limit is hardcoded to 65535 according to specifications.
-    #[error("data channel label exceeds size limit")]
-    ErrStringSizeLimit,
-
-    /// ErrNegotiatedWithoutID indicates that an attempt to create a data channel
-    /// was made while setting the negotiated option to true without providing
-    /// the negotiated channel ID.
-    #[error("negotiated set without channel id")]
-    ErrNegotiatedWithoutID,
-
     /// ErrRetransmitsOrPacketLifeTime indicates that an attempt to create a data
     /// channel was made with both options max_packet_life_time and max_retransmits
     /// set together. Such configuration is not supported by the specification
@@ -1863,11 +1174,6 @@ pub enum Error {
     #[error("remote description is not set")]
     ErrNoRemoteDescription,
 
-    /// ErrIncorrectSDPSemantics indicates that the PeerConnection was configured to
-    /// generate SDP Answers with different SDP Semantics than the received Offer
-    #[error("offer SDP semantics does not match configuration")]
-    ErrIncorrectSDPSemantics,
-
     /// ErrIncorrectSignalingState indicates that the signaling state of PeerConnection is not correct
     #[error("operation can not be run in current signaling state")]
     ErrIncorrectSignalingState,
@@ -1876,16 +1182,6 @@ pub enum Error {
     /// longer then 65535 bytes
     #[error("protocol is larger then 65535 bytes")]
     ErrProtocolTooLarge,
-
-    /// ErrSenderNotCreatedByConnection indicates remove_track was called with a RtpSender not created
-    /// by this PeerConnection
-    #[error("RtpSender not created by this PeerConnection")]
-    ErrSenderNotCreatedByConnection,
-
-    /// ErrSenderInitialTrackIdAlreadySet indicates a second call to
-    /// RtpSender::set_initial_track_id which is not allowed.
-    #[error("RtpSender's initial_track_id has already been set")]
-    ErrSenderInitialTrackIdAlreadySet,
 
     /// ErrSessionDescriptionNoFingerprint indicates set_remote_description was called with a SessionDescription that has no
     /// fingerprint
@@ -1922,18 +1218,6 @@ pub enum Error {
     #[error("set_remote_description called with multiple conflicting ice-pwd values")]
     ErrSessionDescriptionConflictingIcePwd,
 
-    /// ErrNoSRTPProtectionProfile indicates that the DTLS handshake completed and no SRTP Protection Profile was chosen
-    #[error("DTLS Handshake completed and no SRTP Protection Profile was chosen")]
-    ErrNoSRTPProtectionProfile,
-
-    /// ErrFailedToGenerateCertificateFingerprint indicates that we failed to generate the fingerprint used for comparing certificates
-    #[error("failed to generate certificate fingerprint")]
-    ErrFailedToGenerateCertificateFingerprint,
-
-    /// ErrNoCodecsAvailable indicates that operation isn't possible because the MediaEngine has no codecs available
-    #[error("operation failed no codecs are available")]
-    ErrNoCodecsAvailable,
-
     /// ErrUnsupportedCodec indicates the remote peer doesn't support the requested codec
     #[error("unable to start track, codec is not supported by remote")]
     ErrUnsupportedCodec,
@@ -1968,18 +1252,6 @@ pub enum Error {
     #[error("new track has incorrect envelope")]
     ErrRTPSenderNewTrackHasIncorrectEnvelope,
 
-    /// ErrRTPSenderDataSent indicates that the sequence number transformer tries to be enabled after the data sending began
-    #[error("Sequence number transformer must be enabled before sending data")]
-    ErrRTPSenderDataSent,
-
-    /// ErrRTPSenderSeqTransEnabled indicates that the sequence number transformer has been already enabled
-    #[error("Sequence number transformer has been already enabled")]
-    ErrRTPSenderSeqTransEnabled,
-
-    /// ErrUnbindFailed indicates that a TrackLocal was not able to be unbind
-    #[error("failed to unbind TrackLocal from PeerConnection")]
-    ErrUnbindFailed,
-
     /// ErrNoPayloaderForCodec indicates that the requested codec does not have a payloader
     #[error("the requested codec does not have a payloader")]
     ErrNoPayloaderForCodec,
@@ -2000,70 +1272,21 @@ pub enum Error {
     )]
     ErrRegisterHeaderExtensionNoFreeID,
 
-    /// ErrSimulcastProbeOverflow indicates that too many Simulcast probe streams are in flight and the requested SSRC was ignored
-    #[error("simulcast probe limit has been reached, new SSRC has been discarded")]
-    ErrSimulcastProbeOverflow,
-
-    /// Enable detaching by calling webrtc.DetachDataChannels.
-    #[error("enable detaching by calling webrtc.DetachDataChannels()")]
-    ErrDetachNotEnabled,
-    /// Datachannel not opened yet, try calling Detach from OnOpen.
-    #[error("datachannel not opened yet, try calling Detach from OnOpen")]
-    ErrDetachBeforeOpened,
     /// The DTLS transport has not started yet.
     #[error("the DTLS transport has not started yet")]
     ErrDtlsTransportNotStarted,
-    /// Failed extracting keys from DTLS for SRTP.
-    #[error("failed extracting keys from DTLS for SRTP")]
-    ErrDtlsKeyExtractionFailed,
-    /// Failed to start SRTP.
-    #[error("failed to start SRTP")]
-    ErrFailedToStartSRTP,
-    /// Failed to start SRTCP.
-    #[error("failed to start SRTCP")]
-    ErrFailedToStartSRTCP,
     /// Attempted to start DTLSTransport that is not in new state.
     #[error("attempted to start DTLSTransport that is not in new state")]
     ErrInvalidDTLSStart,
-    /// Peer didn't provide certificate via DTLS.
-    #[error("peer didn't provide certificate via DTLS")]
-    ErrNoRemoteCertificate,
-    /// Identity provider is not implemented.
-    #[error("identity provider is not implemented")]
-    ErrIdentityProviderNotImplemented,
     /// Remote certificate does not match any fingerprint.
     #[error("remote certificate does not match any fingerprint")]
     ErrNoMatchingCertificateFingerprint,
     /// Unsupported fingerprint algorithm.
     #[error("unsupported fingerprint algorithm")]
     ErrUnsupportedFingerprintAlgorithm,
-    /// ICE connection not started.
-    #[error("ICE connection not started")]
-    ErrICEConnectionNotStarted,
     /// Unknown candidate type.
     #[error("unknown candidate type")]
     ErrICECandidateTypeUnknown,
-    /// Cannot convert ICE.CandidateType into webrtc.ICECandidateType, invalid type.
-    #[error("cannot convert ice.CandidateType into webrtc.ICECandidateType, invalid type")]
-    ErrICEInvalidConvertCandidateType,
-    /// ICEAgent does not exist.
-    #[error("ICEAgent does not exist")]
-    ErrICEAgentNotExist,
-    /// Unable to convert ICE candidates to ICECandidates.
-    #[error("unable to convert ICE candidates to ICECandidates")]
-    ErrICECandidatesConversionFailed,
-    /// Unknown ICE Role.
-    #[error("unknown ICE Role")]
-    ErrICERoleUnknown,
-    /// Unknown protocol.
-    #[error("unknown protocol")]
-    ErrICEProtocolUnknown,
-    /// Gatherer not started.
-    #[error("gatherer not started")]
-    ErrICEGathererNotStarted,
-    /// Unknown network type.
-    #[error("unknown network type")]
-    ErrNetworkTypeUnknown,
     /// New SDP does not match previous offer.
     #[error("new sdp does not match previous offer")]
     ErrSDPDoesNotMatchOffer,
@@ -2088,36 +1311,9 @@ pub enum Error {
     /// LocalDescription contained media section without mid value.
     #[error("localDescription contained media section without mid value")]
     ErrPeerConnLocalDescriptionWithoutMidValue,
-    /// RemoteDescription has not been set yet.
-    #[error("remoteDescription has not been set yet")]
-    ErrPeerConnRemoteDescriptionNil,
     /// LocalDescription has not been set yet.
     #[error("localDescription has not been set yet")]
     ErrPeerConnLocalDescriptionNil,
-    /// Single media section has an explicit SSRC.
-    #[error("single media section has an explicit SSRC")]
-    ErrPeerConnSingleMediaSectionHasExplicitSSRC,
-    /// Could not add transceiver for remote SSRC.
-    #[error("could not add transceiver for remote SSRC")]
-    ErrPeerConnRemoteSSRCAddTransceiver,
-    /// Mid RTP Extensions required for Simulcast.
-    #[error("mid RTP Extensions required for Simulcast")]
-    ErrPeerConnSimulcastMidRTPExtensionRequired,
-    /// Stream id RTP Extensions required for Simulcast.
-    #[error("stream id RTP Extensions required for Simulcast")]
-    ErrPeerConnSimulcastStreamIDRTPExtensionRequired,
-    /// Incoming SSRC failed Simulcast probing.
-    #[error("incoming SSRC failed Simulcast probing")]
-    ErrPeerConnSimulcastIncomingSSRCFailed,
-    /// Failed collecting stats.
-    #[error("failed collecting stats")]
-    ErrPeerConnStatsCollectionFailed,
-    /// Add_transceiver_from_kind only accepts one RTPTransceiverInit.
-    #[error("add_transceiver_from_kind only accepts one RTPTransceiverInit")]
-    ErrPeerConnAddTransceiverFromKindOnlyAcceptsOne,
-    /// Add_transceiver_from_track only accepts one RTPTransceiverInit.
-    #[error("add_transceiver_from_track only accepts one RTPTransceiverInit")]
-    ErrPeerConnAddTransceiverFromTrackOnlyAcceptsOne,
     /// Add_transceiver_from_kind currently only supports recvonly.
     #[error("add_transceiver_from_kind currently only supports recvonly")]
     ErrPeerConnAddTransceiverFromKindSupport,
@@ -2127,36 +1323,15 @@ pub enum Error {
     /// Add_transceiver_from_track currently only supports sendonly and sendrecv.
     #[error("add_transceiver_from_track currently only supports sendonly and sendrecv")]
     ErrPeerConnAddTransceiverFromTrackSupport,
-    /// TODO set_identity_provider.
-    #[error("TODO set_identity_provider")]
-    ErrPeerConnSetIdentityProviderNotImplemented,
-    /// Write_RTCP failed to open write_stream.
-    #[error("write_rtcp failed to open write_stream")]
-    ErrPeerConnWriteRTCPOpenWriteStream,
     /// Cannot find transceiver with mid.
     #[error("cannot find transceiver with mid")]
     ErrPeerConnTransceiverMidNil,
-    /// DTLSTransport must not be nil.
-    #[error("DTLSTransport must not be nil")]
-    ErrRTPReceiverDTLSTransportNil,
-    /// Receive has already been called.
-    #[error("Receive has already been called")]
-    ErrRTPReceiverReceiveAlreadyCalled,
-    /// Unable to find stream for Track with SSRC.
-    #[error("unable to find stream for Track with SSRC")]
-    ErrRTPReceiverWithSSRCTrackStreamNotFound,
     /// No trackStreams found for SSRC.
     #[error("no trackStreams found for SSRC")]
     ErrRTPReceiverForSSRCTrackStreamNotFound,
     /// No trackStreams found for RID.
     #[error("no trackStreams found for RID")]
     ErrRTPReceiverForRIDTrackStreamNotFound,
-    /// Invalid RTP Receiver transition.
-    #[error("invalid RTP Receiver transition")]
-    ErrRTPReceiverStateChangeInvalid,
-    /// Track must not be nil.
-    #[error("Track must not be nil")]
-    ErrRTPSenderTrackNil,
     /// RTPSender not existed.
     #[error("RTPSender not existed")]
     ErrRTPSenderNotExisted,
@@ -2175,15 +1350,9 @@ pub enum Error {
     /// Sender cannot encoding due to RID collision.
     #[error("Sender cannot encoding due to RID collision")]
     ErrRTPSenderRIDCollision,
-    /// Sender does not have track for RID.
-    #[error("Sender does not have track for RID")]
-    ErrRTPSenderNoTrackForRID,
     /// RTPReceiver not existed.
     #[error("RTPReceiver not existed")]
     ErrRTPReceiverNotExisted,
-    /// DTLSTransport must not be nil.
-    #[error("DTLSTransport must not be nil")]
-    ErrRTPSenderDTLSTransportNil,
     /// Send has already been called.
     #[error("Send has already been called")]
     ErrRTPSenderSendAlreadyCalled,
@@ -2199,15 +1368,9 @@ pub enum Error {
     /// ErrRTPSenderTrackNil.
     #[error("errRTPSenderTrackNil")]
     ErrRTPTransceiverCannotChangeMid,
-    /// Invalid state change in RTPTransceiver.setSending.
-    #[error("invalid state change in RTPTransceiver.setSending")]
-    ErrRTPTransceiverSetSendingInvalidState,
     /// Unsupported codec type by this transceiver.
     #[error("unsupported codec type by this transceiver")]
     ErrRTPTransceiverCodecUnsupported,
-    /// DTLS not established.
-    #[error("DTLS not established")]
-    ErrSCTPTransportDTLS,
     /// SDP data section carries more than one `a=sctp-init` attribute.
     #[error("data section carries more than one a=sctp-init attribute")]
     ErrSDPSctpInitDuplicated,
@@ -2220,9 +1383,6 @@ pub enum Error {
     /// SDP `a=sctp-init` attribute added to an SCTP association that was started without one.
     #[error("a=sctp-init attribute added to an SCTP association that was started without one")]
     ErrSDPSctpInitUnexpected,
-    /// Add_transceiver_SDP called with 0 transceivers.
-    #[error("add_transceiver_sdp() called with 0 transceivers")]
-    ErrSDPZeroTransceivers,
     /// Invalid Media Section. Media + DataChannel both enabled.
     #[error("invalid Media Section. Media + DataChannel both enabled")]
     ErrSDPMediaSectionMediaDataChanInvalid,
@@ -2235,15 +1395,9 @@ pub enum Error {
     /// Invalid proposed signaling state transition.
     #[error("invalid proposed signaling state transition: {0}")]
     ErrSignalingStateProposedTransitionInvalid(String),
-    /// Cannot convert to StatsICECandidatePairStateSucceeded invalid ICE candidate state.
-    #[error("cannot convert to StatsICECandidatePairStateSucceeded invalid ice candidate state")]
-    ErrStatsICECandidateStateInvalid,
     /// ICETransport can only be called in ICETransportStateNew.
     #[error("ICETransport can only be called in ICETransportStateNew")]
     ErrICETransportNotInNew,
-    /// Bad Certificate PEM format.
-    #[error("bad Certificate PEM format")]
-    ErrCertificatePEMFormatError,
     /// SCTP is not established.
     #[error("SCTP is not established")]
     ErrSCTPNotEstablished,
@@ -2251,16 +1405,6 @@ pub enum Error {
     /// DataChannel is not opened.
     #[error("DataChannel is not opened")]
     ErrClosedPipe,
-    /// Interceptor is not bind.
-    #[error("Interceptor is not bind")]
-    ErrInterceptorNotBind,
-    /// Excessive retries in CreateOffer.
-    #[error("excessive retries in CreateOffer")]
-    ErrExcessiveRetries,
-
-    /// Not long enough to be a RTP Packet.
-    #[error("not long enough to be a RTP Packet")]
-    ErrRTPTooShort,
 
     /// SyntaxIdDirSplit indicates rid-syntax could not be parsed.
     #[error("RFC8851 mandates rid-syntax        = %s\"a=rid:\" rid-id SP rid-dir")]
@@ -2294,15 +1438,6 @@ pub enum Error {
     /// Parse extmap.
     #[error("parse extmap: {0}")]
     ParseExtMap(String),
-    /// A syntax error at a known offset in the input, rendered with the offending character marked.
-    #[error("{} --> {} <-- {}", .s.substring(0,*.p), .s.substring(*.p, *.p+1), .s.substring(*.p+1, .s.len())
-    )]
-    SyntaxError {
-        /// The input being parsed.
-        s: String,
-        /// The byte offset of the offending character in `s`.
-        p: usize,
-    },
 
     //Third Party Error
     /// Invalid PEM.
@@ -2327,48 +1462,12 @@ pub enum Error {
     #[error("{0}")]
     Std(#[source] StdError),
     //Other Errors
-    /// Other RTCP Err.
-    #[error("Other RTCP Err: {0}")]
-    OtherRtcpErr(String),
-    /// Other RTP Err.
-    #[error("Other RTP Err: {0}")]
-    OtherRtpErr(String),
-    /// Other SRTP Err.
-    #[error("Other SRTP Err: {0}")]
-    OtherSrtpErr(String),
-    /// Other STUN Err.
-    #[error("Other STUN Err: {0}")]
-    OtherStunErr(String),
     /// Other TURN Err.
     #[error("Other TURN Err: {0}")]
     OtherTurnErr(String),
-    /// Other ICE Err.
-    #[error("Other ICE Err: {0}")]
-    OtherIceErr(String),
-    /// Other DTLS Err.
-    #[error("Other DTLS Err: {0}")]
-    OtherDtlsErr(String),
     /// Other SCTP Err.
     #[error("Other SCTP Err: {0}")]
     OtherSctpErr(String),
-    /// Other DataChannel Err.
-    #[error("Other DataChannel Err: {0}")]
-    OtherDataChannelErr(String),
-    /// Other Interceptor Err.
-    #[error("Other Interceptor Err: {0}")]
-    OtherInterceptorErr(String),
-    /// Other Media Err.
-    #[error("Other Media Err: {0}")]
-    OtherMediaErr(String),
-    /// Other mDNS Err.
-    #[error("Other mDNS Err: {0}")]
-    OtherMdnsErr(String),
-    /// Other SDP Err.
-    #[error("Other SDP Err: {0}")]
-    OtherSdpErr(String),
-    /// Other PeerConnection Err.
-    #[error("Other PeerConnection Err: {0}")]
-    OtherPeerConnectionErr(String),
     /// A provider-neutral cryptographic operation failed.
     #[error("crypto: {0}")]
     Crypto(String),

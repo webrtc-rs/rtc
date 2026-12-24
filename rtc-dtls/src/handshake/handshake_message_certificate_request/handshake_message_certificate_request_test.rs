@@ -16,12 +16,12 @@ fn test_handshake_message_certificate_request() -> Result<()> {
             ClientCertificateType::EcdsaSign,
         ],
         signature_schemes: vec![
-            SignatureScheme::EcdsaWithP256AndSha256,
-            SignatureScheme::Pkcs1WithSha256,
-            SignatureScheme::EcdsaWithP384AndSha384,
-            SignatureScheme::Pkcs1WithSha384,
-            SignatureScheme::Pkcs1WithSha512,
-            SignatureScheme::Pkcs1WithSha1,
+            SignatureSchemeId::EcdsaWithP256AndSha256,
+            SignatureSchemeId::Pkcs1WithSha256,
+            SignatureSchemeId::EcdsaWithP384AndSha384,
+            SignatureSchemeId::Pkcs1WithSha384,
+            SignatureSchemeId::Pkcs1WithSha512,
+            SignatureSchemeId::Pkcs1WithSha1,
         ],
     };
 

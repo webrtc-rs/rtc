@@ -44,6 +44,26 @@ impl From<&str> for RTCIceRole {
     }
 }
 
+impl From<ice::Role> for RTCIceRole {
+    fn from(role: ice::Role) -> Self {
+        match role {
+            ice::Role::Controlling => RTCIceRole::Controlling,
+            ice::Role::Controlled => RTCIceRole::Controlled,
+            _ => RTCIceRole::Unspecified,
+        }
+    }
+}
+
+impl From<RTCIceRole> for ice::Role {
+    fn from(role: RTCIceRole) -> Self {
+        if role == RTCIceRole::Controlling {
+            ice::Role::Controlling
+        } else {
+            ice::Role::Controlled
+        }
+    }
+}
+
 impl fmt::Display for RTCIceRole {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {

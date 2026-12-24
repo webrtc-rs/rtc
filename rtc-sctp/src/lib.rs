@@ -52,7 +52,6 @@
 #![allow(dead_code)]
 #![allow(clippy::bool_to_int_with_if)]
 
-use bytes::Bytes;
 use std::{fmt, ops};
 
 mod association;
@@ -144,16 +143,4 @@ impl ops::Not for Side {
             Side::Server => Side::Client,
         }
     }
-}
-
-use crate::packet::PartialDecode;
-
-/// Payload in Incoming/outgoing Transmit
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum Payload {
-    /// An inbound packet whose header has been decoded but whose chunks have not.
-    PartialDecode(PartialDecode),
-    /// Outbound packets, already encoded and ready to hand to the transport.
-    RawEncode(Vec<Bytes>),
 }

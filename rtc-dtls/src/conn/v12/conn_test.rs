@@ -219,13 +219,13 @@ async fn test_handshake_with_alert() -> Result<()> {
             Config {
                 // Server
                 cipher_suites: vec![CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256],
-                signature_schemes: vec![SignatureScheme::EcdsaWithP256AndSha256],
+                signature_schemes: vec![SignatureSchemeId::EcdsaWithP256AndSha256],
                 ..Default::default()
             },
             Config {
                 // Client
                 cipher_suites: vec![CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256],
-                signature_schemes: vec![SignatureScheme::EcdsaWithP521AndSha512],
+                signature_schemes: vec![SignatureSchemeId::EcdsaWithP521AndSha512],
                 ..Default::default()
             },
             Error::ErrAlertFatalOrClose, //errServer: &errAlert{&alert{alertLevelFatal, alertInsufficientSecurity}},

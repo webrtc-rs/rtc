@@ -171,6 +171,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `Context::new` of rtc-srtp takes four arguments. Set the replay protection of a context that
+  decrypts with the new methods `with_srtp_replay_protection` and `with_srtcp_replay_protection`.
+- **BREAKING:** the numbers of rtc-sdp have a fixed size instead of `isize`: `u64` for `Version`, `u16` for
+  `RangedPort::value`, `u8` for `Address::ttl`, and `u32` for the two `range` fields. A negative number of ports
+  in an `m=` line is a parse error now.
+- **BREAKING:** the four `with_donl` methods in `codec::h265` of rtc-rtp are named `set_donl`.
+- **BREAKING:** `H26xReader::new`, `H26xSampleReader::new` and `H26xWriter::new` of rtc-media take the new enum
+  `H26xCodec` instead of a `bool`.
+- **BREAKING:** `SignatureScheme` of rtc-dtls is named `SignatureSchemeId`. It is the number on the wire.
+  `SignatureScheme` of rtc-crypto keeps its name.
+- **BREAKING:** rtc-ice names the role of an agent with the new enum `Role` instead of a `bool`. This changes
+  `Agent::role`, `Agent::set_role`, `Agent::start_connectivity_checks` and `Event::RoleChange`.
+  `AgentConfig::role` and `with_role` replace `is_controlling` and `with_is_controlling`.
+- **BREAKING:** `Association::poll_transmit` of rtc-sctp returns the packets as `Vec<Bytes>`. The enum
+  `Payload` is removed.
+- **BREAKING:** the getters of `AssociationStats` of rtc-sctp take `&self` and are named without `get_`, such as
+  `num_datas`. Only the association changes the counters now.
+- **BREAKING:** `DataChannel::poll_write` of rtc-datachannel returns the new enum `DataChannelOutput`: a message
+  to send, a stream to reset, or a threshold to set. A close and a threshold were messages with the types 0x00
+  and 0x01 before, which RFC 8832 reserves. `Message`, `MessageType` and the modules
+  `message_channel_close` and `message_channel_threshold` no longer have them. The two setters of thresholds
+  return nothing.
+- **BREAKING:** The TURN client does no DNS lookup any more. `stun_serv_addr` and `turn_serv_addr` of its
+  `ClientConfig` are `Option<SocketAddr>` instead of strings, so the application looks up the name. `rto:
+  Option<Duration>` replaces `rto_in_ms`. `Client::new` returns the new `Error::ErrAddressFamilyMismatch` if a
+  server is not of the address family of `local_addr`. `shared::util::lookup_host` is removed.
+- **BREAKING:** `Attributes::get` of rtc-stun returns an `Option<RawAttribute>` instead of
+  `(RawAttribute, bool)`.
 - **BREAKING:** `SettingEngineBuilder::with_ice_timeouts` is replaced by `with_ice_disconnected_timeout`,
   `with_ice_failed_timeout` and `with_ice_keepalive_interval`. The three arguments were easy to swap. The
   docs of all setters that take an `Option` say what `None` means.
@@ -240,8 +268,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Error::InvalidTotalLost` is gone.
 - **BREAKING:** `DTLSConn::write` of `rtc-dtls` takes the time.
 - **BREAKING:** `rtc-dtls` names a signature scheme by its 16-bit code point, as DTLS 1.3 does
-  ([#149](https://github.com/webrtc-rs/rtc/issues/149)). `SignatureScheme` has `Unknown` for others
-  and converts from and to `u16`. RSA-PSS now works when `with_signature_schemes` names it; it is not
+  ([#149](https://github.com/webrtc-rs/rtc/issues/149)). `SignatureScheme`, now `SignatureSchemeId`,
+  has `Unknown` for others and converts from and to `u16`. RSA-PSS now works when `with_signature_schemes` names it; it is not
   offered by default. `State::cipher_suite_id` replaces `State::cipher_suite`, and
   `DTLSConn::read` takes the time.
 - **BREAKING:** `rtc-dtls` leaves all cryptography to the crypto provider. A self-signed certificate
@@ -392,6 +420,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
 see `docs/crypto-provider-migration.md` for before/after examples.
 
+- **BREAKING:** The modules `rand` and `stats` of rtc-ice. `CandidatePairStats` and `CandidateStats` stay at the root
+  of the crate. The methods and types for SPED are hidden from the docs, and the stability policy does not cover them.
+- **BREAKING:** 286 variants of `shared::error::Error` that nothing in rtc or webrtc used, such as
+  `ErrVnetDisabled` and `ErrListenerUnset`.
+- **BREAKING:** The module `uri` of rtc-stun, which nothing used. `ice::url::Url` parses `stun:` and `turn:` URLs.
 - **BREAKING:** types that nothing used: `RTCSdpSemantics`, `ICEGatherPolicy` (an alias of
   `RTCIceTransportPolicy`), `MediaTrackSupportConstraints`, `RepairedStreamId`, and
   `Error::ErrNatRequriesMapping` of `rtc-shared`.

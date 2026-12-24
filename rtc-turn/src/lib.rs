@@ -28,16 +28,17 @@
 //! use rtc_turn::client::ClientConfig;
 //! use shared::TransportProtocol;
 //!
-//! // `stun_serv_addr` is only for Binding requests, and an `rto_in_ms` of 0 selects the
-//! // default retransmission timeout, so neither needs a value here.
+//! // The client does no I/O, so the application looks up the name of the server. The STUN server
+//! // is only for Binding requests, and the retransmission timeout has a default.
+//! let server = "192.0.2.1:3478".parse().unwrap();
 //! let config = ClientConfig::default()
-//!     .with_turn_serv_addr("turn.example.com:3478".to_owned())
+//!     .with_turn_serv_addr(server)
 //!     .with_local_addr("0.0.0.0:0".parse().unwrap())
 //!     .with_transport_protocol(TransportProtocol::UDP)
 //!     .with_username("user".to_owned())
 //!     .with_password("pass".to_owned())
 //!     .with_realm("example.com".to_owned());
-//! assert_eq!(config.turn_serv_addr, "turn.example.com:3478");
+//! assert_eq!(config.turn_serv_addr, Some(server));
 //! ```
 //!
 //! Most applications do not depend on this crate directly — [`rtc-ice`] gathers relay

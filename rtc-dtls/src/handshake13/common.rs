@@ -13,7 +13,7 @@ use crate::crypto::{
 use crate::handshake::HandshakeType;
 use crate::record13::cipher_suite::CipherSuite13;
 use crate::record13::keys::EPOCH_HANDSHAKE;
-use crate::signature_hash_algorithm::{SignatureScheme, select_signature_scheme};
+use crate::signature_hash_algorithm::{SignatureSchemeId, select_signature_scheme};
 use crate::state::State;
 use crypto::SecretVec;
 use shared::error::{Error, Result};
@@ -175,7 +175,7 @@ impl Common {
         by_server: bool,
         kdf: Kdf,
         certificate: &crate::crypto::Certificate,
-        scheme: SignatureScheme,
+        scheme: SignatureSchemeId,
         actions: &mut Vec<Action>,
     ) -> Result<()> {
         let chain = certificate
@@ -213,10 +213,10 @@ impl Common {
     /// The scheme to sign with, if there is one that the peer accepts.
     pub(crate) fn signature_scheme(
         &self,
-        accepted: &[SignatureScheme],
+        accepted: &[SignatureSchemeId],
         private_key: &CryptoPrivateKey,
-    ) -> Option<SignatureScheme> {
-        let schemes: Vec<SignatureScheme> = self
+    ) -> Option<SignatureSchemeId> {
+        let schemes: Vec<SignatureSchemeId> = self
             .config
             .local_signature_schemes
             .iter()

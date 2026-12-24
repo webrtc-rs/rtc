@@ -255,7 +255,7 @@ impl Flight for Flight5 {
             elliptic_curve_type: EllipticCurveType::Unsupported,
             named_curve: NamedCurve::Unsupported,
             public_key: vec![],
-            algorithm: SignatureScheme::Unknown(0),
+            algorithm: SignatureSchemeId::Unknown(0),
             signature: vec![],
         };
 

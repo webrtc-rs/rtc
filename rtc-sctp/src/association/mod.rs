@@ -44,7 +44,7 @@ use crate::queue::{
 use crate::shared::{AssociationEventInner, AssociationId, EndpointEvent, EndpointEventInner};
 use crate::snap::{LocalInit, RemoteInit};
 use crate::util::{constant_time_eq, sna16lt, sna32gt, sna32gte, sna32lt, sna32lte};
-use crate::{AssociationEvent, Payload, Side};
+use crate::{AssociationEvent, Side};
 use shared::error::{Error, Result};
 use shared::{TransportContext, TransportMessage, TransportProtocol};
 use stream::{Stream, StreamEvent, StreamId, StreamState};
@@ -638,14 +638,14 @@ impl Association {
             .min()
     }
 
-    /// Returns packets to transmit
+    /// Returns encoded packets to transmit, each of which goes into a datagram of its own.
     ///
     /// Associations should be polled for transmit after:
     /// - the application performed some I/O on the Association
     /// - a call was made to `handle_event`
     /// - a call was made to `handle_timeout`
     #[must_use]
-    pub fn poll_transmit(&mut self, now: Instant) -> Option<TransportMessage<Payload>> {
+    pub fn poll_transmit(&mut self, now: Instant) -> Option<TransportMessage<Vec<Bytes>>> {
         let (contents, _) = self.gather_outbound(now);
         if contents.is_empty() {
             None
@@ -659,7 +659,7 @@ impl Association {
             Some(TransportMessage::new(
                 now,
                 TransportContext::new(self.local_addr, self.remote_addr, Default::default()),
-                Payload::RawEncode(contents),
+                contents,
             ))
         }
     }
@@ -727,27 +727,24 @@ impl Association {
                     return;
                 }*/
 
-                if let Payload::PartialDecode(partial_decode) = transmit.message {
-                    debug!(
-                        "[{}] recving {} bytes",
-                        self.side,
-                        COMMON_HEADER_SIZE as usize + partial_decode.remaining.len()
-                    );
+                let partial_decode = transmit.message;
+                debug!(
+                    "[{}] recving {} bytes",
+                    self.side,
+                    COMMON_HEADER_SIZE as usize + partial_decode.remaining.len()
+                );
 
-                    let pkt = match partial_decode.finish() {
-                        Ok(p) => p,
-                        Err(err) => {
-                            warn!("[{}] unable to parse SCTP packet {}", self.side, err);
-                            return;
-                        }
-                    };
-
-                    if let Err(err) = self.handle_inbound(pkt, transmit.now) {
-                        error!("handle_inbound got err: {}", err);
-                        let _ = self.close(AssociationError::TransportError);
+                let pkt = match partial_decode.finish() {
+                    Ok(p) => p,
+                    Err(err) => {
+                        warn!("[{}] unable to parse SCTP packet {}", self.side, err);
+                        return;
                     }
-                } else {
-                    trace!("discarding invalid partial_decode");
+                };
+
+                if let Err(err) = self.handle_inbound(pkt, transmit.now) {
+                    error!("handle_inbound got err: {}", err);
+                    let _ = self.close(AssociationError::TransportError);
                 }
             } //TODO:
         }
@@ -923,27 +920,27 @@ impl Association {
             debug!(
                 "[{}] stats nDATAs (in) : {}",
                 self.side,
-                self.stats.get_num_datas()
+                self.stats.num_datas()
             );
             debug!(
                 "[{}] stats nSACKs (in) : {}",
                 self.side,
-                self.stats.get_num_sacks()
+                self.stats.num_sacks()
             );
             debug!(
                 "[{}] stats nT3Timeouts : {}",
                 self.side,
-                self.stats.get_num_t3timeouts()
+                self.stats.num_t3timeouts()
             );
             debug!(
                 "[{}] stats nAckTimeouts: {}",
                 self.side,
-                self.stats.get_num_ack_timeouts()
+                self.stats.num_ack_timeouts()
             );
             debug!(
                 "[{}] stats nFastRetrans: {}",
                 self.side,
-                self.stats.get_num_fast_retrans()
+                self.stats.num_fast_retrans()
             );
         }
 

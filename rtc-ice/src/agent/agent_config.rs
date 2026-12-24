@@ -105,8 +105,8 @@ pub struct AgentConfig {
     /// request or a nomination we set the pair as failed.
     pub max_binding_requests: Option<u16>,
 
-    /// Whether this agent takes the controlling role.
-    pub is_controlling: bool,
+    /// The role this agent starts with.
+    pub role: Role,
 
     /// lite agents do not perform connectivity check and only provide host candidates.
     pub lite: bool,
@@ -213,9 +213,9 @@ impl AgentConfig {
         self
     }
 
-    /// Sets [`is_controlling`](Self::is_controlling).
-    pub fn with_is_controlling(mut self, is_controlling: bool) -> Self {
-        self.is_controlling = is_controlling;
+    /// Sets [`role`](Self::role).
+    pub fn with_role(mut self, role: Role) -> Self {
+        self.role = role;
         self
     }
 

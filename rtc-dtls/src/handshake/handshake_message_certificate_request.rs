@@ -20,7 +20,7 @@ server's Certificate message).
 /// and signature algorithms.
 pub struct HandshakeMessageCertificateRequest {
     pub(crate) certificate_types: Vec<ClientCertificateType>,
-    pub(crate) signature_schemes: Vec<SignatureScheme>,
+    pub(crate) signature_schemes: Vec<SignatureSchemeId>,
 }
 
 const HANDSHAKE_MESSAGE_CERTIFICATE_REQUEST_MIN_LENGTH: usize = 5;

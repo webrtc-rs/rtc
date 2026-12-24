@@ -418,9 +418,9 @@ pub struct H265SingleNALUnitPacket {
 }
 
 impl H265SingleNALUnitPacket {
-    /// with_donl can be called to specify whether or not DONL might be parsed.
+    /// Sets whether or not DONL might be parsed.
     /// DONL may need to be parsed if `sprop-max-don-diff` is greater than 0 on the RTP stream.
-    pub fn with_donl(&mut self, value: bool) {
+    pub fn set_donl(&mut self, value: bool) {
         self.might_need_donl = value;
     }
 
@@ -595,9 +595,9 @@ pub struct H265AggregationPacket {
 }
 
 impl H265AggregationPacket {
-    /// with_donl can be called to specify whether or not DONL might be parsed.
+    /// Sets whether or not DONL might be parsed.
     /// DONL may need to be parsed if `sprop-max-don-diff` is greater than 0 on the RTP stream.
-    pub fn with_donl(&mut self, value: bool) {
+    pub fn set_donl(&mut self, value: bool) {
         self.might_need_donl = value;
     }
 
@@ -770,9 +770,9 @@ pub struct H265FragmentationUnitPacket {
 }
 
 impl H265FragmentationUnitPacket {
-    /// with_donl can be called to specify whether or not DONL might be parsed.
+    /// Sets whether or not DONL might be parsed.
     /// DONL may need to be parsed if `sprop-max-don-diff` is greater than 0 on the RTP stream.
-    pub fn with_donl(&mut self, value: bool) {
+    pub fn set_donl(&mut self, value: bool) {
         self.might_need_donl = value;
     }
 
@@ -1071,9 +1071,9 @@ pub struct H265Packet {
 }
 
 impl H265Packet {
-    /// with_donl can be called to specify whether or not DONL might be parsed.
+    /// Sets whether or not DONL might be parsed.
     /// DONL may need to be parsed if `sprop-max-don-diff` is greater than 0 on the RTP stream.
-    pub fn with_donl(&mut self, value: bool) {
+    pub fn set_donl(&mut self, value: bool) {
         self.might_need_donl = value;
     }
 
@@ -1107,21 +1107,21 @@ impl Depacketizer for H265Packet {
             self.payload = H265Payload::H265PACIPacket(decoded);
         } else if payload_header.is_fragmentation_unit() {
             let mut decoded = H265FragmentationUnitPacket::default();
-            decoded.with_donl(self.might_need_donl);
+            decoded.set_donl(self.might_need_donl);
 
             decoded.depacketize(payload)?;
 
             self.payload = H265Payload::H265FragmentationUnitPacket(decoded);
         } else if payload_header.is_aggregation_packet() {
             let mut decoded = H265AggregationPacket::default();
-            decoded.with_donl(self.might_need_donl);
+            decoded.set_donl(self.might_need_donl);
 
             decoded.depacketize(payload)?;
 
             self.payload = H265Payload::H265AggregationPacket(decoded);
         } else {
             let mut decoded = H265SingleNALUnitPacket::default();
-            decoded.with_donl(self.might_need_donl);
+            decoded.set_donl(self.might_need_donl);
 
             decoded.depacketize(payload)?;
 

@@ -18,7 +18,7 @@ pub struct HandshakeMessageServerKeyExchange {
     pub(crate) elliptic_curve_type: EllipticCurveType,
     pub(crate) named_curve: NamedCurve,
     pub(crate) public_key: Vec<u8>,
-    pub(crate) algorithm: SignatureScheme,
+    pub(crate) algorithm: SignatureSchemeId,
     pub(crate) signature: Vec<u8>,
 }
 
@@ -85,7 +85,7 @@ impl HandshakeMessageServerKeyExchange {
                 elliptic_curve_type: EllipticCurveType::Unsupported,
                 named_curve: NamedCurve::Unsupported,
                 public_key: vec![],
-                algorithm: SignatureScheme::Unknown(0),
+                algorithm: SignatureSchemeId::Unknown(0),
                 signature: vec![],
             });
         }

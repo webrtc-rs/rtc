@@ -15,7 +15,7 @@ use shared::error::*;
 /// <https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-signaturescheme>
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum SignatureScheme {
+pub enum SignatureSchemeId {
     // RSASSA-PKCS1-v1_5 algorithms.
     /// `rsa_pkcs1_sha256` (`0x0401`).
     Pkcs1WithSha256,
@@ -54,7 +54,7 @@ pub enum SignatureScheme {
     Unknown(u16),
 }
 
-impl From<u16> for SignatureScheme {
+impl From<u16> for SignatureSchemeId {
     fn from(code_point: u16) -> Self {
         match code_point {
             0x0401 => Self::Pkcs1WithSha256,
@@ -74,27 +74,27 @@ impl From<u16> for SignatureScheme {
     }
 }
 
-impl From<SignatureScheme> for u16 {
-    fn from(scheme: SignatureScheme) -> Self {
+impl From<SignatureSchemeId> for u16 {
+    fn from(scheme: SignatureSchemeId) -> Self {
         match scheme {
-            SignatureScheme::Pkcs1WithSha256 => 0x0401,
-            SignatureScheme::Pkcs1WithSha384 => 0x0501,
-            SignatureScheme::Pkcs1WithSha512 => 0x0601,
-            SignatureScheme::PssWithSha256 => 0x0804,
-            SignatureScheme::PssWithSha384 => 0x0805,
-            SignatureScheme::PssWithSha512 => 0x0806,
-            SignatureScheme::EcdsaWithP256AndSha256 => 0x0403,
-            SignatureScheme::EcdsaWithP384AndSha384 => 0x0503,
-            SignatureScheme::EcdsaWithP521AndSha512 => 0x0603,
-            SignatureScheme::Ed25519 => 0x0807,
-            SignatureScheme::Pkcs1WithSha1 => 0x0201,
-            SignatureScheme::EcdsaWithSha1 => 0x0203,
-            SignatureScheme::Unknown(unknown) => unknown,
+            SignatureSchemeId::Pkcs1WithSha256 => 0x0401,
+            SignatureSchemeId::Pkcs1WithSha384 => 0x0501,
+            SignatureSchemeId::Pkcs1WithSha512 => 0x0601,
+            SignatureSchemeId::PssWithSha256 => 0x0804,
+            SignatureSchemeId::PssWithSha384 => 0x0805,
+            SignatureSchemeId::PssWithSha512 => 0x0806,
+            SignatureSchemeId::EcdsaWithP256AndSha256 => 0x0403,
+            SignatureSchemeId::EcdsaWithP384AndSha384 => 0x0503,
+            SignatureSchemeId::EcdsaWithP521AndSha512 => 0x0603,
+            SignatureSchemeId::Ed25519 => 0x0807,
+            SignatureSchemeId::Pkcs1WithSha1 => 0x0201,
+            SignatureSchemeId::EcdsaWithSha1 => 0x0203,
+            SignatureSchemeId::Unknown(unknown) => unknown,
         }
     }
 }
 
-impl SignatureScheme {
+impl SignatureSchemeId {
     /// The scheme of the crypto provider. For ECDSA, that of a key on the curve in the name.
     pub(crate) fn crypto_scheme(self) -> Result<crypto::SignatureScheme> {
         match self {
@@ -165,31 +165,31 @@ impl SignatureScheme {
 }
 
 /// What is offered in addition when DTLS 1.3 is allowed. An RSA key can sign with nothing else there.
-pub(crate) const RSA_PSS_SCHEMES: [SignatureScheme; 3] = [
-    SignatureScheme::PssWithSha256,
-    SignatureScheme::PssWithSha384,
-    SignatureScheme::PssWithSha512,
+pub(crate) const RSA_PSS_SCHEMES: [SignatureSchemeId; 3] = [
+    SignatureSchemeId::PssWithSha256,
+    SignatureSchemeId::PssWithSha384,
+    SignatureSchemeId::PssWithSha512,
 ];
 
 /// What is offered without [`ConfigBuilder::with_signature_schemes`](crate::config::ConfigBuilder::with_signature_schemes).
 /// RSA-PSS is not among them: only DTLS 1.3 needs it.
-pub(crate) fn default_signature_schemes() -> Vec<SignatureScheme> {
+pub(crate) fn default_signature_schemes() -> Vec<SignatureSchemeId> {
     vec![
-        SignatureScheme::EcdsaWithP256AndSha256,
-        SignatureScheme::EcdsaWithP384AndSha384,
-        SignatureScheme::EcdsaWithP521AndSha512,
-        SignatureScheme::Pkcs1WithSha256,
-        SignatureScheme::Pkcs1WithSha384,
-        SignatureScheme::Pkcs1WithSha512,
-        SignatureScheme::Ed25519,
+        SignatureSchemeId::EcdsaWithP256AndSha256,
+        SignatureSchemeId::EcdsaWithP384AndSha384,
+        SignatureSchemeId::EcdsaWithP521AndSha512,
+        SignatureSchemeId::Pkcs1WithSha256,
+        SignatureSchemeId::Pkcs1WithSha384,
+        SignatureSchemeId::Pkcs1WithSha512,
+        SignatureSchemeId::Ed25519,
     ]
 }
 
 // select Signature Scheme returns most preferred and compatible scheme.
 pub(crate) fn select_signature_scheme(
-    schemes: &[SignatureScheme],
+    schemes: &[SignatureSchemeId],
     private_key: &CryptoPrivateKey,
-) -> Result<SignatureScheme> {
+) -> Result<SignatureSchemeId> {
     schemes
         .iter()
         .copied()
@@ -200,19 +200,19 @@ pub(crate) fn select_signature_scheme(
 /// The schemes to use for a configuration with `schemes`: the default ones if there are none, and
 /// without those of an insecure hash unless `insecure_hashes`.
 pub(crate) fn parse_signature_schemes(
-    schemes: &[SignatureScheme],
+    schemes: &[SignatureSchemeId],
     insecure_hashes: bool,
-) -> Result<Vec<SignatureScheme>> {
+) -> Result<Vec<SignatureSchemeId>> {
     if schemes.is_empty() {
         return Ok(default_signature_schemes());
     }
     if schemes
         .iter()
-        .any(|scheme| matches!(scheme, SignatureScheme::Unknown(_)))
+        .any(|scheme| matches!(scheme, SignatureSchemeId::Unknown(_)))
     {
         return Err(Error::ErrInvalidSignatureAlgorithm);
     }
-    let schemes: Vec<SignatureScheme> = schemes
+    let schemes: Vec<SignatureSchemeId> = schemes
         .iter()
         .copied()
         .filter(|scheme| insecure_hashes || !scheme.has_insecure_hash())

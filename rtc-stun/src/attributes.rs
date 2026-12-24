@@ -34,18 +34,9 @@ impl Attributes {
 }
 
 impl Attributes {
-    /// get returns first attribute from list by the type.
-    /// If attribute is present the RawAttribute is returned and the
-    /// boolean is true. Otherwise the returned RawAttribute will be
-    /// empty and boolean will be false.
-    pub fn get(&self, t: AttrType) -> (RawAttribute, bool) {
-        for candidate in &self.0 {
-            if candidate.typ == t {
-                return (candidate.clone(), true);
-            }
-        }
-
-        (RawAttribute::default(), false)
+    /// Returns the first attribute of a type, if there is one.
+    pub fn get(&self, t: AttrType) -> Option<RawAttribute> {
+        self.0.iter().find(|attribute| attribute.typ == t).cloned()
     }
 }
 

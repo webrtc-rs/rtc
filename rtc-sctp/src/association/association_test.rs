@@ -1469,9 +1469,7 @@ fn transmitted_data(packets: &[Bytes]) -> Vec<ChunkPayloadData> {
 fn sent_sacks(a: &mut Association, now: Instant) -> Vec<ChunkSelectiveAck> {
     let mut sacks = vec![];
     while let Some(outbound) = a.poll_transmit(now) {
-        let Payload::RawEncode(raw) = outbound.message else {
-            panic!("outbound SCTP is already encoded");
-        };
+        let raw = outbound.message;
         sacks.extend(
             raw.iter()
                 .flat_map(|raw| Packet::unmarshal(raw).unwrap().chunks)

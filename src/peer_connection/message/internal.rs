@@ -2,7 +2,7 @@ use crate::data_channel::RTCDataChannelId;
 use crate::data_channel::message::RTCDataChannelMessage;
 use crate::media_stream::track::MediaStreamTrackId;
 use bytes::BytesMut;
-use datachannel::data_channel::DataChannelMessage;
+use datachannel::data_channel::{DataChannelMessage, DataChannelOutput};
 use interceptor::Packet;
 use shared::TransportContext;
 use shared::marshal::MarshalSize;
@@ -35,7 +35,10 @@ pub(crate) enum STUNMessage {
 #[derive(Debug, Clone)]
 pub(crate) enum DTLSMessage {
     Raw(BytesMut),
-    Sctp(DataChannelMessage),
+    /// A message that SCTP received.
+    SctpRead(DataChannelMessage),
+    /// What a data channel asks of SCTP.
+    SctpWrite(DataChannelOutput),
     DataChannel(ApplicationMessage),
 }
 
@@ -62,7 +65,9 @@ impl RTCMessageInternal {
             RTCMessageInternal::Stun(STUNMessage::Raw(bytes)) => bytes.len(),
             RTCMessageInternal::Dtls(msg) => match msg {
                 DTLSMessage::Raw(bytes) => bytes.len(),
-                DTLSMessage::Sctp(dcm) => dcm.payload.len(),
+                DTLSMessage::SctpRead(dcm)
+                | DTLSMessage::SctpWrite(DataChannelOutput::Message(dcm)) => dcm.payload.len(),
+                DTLSMessage::SctpWrite(_) => 0,
                 DTLSMessage::DataChannel(app_msg) => match &app_msg.data_channel_event {
                     DataChannelEvent::Open | DataChannelEvent::Close => 0,
                     DataChannelEvent::Message(rtc_dcm) => rtc_dcm.data.len(),

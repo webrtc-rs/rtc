@@ -500,12 +500,10 @@ impl Message {
     /// if there is no attribute with such type,
     /// ErrAttributeNotFound is returned.
     pub fn get(&self, t: AttrType) -> Result<Vec<u8>> {
-        let (v, ok) = self.attributes.get(t);
-        if ok {
-            Ok(v.value)
-        } else {
-            Err(Error::ErrAttributeNotFound)
-        }
+        self.attributes
+            .get(t)
+            .map(|attribute| attribute.value)
+            .ok_or(Error::ErrAttributeNotFound)
     }
 
     /// Resets the message and applies `setters` to it in order, returning on the first

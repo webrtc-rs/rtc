@@ -206,7 +206,11 @@ async fn run_main_loop(
         ));
     }
 
-    let turn_server_addr = format!("{}:{}", turn_host, turn_port);
+    // The client does no I/O, so the application looks up the server.
+    let turn_server_addr = tokio::net::lookup_host((turn_host.as_str(), turn_port))
+        .await?
+        .find(|addr| addr.is_ipv4() == local_addr.is_ipv4())
+        .ok_or_else(|| anyhow::anyhow!("{turn_host} has no address of the right family"))?;
     println!(
         "Connecting to TURN server: {} with local_addr: {}",
         turn_server_addr, local_addr
@@ -214,15 +218,14 @@ async fn run_main_loop(
 
     // Initialize TURN client
     let cfg = ClientConfig::default()
-        .with_stun_serv_addr(turn_server_addr.clone())
+        .with_stun_serv_addr(turn_server_addr)
         .with_turn_serv_addr(turn_server_addr)
         .with_local_addr(local_addr)
         .with_transport_protocol(TransportProtocol::UDP)
         .with_username(cred[0].to_string())
         .with_password(cred[1].to_string())
         .with_realm(turn_realm.to_string())
-        .with_software(String::new())
-        .with_rto_in_ms(0);
+        .with_software(String::new());
 
     // An application is the outside caller, so it selects the crypto provider explicitly.
     // Library code never resolves a default.

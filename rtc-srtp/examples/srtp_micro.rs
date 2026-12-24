@@ -31,8 +31,6 @@ fn new_ctx() -> Context {
         MASTER_KEY,
         MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .unwrap()
@@ -46,8 +44,6 @@ fn new_gcm_ctx() -> Context {
         MASTER_KEY,
         GCM_MASTER_SALT,
         ProtectionProfile::AeadAes128Gcm,
-        None,
-        None,
         test_crypto_provider().crypto(),
     )
     .unwrap()
@@ -60,11 +56,10 @@ fn new_ctx_replay() -> Context {
         MASTER_KEY,
         MASTER_SALT,
         ProtectionProfile::Aes128CmHmacSha1_80,
-        Some(srtp_replay_protection(128)),
-        None,
         test_crypto_provider().crypto(),
     )
     .unwrap()
+    .with_srtp_replay_protection(srtp_replay_protection(128))
 }
 
 /// Build a representative ~1200-byte media RTP packet, matching the criterion bench.

@@ -78,7 +78,7 @@ pub const SEMANTIC_TOKEN_WEBRTC_MEDIA_STREAMS: &str = "WMS";
 
 /// Version describes the value provided by the "v=" field which gives
 /// the version of the Session Description Protocol.
-pub type Version = isize;
+pub type Version = u64;
 
 /// Origin defines the structure for the "o=" field which provides the
 /// originator of the session plus a session identifier and version number.
@@ -1349,9 +1349,9 @@ fn unmarshal_media_description<'a, R: io::BufRead + io::Seek>(
 
     // <port>
     let parts: Vec<&str> = fields[1].split('/').collect();
-    let port_value = parts[0].parse::<u16>()? as isize;
+    let port_value = parts[0].parse::<u16>()?;
     let port_range = if parts.len() > 1 {
-        Some(parts[1].parse::<i32>()? as isize)
+        Some(parts[1].parse::<u32>()?)
     } else {
         None
     };

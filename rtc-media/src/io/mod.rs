@@ -16,6 +16,16 @@ pub mod sample_builder;
 
 use shared::error::Result;
 
+/// Which of the two codecs with an Annex B byte stream is read or written.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum H26xCodec {
+    /// H.264, also known as AVC.
+    H264,
+    /// H.265, also known as HEVC.
+    H265,
+}
+
 /// A callback that produces a fresh reader or writer, used to restart a stream.
 pub type ResetFn<R> = Box<dyn FnMut(usize) -> R>;
 

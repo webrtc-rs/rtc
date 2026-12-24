@@ -83,7 +83,7 @@ fn new_gap_acks_in_recovery_trigger_one_retry_as_the_window_allows() -> Result<(
         assert_eq!(resent[0].tsn, 100);
         assert_eq!(data_chunks(&sender.gather_outbound(now).0), 0);
         assert_eq!(sender.cwnd, window);
-        assert_eq!(sender.stats.get_num_cwnd_cuts(), 1);
+        assert_eq!(sender.stats.num_cwnd_cuts(), 1);
     }
     Ok(())
 }
@@ -144,7 +144,7 @@ fn a_third_miss_in_the_original_flight_triggers_one_retry() -> Result<()> {
         let retries = transmitted_data(&sender.gather_outbound(now).0);
         assert_eq!(retries.len(), 1);
         assert_eq!(retries[0].tsn, 104);
-        assert_eq!(sender.stats.get_num_cwnd_cuts(), 1);
+        assert_eq!(sender.stats.num_cwnd_cuts(), 1);
         assert!(sender.in_fast_recovery);
         sender.handle_sack(&sack(99 + count as u32, None), now)?;
         assert!(!sender.in_fast_recovery);
@@ -216,7 +216,7 @@ fn a_blocked_retry_releases_new_data_when_its_message_expires() -> Result<()> {
         assert_eq!(released.len(), 1);
         assert_eq!(released[0].stream_identifier, 2);
         assert_eq!(sender.stream(1)?.buffered_amount()?, 0);
-        assert_eq!(sender.stats.get_num_t3timeouts(), 0);
+        assert_eq!(sender.stats.num_t3timeouts(), 0);
     }
     Ok(())
 }
@@ -250,7 +250,7 @@ fn an_expired_fragment_tail_makes_room_for_a_reliable_retry() -> Result<()> {
     assert_eq!(sent[0].tsn, 101);
     assert_eq!(sent[1].stream_identifier, 3);
     assert_eq!(sender.stream(2)?.buffered_amount()?, 0);
-    assert_eq!(sender.stats.get_num_t3timeouts(), 0);
+    assert_eq!(sender.stats.num_t3timeouts(), 0);
     Ok(())
 }
 
@@ -267,7 +267,7 @@ fn a_timeout_before_the_next_poll_supersedes_fast_retransmission() -> Result<()>
     let sent = transmitted_data(&sender.gather_outbound(deadline).0);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].tsn, 100);
-    assert_eq!(sender.stats.get_num_fast_retrans(), 0);
+    assert_eq!(sender.stats.num_fast_retrans(), 0);
     Ok(())
 }
 
@@ -294,7 +294,7 @@ fn expiry_of_fully_sent_data_releases_a_blocked_retry() -> Result<()> {
     assert_eq!(retry.len(), 1);
     assert_eq!(retry[0].tsn, 101);
     assert_eq!(sender.stream(2)?.buffered_amount()?, 0);
-    assert_eq!(sender.stats.get_num_t3timeouts(), 0);
+    assert_eq!(sender.stats.num_t3timeouts(), 0);
     Ok(())
 }
 
@@ -362,7 +362,7 @@ fn new_data_lost_during_recovery_can_start_the_next_recovery() -> Result<()> {
     sender.handle_sack(&sack(103, Some((2, 4))), now)?;
     let retry = transmitted_data(&sender.gather_outbound(now).0);
     assert_eq!(retry[0].tsn, 104);
-    assert_eq!(sender.stats.get_num_cwnd_cuts(), 2);
+    assert_eq!(sender.stats.num_cwnd_cuts(), 2);
     assert!(sender.in_fast_recovery);
     Ok(())
 }
@@ -468,7 +468,7 @@ fn retransmitting_the_earliest_hole_restarts_t3_at_send_time() -> Result<()> {
         sender.poll_transmit(old).is_none(),
         "no duplicate retry after 1 ms"
     );
-    assert_eq!(sender.stats.get_num_t3timeouts(), 0);
+    assert_eq!(sender.stats.num_t3timeouts(), 0);
     assert_eq!(sender.cwnd, window);
     assert_eq!(sender.timers.get(Timer::T3RTX), Some(at(2079)));
     sender.handle_timeout(at(2079));
@@ -476,7 +476,7 @@ fn retransmitting_the_earliest_hole_restarts_t3_at_send_time() -> Result<()> {
         transmitted_data(&sender.gather_outbound(at(2079)).0)[0].tsn,
         104
     );
-    assert_eq!(sender.stats.get_num_t3timeouts(), 1);
+    assert_eq!(sender.stats.num_t3timeouts(), 1);
     Ok(())
 }
 

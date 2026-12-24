@@ -1,4 +1,5 @@
 use super::*;
+use crate::Role;
 use crate::agent::agent_config::AgentConfig;
 use crate::attributes::control::{AttrControlled, AttrControlling};
 use crate::attributes::priority::PriorityAttr;
@@ -191,11 +192,11 @@ impl Call {
         let b = self.controlled.agent.get_local_credentials().clone();
         self.controlling
             .agent
-            .start_connectivity_checks(self.now, true, b.ufrag, b.pwd)
+            .start_connectivity_checks(self.now, Role::Controlling, b.ufrag, b.pwd)
             .expect("start controlling");
         self.controlled
             .agent
-            .start_connectivity_checks(self.now, false, a.ufrag, a.pwd)
+            .start_connectivity_checks(self.now, Role::Controlled, a.ufrag, a.pwd)
             .expect("start controlled");
     }
 
@@ -476,7 +477,7 @@ fn test_conclusion_with_discard_stops_embedding() -> Result<()> {
     let now = Instant::now();
     let mut agent = Peer::new(now, "10.0.0.1", 1000, ("10.0.0.2", 2000)).agent;
     agent.start_sped(now, SpedMode::Agreed);
-    agent.start_connectivity_checks(now, true, "ufrag".into(), "pwd".into())?;
+    agent.start_connectivity_checks(now, Role::Controlling, "ufrag".into(), "pwd".into())?;
     agent.send_handshake_flight(now, vec![packet(6, 80)]);
     agent.conclude_sped(now, PendingAtConclusion::Discard);
     agent.handle_timeout(now + Duration::from_secs(1))?;
@@ -497,7 +498,7 @@ fn test_conclusion_with_discard_stops_embedding() -> Result<()> {
 fn controlled_agent(now: Instant, mode: SpedMode) -> Result<Agent> {
     let mut agent = Peer::new(now, "10.0.0.1", 1000, ("10.0.0.2", 2000)).agent;
     agent.start_sped(now, mode);
-    agent.start_connectivity_checks(now, false, "remote".into(), "remote_pwd".into())?;
+    agent.start_connectivity_checks(now, Role::Controlled, "remote".into(), "remote_pwd".into())?;
     while agent.poll_write().is_some() {}
     Ok(agent)
 }
@@ -636,7 +637,12 @@ fn test_response_packet_needs_authentication() -> Result<()> {
     let now = Instant::now();
     let mut agent = Peer::new(now, "10.0.0.1", 1000, ("10.0.0.2", 2000)).agent;
     agent.start_sped(now, SpedMode::Agreed);
-    agent.start_connectivity_checks(now, true, "remote".into(), "remote_pwd".into())?;
+    agent.start_connectivity_checks(
+        now,
+        Role::Controlling,
+        "remote".into(),
+        "remote_pwd".into(),
+    )?;
     agent.handle_timeout(now)?;
     let check = agent.poll_write().expect("a check");
     let mut request = Message::new();
@@ -911,7 +917,7 @@ fn test_restart_drops_held_responses() -> Result<()> {
         embedded_events(&mut agent).is_empty(),
         "old DTLS input must not cross ICE generations"
     );
-    agent.start_connectivity_checks(now, false, "remote".into(), "remote_pwd".into())?;
+    agent.start_connectivity_checks(now, Role::Controlled, "remote".into(), "remote_pwd".into())?;
     agent.handle_timeout(now)?;
     let stale = std::iter::from_fn(|| agent.poll_write()).any(|out| {
         let mut m = Message::new();
@@ -952,7 +958,12 @@ fn early_checks_are_deduplicated_and_bound_to_the_answer() -> Result<()> {
         }
         assert!(embedded_events(&mut agent).is_empty());
         agent.start_sped(now, SpedMode::Agreed);
-        agent.start_connectivity_checks(now, false, remote.into(), "remote_pwd".into())?;
+        agent.start_connectivity_checks(
+            now,
+            Role::Controlled,
+            remote.into(),
+            "remote_pwd".into(),
+        )?;
         assert!(agent.finish_sped_offer(now));
         assert!(
             agent.poll_write().is_none(),
@@ -983,7 +994,7 @@ fn restart_forgets_unanswered_offer_and_its_provisional_checks() -> Result<()> {
     agent.apply_restart(now, true)?;
     assert!(agent.poll_write().is_none(), "stale early Binding response");
     agent.start_sped(now, SpedMode::Agreed);
-    agent.start_connectivity_checks(now, false, "remote".into(), "remote_pwd".into())?;
+    agent.start_connectivity_checks(now, Role::Controlled, "remote".into(), "remote_pwd".into())?;
     assert!(!agent.finish_sped_offer(now));
     assert!(embedded_events(&mut agent).is_empty());
     Ok(())
@@ -1038,7 +1049,7 @@ fn remote_credentials_end_early_handling_even_if_setup_stops() -> Result<()> {
     let mut agent = Peer::new(now, "10.0.0.1", 1000, ("10.0.0.2", 2000)).agent;
     agent.begin_sped_offer();
     agent.start_sped(now, SpedMode::Agreed);
-    agent.start_connectivity_checks(now, false, "remote".into(), "remote_pwd".into())?;
+    agent.start_connectivity_checks(now, Role::Controlled, "remote".into(), "remote_pwd".into())?;
     // Simulate a setup failure before finish_sped_offer. New traffic must
     // use both fragments and reach the normal ICE selector immediately.
     let hello = packet(1, 120);

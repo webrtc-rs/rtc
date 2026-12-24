@@ -13,7 +13,7 @@ use crate::curve::named_curve::NamedCurve::{self, *};
 use crate::extension::RawExtension;
 use crate::extension::extension_use_srtp::SrtpProtectionProfile;
 use crate::handshake::HandshakeType;
-use crate::signature_hash_algorithm::SignatureScheme;
+use crate::signature_hash_algorithm::SignatureSchemeId;
 use crate::state::State;
 use shared::error::Error;
 use std::collections::VecDeque;
@@ -266,7 +266,7 @@ fn a_client_hello_needs_something_in_common() {
     });
     // Schemes for certificates only.
     rejects_client_hello(HandshakeFailure, |hello| {
-        let schemes = extension::signature_algorithms(&[SignatureScheme::Pkcs1WithSha256]);
+        let schemes = extension::signature_algorithms(&[SignatureSchemeId::Pkcs1WithSha256]);
         replace(&mut hello.extensions, schemes.unwrap());
     });
 }
@@ -702,7 +702,7 @@ fn the_srtp_profile_has_to_be_an_offered_one() {
 
 #[test]
 fn a_certificate_request_has_no_context_but_signature_algorithms() {
-    let schemes = extension::signature_algorithms(&[SignatureScheme::Ed25519]).unwrap();
+    let schemes = extension::signature_algorithms(&[SignatureSchemeId::Ed25519]).unwrap();
     for (alert, context, extensions) in [
         (IllegalParameter, vec![1], vec![schemes]),
         (MissingExtension, vec![], vec![]),
@@ -753,14 +753,14 @@ fn a_certificate_verify_has_an_offered_scheme_and_the_right_signature() {
         });
         // Allowed in certificates and with DTLS 1.2 only.
         rejects(IllegalParameter, &|verify| {
-            verify.scheme = SignatureScheme::Pkcs1WithSha256;
+            verify.scheme = SignatureSchemeId::Pkcs1WithSha256;
         });
         // The key is on another curve, or not one of RSA.
         rejects(DecryptError, &|verify| {
-            verify.scheme = SignatureScheme::EcdsaWithP384AndSha384;
+            verify.scheme = SignatureSchemeId::EcdsaWithP384AndSha384;
         });
         rejects(DecryptError, &|verify| {
-            verify.scheme = SignatureScheme::PssWithSha256;
+            verify.scheme = SignatureSchemeId::PssWithSha256;
         });
     }
 }

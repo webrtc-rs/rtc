@@ -2071,7 +2071,7 @@ fn test_zero_failed_timeout_keeps_checking_agent_recoverable() -> Result<()> {
 fn test_role_conflict_both_controlling_smaller_tiebreaker_switches() -> Result<()> {
     // Create agent with controlling role
     let mut config = AgentConfig::default();
-    config.is_controlling = true;
+    config.role = Role::Controlling;
     let mut agent = Agent::new(Instant::now(), Arc::new(config), test_crypto_provider())?;
 
     // Set a specific tiebreaker value
@@ -2192,7 +2192,7 @@ fn test_role_conflict_both_controlling_smaller_tiebreaker_switches() -> Result<(
 fn test_role_conflict_both_controlling_larger_tiebreaker_stays() -> Result<()> {
     // Create agent with controlling role
     let mut config = AgentConfig::default();
-    config.is_controlling = true;
+    config.role = Role::Controlling;
     let mut agent = Agent::new(Instant::now(), Arc::new(config), test_crypto_provider())?;
 
     // Set a larger tiebreaker value
@@ -2286,7 +2286,7 @@ fn test_role_conflict_both_controlling_larger_tiebreaker_stays() -> Result<()> {
 #[test]
 fn test_controlling_agent_answers_use_candidate_without_ice_controlling() -> Result<()> {
     let config = AgentConfig {
-        is_controlling: true,
+        role: Role::Controlling,
         ..Default::default()
     };
     let mut agent = Agent::new(Instant::now(), Arc::new(config), test_crypto_provider())?;
@@ -2369,7 +2369,7 @@ fn test_role_conflict_both_controlled_larger_tiebreaker_switches() -> Result<()>
 
     // Create agent with controlled role
     let mut config = AgentConfig::default();
-    config.is_controlling = false; // Controlled
+    config.role = Role::Controlled; // Controlled
     let mut agent = Agent::new(Instant::now(), Arc::new(config), test_crypto_provider())?;
 
     // Set a larger tiebreaker value
@@ -2471,7 +2471,7 @@ fn test_role_conflict_both_controlled_smaller_tiebreaker_stays() -> Result<()> {
 
     // Create agent with controlled role
     let mut config = AgentConfig::default();
-    config.is_controlling = false; // Controlled
+    config.role = Role::Controlled; // Controlled
     let mut agent = Agent::new(Instant::now(), Arc::new(config), test_crypto_provider())?;
 
     // Set a smaller tiebreaker value
@@ -3101,7 +3101,7 @@ fn test_failed_agent_stops_and_restart_resumes_connectivity_check_timer() -> Res
 
     agent.start_connectivity_checks(
         base,
-        true,
+        Role::Controlling,
         "remote-ufrag".to_owned(),
         "remote-password".to_owned(),
     )?;
@@ -3123,7 +3123,7 @@ fn test_failed_agent_stops_and_restart_resumes_connectivity_check_timer() -> Res
     agent.apply_restart(restart_time, true)?;
     agent.start_connectivity_checks(
         restart_time,
-        true,
+        Role::Controlling,
         "new-remote-ufrag".to_owned(),
         "new-remote-password".to_owned(),
     )?;
@@ -3476,7 +3476,7 @@ fn test_controlling_rechecks_failed_pair_on_inbound_binding_request() -> Result<
 
     let now = Instant::now();
     let config = AgentConfig {
-        is_controlling: true,
+        role: Role::Controlling,
         ..Default::default()
     };
     let mut a = Agent::new(now, Arc::new(config), test_crypto_provider())?;
@@ -3598,7 +3598,7 @@ fn agent_with_peer(now: Instant, is_controlling: bool) -> Result<Agent> {
     let mut agent = Agent::new(
         now,
         Arc::new(AgentConfig {
-            is_controlling,
+            role: Role::from_controlling(is_controlling),
             multicast_dns_mode: crate::mdns::MulticastDnsMode::QueryOnly,
             ..Default::default()
         }),
@@ -4049,7 +4049,7 @@ fn test_connected_poll_timeout_uses_keepalive_interval() -> Result<()> {
     let start = Instant::now();
     let cfg = |is_controlling: bool| {
         Arc::new(AgentConfig {
-            is_controlling,
+            role: Role::from_controlling(is_controlling),
             multicast_dns_mode: crate::mdns::MulticastDnsMode::Disabled,
             ..Default::default()
         })
@@ -4382,8 +4382,8 @@ mod nomination_toward_a_lite_agent {
                 lite.get_local_credentials().clone(),
             );
             controlling.set_remote_lite(remote_lite);
-            controlling.start_connectivity_checks(now, true, l.ufrag, l.pwd)?;
-            lite.start_connectivity_checks(now, false, c.ufrag, c.pwd)?;
+            controlling.start_connectivity_checks(now, Role::Controlling, l.ufrag, l.pwd)?;
+            lite.start_connectivity_checks(now, Role::Controlled, c.ufrag, c.pwd)?;
 
             Ok(Self {
                 now,

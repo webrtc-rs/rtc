@@ -6,7 +6,7 @@ use crate::chunk::chunk_type::{
 use crate::packet::Packet;
 use crate::{
     Association, AssociationHandle, ClientConfig, ConnectError, DatagramEvent, Endpoint,
-    EndpointConfig, Event, Payload, PayloadProtocolIdentifier,
+    EndpointConfig, Event, PayloadProtocolIdentifier,
 };
 use assert_matches::assert_matches;
 use shared::TransportProtocol;
@@ -73,9 +73,7 @@ impl Peer {
     fn deliver(&mut self, now: Instant, to: &mut Peer) -> Vec<Packet> {
         let mut sent = vec![];
         while let Some(transmit) = self.association.poll_transmit(now) {
-            let Payload::RawEncode(datagrams) = transmit.message else {
-                panic!("an association only transmits encoded packets");
-            };
+            let datagrams = transmit.message;
             for datagram in datagrams {
                 sent.push(Packet::unmarshal(&datagram).expect("outbound packets are well formed"));
 
@@ -238,9 +236,7 @@ fn packets_carry_the_configured_ports() {
 
     a.send(now, 1, b"ping");
     let transmit = a.association.poll_transmit(now).expect("the DATA");
-    let Payload::RawEncode(datagrams) = transmit.message else {
-        panic!("an association only transmits encoded packets");
-    };
+    let datagrams = transmit.message;
     let header = Packet::unmarshal(&datagrams[0]).unwrap().common_header;
     assert_eq!((header.source_port, header.destination_port), (6000, 7000));
 }

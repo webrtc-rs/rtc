@@ -70,6 +70,7 @@ impl Agent {
     /// [`Event::EmbeddedDtlsPacket`]. Take events after every `handle_read`, and hand the
     /// reply flight to [`Agent::send_handshake_flight`] before the next `poll_write`, or the
     /// peer's checks go unanswered.
+    #[doc(hidden)]
     pub fn start_sped(&mut self, now: Instant, mode: SpedMode) {
         self.apply_sped(now, Input::Start(mode));
     }
@@ -80,6 +81,7 @@ impl Agent {
     ///
     /// A flight handed over in reply to an [`Event::EmbeddedDtlsPacket`], before the next
     /// `poll_write`, rides the withheld response to the request that carried the packet.
+    #[doc(hidden)]
     pub fn send_handshake_flight(&mut self, now: Instant, packets: Vec<DtlsPacket>) {
         self.apply_sped(now, Input::Flight(packets));
     }
@@ -87,23 +89,27 @@ impl Agent {
     /// Tells SPED the caller's handshake has completed; only the first call has an effect.
     /// Once `leftover` packets are acknowledged (or sent direct at selection) no SPED attribute
     /// is sent; embedded packets that still arrive are surfaced.
+    #[doc(hidden)]
     pub fn conclude_sped(&mut self, now: Instant, leftover: PendingAtConclusion) {
         self.apply_sped(now, Input::Conclude(leftover));
     }
 
     /// Tells SPED the peer's handshake has completed too, so the rest of a last flight still
     /// delivered under [`PendingAtConclusion::Deliver`] is dropped. Has no effect otherwise.
+    #[doc(hidden)]
     pub fn discard_handshake_flight(&mut self, now: Instant) {
         self.apply_sped(now, Input::DiscardPending);
     }
 
     /// Records a DTLS packet the caller received outside STUN, so the next Binding
     /// messages acknowledge it.
+    #[doc(hidden)]
     pub fn acknowledge_direct_dtls_packet(&mut self, now: Instant, packet: &DtlsPacket) {
         self.apply_sped(now, Input::ReceivedDirect(packet.digest()));
     }
 
     /// What SPED has done on this agent so far.
+    #[doc(hidden)]
     pub fn sped_status(&self) -> SpedStatus {
         self.sped.state.status()
     }
