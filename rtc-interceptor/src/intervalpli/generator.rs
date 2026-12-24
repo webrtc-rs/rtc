@@ -1,9 +1,9 @@
 //! Periodic Picture Loss Indication for bound remote streams.
 
 use super::stream_supports_pli;
+use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
-use crate::{Interceptor, Role};
 use rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
 use sansio::Protocol;
 use shared::TransportContext;
@@ -182,10 +182,6 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for IntervalPl
 }
 
 impl Interceptor for IntervalPliInterceptor {
-    fn roles(&self) -> &'static [Role] {
-        &[Role::GeneratesPackets]
-    }
-
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         if !stream_supports_pli(info) {
             self.unbind_remote_stream(info);

@@ -39,10 +39,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `at_unix`.
 - `RtxReceiverInterceptor` and `Slot::RtxReceiver` turn RTX packets back into the packets they carry
   before the NACK generator and the jitter buffer. `configure_nack` adds it.
-- `Interceptor::reserve_header`: an interceptor that writes a header extension adds it to a packet
-  before the other interceptors get it, so that the size of the header does not change any more.
-- `Interceptor::roles`: an interceptor can say what it does, such as `Role::RecordsArrivals`. The order
-  of a chain is checked for that when it is built.
 - `FlexFec03SendBuilder::with_loss_adaptation` lets the number of FlexFEC repair packets follow the
   loss that the congestion controller measures, down to none on a path without loss
   ([#442](https://github.com/webrtc-rs/rtc/issues/442)). An interceptor can read the loss from the
@@ -293,8 +289,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [#444](https://github.com/webrtc-rs/rtc/issues/444)). It gives up after 100 requests, where it had
   no limit, and sets no timer while nothing is missing. `NackGeneratorBuilder::with_interval` still
   gives a fixed cycle, and `with_max_nacks_per_packet(0)` no limit.
-- **BREAKING:** `Registry::build` returns a `Result`. It is an error if two interceptors are the wrong
-  way round for their roles. `RTCPeerConnectionBuilder::build` passes it on.
+- **BREAKING:** `Registry::build` returns a `Result`. There is no error yet: this leaves room for one
+  after 1.0. `RTCPeerConnectionBuilder::build` passes it on.
 - **BREAKING:** an interceptor of an application is placed next to a named `Slot`, with
   `Slot::app_side(distance)` or `Slot::wire_side(distance)`, and no longer at a number. `Registry::with`
   takes a `Slot` or such a `Place`, and `Registry::slots` returns places. For example,
@@ -531,7 +527,8 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 - `JitterBufferInterceptor` puts a packet recovered by RTX in its place. It released the packet out of
   order.
 - FlexFEC rebuilds a packet with the right payload when `TwccSenderInterceptor` numbers the packets
-  after they are protected ([#438](https://github.com/webrtc-rs/rtc/issues/438)). Repair packets
+  after they are protected ([#438](https://github.com/webrtc-rs/rtc/issues/438)). This needs
+  `FlexFec03SendBuilder::with_twcc_sender`. Repair packets
   cover the header extensions that are written as a packet is sent as zero, and
   `FlexFec03ReceiveInterceptor` takes them as zero, as libwebrtc does.
 - `TwccReceiverInterceptor`, `Rfc8888Interceptor` and `ReceiverReportInterceptor` report FlexFEC repair

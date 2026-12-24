@@ -100,8 +100,7 @@
 //! Slot::App.wire_side(1)         closest to the application
 //! ```
 //!
-//! [`Registry::build`] returns an error if two interceptors are the wrong way round for what they
-//! do, which each says with its [`Role`]s.
+//! Nothing checks the position of an interceptor of your own. [`Slot`] has the rules to follow.
 //!
 //! # Quick Start
 //!
@@ -244,12 +243,8 @@
 //! ready — from [`handle_timeout`](sansio::Protocol::handle_timeout), say. They leave through
 //! `poll_*` and continue through every interceptor ahead.
 //!
-//! Two methods of [`Interceptor`] have a default that is right for a counter, but not for every
-//! interceptor:
-//!
-//! - [`Interceptor::roles`]: what it does that depends on its position, for
-//!   [`Registry::build`] to check.
-//! - [`Interceptor::reserve_header`]: needed if it adds a header extension to outbound packets.
+//! An interceptor that adds a header extension to outbound packets, or resizes one, belongs on the
+//! application side of [`Slot::FecEncoder`]. The encoder protects the header as it is at that point.
 
 #![warn(rust_2018_idioms)]
 #![warn(missing_docs)]
@@ -276,7 +271,8 @@ pub(crate) mod pacing;
 pub(crate) mod packet;
 pub(crate) mod report;
 pub(crate) mod rfc8888;
-pub(crate) mod role;
+#[cfg(test)]
+mod role;
 pub(crate) mod rtpfb;
 pub(crate) mod slot;
 pub(crate) mod stream_info;
@@ -322,7 +318,6 @@ pub use rfc8888::sender::{
     DEFAULT_INTERVAL as RFC8888_DEFAULT_INTERVAL,
     DEFAULT_MAX_REPORT_SIZE as RFC8888_DEFAULT_MAX_REPORT_SIZE, Rfc8888Builder, Rfc8888Interceptor,
 };
-pub use role::Role;
 pub use rtpfb::acknowledgement::PacketReport;
 pub use slot::{Place, Slot};
 pub use stream_info::{RTCPFeedback, RTPHeaderExtension, StreamInfo};
@@ -380,24 +375,6 @@ pub trait Interceptor:
     > + Send
     + Sync
 {
-    /// What this interceptor does that constrains its place in the chain.
-    ///
-    /// [`Registry::build`] returns an error if two interceptors are the wrong way round for their
-    /// roles. An interceptor without roles can be anywhere. One that wraps another should return the
-    /// roles of that.
-    fn roles(&self) -> &'static [Role] {
-        &[]
-    }
-
-    /// Add the header extensions that this interceptor writes later, with their final size.
-    ///
-    /// The chain calls this on every interceptor for each RTP packet from the application, before the
-    /// first one handles it. What the FEC encoder protects then has the size of what is sent. An
-    /// interceptor that adds or resizes a header extension has to implement this.
-    ///
-    /// An interceptor that generates RTP packets of its own gives them their final size itself.
-    fn reserve_header(&self, _header: &mut rtp::Header) {}
-
     /// bind_local_stream lets you modify any outgoing RTP packets. It is called once for per LocalStream. The returned method
     /// will be called once per rtp packet.
     ///
@@ -429,14 +406,6 @@ pub trait Interceptor:
 pub type BoxedInterceptor = Box<dyn Interceptor>;
 
 impl<P: Interceptor + ?Sized> Interceptor for Box<P> {
-    fn roles(&self) -> &'static [Role] {
-        (**self).roles()
-    }
-
-    fn reserve_header(&self, header: &mut rtp::Header) {
-        (**self).reserve_header(header)
-    }
-
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         (**self).bind_local_stream(info)
     }
@@ -465,14 +434,6 @@ impl<P: Interceptor + ?Sized> Interceptor for Box<P> {
 /// outlives only `'a`. [`Registry::with`] is where the `'static` bound is asked for instead —
 /// locally, by the one method that has to box what it is given.
 impl<P: Interceptor + ?Sized> Interceptor for &mut P {
-    fn roles(&self) -> &'static [Role] {
-        (**self).roles()
-    }
-
-    fn reserve_header(&self, header: &mut rtp::Header) {
-        (**self).reserve_header(header)
-    }
-
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         (**self).bind_local_stream(info)
     }

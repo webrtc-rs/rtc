@@ -1,8 +1,8 @@
 //! Tags outgoing RTP packets with transport-wide sequence numbers.
 
 use super::stream_supports_twcc;
+use crate::Interceptor;
 use crate::stream_info::StreamInfo;
-use crate::{Interceptor, Role};
 use crate::{Packet, TaggedInterceptorEvent, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
@@ -66,8 +66,8 @@ struct LocalStream {
 /// decided what actually leaves and before the history records it — a retransmission is a separate
 /// transmission and gets its own number.
 ///
-/// The FEC encoder has protected the packet by then. The space for the number is therefore reserved
-/// before, see [`Interceptor::reserve_header`], and only filled in here.
+/// A FEC encoder has protected the packet by then, and has to know that the header gets longer: use
+/// [`FlexFec03SendBuilder::with_twcc_sender`](crate::FlexFec03SendBuilder::with_twcc_sender).
 ///
 /// [`draft-holmer-rmcat-transport-wide-cc-extensions-01`]: http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01
 #[derive(Default)]
@@ -141,17 +141,6 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for TwccSender
 }
 
 impl Interceptor for TwccSenderInterceptor {
-    fn roles(&self) -> &'static [Role] {
-        &[Role::NumbersPackets]
-    }
-
-    fn reserve_header(&self, header: &mut rtp::Header) {
-        if let Some(stream) = self.streams.get(&header.ssrc) {
-            // As in `handle_write`, a failure leaves the packet as it is.
-            let _ = header.set_extension(stream.hdr_ext_id, vec![0; 2].into());
-        }
-    }
-
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         if let Some(hdr_ext_id) = stream_supports_twcc(info)
             && hdr_ext_id != 0

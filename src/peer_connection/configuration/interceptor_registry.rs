@@ -50,9 +50,7 @@
 //! closest to the network and `Slot::App.wire_side(1)` the one closest to the application.
 //!
 //! For one that **delays** packets or **generates** them, the position is not a preference but a
-//! correctness property. The rules are documented on [`Slot`]. If the interceptor states its
-//! [`Role`](interceptor::Role)s, `RTCPeerConnectionBuilder::build` returns an error when they are
-//! broken.
+//! correctness property. The rules are documented on [`Slot`], and nothing checks them.
 //!
 //! # Quick Start
 //!

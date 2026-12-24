@@ -1,9 +1,9 @@
 //! Sender Report Interceptor - Filters hop-by-hop RTCP feedback.
 
 use super::sender_stream::SenderStream;
+use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
-use crate::{Interceptor, Role};
 use rtcp::header::PacketType;
 use sansio::Protocol;
 use shared::TransportContext;
@@ -245,10 +245,6 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for SenderRepo
 }
 
 impl Interceptor for SenderReportInterceptor {
-    fn roles(&self) -> &'static [Role] {
-        &[Role::GeneratesPackets]
-    }
-
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         // If it is bound again, its counts go on.
         self.streams

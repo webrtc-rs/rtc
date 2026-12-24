@@ -5,7 +5,7 @@ use super::retry::{MissingPackets, RoundTripTime};
 use super::stream_supports_nack;
 use crate::stream_info::StreamInfo;
 use crate::{
-    Attribute, AttributedPacket, Interceptor, Packet, Role, TaggedInterceptorEvent, TaggedPacket,
+    Attribute, AttributedPacket, Interceptor, Packet, TaggedInterceptorEvent, TaggedPacket,
 };
 use rtcp::transport_feedbacks::transport_layer_nack::{
     TransportLayerNack, nack_pairs_from_sequence_numbers,
@@ -384,10 +384,6 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for NackGenera
 }
 
 impl Interceptor for NackGeneratorInterceptor {
-    fn roles(&self) -> &'static [Role] {
-        &[Role::FindsLoss, Role::GeneratesPackets]
-    }
-
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         // A repair stream is bound in its own right as well, with the feedback of its media.
         if self.repair_streams.contains_key(&info.ssrc) {

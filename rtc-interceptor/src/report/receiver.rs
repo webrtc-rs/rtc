@@ -1,9 +1,9 @@
 //! Receiver Report Interceptor - Generates RTCP Receiver Reports.
 
 use super::receiver_stream::ReceiverStream;
+use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
-use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::TransportContext;
 use shared::error::Error;
@@ -246,10 +246,6 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for ReceiverRe
 }
 
 impl Interceptor for ReceiverReportInterceptor {
-    fn roles(&self) -> &'static [Role] {
-        &[Role::RecordsArrivals, Role::GeneratesPackets]
-    }
-
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         // If it is bound again, its counts go on.
         self.streams
