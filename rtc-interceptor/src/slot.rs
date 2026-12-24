@@ -89,9 +89,8 @@ pub enum Slot {
     /// slot is never numbered, and the remote cannot report on what it cannot name. A
     /// retransmission is exactly that case.
     ///
-    /// The number makes the header longer, after the FEC encoder has protected the packet. The encoder
-    /// has to know, see
-    /// [`FlexFec03SendBuilder::with_twcc_sender`](crate::FlexFec03SendBuilder::with_twcc_sender).
+    /// The number must not make the header longer after the FEC encoder has protected the packet. So
+    /// the encoder adds the extension with zeros, and this interceptor overwrites them.
     TwccSender,
     /// `PacerInterceptor` — gates departures, releasing at the estimated rate.
     ///
@@ -131,8 +130,9 @@ pub enum Slot {
     /// real bytes and are metered, numbered and recorded like any other. It is on the application
     /// side of the NACK responder too, so that retransmissions do not break up its blocks.
     ///
-    /// The packets are protected before [`Slot::TwccSender`] numbers them. If there is a TWCC sender,
-    /// use [`FlexFec03SendBuilder::with_twcc_sender`](crate::FlexFec03SendBuilder::with_twcc_sender).
+    /// From here to the wire, no header extension may be added, removed or resized, or a receiver cannot
+    /// rebuild lost packets. An interceptor that adds one belongs on the application side of this slot,
+    /// see [`FlexFec03SendInterceptor`](crate::FlexFec03SendInterceptor).
     FecEncoder,
     /// `TwccReceiverInterceptor` — reports arrival times to the **remote** sender's congestion
     /// controller.

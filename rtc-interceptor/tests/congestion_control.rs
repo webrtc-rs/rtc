@@ -594,7 +594,6 @@ fn fec_protection_follows_the_measured_loss() {
                 .with_num_media_packets(10)
                 .with_num_fec_packets(4)
                 .with_loss_adaptation()
-                .with_twcc_sender()
                 .build(),
         )
         .build()

@@ -163,15 +163,15 @@ let chain = Registry::new()
     .unwrap();
 ```
 
-The sender adds the number after a FEC encoder has protected the packet. If the chain has one, build it with
-`FlexFec03SendBuilder::with_twcc_sender`. Otherwise a receiver rebuilds lost packets with a wrong payload:
+The sender writes the number after a FEC encoder has protected the packet. The encoder has added the extension with
+zeros before, so the size of the header does not change:
 
 ```rust
 use rtc_interceptor::{FlexFec03SendBuilder, Registry, Slot, TwccSenderBuilder};
 
 let chain = Registry::new()
     .with(Slot::TwccSender, TwccSenderBuilder::new().build())
-    .with(Slot::FecEncoder, FlexFec03SendBuilder::new().with_twcc_sender().build())
+    .with(Slot::FecEncoder, FlexFec03SendBuilder::new().build())
     .build()
     .unwrap();
 ```
