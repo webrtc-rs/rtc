@@ -1,10 +1,14 @@
 //! An in-memory certificate authority and TLS server for testing TURN over TLS clients.
+//!
+//! This crate is not published. It doesn't depend on `rtc-turn`, so the unit tests there can use it.
 
-use super::config::built_in_provider;
-use super::{TurnTlsConfig, TurnTlsTrust};
+pub use rcgen;
+pub use rustls;
+
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateRevocationListParams, IsCa, Issuer,
-    KeyIdMethod, KeyPair, RevocationReason, RevokedCertParams, SerialNumber, date_time_ymd,
+    KeyIdMethod, KeyPair, RevocationReason, RevokedCertParams, SerialNumber, SignatureAlgorithm,
+    date_time_ymd,
 };
 use rustls::pki_types::{
     CertificateDer, CertificateRevocationListDer, PrivateKeyDer, PrivatePkcs8KeyDer,
@@ -15,6 +19,11 @@ use std::sync::Arc;
 /// A TLS 1.2 or 1.3 application data record too short to hold an authentication tag, which
 /// fails the connection of whichever side receives it.
 pub const CORRUPT_APPLICATION_DATA_RECORD: [u8; 6] = [23, 3, 3, 0, 1, 0];
+
+/// The provider of the servers: rustls's own backend for `aws-lc-rs`.
+pub fn server_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
 
 /// A freshly generated certificate authority that issues server certificates for tests.
 pub struct TestCa {
@@ -35,6 +44,13 @@ pub struct TestTlsObserved {
     pub plaintext: Vec<u8>,
     /// The state of the client's side of the connection after these bytes.
     pub client: TestTlsClientState,
+}
+
+impl TestTlsObserved {
+    /// What a test expects.
+    pub fn new(plaintext: Vec<u8>, client: TestTlsClientState) -> Self {
+        Self { plaintext, client }
+    }
 }
 
 /// The state of the client's side of the connection as the server sees it.
@@ -75,9 +91,9 @@ impl TestCa {
         Arc::new(roots)
     }
 
-    /// Returns a trust setting whose only anchor is this authority.
-    pub fn trust(&self) -> TurnTlsTrust {
-        TurnTlsTrust::Roots(vec![self.certificate.clone()])
+    /// Returns the certificate of this authority, the trust anchor for its servers.
+    pub fn certificate(&self) -> CertificateDer<'static> {
+        self.certificate.clone()
     }
 
     /// Returns a certificate revocation list, signed by this authority, that revokes the
@@ -104,11 +120,6 @@ impl TestCa {
         .expect("sign CRL")
         .der()
         .clone()
-    }
-
-    /// Returns a client configuration that trusts only this authority.
-    pub fn config(&self) -> TurnTlsConfig {
-        TurnTlsConfig::new(self.trust()).expect("build TLS config")
     }
 
     /// Returns a server offering TLS 1.3 and 1.2, presenting a certificate from this authority for
@@ -147,7 +158,8 @@ impl TestCa {
             subject_alt_names,
             &[&rustls::version::TLS13, &rustls::version::TLS12],
             Some(serial),
-            built_in_provider(),
+            server_provider(),
+            &rcgen::PKCS_ECDSA_P256_SHA256,
         ))
     }
 
@@ -162,6 +174,23 @@ impl TestCa {
             &[&rustls::version::TLS13, &rustls::version::TLS12],
             None,
             provider,
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+        ))
+    }
+
+    /// Returns a server that offers only `version`, and whose key is for `algorithm`.
+    pub fn server_with_key(
+        &self,
+        subject_alt_names: &[&str],
+        version: &'static rustls::SupportedProtocolVersion,
+        algorithm: &'static SignatureAlgorithm,
+    ) -> TestTlsServer {
+        TestTlsServer::new(self.server_config_with(
+            subject_alt_names,
+            &[version],
+            None,
+            server_provider(),
+            algorithm,
         ))
     }
 
@@ -189,7 +218,13 @@ impl TestCa {
         subject_alt_names: &[&str],
         versions: &[&'static rustls::SupportedProtocolVersion],
     ) -> rustls::ServerConfig {
-        self.server_config_with(subject_alt_names, versions, None, built_in_provider())
+        self.server_config_with(
+            subject_alt_names,
+            versions,
+            None,
+            server_provider(),
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+        )
     }
 
     fn server_config_with(
@@ -198,9 +233,10 @@ impl TestCa {
         versions: &[&'static rustls::SupportedProtocolVersion],
         serial: Option<u64>,
         provider: Arc<rustls::crypto::CryptoProvider>,
+        algorithm: &'static SignatureAlgorithm,
     ) -> rustls::ServerConfig {
         let names: Vec<String> = subject_alt_names.iter().map(|&n| n.to_owned()).collect();
-        let key = KeyPair::generate().expect("generate server key");
+        let key = KeyPair::generate_for(algorithm).expect("generate server key");
         let mut params = CertificateParams::new(names).expect("server certificate parameters");
         params.serial_number = serial.map(SerialNumber::from);
         let certificate = params

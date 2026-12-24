@@ -71,21 +71,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   initial, 1 s minimum and 60 s maximum, as recommended by RFC 9260 §16.
 - **TURN over TLS building blocks (`turns:` URLs, RFC 7065)**
   ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
-  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). Behind new Cargo features, all
-  off by default: `tls` and `tls-test-support` on `rtc-turn`, and `turn-tls` and
-  `turn-tls-test-support` on `rtc`, which enable them. With `tls`, the new `rtc_turn::tls` module
+  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). The new `rtc_turn::tls` module
   holds the TLS configuration (`TurnTlsConfig` built from `TurnTlsTrust::Roots` or
   `TurnTlsTrust::Verifier`; nothing is trusted by default), the server name checked against the
   certificate (`TurnTlsServerName`), and a Sans-I/O client session, `TurnTlsHandshake` and then
   `TurnTlsStream`, that takes and returns bytes and reports how the connection ended as
   `TurnTlsClosed`. It re-exports the rustls it takes as `rtc_turn::tls::rustls`.
-  `TurnTlsConfig::new` uses the `crypto-ring` or `crypto-aws-lc-rs` backend;
+  `TurnTlsConfig::new` uses the built-in crypto provider, `ring` or `aws-lc-rs`;
   `TurnTlsConfig::with_crypto_provider` takes any rustls `CryptoProvider`, and
-  `TurnTlsConfig::with_stun_turn_alpn` offers the `stun.turn` ALPN ID (RFC 7443). With `turn-tls`,
+  `TurnTlsConfig::with_stun_turn_alpn` offers the `stun.turn` ALPN ID (RFC 7443).
   `SettingEngineBuilder::with_turn_tls` and `SettingEngine::turn_tls` hold the configuration an
-  I/O layer uses for `turns:` servers; `rtc` itself opens no connection. `tls-test-support` adds an
-  in-memory certificate authority and TLS server (`rtc_turn::tls::test_support`). With the
-  features off, `rtc-turn` does not depend on rustls.
+  I/O layer uses for `turns:` servers; `rtc` itself opens no connection.
 - **A rejected TURN Allocate carries the server's STUN error code**
   ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
   [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). `rtc_turn::client::Client`
@@ -167,6 +163,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- TURN over TLS runs on the crypto providers of rtc-crypto, as the rest of the library does, and no longer on a
+  backend of rustls. An application that uses rustls itself, with another backend, doesn't panic any more with "Could
+  not automatically determine the process-level CryptoProvider". Certificates with a P-521 or an ML-DSA key are no
+  longer accepted with `aws-lc-rs`; they never were with `ring`.
+- `rtc_turn::tls::default_provider` returns the provider as rustls takes it, for a certificate verifier of rustls.
 - TURN over TLS uses the post-quantum key exchange X25519MLKEM768 (RFC 10024) with `ring` too, if the server has it.
   With both crypto features on, `TurnTlsConfig::new` uses `ring` and no longer `aws-lc-rs`, as the rest of the
   library does.
@@ -429,6 +430,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. An entry names the replacement if there is
 one. `docs/crypto-provider-migration.md` has before/after examples for the crypto API.
 
+- **BREAKING:** The Cargo features `turn-tls` and `turn-tls-test-support` of rtc, and `tls` and `tls-test-support` of
+  rtc-turn. TURN over TLS is always there. Remove them from `features`.
+- **BREAKING:** The Cargo feature `bench` of rtc-sctp, with the module `fuzzing` it opened. There is a benchmark now,
+  `cargo bench --package rtc-sctp`.
 - **BREAKING:** The Cargo features `ifaces`, `marshal` and `replay` of rtc-shared, whose modules are always there
   now, and `metrics` of rtc-turn and `bench` of rtc-stun, which did nothing.
 - **BREAKING:** The modules `rand` and `stats` of rtc-ice. `CandidatePairStats` and `CandidateStats` stay at the root

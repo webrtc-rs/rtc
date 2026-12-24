@@ -1,5 +1,26 @@
 use super::*;
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
 use std::sync::Arc;
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+use tls_test_support::TestCa;
+
+/// The settings of a client that trusts only this authority.
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+trait ClientOf {
+    fn trust(&self) -> TurnTlsTrust;
+    fn config(&self) -> TurnTlsConfig;
+}
+
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+impl ClientOf for TestCa {
+    fn trust(&self) -> TurnTlsTrust {
+        TurnTlsTrust::Roots(vec![self.certificate()])
+    }
+
+    fn config(&self) -> TurnTlsConfig {
+        TurnTlsConfig::new(self.trust()).unwrap()
+    }
+}
 
 #[test]
 fn a_dns_host_is_a_dns_server_name() {
@@ -68,16 +89,13 @@ fn a_rustls_config_error_names_its_source_only_once() {
     assert!(source.to_string().contains("inner detail"));
 }
 
-#[cfg(all(
-    feature = "tls-test-support",
-    any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")
-))]
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
 mod with_test_server {
-    use super::super::config::built_in_provider;
-    use super::super::test_support::{
-        CORRUPT_APPLICATION_DATA_RECORD, TestCa, TestTlsClientState, TestTlsObserved, TestTlsServer,
-    };
     use super::*;
+    use tls_test_support::{
+        CORRUPT_APPLICATION_DATA_RECORD, TestTlsClientState, TestTlsObserved, TestTlsServer,
+        server_provider,
+    };
 
     fn start(config: &TurnTlsConfig, name: &str) -> TurnTlsHandshake {
         TurnTlsHandshake::start(config, &TurnTlsServerName::parse(name).unwrap()).unwrap()
@@ -188,7 +206,7 @@ mod with_test_server {
         let ca = TestCa::generate();
         let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
             ca.roots(),
-            built_in_provider(),
+            default_provider(),
         )
         .with_crls(vec![ca.crl_revoking(&[7])])
         .build()
@@ -217,7 +235,7 @@ mod with_test_server {
     #[test]
     fn a_config_can_be_built_on_the_callers_provider() {
         let ca = TestCa::generate();
-        let mut tls13_only = (*built_in_provider()).clone();
+        let mut tls13_only = (*default_provider()).clone();
         tls13_only
             .cipher_suites
             .retain(|suite| matches!(suite, rustls::SupportedCipherSuite::Tls13(_)));
@@ -229,14 +247,14 @@ mod with_test_server {
             Some(rustls::ProtocolVersion::TLSv1_3)
         );
 
-        let mut no_suites = (*built_in_provider()).clone();
+        let mut no_suites = (*default_provider()).clone();
         no_suites.cipher_suites.clear();
         assert!(matches!(
             TurnTlsConfig::with_crypto_provider(ca.trust(), Arc::new(no_suites)),
             Err(TurnTlsConfigError::Rustls(_))
         ));
         assert!(matches!(
-            TurnTlsConfig::with_crypto_provider(TurnTlsTrust::Roots(vec![]), built_in_provider(),),
+            TurnTlsConfig::with_crypto_provider(TurnTlsTrust::Roots(vec![]), default_provider(),),
             Err(TurnTlsConfigError::NoTrustAnchors)
         ));
     }
@@ -285,13 +303,13 @@ mod with_test_server {
     #[test]
     fn a_server_that_presents_no_certificate_is_rejected() {
         let key = rcgen::KeyPair::generate().unwrap();
-        let signing_key = built_in_provider()
+        let signing_key = server_provider()
             .key_provider
             .load_private_key(rustls::pki_types::PrivateKeyDer::Pkcs8(
                 key.serialize_der().into(),
             ))
             .unwrap();
-        let config = rustls::ServerConfig::builder_with_provider(built_in_provider())
+        let config = rustls::ServerConfig::builder_with_provider(server_provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
@@ -336,12 +354,14 @@ mod with_test_server {
     /// Cargo adds up the features of all dependents, so a dependency that turns on
     /// `crypto-aws-lc-rs` must not change the backend. `crypto::default_provider` has the same
     /// order.
-    #[cfg(feature = "crypto-ring")]
     #[test]
-    fn ring_is_the_backend_whenever_its_feature_is_on() {
+    fn the_backend_is_the_default_provider_of_rtc_crypto() {
         let config = TestCa::generate().config();
         let provider = config.client_config.crypto_provider();
-        assert_eq!(format!("{:?}", provider.secure_random), "Ring");
+        assert_eq!(
+            format!("{:?}", provider.secure_random),
+            crypto::default_provider().unwrap().name()
+        );
     }
 
     /// The key exchange group of a connection, and whether it took a second round trip.
@@ -353,30 +373,11 @@ mod with_test_server {
         )
     }
 
-    /// The server here also has the built-in provider, so this covers its side of our group too.
+    /// The server computes it with `aws-lc-rs`, so this checks that both get the same.
     #[test]
     fn the_key_exchange_is_post_quantum() {
         let ca = TestCa::generate();
         let mut server = ca.server(&["turn.example.com"]);
-        let stream = handshake(&ca.config(), "turn.example.com", &mut server).unwrap();
-        assert_eq!(
-            key_exchange(&stream),
-            (
-                rustls::NamedGroup::X25519MLKEM768,
-                rustls::HandshakeKind::Full
-            )
-        );
-    }
-
-    /// The implementation of `aws-lc-rs` is not ours, so this checks that both compute the same.
-    #[cfg(all(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
-    #[test]
-    fn the_post_quantum_key_exchange_works_with_another_implementation() {
-        let ca = TestCa::generate();
-        let mut server = ca.server_with_crypto_provider(
-            &["turn.example.com"],
-            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
-        );
         let mut stream = handshake(&ca.config(), "turn.example.com", &mut server).unwrap();
         assert_eq!(
             key_exchange(&stream),
@@ -389,19 +390,20 @@ mod with_test_server {
         assert_eq!(stream.decrypt(&server.take_outgoing()).unwrap(), b"hello");
     }
 
-    /// The client sends a classical key share too, so such a server needs no second round trip.
+    /// The client sends a key share for X25519 too, so such a server needs no second round trip.
     #[test]
     fn a_server_without_the_post_quantum_group_gets_a_classical_one() {
         let ca = TestCa::generate();
-        let mut provider = (*built_in_provider()).clone();
+        let mut provider = (*server_provider()).clone();
         provider
             .kx_groups
-            .retain(|group| !group.name().post_quantum_secure());
+            .retain(|group| group.name() == rustls::NamedGroup::X25519);
         let mut server = ca.server_with_crypto_provider(&["turn.example.com"], Arc::new(provider));
         let stream = handshake(&ca.config(), "turn.example.com", &mut server).unwrap();
-        let (group, kind) = key_exchange(&stream);
-        assert!(!group.post_quantum_secure(), "{group:?}");
-        assert_eq!(kind, rustls::HandshakeKind::Full);
+        assert_eq!(
+            key_exchange(&stream),
+            (rustls::NamedGroup::X25519, rustls::HandshakeKind::Full)
+        );
     }
 
     #[test]
@@ -409,7 +411,7 @@ mod with_test_server {
         let ca = TestCa::generate();
         let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
             ca.roots(),
-            built_in_provider(),
+            default_provider(),
         )
         .build()
         .unwrap();
@@ -722,10 +724,7 @@ mod with_test_server {
         stream.encrypt(b"data").unwrap();
         assert_eq!(
             server.observe(&stream.take_outgoing()),
-            TestTlsObserved {
-                plaintext: b"data".to_vec(),
-                client: TestTlsClientState::Open,
-            }
+            TestTlsObserved::new(b"data".to_vec(), TestTlsClientState::Open)
         );
     }
 
@@ -737,10 +736,7 @@ mod with_test_server {
         stream.close();
         assert_eq!(
             server.observe(&stream.take_outgoing()),
-            TestTlsObserved {
-                plaintext: Vec::new(),
-                client: TestTlsClientState::ClosedCleanly,
-            }
+            TestTlsObserved::new(Vec::new(), TestTlsClientState::ClosedCleanly)
         );
     }
 
@@ -753,10 +749,7 @@ mod with_test_server {
         stream.close();
         assert_eq!(
             server.observe(&stream.take_outgoing()),
-            TestTlsObserved {
-                plaintext: b"last".to_vec(),
-                client: TestTlsClientState::ClosedCleanly,
-            }
+            TestTlsObserved::new(b"last".to_vec(), TestTlsClientState::ClosedCleanly)
         );
     }
 
@@ -768,10 +761,10 @@ mod with_test_server {
         assert!(stream.decrypt(&CORRUPT_APPLICATION_DATA_RECORD).is_err());
         assert_eq!(
             server.observe(&stream.take_outgoing()),
-            TestTlsObserved {
-                plaintext: Vec::new(),
-                client: TestTlsClientState::Alerted(rustls::AlertDescription::BadRecordMac),
-            }
+            TestTlsObserved::new(
+                Vec::new(),
+                TestTlsClientState::Alerted(rustls::AlertDescription::BadRecordMac)
+            )
         );
     }
 
@@ -817,12 +810,220 @@ mod with_test_server {
     }
 }
 
-#[cfg(all(
-    feature = "tls-test-support",
-    any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")
-))]
+/// The adapter between rustls and `rtc-crypto`, against a backend of rustls itself.
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+mod provider {
+    use super::super::provider::adapt;
+    use super::*;
+    use rustls::crypto::CryptoProvider;
+    use rustls::version::{TLS12, TLS13};
+    use rustls::{CipherSuite, NamedGroup, SignatureScheme, SupportedCipherSuite};
+    use tls_test_support::{TestTlsServer, rcgen, server_provider};
+
+    const NAME: &str = "turn.example.com";
+
+    /// Every built-in provider that is compiled in, not only the default one.
+    fn providers() -> Vec<CryptoProvider> {
+        vec![
+            #[cfg(feature = "crypto-ring")]
+            adapt(crypto::providers::RingProvider::new()),
+            #[cfg(feature = "crypto-aws-lc-rs")]
+            adapt(crypto::providers::AwsLcRsProvider::new()),
+        ]
+    }
+
+    fn connect(
+        ca: &TestCa,
+        provider: CryptoProvider,
+        server: &mut TestTlsServer,
+    ) -> Result<TurnTlsStream, TurnTlsClosed> {
+        let config = TurnTlsConfig::with_crypto_provider(ca.trust(), Arc::new(provider)).unwrap();
+        let name = TurnTlsServerName::parse(NAME).unwrap();
+        let mut handshake = TurnTlsHandshake::start(&config, &name).unwrap();
+        loop {
+            server.receive(&handshake.take_outgoing());
+            match handshake.advance(&server.take_outgoing())? {
+                HandshakeProgress::Pending(next) => handshake = next,
+                HandshakeProgress::Established(mut stream) => {
+                    server.receive(&stream.take_outgoing());
+                    return Ok(stream);
+                }
+            }
+        }
+    }
+
+    /// Sends data that needs several records, and an empty tail, in both directions.
+    fn exchange(stream: &mut TurnTlsStream, server: &mut TestTlsServer) {
+        for len in [1, 40_000, 7] {
+            let data: Vec<u8> = (0..len).map(|i| i as u8).collect();
+            stream.encrypt(&data).unwrap();
+            assert_eq!(server.receive(&stream.take_outgoing()), data);
+            server.send(&data);
+            assert_eq!(stream.decrypt(&server.take_outgoing()).unwrap(), data);
+        }
+    }
+
+    fn version_of(suite: &SupportedCipherSuite) -> &'static rustls::SupportedProtocolVersion {
+        match suite {
+            SupportedCipherSuite::Tls13(_) => &TLS13,
+            SupportedCipherSuite::Tls12(_) => &TLS12,
+        }
+    }
+
+    /// A key that a server can use with the suite.
+    fn key_for(suite: &SupportedCipherSuite) -> &'static rcgen::SignatureAlgorithm {
+        match suite {
+            SupportedCipherSuite::Tls12(suite)
+                if suite.sign.contains(&SignatureScheme::RSA_PKCS1_SHA256) =>
+            {
+                &rcgen::PKCS_RSA_SHA256
+            }
+            _ => &rcgen::PKCS_ECDSA_P256_SHA256,
+        }
+    }
+
+    #[test]
+    fn the_cipher_suites_are_those_of_rustls() {
+        let names = |provider: &CryptoProvider| -> Vec<CipherSuite> {
+            provider.cipher_suites.iter().map(|s| s.suite()).collect()
+        };
+        for provider in providers() {
+            assert_eq!(names(&provider), names(&server_provider()));
+        }
+    }
+
+    #[test]
+    fn every_cipher_suite_works() {
+        let ca = TestCa::generate();
+        for provider in providers() {
+            for &suite in &provider.cipher_suites {
+                let only = CryptoProvider {
+                    cipher_suites: vec![suite],
+                    ..provider.clone()
+                };
+                let mut server = ca.server_with_key(&[NAME], version_of(&suite), key_for(&suite));
+                let mut stream = connect(&ca, only, &mut server).unwrap();
+                assert_eq!(stream.cipher_suite(), Some(suite.suite()));
+                exchange(&mut stream, &mut server);
+            }
+        }
+    }
+
+    /// A change of any part of a record is noticed: the header, the explicit nonce of AES-GCM in
+    /// TLS 1.2 or the start of the ciphertext, and the tag.
+    #[test]
+    fn a_changed_record_is_refused_with_every_cipher_suite() {
+        let ca = TestCa::generate();
+        for provider in providers() {
+            for &suite in &provider.cipher_suites {
+                for position in [5, 14, usize::MAX] {
+                    let only = CryptoProvider {
+                        cipher_suites: vec![suite],
+                        ..provider.clone()
+                    };
+                    let mut server =
+                        ca.server_with_key(&[NAME], version_of(&suite), key_for(&suite));
+                    let mut stream = connect(&ca, only, &mut server).unwrap();
+                    server.send(b"hello, this is a record");
+                    let mut record = server.take_outgoing();
+                    let position = position.min(record.len() - 1);
+                    record[position] ^= 1;
+                    assert!(
+                        matches!(
+                            stream.decrypt(&record),
+                            Err(TurnTlsClosed::Protocol(rustls::Error::DecryptError))
+                        ),
+                        "{suite:?} with a change at {position}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_key_exchange_works() {
+        let ca = TestCa::generate();
+        for provider in providers() {
+            let groups: Vec<_> = provider.kx_groups.iter().map(|g| g.name()).collect();
+            assert_eq!(
+                groups,
+                [
+                    NamedGroup::X25519MLKEM768,
+                    NamedGroup::X25519,
+                    NamedGroup::secp256r1,
+                    NamedGroup::secp384r1
+                ]
+            );
+            for &group in &provider.kx_groups {
+                for version in [&TLS13, &TLS12] {
+                    if !group.usable_for_version(version.version) {
+                        assert_eq!(group.name(), NamedGroup::X25519MLKEM768);
+                        continue;
+                    }
+                    let only = CryptoProvider {
+                        kx_groups: vec![group],
+                        ..provider.clone()
+                    };
+                    let mut server =
+                        ca.server_with_key(&[NAME], version, &rcgen::PKCS_ECDSA_P256_SHA256);
+                    let mut stream = connect(&ca, only, &mut server).unwrap();
+                    exchange(&mut stream, &mut server);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_can_have_every_kind_of_key() {
+        let ca = TestCa::generate();
+        for provider in providers() {
+            for version in [&TLS13, &TLS12] {
+                for key in [
+                    &rcgen::PKCS_ECDSA_P256_SHA256,
+                    &rcgen::PKCS_ECDSA_P384_SHA384,
+                    &rcgen::PKCS_ED25519,
+                    &rcgen::PKCS_RSA_SHA256,
+                ] {
+                    let mut server = ca.server_with_key(&[NAME], version, key);
+                    let mut stream = connect(&ca, provider.clone(), &mut server)
+                        .unwrap_or_else(|error| panic!("{key:?}, {version:?}: {error:?}"));
+                    exchange(&mut stream, &mut server);
+                }
+            }
+        }
+    }
+
+    /// The peer is to blame for a key share of the wrong length, on either side.
+    #[test]
+    fn a_malformed_key_share_is_refused() {
+        let refused = rustls::Error::PeerMisbehaved(rustls::PeerMisbehaved::InvalidKeyShare);
+        for provider in providers() {
+            for group in provider.kx_groups {
+                let exchange = group.start().unwrap();
+                assert_eq!(exchange.complete(&[0; 31]).err(), Some(refused.clone()));
+                assert_eq!(
+                    group.start_and_complete(&[0; 31]).err(),
+                    Some(refused.clone())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_provider_loads_no_private_key() {
+        let key = rcgen::KeyPair::generate().unwrap().serialize_der();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(key.into());
+        assert!(
+            default_provider()
+                .key_provider
+                .load_private_key(key)
+                .is_err()
+        );
+    }
+}
+
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
 mod allocate_through_tls {
-    use super::super::test_support::{TestCa, TestTlsServer};
     use super::*;
     use crate::client::{Client, ClientConfig, Event as ClientEvent};
     use crate::server::{Authenticator, Event as ServerEvent, Server, ServerConfig};
@@ -833,6 +1034,7 @@ mod allocate_through_tls {
     use std::net::SocketAddr;
     use std::time::Instant;
     use stun::integrity::MessageIntegrity;
+    use tls_test_support::TestTlsServer;
 
     const SERVER_ADDR: &str = "192.0.2.1:5349";
     const CLIENT_ADDR: &str = "192.0.2.10:50000";

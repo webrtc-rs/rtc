@@ -2,18 +2,14 @@
 mod tls_test;
 
 mod config;
-#[cfg(feature = "crypto-ring")]
-mod key_exchange;
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+mod provider;
 mod server_name;
 mod session;
 
-#[cfg(all(
-    feature = "tls-test-support",
-    any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")
-))]
-pub mod test_support;
-
 pub use config::{STUN_TURN_ALPN, TurnTlsConfig, TurnTlsConfigError, TurnTlsTrust};
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+pub use provider::default_provider;
 pub use server_name::{InvalidTurnTlsServerName, TurnTlsServerName};
 pub use session::{
     HandshakeProgress, TurnTlsClosed, TurnTlsHandshake, TurnTlsHandshakeFailed, TurnTlsStartError,
@@ -29,4 +25,7 @@ pub use rustls::pki_types::{CertificateDer, pem::PemObject};
 /// Re-exported so a caller can name the verifier and provider types this module takes without
 /// adding, and version-matching, a direct `rustls` dependency. These types are not covered by the
 /// semver promise of this crate: a minor release may move to a new version of rustls.
+///
+/// It is compiled without a crypto backend of its own, unless another crate enables one. Use
+/// [`default_provider`] where rustls wants a provider.
 pub use rustls;

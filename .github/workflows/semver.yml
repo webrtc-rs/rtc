@@ -23,24 +23,18 @@ jobs:
       - name: Install cargo-semver-checks
         run: cargo install cargo-semver-checks --locked
 
-      # The features of the stability policy, see docs/semver.md. Those for tests and benchmarks are left out.
-      - name: Check rtc
-        run: cargo semver-checks --package rtc --default-features --features crypto-aws-lc-rs --features turn-tls
-
-      - name: Check rtc-turn
-        if: ${{ !cancelled() }}
-        run: cargo semver-checks --package rtc-turn --default-features --features crypto-aws-lc-rs --features tls
-
-      - name: Check the other crates with a choice of crypto provider
+      # The features of the stability policy, see docs/semver.md. The one for tests is left out.
+      - name: Check the crates with a choice of crypto provider
         if: ${{ !cancelled() }}
         run: |
           cargo semver-checks --default-features --features crypto-aws-lc-rs \
-            --package rtc-crypto --package rtc-dtls --package rtc-ice --package rtc-srtp --package rtc-stun
+            --package rtc --package rtc-crypto --package rtc-dtls --package rtc-ice --package rtc-srtp \
+            --package rtc-stun --package rtc-turn
 
       # All that is not named above, so that a new crate is checked too.
       - name: Check the crates without features
         if: ${{ !cancelled() }}
         run: |
           cargo semver-checks --workspace --default-features \
-            --exclude rtc --exclude rtc-turn \
+            --exclude rtc --exclude rtc-turn --exclude rtc-turn-test-support \
             --exclude rtc-crypto --exclude rtc-dtls --exclude rtc-ice --exclude rtc-srtp --exclude rtc-stun

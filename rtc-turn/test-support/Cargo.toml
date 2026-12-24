@@ -1,0 +1,21 @@
+[package]
+name = "rtc-turn-test-support"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "A certificate authority and a TLS server for the tests of TURN over TLS"
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+# Only a dev-dependency of `rtc-turn` and `webrtc`.
+publish = false
+
+[lints]
+workspace = true
+
+# The server runs on a backend of rustls itself, so that the clients are tested against another
+# implementation than `rtc-turn/src/tls/provider.rs`.
+[dependencies]
+rcgen = { workspace = true, features = ["aws_lc_rs"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }

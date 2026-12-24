@@ -459,7 +459,6 @@ pub struct SettingEngine {
     pub(crate) timeout: Timeout,
     pub(crate) data_channel: DataChannel,
     pub(crate) turn_allocation_refresh_interval_cap: Option<Duration>,
-    #[cfg(feature = "turn-tls")]
     pub(crate) turn_tls: Option<turn::tls::TurnTlsConfig>,
     pub(crate) candidates: Candidates,
     candidate_filters: IceCandidateFilters,
@@ -553,7 +552,6 @@ impl SettingEngine {
     /// Returns the TLS configuration an I/O layer uses for `turns:` servers.
     ///
     /// `None` means no TLS decision was made.
-    #[cfg(feature = "turn-tls")]
     pub fn turn_tls(&self) -> Option<&turn::tls::TurnTlsConfig> {
         self.turn_tls.as_ref()
     }
@@ -808,7 +806,6 @@ impl SettingEngineBuilder {
     }
 
     /// Sets the TLS configuration an I/O layer uses for `turns:` servers.
-    #[cfg(feature = "turn-tls")]
     pub fn with_turn_tls(mut self, config: turn::tls::TurnTlsConfig) -> Self {
         self.0.turn_tls = Some(config);
         self
@@ -1979,14 +1976,15 @@ mod tests {
         );
     }
 
-    #[cfg(all(
-        feature = "turn-tls-test-support",
-        any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")
-    ))]
+    #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
     #[test]
     fn test_turn_tls() {
+        use turn::tls::{TurnTlsConfig, TurnTlsTrust};
+
         assert!(SettingEngine::default().turn_tls().is_none());
-        let config = turn::tls::test_support::TestCa::generate().config();
+        let authority = rcgen::generate_simple_self_signed(vec![]).unwrap().cert;
+        let roots = vec![authority.der().clone()];
+        let config = TurnTlsConfig::new(TurnTlsTrust::Roots(roots)).unwrap();
         let setting_engine = SettingEngineBuilder::new().with_turn_tls(config).build();
         assert!(setting_engine.turn_tls().is_some());
     }
