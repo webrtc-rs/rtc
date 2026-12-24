@@ -15,7 +15,7 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-shared = { workspace = true, default-features = false, features = ["ifaces"] }
+shared.workspace = true
 sansio.workspace = true
 
 bytes.workspace = true

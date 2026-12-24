@@ -11,12 +11,6 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
-[features]
-default = ["ifaces", "marshal", "replay"]
-ifaces = []
-marshal = []
-replay = []
-
 [lints]
 workspace = true
 

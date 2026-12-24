@@ -15,7 +15,6 @@ categories.workspace = true
 default = ["crypto-ring"]
 crypto-ring = ["crypto/crypto-ring", "stun/crypto-ring", "rustls?/ring", "rcgen?/ring"]
 crypto-aws-lc-rs = ["crypto/crypto-aws-lc-rs", "stun/crypto-aws-lc-rs", "rustls?/aws-lc-rs", "rcgen?/aws_lc_rs"]
-metrics = []
 tls = ["dep:rustls", "rustls/tls12"]
 tls-test-support = ["tls", "dep:rcgen"]
 
@@ -23,7 +22,7 @@ tls-test-support = ["tls", "dep:rcgen"]
 workspace = true
 
 [dependencies]
-shared = { workspace = true, default-features = false, features = [] }
+shared.workspace = true
 stun.workspace = true
 sansio.workspace = true
 crypto.workspace = true
