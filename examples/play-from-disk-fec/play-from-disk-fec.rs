@@ -143,9 +143,9 @@ struct Loss {
 /// At [`DROP_FILTER_PLACE`], closest to the wire. The write walk runs from the
 /// application down to the wire, so this is the last thing a departing packet meets: the FEC
 /// encoder has already built its repair block from the complete stream, the NACK responder has
-/// already buffered the packet for retransmission, and congestion control has already counted it.
-/// Then this throws some of that media away — which is precisely what a lossy path does, and why
-/// the repair packets still go out for the receiver to rebuild from.
+/// already buffered the packet for retransmission, and congestion control, which this example does
+/// not have, would have counted it. Then this throws some of that media away — which is precisely
+/// what a lossy path does, and why the repair packets still go out for the receiver to rebuild from.
 ///
 /// Any place further from the wire changes what is being demonstrated rather than how much is lost.
 /// On the application side of the FEC encoder, nothing is ever protected and the example recovers
@@ -436,7 +436,7 @@ async fn run(
     // walk, from the application down to the wire:
     //
     //   FecEncoder        FlexFec03Send — builds the repair block from the complete media stream
-    //   …                 everything `register_default_interceptors` adds, plus congestion control
+    //   …                 everything `register_default_interceptors` adds; no TWCC sender
     //   Wire.app_side(1)  DropFilter    — the "network", discarding media last of all
     let registry = Registry::new()
         .with(
