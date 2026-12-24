@@ -105,7 +105,7 @@ whole session reproducible in a test without a socket or a sleep.
 rtc = "0.22.0-alpha.1"
 ```
 
-RTC requires Rust edition 2024.
+RTC requires Rust 1.89 or newer. Raising this is a minor change, see [docs/semver.md](docs/semver.md).
 
 ### Crypto Providers
 

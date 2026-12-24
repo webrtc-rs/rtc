@@ -3,6 +3,7 @@ name = "rtc-crypto"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "Provider-neutral cryptography for the webrtc-rs RTC stack"
 license.workspace = true
 documentation = "https://docs.rs/rtc-crypto"
@@ -16,6 +17,7 @@ readme = "README.md"
 default = ["crypto-ring"]
 crypto-ring = ["dep:ring", "dep:aes", "dep:ctr", "dep:ccm", "dep:md-5", "dep:hmac", "dep:sha1", "dep:ml-kem"]
 crypto-aws-lc-rs = ["dep:aws-lc-rs", "dep:aes", "dep:ctr", "dep:ccm", "dep:md-5", "dep:hmac", "dep:sha1"]
+# The conformance suite, for authors of a provider. Not covered by the stability policy in docs/semver.md.
 test-support = []
 
 [lints]
