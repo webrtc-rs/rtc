@@ -209,6 +209,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   register the header extension of TWCC for that direction only. So with the defaults, a media section that
   only sends has no `a=extmap` line for it. `MediaEngine::register_header_extension` adds the direction to
   that of an extension that is already registered. It replaced it.
+- `RTCRtpSender::write_rtp` leaves out header extensions that are not negotiated for sending, as those of a packet
+  forwarded from another connection. It refused such a packet with `Error::ErrHeaderExtensionNotFound`.
 - **BREAKING:** `MediaEngine::get_header_extension_id` returns an `Option<NegotiatedHeaderExtension>`, which is
   `None` if the extension was not negotiated. It returned `(0, false, false)`.
 - **BREAKING:** `configure_nack` and `configure_rtcp_reports` return a `Result<Registry>`, as the other

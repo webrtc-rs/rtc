@@ -6,8 +6,9 @@ use anyhow::{Context, Result, ensure};
 use bytes::{Bytes, BytesMut};
 use rtc::interceptor::{FlexFec03ReceiveBuilder, FlexFec03SendBuilder, Gcc, Registry, Slot};
 use rtc::peer_connection::configuration::interceptor_registry::{
-    CongestionFeedback, configure_congestion_control, configure_twcc, configure_twcc_receiver_only,
-    configure_twcc_sender_only, register_default_interceptors,
+    CongestionFeedback, configure_congestion_control, configure_simulcast_extension_headers,
+    configure_twcc, configure_twcc_receiver_only, configure_twcc_sender_only,
+    register_default_interceptors,
 };
 use rtc::peer_connection::configuration::media_engine::{
     MIME_TYPE_FLEX_FEC03, MIME_TYPE_VP8, MediaEngine,
@@ -32,6 +33,7 @@ use tokio::net::UdpSocket;
 
 const TWCC: &str = "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01";
 
+const MID: &str = "urn:ietf:params:rtp-hdrext:sdes:mid";
 const SSRC: u32 = 1234;
 
 type Configure = fn(Registry, &mut MediaEngine) -> rtc::shared::error::Result<Registry>;
@@ -135,6 +137,7 @@ async fn peer(configure: &[Configure]) -> Result<(RTCPeerConnection, UdpSocket)>
             .with_payload_type(payload_type);
         media_engine.register_codec(codec, RtpCodecKind::Video)?;
     }
+    configure_simulcast_extension_headers(&mut media_engine)?;
     let encoder = FlexFec03SendBuilder::new()
         .with_num_media_packets(5)
         .with_num_fec_packets(1);
@@ -187,6 +190,9 @@ fn receive(pc: &mut RTCPeerConnection, socket: &UdpSocket) -> Result<bool> {
 const PACKETS: u16 = 5;
 const LOST: u16 = 3;
 
+/// The id of a header extension that is in no SDP.
+const NOT_NEGOTIATED: u8 = 14;
+
 fn payload(sequence_number: u16) -> Bytes {
     vec![sequence_number as u8; 100 + usize::from(sequence_number)].into()
 }
@@ -200,15 +206,15 @@ async fn send_with_a_loss(configure: &[Configure]) -> Result<Vec<Option<Bytes>>>
     let sender_id = RTCRtpSenderId::from(id);
 
     let offer = offerer.create_offer(None)?;
-    let extension_id: u8 = offer
-        .sdp
-        .lines()
-        .find_map(|line| line.strip_prefix("a=extmap:")?.strip_suffix(TWCC))
-        .context("the section also receives, so it has the extension")?
-        .trim()
-        .parse()?;
+    let extension_id = |uri: &str| -> Result<u8> {
+        let mut lines = offer.sdp.lines();
+        let id = lines.find_map(|line| line.strip_prefix("a=extmap:")?.strip_suffix(uri));
+        Ok(id.context("no such extension")?.trim().parse()?)
+    };
+    // The section also receives, so it has the one of TWCC in any case.
+    let (twcc, mid) = (extension_id(TWCC)?, extension_id(MID)?);
     offerer.set_local_description(Instant::now(), offer.clone())?;
-    answerer.set_remote_description(Instant::now(), offer)?;
+    answerer.set_remote_description(Instant::now(), offer.clone())?;
     let answer = answerer.create_answer(None)?;
     answerer.set_local_description(Instant::now(), answer.clone())?;
     offerer.set_remote_description(Instant::now(), answer)?;
@@ -231,11 +237,18 @@ async fn send_with_a_loss(configure: &[Configure]) -> Result<Vec<Option<Bytes>>>
         if connected == [true, true] && !is_sent {
             is_sent = true;
             for sequence_number in 1..=PACKETS {
-                let header = rtp::Header::default()
+                let mut header = rtp::Header::default()
                     .with_version(2)
                     .with_payload_type(96)
                     .with_sequence_number(sequence_number)
                     .with_ssrc(SSRC);
+                // As forwarded from another connection: with the number it had there, and an
+                // extension that is not negotiated here.
+                header.set_extension(NOT_NEGOTIATED, Bytes::from_static(&[1, 2, 3]))?;
+                header.set_extension(twcc, Bytes::from_static(&[9, 9]))?;
+                if sequence_number % 2 == 0 {
+                    header.set_extension(mid, Bytes::from_static(b"0"))?;
+                }
                 let packet = rtp::Packet::new(header, payload(sequence_number));
                 let mut sender = offerer.rtp_sender(sender_id).context("sender")?;
                 sender.write_rtp(Instant::now(), packet)?;
@@ -252,7 +265,12 @@ async fn send_with_a_loss(configure: &[Configure]) -> Result<Vec<Option<Bytes>>>
                 && data[8..12] == SSRC.to_be_bytes();
             if is_media {
                 let header = rtp::Header::unmarshal(&mut &data[..])?;
-                numbers.insert(header.sequence_number, header.get_extension(extension_id));
+                assert_eq!(None, header.get_extension(NOT_NEGOTIATED));
+                assert_eq!(
+                    header.sequence_number % 2 == 0,
+                    header.get_extension(mid).is_some()
+                );
+                numbers.insert(header.sequence_number, header.get_extension(twcc));
                 if header.sequence_number == LOST {
                     continue;
                 }

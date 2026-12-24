@@ -411,16 +411,19 @@ impl RTCRtpSender<'_> {
     /// While the negotiated direction does not let this side send, as when the remote side put the
     /// media on hold or the track is not negotiated yet, the packet is dropped without an error.
     ///
+    /// Header extensions whose id is not negotiated for sending are left out. A packet that is
+    /// forwarded from another connection can have some, such as the transport-wide sequence number,
+    /// which is only meant for the connection that it came from.
+    ///
     /// # Parameters
     ///
     /// * `packet` - The RTP packet to send
     ///
     /// # Errors
     ///
-    /// Returns an error if no matching encoding is found, the codec is unsupported, the packet
-    /// carries a header extension whose id is not negotiated on this sender leg, or internal
+    /// Returns an error if no matching encoding is found, the codec is unsupported, or internal
     /// handle_write returns error
-    pub fn write_rtp(&mut self, now: Instant, packet: rtp::Packet) -> Result<()> {
+    pub fn write_rtp(&mut self, now: Instant, mut packet: rtp::Packet) -> Result<()> {
         // peer_connection is mutable borrow, its rtp_transceivers won't be resized and
         // the direction won't be changed too, so, unwrap() here is safe.
 
@@ -476,27 +479,21 @@ impl RTCRtpSender<'_> {
             return Err(Error::ErrRTPTransceiverCodecUnsupported);
         }
 
-        if let Some(ext) = packet.header.extensions.iter().find(|ext| {
-            !parameters
-                .rtp_parameters
-                .header_extensions
-                .iter()
-                .any(|negotiated| negotiated.id as u8 == ext.id)
-        }) {
-            trace!(
-                "rtp_sender {:?} rejecting RTP ssrc {} header extension id {}: extension id is not negotiated on this sender leg; sender header extensions [{}]",
-                self.id,
-                packet.header.ssrc,
-                ext.id,
-                parameters
-                    .rtp_parameters
-                    .header_extensions
-                    .iter()
-                    .map(|he| format!("{}:{}", he.uri, he.id))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            return Err(Error::ErrHeaderExtensionNotFound);
+        // Only what this side has listed in its SDP may be sent (RFC 8285 section 7).
+        let negotiated = &parameters.rtp_parameters.header_extensions;
+        let ids = packet.header.get_extension_ids();
+        for id in ids {
+            if !negotiated.iter().any(|ext| ext.id == u16::from(id)) {
+                trace!(
+                    "rtp_sender {:?} leaving out RTP ssrc {} header extension id {}: not negotiated for sending",
+                    self.id, packet.header.ssrc, id
+                );
+                packet.header.del_extension(id)?;
+            }
+        }
+        if packet.header.extensions.is_empty() {
+            packet.header.extension = false;
+            packet.header.extensions_padding = 0;
         }
 
         let track_id = sender.track().track_id().to_string();
