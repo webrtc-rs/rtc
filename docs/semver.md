@@ -38,7 +38,7 @@ the others only read it, as with an event. These are the variants of `sctp::Even
 `turn::server::Event` and `datachannel::data_channel::DataChannelOutput`.
 
 The other variants with named fields are final. Other crates build those of `CryptoError`, `shared::error::Error`,
-`turn::server::HostEvent` and `HeaderExtension::Custom` of `rtc-rtp`, and the `Error` of `media::audio` has nothing
+`turn::server::HostEvent` and `HeaderExtension::Custom` of `rtc-rtp`, and `media::audio::buffer::Error` has nothing
 to add. More information then needs a new variant. Clippy doesn't check this rule.
 
 ## What is not covered
