@@ -383,7 +383,7 @@ let setting_engine = SettingEngineBuilder::new()
 Validate it against the same conformance suite the built-ins use:
 
 ```rust
-// Cargo.toml: rtc-crypto = { version = "0.22.0-alpha.1", features = ["test-support"] }
+// Cargo.toml: rtc-crypto = { version = "0.22.0-alpha.2", features = ["test-support"] }
 #[test]
 fn my_provider_conforms() {
     rtc_crypto::conformance::assert_provider(&MyProvider::new());
