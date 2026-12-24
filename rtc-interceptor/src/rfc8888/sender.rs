@@ -1,9 +1,9 @@
 //! Emits RFC 8888 congestion control feedback for the streams being received.
 
 use super::recorder::CcFeedbackRecorder;
+use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
-use crate::{Interceptor, Role};
 use rtcp::transport_feedbacks::cc_feedback_report::Ecn;
 use sansio::Protocol;
 use shared::TransportContext;
@@ -220,10 +220,6 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Rfc8888Int
 }
 
 impl Interceptor for Rfc8888Interceptor {
-    fn roles(&self) -> &'static [Role] {
-        &[Role::RecordsArrivals, Role::GeneratesPackets]
-    }
-
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         self.streams.insert(info.ssrc);
     }

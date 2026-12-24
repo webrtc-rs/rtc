@@ -22,7 +22,7 @@
 use super::buffer::{JitterBuffer as Buffer, Rejected, State};
 use super::sequence::TimestampExtender;
 use crate::stream_info::StreamInfo;
-use crate::{Attribute, Interceptor, Packet, Role, TaggedInterceptorEvent, TaggedPacket};
+use crate::{Attribute, Interceptor, Packet, TaggedInterceptorEvent, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::{HashMap, VecDeque};
@@ -373,10 +373,6 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for JitterBuff
 }
 
 impl Interceptor for JitterBufferInterceptor {
-    fn roles(&self) -> &'static [Role] {
-        &[Role::DelaysPackets]
-    }
-
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         // Keyed by SSRC, unlike upstream, whose single buffer interleaves every remote stream
         // into one sequence-number ordering.

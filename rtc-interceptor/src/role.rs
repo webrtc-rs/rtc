@@ -1,15 +1,10 @@
-//! What interceptors do, and the order that follows from it.
+//! What interceptors do, and the order of the slots that follows from it. Only the tests use it.
 
 use Role::*;
 
 /// Something an interceptor does that constrains where it can be in a chain.
-///
-/// An interceptor lists its roles in [`Interceptor::roles`](crate::Interceptor::roles), and
-/// [`Registry::build`](crate::Registry::build) refuses a chain in which two of them are the wrong
-/// way round.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Role {
+pub(crate) enum Role {
     // Outbound.
     /// Records when a packet leaves, for the congestion controller.
     RecordsDepartures,
@@ -115,7 +110,6 @@ pub(crate) fn conflict(wire_side: &[Role], app_side: &[Role]) -> Option<&'static
         .map(|&(.., problem)| problem)
 }
 
-#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 

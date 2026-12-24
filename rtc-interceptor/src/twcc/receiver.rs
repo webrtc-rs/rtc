@@ -2,9 +2,9 @@
 
 use super::recorder::Recorder;
 use super::stream_supports_twcc;
+use crate::Interceptor;
 use crate::stream_info::StreamInfo;
 use crate::{AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
-use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::TransportContext;
 use shared::error::Error;
@@ -224,10 +224,6 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for TwccReceiv
 }
 
 impl Interceptor for TwccReceiverInterceptor {
-    fn roles(&self) -> &'static [Role] {
-        &[Role::RecordsArrivals, Role::GeneratesPackets]
-    }
-
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         if let Some(hdr_ext_id) = stream_supports_twcc(info) {
             // Don't track if ID is 0 (invalid)

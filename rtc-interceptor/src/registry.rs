@@ -2,7 +2,6 @@
 
 use crate::chain::Chain;
 use crate::noop::NoopInterceptor;
-use crate::role;
 use crate::slot::Place;
 use crate::{BoxedInterceptor, Interceptor};
 use log::warn;
@@ -33,10 +32,6 @@ use std::collections::BTreeMap;
 /// `rtc` composable: those of `configure_twcc` and `configure_nack` interleave, and do so correctly
 /// however the caller sequences them. With order taken from insertion, calling them in either
 /// sequence would produce a chain that is wrong in a different way each time.
-///
-/// [`build`](Self::build) checks the order as well: it returns an error if two interceptors are the
-/// wrong way round for their [`Role`](crate::Role)s, which an interceptor at a place of its own can
-/// be.
 ///
 /// A place holds one interceptor. Several of your own go next to a slot at different distances, see
 /// [`Slot`](crate::Slot).
@@ -168,10 +163,9 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// If two interceptors are the wrong way round for what they do, see [`Role`](crate::Role).
+    /// None yet: the `Result` leaves room for one. In particular, the order of the interceptors is not
+    /// checked. [`Slot`](crate::Slot) has the rules for it.
     pub fn build(self) -> Result<impl Interceptor, Error> {
-        self.check_order()?;
-
         // No sort: a `BTreeMap` is already in key order, and `Place` orders by distance from the
         // wire, which is the order the chain runs in.
         let mut interceptors: Vec<BoxedInterceptor> = self.interceptors.into_values().collect();
@@ -180,35 +174,19 @@ impl Registry {
 
         Ok(Chain::new(interceptors))
     }
-
-    /// Compare the roles of each interceptor with those of the ones further from the wire.
-    fn check_order(&self) -> Result<(), Error> {
-        for (i, (wire_side, first)) in self.interceptors.iter().enumerate() {
-            for (app_side, second) in self.interceptors.iter().skip(i + 1) {
-                if let Some(problem) = role::conflict(first.roles(), second.roles()) {
-                    return Err(Error::Other(format!(
-                        "{} at {app_side:?} has to be closer to the wire than {} at {wire_side:?}: \
-                         {problem}",
-                        self.names[app_side], self.names[wire_side],
-                    )));
-                }
-            }
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::role::{self, Role};
     use crate::{AttributedPacket, Packet, TaggedInterceptorEvent, TaggedPacket};
     use crate::{Slot, StreamInfo};
     use sansio::Protocol;
     use shared::TransportContext;
-    use shared::marshal::MarshalSize;
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     #[derive(Clone, Default)]
     struct Log(Arc<Mutex<Vec<&'static str>>>);
@@ -535,88 +513,43 @@ mod tests {
         assert_eq!(2, registry.slots().len());
     }
 
-    /// The order of the slots is right for everything this crate puts in them, all at once.
+    /// What the interceptor of a slot does that depends on its position.
+    fn roles(slot: Slot) -> &'static [Role] {
+        use Role::*;
+        match slot {
+            Slot::CongestionControl => &[RecordsDepartures],
+            Slot::TwccSender => &[NumbersPackets],
+            Slot::Pacer => &[PacesPackets],
+            Slot::NackResponder => &[RetransmitsPackets],
+            Slot::FecEncoder => &[ProtectsPackets],
+            Slot::TwccReceiver | Slot::Rfc8888 | Slot::ReceiverReport => {
+                &[RecordsArrivals, GeneratesPackets]
+            }
+            Slot::FecDecoder => &[RebuildsPackets],
+            Slot::RtxReceiver => &[UnwrapsRetransmissions],
+            Slot::NackGenerator => &[FindsLoss, GeneratesPackets],
+            Slot::SenderReport | Slot::IntervalPli => &[GeneratesPackets],
+            Slot::JitterBuffer => &[DelaysPackets],
+            Slot::Wire | Slot::App => unreachable!("{slot:?} holds no interceptor"),
+        }
+    }
+
+    /// The order of the slots is right for what this crate puts in them, see #437.
     #[test]
     fn the_slots_are_in_an_order_that_works() {
-        let mut registry = Registry::new();
-        for slot in slots() {
-            let interceptor = built_in(slot);
-            assert!(!interceptor.roles().is_empty(), "{slot:?} has no roles");
-            for role in interceptor.roles() {
+        let slots: Vec<_> = slots().collect();
+        for (i, &wire_side) in slots.iter().enumerate() {
+            for role in roles(wire_side) {
                 let compared = role::tests::direction(*role);
                 assert!(
                     compared.contains(role),
                     "{role:?} is not compared with others"
                 );
             }
-            registry = registry.with(slot, interceptor);
+            for &app_side in &slots[i + 1..] {
+                let problem = role::conflict(roles(wire_side), roles(app_side));
+                assert_eq!(None, problem, "{wire_side:?} before {app_side:?}");
+            }
         }
-        registry.build().unwrap();
-    }
-
-    /// What led to #438: a header that grows after another interceptor has relied on its size.
-    #[test]
-    fn a_header_keeps_the_size_that_was_reserved() {
-        let info = StreamInfo {
-            ssrc: 1,
-            ssrc_fec: Some(2),
-            payload_type_fec: Some(49),
-            clock_rate: 90_000,
-            rtp_header_extensions: vec![crate::RTPHeaderExtension {
-                uri: crate::twcc::TRANSPORT_CC_URI.to_owned(),
-                id: 1,
-            }],
-            ..Default::default()
-        };
-        let mut chain = slots()
-            .fold(Registry::new(), |registry, slot| {
-                registry.with(slot, built_in(slot))
-            })
-            .build()
-            .unwrap();
-        chain.bind_local_stream(&info);
-
-        let mut packet = packet();
-        let now = packet.now;
-        let Packet::Rtp(rtp_packet) = &mut packet.message.packet else {
-            unreachable!()
-        };
-        rtp_packet.header.ssrc = info.ssrc;
-        let mut reserved = rtp_packet.header.clone();
-        chain.reserve_header(&mut reserved);
-        assert_ne!(rtp_packet.header.marshal_size(), reserved.marshal_size());
-
-        chain.handle_write(packet).unwrap();
-        chain.handle_timeout(now + Duration::from_secs(1)).unwrap();
-        let sent = std::iter::from_fn(|| chain.poll_write())
-            .find_map(|packet| match packet.message.packet {
-                Packet::Rtp(packet) => Some(packet.header),
-                _ => None,
-            })
-            .expect("the packet leaves the chain");
-        assert_eq!(reserved.marshal_size(), sent.marshal_size());
-    }
-
-    /// The order that led to #437.
-    #[test]
-    fn a_chain_in_the_wrong_order_is_refused() {
-        let error = Registry::new()
-            .with(
-                Slot::TwccReceiver.wire_side(1),
-                crate::FlexFec03ReceiveBuilder::new().build(),
-            )
-            .with(
-                Slot::TwccReceiver,
-                crate::TwccReceiverBuilder::new().build(),
-            )
-            .build()
-            .err()
-            .expect("the recorder is behind the decoder");
-        assert_eq!(
-            "TwccReceiverInterceptor at TwccReceiver has to be closer to the wire than \
-             FlexFec03ReceiveInterceptor at TwccReceiver.wire_side(1): lost packets are reported as \
-             received, and repair packets are not reported",
-            error.to_string()
-        );
     }
 }

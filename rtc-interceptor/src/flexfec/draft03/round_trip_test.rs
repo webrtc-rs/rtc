@@ -473,16 +473,15 @@ fn a_packet_is_recovered_as_it_was_sent() {
         [(false, false), (false, true), (true, false), (true, true)]
     {
         let context = format!("TWCC sender: {has_twcc_sender}, extensions: {has_extensions}");
-        let mut registry = Registry::new().with(
-            Slot::FecEncoder,
-            FlexFec03SendBuilder::new()
-                .with_num_media_packets(5)
-                .with_num_fec_packets(1)
-                .build(),
-        );
+        let mut encoder = FlexFec03SendBuilder::new()
+            .with_num_media_packets(5)
+            .with_num_fec_packets(1);
+        let mut registry = Registry::new();
         if has_twcc_sender {
+            encoder = encoder.with_twcc_sender();
             registry = registry.with(Slot::TwccSender, TwccSenderBuilder::new().build());
         }
+        registry = registry.with(Slot::FecEncoder, encoder.build());
         let mut sender = registry.build().unwrap();
         sender.bind_local_stream(&info);
         // The first block moves the transport-wide numbers away from zero.
