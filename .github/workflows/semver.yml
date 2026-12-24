@@ -36,5 +36,5 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cargo semver-checks --workspace --default-features \
-            --exclude rtc --exclude rtc-turn --exclude rtc-turn-test-support \
+            --exclude rtc --exclude rtc-turn \
             --exclude rtc-crypto --exclude rtc-dtls --exclude rtc-ice --exclude rtc-srtp --exclude rtc-stun

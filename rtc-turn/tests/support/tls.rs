@@ -1,9 +1,10 @@
 //! An in-memory certificate authority and TLS server for testing TURN over TLS clients.
 //!
-//! This crate is not published. It doesn't depend on `rtc-turn`, so the unit tests there can use it.
-
-pub use rcgen;
-pub use rustls;
+//! The unit tests of `rtc-turn` and of `webrtc` include this file as a module. Cargo builds no test of its own
+//! from it, as it is in a subfolder of `tests`.
+//!
+//! The server runs on a backend of rustls itself, so that the clients are tested against another implementation
+//! than `rtc-turn/src/tls/provider.rs`.
 
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateRevocationListParams, IsCa, Issuer,
@@ -38,7 +39,6 @@ pub struct TestTlsServer {
 
 /// What the server learned from the client's bytes.
 #[derive(Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct TestTlsObserved {
     /// The plaintext the client sent before it ended the connection, if it did.
     pub plaintext: Vec<u8>,
@@ -55,7 +55,6 @@ impl TestTlsObserved {
 
 /// The state of the client's side of the connection as the server sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum TestTlsClientState {
     /// The client has neither closed the connection nor sent a fatal alert.
     Open,

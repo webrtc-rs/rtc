@@ -1,8 +1,8 @@
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+use super::tls_test_support::TestCa;
 use super::*;
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
 use std::sync::Arc;
-#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
-use tls_test_support::TestCa;
 
 /// The settings of a client that trusts only this authority.
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
@@ -91,11 +91,11 @@ fn a_rustls_config_error_names_its_source_only_once() {
 
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
 mod with_test_server {
-    use super::*;
-    use tls_test_support::{
+    use super::super::tls_test_support::{
         CORRUPT_APPLICATION_DATA_RECORD, TestTlsClientState, TestTlsObserved, TestTlsServer,
         server_provider,
     };
+    use super::*;
 
     fn start(config: &TurnTlsConfig, name: &str) -> TurnTlsHandshake {
         TurnTlsHandshake::start(config, &TurnTlsServerName::parse(name).unwrap()).unwrap()
@@ -814,11 +814,11 @@ mod with_test_server {
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
 mod provider {
     use super::super::provider::adapt;
+    use super::super::tls_test_support::{TestTlsServer, server_provider};
     use super::*;
     use rustls::crypto::CryptoProvider;
     use rustls::version::{TLS12, TLS13};
     use rustls::{CipherSuite, NamedGroup, SignatureScheme, SupportedCipherSuite};
-    use tls_test_support::{TestTlsServer, rcgen, server_provider};
 
     const NAME: &str = "turn.example.com";
 
@@ -1024,6 +1024,7 @@ mod provider {
 
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
 mod allocate_through_tls {
+    use super::super::tls_test_support::TestTlsServer;
     use super::*;
     use crate::client::{Client, ClientConfig, Event as ClientEvent};
     use crate::server::{Authenticator, Event as ServerEvent, Server, ServerConfig};
@@ -1034,7 +1035,6 @@ mod allocate_through_tls {
     use std::net::SocketAddr;
     use std::time::Instant;
     use stun::integrity::MessageIntegrity;
-    use tls_test_support::TestTlsServer;
 
     const SERVER_ADDR: &str = "192.0.2.1:5349";
     const CLIENT_ADDR: &str = "192.0.2.10:50000";

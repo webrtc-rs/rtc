@@ -15,7 +15,6 @@ members = [
     "rtc-srtp",
     "rtc-stun",
     "rtc-turn",
-    "rtc-turn/test-support",
 ]
 resolver = "2"
 

@@ -1,5 +1,8 @@
 #[cfg(test)]
 mod tls_test;
+#[cfg(all(test, any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
+#[path = "../../tests/support/tls.rs"]
+mod tls_test_support;
 
 mod config;
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]

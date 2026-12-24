@@ -32,9 +32,9 @@ log.workspace = true
 rustls = { workspace = true, features = ["tls12"] }
 
 [dev-dependencies]
-# Not published, so without a version: Cargo leaves it out of the published manifest.
-tls-test-support = { path = "test-support", package = "rtc-turn-test-support" }
-rcgen.workspace = true
+# The TLS server of `tests/support/tls.rs` runs on a backend of rustls itself.
+rcgen = { workspace = true, features = ["aws_lc_rs"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 env_logger.workspace = true
 chrono.workspace = true
 hex.workspace = true
