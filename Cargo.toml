@@ -33,6 +33,8 @@ exhaustive_structs = "deny"
 version = "0.22.0-alpha.1"
 authors = ["Rain Liu <yliu@webrtc.rs>"]
 edition = "2024"
+# The oldest Rust that builds the library, see docs/semver.md. The MSRV job in CI uses this value.
+rust-version = "1.89"
 license = "MIT/Apache-2.0"
 homepage = "https://webrtc.rs"
 repository = "https://github.com/webrtc-rs/rtc"
@@ -51,7 +53,7 @@ rtcp = { version = "0.22.0-alpha.1", path = "rtc-rtcp", package = "rtc-rtcp" }
 rtp = { version = "0.22.0-alpha.1", path = "rtc-rtp", package = "rtc-rtp" }
 sctp = { version = "0.22.0-alpha.1", path = "rtc-sctp", package = "rtc-sctp" }
 sdp = { version = "0.22.0-alpha.1", path = "rtc-sdp", package = "rtc-sdp" }
-shared = { version = "0.22.0-alpha.1", path = "rtc-shared", package = "rtc-shared", default-features = false }
+shared = { version = "0.22.0-alpha.1", path = "rtc-shared", package = "rtc-shared" }
 srtp = { version = "0.22.0-alpha.1", path = "rtc-srtp", package = "rtc-srtp", default-features = false }
 stun = { version = "0.22.0-alpha.1", path = "rtc-stun", package = "rtc-stun", default-features = false }
 turn = { version = "0.22.0-alpha.1", path = "rtc-turn", package = "rtc-turn", default-features = false }
@@ -81,7 +83,7 @@ sha1 = "0.11.0"
 subtle = "2.6.1"
 x509-parser = "0.18.1"
 der-parser = "10.0.0"
-rustls = { version = "0.23.27", default-features = false, features = ["std"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std"] }
 webpki = { package = "rustls-webpki", version = "0.103.4", default-features = false, features = ["std"] }
 rkyv = "0.8.17"
 bytecheck = "0.8"
@@ -134,6 +136,7 @@ name = "rtc"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "Sans-I/O WebRTC implementation in Rust"
 license.workspace = true
 documentation = "https://docs.rs/rtc"
@@ -148,13 +151,14 @@ default = ["crypto-ring"]
 crypto-ring = ["crypto/crypto-ring", "dtls/crypto-ring", "ice/crypto-ring", "stun/crypto-ring", "srtp/crypto-ring", "turn/crypto-ring"]
 crypto-aws-lc-rs = ["crypto/crypto-aws-lc-rs", "dtls/crypto-aws-lc-rs", "ice/crypto-aws-lc-rs", "stun/crypto-aws-lc-rs", "srtp/crypto-aws-lc-rs", "turn/crypto-aws-lc-rs"]
 turn-tls = ["turn/tls"]
+# For tests only, and not covered by the stability policy in docs/semver.md.
 turn-tls-test-support = ["turn-tls", "turn/tls-test-support"]
 
 [lints]
 workspace = true
 
 [dependencies]
-shared = { workspace = true, default-features = false, features = ["marshal", "replay"] }
+shared.workspace = true
 crypto.workspace = true
 sansio.workspace = true
 datachannel.workspace = true

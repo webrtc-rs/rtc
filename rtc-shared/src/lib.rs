@@ -60,15 +60,12 @@
 #[macro_use]
 extern crate bitflags;
 
-#[cfg(feature = "ifaces")]
 /// Local network interface enumeration, used to gather ICE host candidates.
 pub mod ifaces;
 
-#[cfg(feature = "marshal")]
 /// The wire-format traits every protocol codec in the stack implements.
 pub mod marshal;
 
-#[cfg(feature = "replay")]
 /// Replay protection for sequence-numbered packets, as DTLS and SRTP require.
 pub mod replay_detector;
 

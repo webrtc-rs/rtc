@@ -149,6 +149,7 @@ pub enum DataChannelOutput {
     /// [`negotiated`](DataChannelMessage::negotiated) is set.
     Message(DataChannelMessage),
     /// Reset the outgoing stream, which closes the channel (RFC 8831 section 6.7).
+    #[non_exhaustive]
     Close {
         /// The association of the stream.
         association_handle: usize,
@@ -156,6 +157,7 @@ pub enum DataChannelOutput {
         stream_id: u16,
     },
     /// Set a threshold for the bytes that the stream buffers.
+    #[non_exhaustive]
     Threshold {
         /// The association of the stream.
         association_handle: usize,

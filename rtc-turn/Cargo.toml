@@ -3,6 +3,7 @@ name = "rtc-turn"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "RTC TURN in Rust"
 license.workspace = true
 documentation = "https://docs.rs/rtc-turn"
@@ -15,15 +16,15 @@ categories.workspace = true
 default = ["crypto-ring"]
 crypto-ring = ["crypto/crypto-ring", "stun/crypto-ring", "rustls?/ring", "rcgen?/ring"]
 crypto-aws-lc-rs = ["crypto/crypto-aws-lc-rs", "stun/crypto-aws-lc-rs", "rustls?/aws-lc-rs", "rcgen?/aws_lc_rs"]
-metrics = []
 tls = ["dep:rustls", "rustls/tls12"]
+# For tests only, and not covered by the stability policy in docs/semver.md.
 tls-test-support = ["tls", "dep:rcgen"]
 
 [lints]
 workspace = true
 
 [dependencies]
-shared = { workspace = true, default-features = false, features = [] }
+shared.workspace = true
 stun.workspace = true
 sansio.workspace = true
 crypto.workspace = true

@@ -3,6 +3,7 @@ name = "rtc-sdp"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "RTC SDP in Rust"
 license.workspace = true
 documentation = "https://docs.rs/rtc-sdp"
@@ -15,7 +16,7 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-shared = { workspace = true, default-features = false, features = [] }
+shared.workspace = true
 
 url.workspace = true
 rand.workspace = true

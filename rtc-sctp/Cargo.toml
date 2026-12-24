@@ -3,6 +3,7 @@ name = "rtc-sctp"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "RTC SCTP in Rust"
 license.workspace = true
 documentation = "https://docs.rs/rtc-sctp"
@@ -14,11 +15,11 @@ categories.workspace = true
 [features]
 # Exposes the internal `fuzzing` module (marshal/unmarshal shims) for
 # benchmarks and micro-benchmark harnesses without requiring the `--cfg fuzzing`
-# build flag used by cargo-fuzz.
+# build flag used by cargo-fuzz. Not covered by the stability policy in docs/semver.md.
 bench = []
 
 [dependencies]
-shared = { workspace = true, default-features = false, features = [] }
+shared.workspace = true
 
 bytes.workspace = true
 rand.workspace = true

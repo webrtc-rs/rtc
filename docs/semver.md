@@ -1,6 +1,6 @@
 # API stability policy
 
-This document records how `rtc` and the protocol subcrates keep their public API extensible.
+This document records how `rtc` and its sub-crates keep their public API extensible.
 It exists because `#[non_exhaustive]` and trait sealing **cannot be introduced after 1.0** —
 adding either is itself a breaking change, so the window closes when the major version lands.
 
@@ -15,26 +15,41 @@ A type that looks closed today can still need a field or a variant tomorrow, and
 by case has a cost of its own: each exception must be argued for, recorded and kept in mind. One
 rule can be checked by a tool.
 
-Because `rtc` re-exports all 15 protocol subcrates wholesale —
+`rtc` re-exports its 15 sub-crates as a whole. These are the 14 protocol crates and `rtc-crypto`:
 
 ```rust
-pub use {datachannel, dtls, ice, interceptor, mdns, media, rtcp, rtp,
-         sansio, sctp, sdp, shared, srtp, stun, turn};
+pub use {
+    crypto, datachannel, dtls, ice, interceptor, mdns, media, rtcp, rtp, sansio, sctp, sdp, shared,
+    srtp, stun, turn,
+};
 ```
 
-— their entire public surface is part of `rtc`'s public API and is frozen at 1.0 alongside it.
-The subcrates are in scope for this policy, not an afterthought.
+So their entire public API is part of the API of `rtc`, and is frozen at 1.0 together with it. This policy
+covers them too. `sansio` is a crate of its own, at 2.x.
 
 A struct with a private field needs no attribute: code outside its crate already cannot build it
 with a literal or match it without `..`.
 
-One exception: **the `rustls` types that the feature `turn-tls` brings in are not covered**. These are the
+## Variants with named fields
+
+An attribute on the enum doesn't let a variant grow. That takes `#[non_exhaustive]` on the variant, which also
+stops other crates from building it. So a variant with named fields gets the attribute if one crate builds it and
+the others only read it, as with an event. These are the variants of `sctp::Event`, `sctp::StreamEvent`,
+`turn::server::Event` and `datachannel::data_channel::DataChannelOutput`.
+
+The other variants with named fields are final. Other crates build those of `CryptoError`, `shared::error::Error`,
+`turn::server::HostEvent` and `HeaderExtension::Custom` of `rtc-rtp`, and `media::audio::buffer::Error` has nothing
+to add. More information then needs a new variant. Clippy doesn't check this rule.
+
+## What is not covered
+
+**The `rustls` types that the feature `turn-tls` brings in.** These are the
 `rustls` module of `rtc_turn::tls` and what names a type of it there, such as `TurnTlsTrust::Verifier`,
 `TurnTlsConfig::with_crypto_provider`, and the errors. `rustls` is at 0.x, and a minor release of `rtc` may
 move to a new version of it. `TurnTlsConfig::new` with `TurnTlsTrust::Roots` names no such type, and is
 covered.
 
-Items with `#[doc(hidden)]` are not covered either. They are public only because `rtc` needs them from
+**Items with `#[doc(hidden)]`.** They are public only because `rtc` needs them from
 another crate of this workspace. In `rtc-ice` these are the `sped` module, `Event::EmbeddedDtlsPacket` and the
 six methods of `Agent` for SPED: `start_sped`, `send_handshake_flight`, `conclude_sped`,
 `discard_handshake_flight`, `acknowledge_direct_dtls_packet` and `sped_status`. An application turns SPED on
@@ -42,6 +57,28 @@ with `SettingEngineBuilder::with_ice_sped`, which is covered.
 
 No other public item names a type of `rustls` or `rcgen`. `CertificateDer` is from `rustls-pki-types`, which is
 at 1.x.
+
+**Features for tests and benchmarks**, and all that they add: `turn-tls-test-support` of `rtc`, `tls-test-support`
+of `rtc-turn`, `test-support` of `rtc-crypto`, and `bench` of `rtc-sctp`.
+
+## Features
+
+The other Cargo features are part of the API. A new one is a minor change. Removing one, or taking one out of the
+default features, is a breaking change.
+
+| Crate | Features |
+|---|---|
+| `rtc` | `crypto-ring` (default), `crypto-aws-lc-rs`, `turn-tls` |
+| `rtc-crypto`, `rtc-dtls`, `rtc-ice`, `rtc-srtp`, `rtc-stun` | `crypto-ring` (default), `crypto-aws-lc-rs` |
+| `rtc-turn` | `crypto-ring` (default), `crypto-aws-lc-rs`, `tls` |
+
+The other sub-crates have none.
+
+## The oldest supported Rust
+
+`rust-version` in `Cargo.toml` is the oldest Rust that builds the library, and all crates have the same one. The
+MSRV job in CI builds with it. Tests, examples and benchmarks may need a newer one. Raising it is a minor change,
+never a patch.
 
 ## The check
 
@@ -55,6 +92,9 @@ cargo clippy --workspace --all-features -- -D clippy::exhaustive_structs -D clip
 ```
 
 Do not silence it with `#[allow]`.
+
+`semver.yml` runs `cargo semver-checks` on every crate, with the features of the table above. It compares with the
+last release on crates.io. A new feature has to be added there by name.
 
 ## What it means for callers
 
@@ -86,4 +126,4 @@ field.
   and `with_` methods, or a `new` whose parameters are the values it cannot do without.
 - **New field**: minor release, if the type has a `Default` and the field's default keeps the
   behaviour it had. A new parameter of `new` is a breaking change; add a `with_` method instead.
-- **New variant**: minor release, no breakage.
+- **New variant**: minor release, no breakage. If it has named fields, see "Variants with named fields".

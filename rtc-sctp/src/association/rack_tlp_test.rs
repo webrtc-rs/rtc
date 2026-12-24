@@ -368,7 +368,7 @@ impl Sim {
 
     fn reading(&mut self) -> Reading {
         let association = self.client.association.as_mut().expect("association");
-        let mut stats = association.stats;
+        let stats = association.stats;
         Reading {
             cuts: stats.num_cwnd_cuts(),
             undone: stats.num_cwnd_cuts_undone(),

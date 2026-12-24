@@ -184,7 +184,7 @@ impl<'a> SctpHandler<'a> {
         now: Instant,
     ) {
         let forwarded = match event {
-            Event::HandshakeFailed { reason } => {
+            Event::HandshakeFailed { reason, .. } => {
                 debug!(
                     "association_handle {} handshake failed due to {}",
                     ch.0, reason
@@ -197,7 +197,7 @@ impl<'a> SctpHandler<'a> {
                 unannounced.insert(ch);
                 Some(RTCEventInternal::SCTPHandshakeComplete(ch.0))
             }
-            Event::AssociationLost { reason, id } => {
+            Event::AssociationLost { reason, id, .. } => {
                 debug!("association_handle {} is closed due to {}", ch.0, reason);
                 pending.remove(&(ch, id));
                 peer_opened.remove(&(ch, id));
@@ -205,23 +205,23 @@ impl<'a> SctpHandler<'a> {
                 retiring.insert((ch, id));
                 Some(RTCEventInternal::SCTPStreamClosed(ch.0, id))
             }
-            Event::Stream(StreamEvent::Opened { id }) => {
+            Event::Stream(StreamEvent::Opened { id, .. }) => {
                 peer_opened.insert((ch, id));
                 None
             }
-            Event::Stream(StreamEvent::Readable { id }) => {
+            Event::Stream(StreamEvent::Readable { id, .. }) => {
                 // Timeout processing has no inbound packet to drain against.
                 // The normal level-triggered read path resumes this stream.
                 pending.insert((ch, id));
                 None
             }
-            Event::Stream(StreamEvent::BufferedAmountLow { id }) => {
+            Event::Stream(StreamEvent::BufferedAmountLow { id, .. }) => {
                 Some(RTCEventInternal::SCTPBufferedAmountLow(ch.0, id))
             }
-            Event::Stream(StreamEvent::BufferedAmountHigh { id }) => {
+            Event::Stream(StreamEvent::BufferedAmountHigh { id, .. }) => {
                 Some(RTCEventInternal::SCTPBufferedAmountHigh(ch.0, id))
             }
-            Event::Stream(StreamEvent::BufferedAmountReleased { id, n_bytes }) => {
+            Event::Stream(StreamEvent::BufferedAmountReleased { id, n_bytes, .. }) => {
                 Some(RTCEventInternal::SCTPBufferReleased(ch.0, id, n_bytes))
             }
             _ => None,
@@ -572,7 +572,7 @@ impl<'a>
 
                     while let Some(event) = conn.poll() {
                         match event {
-                            Event::Stream(StreamEvent::Readable { id }) => {
+                            Event::Stream(StreamEvent::Readable { id, .. }) => {
                                 Self::drain_stream(
                                     &mut self.ctx.pending_readable,
                                     &mut self.ctx.peer_opened_streams,
@@ -2580,10 +2580,13 @@ mod tests {
     }
 
     fn close_of(ch: AssociationHandle, stream_id: StreamId) -> DataChannelOutput {
-        DataChannelOutput::Close {
-            association_handle: ch.0,
-            stream_id,
-        }
+        let mut channel =
+            datachannel::data_channel::DataChannel::dial(Default::default(), ch.0, stream_id)
+                .expect("dial");
+        channel.close(()).expect("close");
+        std::iter::from_fn(|| channel.poll_write())
+            .last()
+            .expect("the close")
     }
 
     /// Run the deferred flush and return the datagrams the client handler sends.

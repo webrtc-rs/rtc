@@ -17,7 +17,6 @@ path = ".."
 [dependencies.shared]
 path = "../../rtc-shared"
 package = "rtc-shared"
-default-features = false
 
 # Prevent this from interfering with workspaces
 [workspace]

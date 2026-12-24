@@ -3,6 +3,7 @@ name = "rtc-mdns"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "RTC mDNS in Rust (sans-I/O)"
 license.workspace = true
 documentation = "https://docs.rs/rtc-mdns"
@@ -15,7 +16,7 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-shared = { workspace = true, default-features = false, features = ["ifaces"] }
+shared.workspace = true
 sansio.workspace = true
 
 bytes.workspace = true

@@ -129,10 +129,12 @@ fn drain(
                     }
                 }
             }
-            Event::ReleaseRelay { allocation_id } => {
+            Event::ReleaseRelay { allocation_id, .. } => {
                 relays.remove(&allocation_id);
             }
-            Event::SendToClient { transport, data } => {
+            Event::SendToClient {
+                transport, data, ..
+            } => {
                 if let Err(error) = listener.send_to(&data, transport.peer_addr) {
                     eprintln!("Control datagram send failed: {error}");
                 }
@@ -141,6 +143,7 @@ fn drain(
                 allocation_id,
                 peer,
                 data,
+                ..
             } => {
                 // Other allocations are valid peers when both clients use this TURN server.
                 // Reject the listener and this allocation's own relay endpoint only.

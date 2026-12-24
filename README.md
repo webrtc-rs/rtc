@@ -105,7 +105,7 @@ whole session reproducible in a test without a socket or a sleep.
 rtc = "0.22.0-alpha.1"
 ```
 
-RTC requires Rust edition 2024.
+RTC requires Rust 1.89 or newer. Raising this is a minor change, see [docs/semver.md](docs/semver.md).
 
 ### Crypto Providers
 
@@ -341,7 +341,8 @@ over SRTP and is subject to none of SCTP's flow control.
 - ✅ **Statistics** - `getStats` per the W3C WebRTC Statistics API
 - ✅ **Interceptors** - Composable RTP/RTCP pipeline (NACK, TWCC, reports, bandwidth estimation)
 - ✅ **Pluggable crypto** - `ring` or `aws-lc-rs` built in, or bring your own provider
-- ✅ **TURN over TLS** - `turns:` configuration and a Sans-I/O TLS session for an I/O layer, behind the `turn-tls` feature (off by default)
+- ✅ **TURN over TLS** - `turns:` configuration and a Sans-I/O TLS session for an I/O layer, with
+  post-quantum key exchange, behind the `turn-tls` feature (off by default)
 
 ## What's New in 0.22
 
