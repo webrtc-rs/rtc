@@ -134,6 +134,7 @@
 //! - [draft-holmer-rmcat-transport-wide-cc](https://datatracker.ietf.org/doc/html/draft-holmer-rmcat-transport-wide-cc-extensions-01) - TWCC
 
 use crate::peer_connection::configuration::media_engine::MediaEngine;
+use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
 use crate::rtp_transceiver::rtp_sender::rtcp_parameters::{
     TYPE_RTCP_FB_ACK, TYPE_RTCP_FB_NACK, TYPE_RTCP_FB_TRANSPORT_CC,
 };
@@ -406,12 +407,6 @@ pub fn configure_simulcast_extension_headers(media_engine: &mut MediaEngine) -> 
 /// Use full TWCC when you need bandwidth estimation in both directions,
 /// such as in a two-way video call where both peers send media.
 ///
-/// # With FlexFEC
-///
-/// If the chain also has a FlexFEC encoder, build it with
-/// [`with_twcc_sender`](interceptor::FlexFec03SendBuilder::with_twcc_sender). Otherwise a receiver
-/// rebuilds lost packets with a wrong payload.
-///
 /// # Parameters
 ///
 /// * `registry` - The interceptor registry to configure
@@ -488,11 +483,8 @@ pub fn configure_twcc(registry: Registry, media_engine: &mut MediaEngine) -> Res
 /// - The remote peer handles feedback generation
 /// - You want to minimize local processing overhead
 ///
-/// # With FlexFEC
-///
-/// If the chain also has a FlexFEC encoder, build it with
-/// [`with_twcc_sender`](interceptor::FlexFec03SendBuilder::with_twcc_sender). Otherwise a receiver
-/// rebuilds lost packets with a wrong payload.
+/// The header extension is registered for sending only. Other functions here can add the other
+/// direction.
 ///
 /// # Parameters
 ///
@@ -534,7 +526,7 @@ pub fn configure_twcc_sender_only(
             uri: sdp::extmap::TRANSPORT_CC_URI.to_owned(),
         },
         RtpCodecKind::Video,
-        None,
+        Some(RTCRtpTransceiverDirection::Sendonly),
     )?;
 
     media_engine.register_feedback(
@@ -550,7 +542,7 @@ pub fn configure_twcc_sender_only(
             uri: sdp::extmap::TRANSPORT_CC_URI.to_owned(),
         },
         RtpCodecKind::Audio,
-        None,
+        Some(RTCRtpTransceiverDirection::Sendonly),
     )?;
 
     Ok(registry.with(Slot::TwccSender, TwccSenderBuilder::new().build()))
@@ -571,6 +563,9 @@ pub fn configure_twcc_sender_only(
 /// - You are receiving media but not sending (e.g., viewer in a broadcast)
 /// - The remote peer adds TWCC sequence numbers and needs feedback
 /// - You want to help the sender estimate available bandwidth
+///
+/// The header extension is registered for receiving only. Other functions here can add the other
+/// direction.
 ///
 /// # Parameters
 ///
@@ -611,7 +606,7 @@ pub fn configure_twcc_receiver_only(
             uri: sdp::extmap::TRANSPORT_CC_URI.to_owned(),
         },
         RtpCodecKind::Video,
-        None,
+        Some(RTCRtpTransceiverDirection::Recvonly),
     )?;
 
     media_engine.register_feedback(
@@ -626,7 +621,7 @@ pub fn configure_twcc_receiver_only(
             uri: sdp::extmap::TRANSPORT_CC_URI.to_owned(),
         },
         RtpCodecKind::Audio,
-        None,
+        Some(RTCRtpTransceiverDirection::Recvonly),
     )?;
 
     Ok(registry.with(Slot::TwccReceiver, TwccReceiverBuilder::new().build()))
@@ -677,12 +672,6 @@ const PACER_MAX_QUEUE_TIME: Duration = Duration::from_secs(2);
 /// The pacer sends a queue at up to 2.5 times the estimate, so that a keyframe does not hold up the
 /// frames after it, and holds no packet longer than 2 s. Audio is not queued. For other values, put
 /// your own pacer at [`Slot::Pacer`] afterwards.
-///
-/// # With FlexFEC
-///
-/// With [`CongestionFeedback::Twcc`], if the chain also has a FlexFEC encoder, build it with
-/// [`with_twcc_sender`](interceptor::FlexFec03SendBuilder::with_twcc_sender). Otherwise a receiver
-/// rebuilds lost packets with a wrong payload.
 ///
 /// # Not a default (D6)
 ///
