@@ -160,6 +160,31 @@ fn test_generic_fmtp_compare_mime_type_case_mismatch() {
 }
 
 #[test]
+fn test_generic_fmtp_equal() {
+    // Equal is the strongest tier of the codec match: the same format and the same parameters.
+    // The MIME type's case does not distinguish formats (MIME type names are case-insensitive),
+    // but parameter values are compared as they are spelled.
+    let a = parse("audio/foo", "mode=Wideband");
+    assert!(a.equal(&*parse("audio/foo", "mode=Wideband")));
+    assert!(
+        a.equal(&*parse("audio/FOO", "mode=Wideband")),
+        "the MIME type's case does not distinguish formats"
+    );
+    assert!(
+        !a.equal(&*parse("audio/foo", "mode=wideband")),
+        "a parameter value's case is significant"
+    );
+    assert!(
+        !a.equal(&*parse("audio/foo", "mode=Wideband;stereo=1")),
+        "a parameter the other does not have is a difference"
+    );
+    assert!(
+        !a.equal(&*parse("audio/bar", "mode=Wideband")),
+        "a different MIME type is a different format"
+    );
+}
+
+#[test]
 fn test_generic_fmtp_parse_ignores_a_stray_separator() {
     let tests: Vec<(&str, &str, Box<dyn Fmtp>)> = vec![
         (
