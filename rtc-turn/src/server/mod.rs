@@ -89,6 +89,7 @@ impl AddressFamily {
 #[non_exhaustive]
 pub enum Event {
     /// Bind a UDP relay socket and report its advertised address with `complete_allocate`.
+    #[non_exhaustive]
     AllocateRelay {
         /// Identifies the socket across allocation, forwarding and release.
         allocation_id: AllocationId,
@@ -98,11 +99,13 @@ pub enum Event {
         family: AddressFamily,
     },
     /// Cancel a pending bind or close an active relay socket. Never discard this action.
+    #[non_exhaustive]
     ReleaseRelay {
         /// Socket to release. Delayed bind completions must not resurrect it.
         allocation_id: AllocationId,
     },
     /// Send one UDP datagram from a control listener to a client.
+    #[non_exhaustive]
     SendToClient {
         /// Listener and destination addresses, in the same orientation as inbound traffic.
         transport: TransportContext,
@@ -110,6 +113,7 @@ pub enum Event {
         data: BytesMut,
     },
     /// Send a payload to a peer from the relay socket identified by allocation_id.
+    #[non_exhaustive]
     SendToPeer {
         /// Relay socket to use, never the control listener.
         allocation_id: AllocationId,

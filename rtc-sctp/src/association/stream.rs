@@ -21,11 +21,13 @@ pub type StreamId = u16;
 #[non_exhaustive]
 pub enum StreamEvent {
     /// One or more new streams has been opened
+    #[non_exhaustive]
     Opened {
         /// Which stream was opened.
         id: StreamId,
     },
     /// A currently open stream has data or errors waiting to be read
+    #[non_exhaustive]
     Readable {
         /// Which stream is now readable
         id: StreamId,
@@ -33,16 +35,19 @@ pub enum StreamEvent {
     /// A formerly write-blocked stream might be ready for a write or have been stopped
     ///
     /// Only generated for streams that are currently open.
+    #[non_exhaustive]
     Writable {
         /// Which stream is now writable
         id: StreamId,
     },
     /// A finished stream has been fully acknowledged or stopped
+    #[non_exhaustive]
     Finished {
         /// Which stream has been finished
         id: StreamId,
     },
     /// The peer asked us to stop sending on an outgoing stream
+    #[non_exhaustive]
     Stopped {
         /// Which stream has been stopped
         id: StreamId,
@@ -52,11 +57,13 @@ pub enum StreamEvent {
     /// At least one new stream of a certain directionality may be opened
     Available,
     /// The number of bytes of outgoing data buffered is lower than the threshold.
+    #[non_exhaustive]
     BufferedAmountLow {
         /// Which stream is now readable
         id: StreamId,
     },
     /// The number of bytes of outgoing data buffered is higher than the threshold.
+    #[non_exhaustive]
     BufferedAmountHigh {
         /// Which stream is now readable
         id: StreamId,
@@ -66,6 +73,7 @@ pub enum StreamEvent {
     /// edge-triggered [`StreamEvent::BufferedAmountLow`], this fires on every
     /// release with the byte delta, so upper layers can keep their own
     /// send-buffer accounting (e.g. a synchronous back-pressure counter) exact.
+    #[non_exhaustive]
     BufferedAmountReleased {
         /// Which stream released buffered bytes
         id: StreamId,

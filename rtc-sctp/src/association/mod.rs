@@ -111,6 +111,7 @@ pub enum AssociationError {
 #[non_exhaustive]
 pub enum Event {
     /// Handshake was failed
+    #[non_exhaustive]
     HandshakeFailed {
         /// Reason that the association was closed
         reason: AssociationError,
@@ -123,6 +124,7 @@ pub enum Event {
     /// Emitted if the peer closes the association or an error is encountered. With
     /// [`AssociationError::Reset`], it also reports the peer's reset of a single stream, which
     /// can be one this side has not opened yet.
+    #[non_exhaustive]
     AssociationLost {
         /// Reason that the association was closed
         reason: AssociationError,
