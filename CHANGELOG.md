@@ -171,6 +171,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- TURN over TLS uses the post-quantum key exchange X25519MLKEM768 (RFC 10024) with `ring` too, if the server has it.
+  With both crypto features on, `TurnTlsConfig::new` uses `ring` and no longer `aws-lc-rs`, as the rest of the
+  library does.
 - **BREAKING:** the variants with named fields of `sctp::Event`, `sctp::StreamEvent`, `turn::server::Event` and
   `DataChannelOutput` are `#[non_exhaustive]`. A pattern needs `..`.
 - The crates state the oldest Rust they support, which is 1.89. `docs/semver.md` says what the stability policy
