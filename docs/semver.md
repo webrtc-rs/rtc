@@ -43,9 +43,9 @@ to add. More information then needs a new variant. Clippy doesn't check this rul
 
 ## What is not covered
 
-**The `rustls` types that the feature `turn-tls` brings in.** These are the
-`rustls` module of `rtc_turn::tls` and what names a type of it there, such as `TurnTlsTrust::Verifier`,
-`TurnTlsConfig::with_crypto_provider`, and the errors. `rustls` is at 0.x, and a minor release of `rtc` may
+**The `rustls` types of TURN over TLS.** These are the `rustls` module of `rtc_turn::tls` and what names a type
+of it there, such as `TurnTlsTrust::Verifier`, `TurnTlsConfig::with_crypto_provider`, `default_provider`, and the
+errors. `rustls` is at 0.x, and a minor release of `rtc` may
 move to a new version of it. `TurnTlsConfig::new` with `TurnTlsTrust::Roots` names no such type, and is
 covered.
 
@@ -58,19 +58,14 @@ with `SettingEngineBuilder::with_ice_sped`, which is covered.
 No other public item names a type of `rustls` or `rcgen`. `CertificateDer` is from `rustls-pki-types`, which is
 at 1.x.
 
-**Features for tests and benchmarks**, and all that they add: `turn-tls-test-support` of `rtc`, `tls-test-support`
-of `rtc-turn`, `test-support` of `rtc-crypto`, and `bench` of `rtc-sctp`.
-
 ## Features
 
-The other Cargo features are part of the API. A new one is a minor change. Removing one, or taking one out of the
+The Cargo features are part of the API. A new one is a minor change. Removing one, or taking one out of the
 default features, is a breaking change.
 
 | Crate | Features |
 |---|---|
-| `rtc` | `crypto-ring` (default), `crypto-aws-lc-rs`, `turn-tls` |
-| `rtc-crypto`, `rtc-dtls`, `rtc-ice`, `rtc-srtp`, `rtc-stun` | `crypto-ring` (default), `crypto-aws-lc-rs` |
-| `rtc-turn` | `crypto-ring` (default), `crypto-aws-lc-rs`, `tls` |
+| `rtc`, `rtc-crypto`, `rtc-dtls`, `rtc-ice`, `rtc-srtp`, `rtc-stun`, `rtc-turn` | `crypto-ring` (default), `crypto-aws-lc-rs` |
 
 The other sub-crates have none.
 

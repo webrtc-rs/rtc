@@ -13,7 +13,7 @@ pub enum TurnTlsTrust {
     /// certificate revoked not proceed; to check certificate revocation lists, pass instead a
     /// [`Verifier`](Self::Verifier) built with
     /// [`WebPkiServerVerifier::builder_with_provider`](rustls::client::WebPkiServerVerifier::builder_with_provider)
-    /// and its `with_crls`.
+    /// and its `with_crls`. The provider for it can be `default_provider` of this module.
     Roots(Vec<CertificateDer<'static>>),
     /// Delegates verification of the server's certificate to this verifier.
     ///
@@ -51,8 +51,8 @@ impl fmt::Debug for TurnTlsConfig {
 }
 
 impl TurnTlsConfig {
-    /// Builds a configuration that trusts servers according to `trust`, using this crate's built-in
-    /// rustls backend.
+    /// Builds a configuration that trusts servers according to `trust`, using the built-in provider of
+    /// `rtc-crypto`, see [`default_provider`](super::default_provider).
     ///
     /// That is `ring` if the feature `crypto-ring` is on, and `aws-lc-rs` if only `crypto-aws-lc-rs`
     /// is. To choose another one, use [`with_crypto_provider`](Self::with_crypto_provider).
@@ -61,7 +61,7 @@ impl TurnTlsConfig {
     /// recorded today from quantum computers of the future. A server without it uses another group.
     #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
     pub fn new(trust: TurnTlsTrust) -> Result<Self, TurnTlsConfigError> {
-        Self::with_crypto_provider(trust, built_in_provider())
+        Self::with_crypto_provider(trust, super::default_provider())
     }
 
     /// Builds a configuration that trusts servers according to `trust`, using `provider` for its
@@ -144,26 +144,4 @@ impl std::error::Error for TurnTlsConfigError {
             Self::InvalidTrustAnchor(err) | Self::Rustls(err) => Some(err),
         }
     }
-}
-
-/// Returns the rustls backend of this crate's crypto features: ring if `crypto-ring` is on, as in
-/// [`crypto::default_provider`].
-///
-/// X25519MLKEM768 is added in front, as in the backend for aws-lc-rs. rustls sends a key for it and
-/// one for the first classical group.
-#[cfg(feature = "crypto-ring")]
-#[allow(deprecated)]
-pub(crate) fn built_in_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    let mut provider = rustls::crypto::ring::default_provider();
-    provider
-        .kx_groups
-        .insert(0, &super::key_exchange::X25519MlKem768);
-    Arc::new(provider)
-}
-
-/// Returns the rustls backend of this crate's crypto features: aws-lc-rs if only
-/// `crypto-aws-lc-rs` is on.
-#[cfg(all(feature = "crypto-aws-lc-rs", not(feature = "crypto-ring")))]
-pub(crate) fn built_in_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }

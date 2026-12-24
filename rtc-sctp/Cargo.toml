@@ -12,12 +12,6 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
-[features]
-# Exposes the internal `fuzzing` module (marshal/unmarshal shims) for
-# benchmarks and micro-benchmark harnesses without requiring the `--cfg fuzzing`
-# build flag used by cargo-fuzz. Not covered by the stability policy in docs/semver.md.
-bench = []
-
 [dependencies]
 shared.workspace = true
 
@@ -31,11 +25,12 @@ rustc-hash.workspace = true
 
 [dev-dependencies]
 assert_matches.workspace = true
+criterion.workspace = true
 lazy_static.workspace = true
 
-[[example]]
-name = "sctp_micro"
-required-features = ["bench"]
+[[bench]]
+name = "bench"
+harness = false
 
 [lints]
 workspace = true

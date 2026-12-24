@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "support/conformance.rs"]
+mod conformance;
+
 use rtc_crypto::{CryptoAlgorithm, CryptoError, RTCCrypto, RTCCryptoProvider, RTCRandom};
 
 #[cfg(not(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
@@ -25,10 +29,8 @@ impl RTCRandom for CustomRandom {
     }
 }
 
-#[cfg(feature = "test-support")]
 struct FailingRandom;
 
-#[cfg(feature = "test-support")]
 impl RTCRandom for FailingRandom {
     fn fill(&self, _output: &mut [u8]) -> Result<(), CryptoError> {
         Err(CryptoError::RandomnessFailed)
@@ -59,11 +61,8 @@ fn downstream_provider_requires_no_registration_or_backend_types() {
     let mut output = [0; 4];
     provider.random().fill(&mut output).unwrap();
     assert_eq!(output, [0x5a; 4]);
-    #[cfg(feature = "test-support")]
-    {
-        rtc_crypto::conformance::assert_unsupported_hash(provider.crypto());
-        rtc_crypto::conformance::assert_random_failure(&FailingRandom);
-    }
+    conformance::assert_unsupported_hash(provider.crypto());
+    conformance::assert_random_failure(&FailingRandom);
 }
 
 #[cfg(not(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]

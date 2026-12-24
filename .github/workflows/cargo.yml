@@ -117,13 +117,13 @@ jobs:
       matrix:
         include:
           - name: default
-            args: --features test-support
+            args: ""
           - name: ring
-            args: --no-default-features --features crypto-ring,test-support
+            args: --no-default-features --features crypto-ring
           - name: aws-lc-rs
-            args: --no-default-features --features crypto-aws-lc-rs,test-support
+            args: --no-default-features --features crypto-aws-lc-rs
           - name: ring + aws-lc-rs
-            args: --no-default-features --features crypto-ring,crypto-aws-lc-rs,test-support
+            args: --no-default-features --features crypto-ring,crypto-aws-lc-rs
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -139,7 +139,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test downstream-style provider
-        run: cargo test --package rtc-crypto --no-default-features --features test-support --test custom_provider --verbose
+        run: cargo test --package rtc-crypto --no-default-features --test custom_provider --verbose
       - name: Verify publishable package
         run: cargo package --package rtc-crypto --no-default-features
 
@@ -151,16 +151,14 @@ jobs:
       matrix:
         include:
           - name: default
-            args: --features tls-test-support
-          - name: ring
-            args: --no-default-features --features tls-test-support,crypto-ring
+            args: ""
           - name: aws-lc-rs
-            args: --no-default-features --features tls-test-support,crypto-aws-lc-rs
-          - name: both backends
-            args: --features tls-test-support,crypto-aws-lc-rs
-          # Without a backend most existing rtc-turn tests fail, so only the TLS module is run.
-          - name: no built-in backend
-            args: "--no-default-features --features tls -- tls::"
+            args: --no-default-features --features crypto-aws-lc-rs
+          - name: both providers
+            args: --features crypto-aws-lc-rs
+          # Without a provider most existing rtc-turn tests fail, so only the TLS module is run.
+          - name: no built-in provider
+            args: "--no-default-features -- tls::"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -168,27 +166,20 @@ jobs:
       - name: Test TURN over TLS
         run: cargo test --verbose --package rtc-turn ${{ matrix.args }}
 
-  rtc_turn_tls_feature:
-    name: rtc turn-tls
+  # An application that uses rustls with one backend panics if a dependency adds another, because rustls
+  # then can't choose. See rtc-turn/src/tls/provider.rs.
+  rustls_without_backend:
+    name: No crypto backend of rustls
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Test the TURN TLS setting
-        run: cargo test --verbose --package rtc --features turn-tls-test-support --lib setting_engine
-      - name: Check turn-tls without a built-in backend
-        run: cargo check --verbose --package rtc --no-default-features --features turn-tls --all-targets
-      - name: No TURN TLS without the feature
+      - name: rtc enables none, whatever its features are
         run: |
-          if cargo tree -p rtc-turn -e normal | grep rustls ; then
-            echo "rtc-turn depends on rustls with default features."
-            exit 1
-          fi
-          if cargo tree -p rtc -e features -i rtc-turn | grep 'rtc-turn feature "tls"' ; then
-            echo "rtc enables rtc-turn's tls feature with default features."
-            exit 1
-          fi
+          features=$(cargo tree -p rtc --all-features -e normal,features -i rustls --depth 1 --prefix none)
+          echo "$features"
+          grep -q 'rustls feature "std"' <<<"$features"
+          ! grep -E 'rustls feature "(ring|aws[-_]lc[-_]rs|fips|default)"' <<<"$features"
 
   workspace_provider_matrix:
     name: Workspace (${{ matrix.name }})
@@ -357,15 +348,6 @@ jobs:
       # The flags also cover a crate whose manifest does not take the workspace's lints.
       - name: Every public struct and enum is `#[non_exhaustive]`
         run: cargo clippy --workspace --all-features -- -D clippy::exhaustive_structs -D clippy::exhaustive_enums
-      - name: No new clippy warnings with TURN over TLS
-        shell: bash
-        run: |
-          cargo clippy --color never --workspace --all-targets 2>&1 | { grep -E '^ *--> ' || true; } | sort > clippy-default.txt
-          cargo clippy --color never --workspace --all-targets --features rtc/turn-tls-test-support,turn/tls-test-support 2>&1 | { grep -E '^ *--> ' || true; } | sort > clippy-tls.txt
-          if comm -13 clippy-default.txt clippy-tls.txt | grep . ; then
-            echo "clippy reports warnings with the TURN over TLS features that the default build does not."
-            exit 1
-          fi
       - name: Check formating
         uses: actions-rs/cargo@v1
         with:
