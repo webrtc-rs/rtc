@@ -212,6 +212,16 @@ impl MediaEngineHeaderExtension {
             true
         }
     }
+
+    /// Allows `direction` too. `None` is all directions.
+    fn allow_direction(&mut self, direction: Option<RTCRtpTransceiverDirection>) {
+        self.allowed_direction = self.allowed_direction.zip(direction).map(|(a, b)| {
+            RTCRtpTransceiverDirection::from_send_recv(
+                a.has_send() || b.has_send(),
+                a.has_recv() || b.has_recv(),
+            )
+        });
+    }
 }
 
 /// A header extension that was negotiated, from [`MediaEngine::get_header_extension_id`].
@@ -658,6 +668,9 @@ impl MediaEngine {
     /// set to `None` it matches all directions. The `SendRecv` direction would match all transceiver
     /// directions apart from `Inactive`. Inactive only matches inactive.
     ///
+    /// If the extension is already registered, the direction is added to the one it has: `Sendonly` and
+    /// `Recvonly` together are `Sendrecv`. An extension has one direction for audio and video together.
+    ///
     /// # Errors
     ///
     /// - [`Error::ErrRegisterHeaderExtensionInvalidDirection`] if `allowed_direction` is
@@ -683,14 +696,20 @@ impl MediaEngine {
                 .iter_mut()
                 .find(|ext| ext.uri == extension.uri)
             {
-                Some(ext) => ext,
+                Some(ext) => {
+                    ext.allow_direction(allowed_direction);
+                    ext
+                }
                 None => {
                     // We have registered too many extensions
                     if self.header_extensions.len() > VALID_EXT_IDS.end as usize {
                         return Err(Error::ErrRegisterHeaderExtensionNoFreeID);
                     }
-                    self.header_extensions
-                        .push(MediaEngineHeaderExtension::default());
+                    self.header_extensions.push(MediaEngineHeaderExtension {
+                        uri: extension.uri,
+                        allowed_direction,
+                        ..Default::default()
+                    });
 
                     // Unwrap is fine because we just pushed
                     self.header_extensions.last_mut().unwrap()
@@ -703,9 +722,6 @@ impl MediaEngine {
         } else if typ == RtpCodecKind::Video {
             ext.is_video = true;
         }
-
-        ext.uri = extension.uri;
-        ext.allowed_direction = allowed_direction;
 
         Ok(())
     }
@@ -1568,5 +1584,40 @@ mod header_extension_test {
             uri: ::sdp::extmap::SDES_RTP_STREAM_ID_URI.to_owned(),
         };
         assert_eq!(media_engine.get_header_extension_id(other), None);
+    }
+
+    #[test]
+    fn registering_an_extension_again_adds_its_direction() {
+        use RTCRtpTransceiverDirection::*;
+
+        for (first, second, sends, receives) in [
+            (Some(Sendonly), Some(Sendonly), true, false),
+            (Some(Recvonly), Some(Recvonly), false, true),
+            (Some(Sendonly), Some(Recvonly), true, true),
+            (Some(Recvonly), Some(Sendonly), true, true),
+            (Some(Sendrecv), Some(Recvonly), true, true),
+            (None, Some(Recvonly), true, true),
+            (Some(Sendonly), None, true, true),
+        ] {
+            let mut media_engine = MediaEngine::default();
+            for direction in [first, second] {
+                media_engine
+                    .register_header_extension(
+                        RTCRtpHeaderExtensionCapability {
+                            uri: ::sdp::extmap::TRANSPORT_CC_URI.to_owned(),
+                        },
+                        RtpCodecKind::Video,
+                        direction,
+                    )
+                    .unwrap();
+            }
+            let is_listed = |direction| {
+                let parameters =
+                    media_engine.get_rtp_parameters_by_kind(RtpCodecKind::Video, direction);
+                !parameters.header_extensions.is_empty()
+            };
+            assert_eq!(sends, is_listed(Sendonly), "{first:?}, {second:?}");
+            assert_eq!(receives, is_listed(Recvonly), "{first:?}, {second:?}");
+        }
     }
 }

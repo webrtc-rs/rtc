@@ -29,7 +29,7 @@
 //! | `TwccSender` | numbers every departing packet, before the history keys on it |
 //! | `Pacer` | gates departures; everything that generates a packet is on its application side |
 //! | `NackResponder` | its retransmissions are paced, numbered and recorded |
-//! | `FecEncoder` | so are its repair packets, and retransmissions do not break up its blocks |
+//! | `FecEncoder` | so are its repair packets, and retransmissions do not break up its blocks; the size of the header is fixed from here on |
 //! | `TwccReceiver`, `Rfc8888`, `ReceiverReport` | **arrival recorders — before anything adds, removes or delays a packet** |
 //! | `FecDecoder` | recovery before anything looks for loss |
 //! | `RtxReceiver` | a retransmission takes its place in the stream |

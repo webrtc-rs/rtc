@@ -66,8 +66,8 @@ struct LocalStream {
 /// decided what actually leaves and before the history records it — a retransmission is a separate
 /// transmission and gets its own number.
 ///
-/// A FEC encoder has protected the packet by then, and has to know that the header gets longer: use
-/// [`FlexFec03SendBuilder::with_twcc_sender`](crate::FlexFec03SendBuilder::with_twcc_sender).
+/// A FEC encoder has protected the packet by then. It has added the extension with zeros, and they are
+/// overwritten here, so the header keeps its size.
 ///
 /// [`draft-holmer-rmcat-transport-wide-cc-extensions-01`]: http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01
 #[derive(Default)]

@@ -167,6 +167,11 @@ pub struct StreamInfo {
     ///
     /// Contains the list of header extensions that can be used with this stream,
     /// such as TWCC sequence numbers, audio levels, or video orientation.
+    ///
+    /// `rtc` leaves out those that are not registered for the direction of the stream: a local stream
+    /// has those for sending, and a remote stream has those for receiving. If a local stream has TWCC,
+    /// [`FlexFec03SendInterceptor`](crate::FlexFec03SendInterceptor) reserves the space for the number,
+    /// and [`TwccSenderInterceptor`](crate::TwccSenderInterceptor) writes it.
     pub rtp_header_extensions: Vec<RTPHeaderExtension>,
 
     /// MIME type of the codec (e.g., "video/VP8", "audio/opus").

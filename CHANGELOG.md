@@ -205,6 +205,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** `SettingEngineBuilder::with_ice_timeouts` is replaced by `with_ice_disconnected_timeout`,
   `with_ice_failed_timeout` and `with_ice_keepalive_interval`. The three arguments were easy to swap. The
   docs of all setters that take an `Option` say what `None` means.
+- `configure_twcc_receiver_only`, which is one of the default interceptors, and `configure_twcc_sender_only`
+  register the header extension of TWCC for that direction only. So with the defaults, a media section that
+  only sends has no `a=extmap` line for it. `MediaEngine::register_header_extension` adds the direction to
+  that of an extension that is already registered. It replaced it.
+- `RTCRtpSender::write_rtp` leaves out header extensions that are not negotiated for sending, as those of a packet
+  forwarded from another connection. It refused such a packet with `Error::ErrHeaderExtensionNotFound`.
 - **BREAKING:** `MediaEngine::get_header_extension_id` returns an `Option<NegotiatedHeaderExtension>`, which is
   `None` if the extension was not negotiated. It returned `(0, false, false)`.
 - **BREAKING:** `configure_nack` and `configure_rtcp_reports` return a `Result<Registry>`, as the other
@@ -527,9 +533,10 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 - `JitterBufferInterceptor` puts a packet recovered by RTX in its place. It released the packet out of
   order.
 - FlexFEC rebuilds a packet with the right payload when `TwccSenderInterceptor` numbers the packets
-  after they are protected ([#438](https://github.com/webrtc-rs/rtc/issues/438)). This needs
-  `FlexFec03SendBuilder::with_twcc_sender`. Repair packets
-  cover the header extensions that are written as a packet is sent as zero, and
+  after they are protected ([#438](https://github.com/webrtc-rs/rtc/issues/438)). If the number is
+  negotiated for sending, `FlexFec03SendInterceptor` adds its extension with zeros, which are
+  overwritten later. Any other interceptor that adds an extension belongs on the application side of
+  `Slot::FecEncoder`. Repair packets cover the header extensions that are written as a packet is sent as zero, and
   `FlexFec03ReceiveInterceptor` takes them as zero, as libwebrtc does.
 - `TwccReceiverInterceptor`, `Rfc8888Interceptor` and `ReceiverReportInterceptor` report FlexFEC repair
   packets as received, and no longer report packets as received that were lost and rebuilt by FEC

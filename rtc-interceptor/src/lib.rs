@@ -28,8 +28,8 @@
 //! | [`FlexFec03SendInterceptor`] | Adds FlexFEC repair packets to outgoing media |
 //! | [`FlexFec03ReceiveInterceptor`] | Rebuilds lost packets from received repair packets |
 //!
-//! In a chain with a [`TwccSenderInterceptor`], build the FEC encoder with
-//! [`FlexFec03SendBuilder::with_twcc_sender`].
+//! An interceptor that adds a header extension belongs on the application side of
+//! [`FlexFec03SendInterceptor`]. The transport-wide sequence number is taken care of.
 //!
 //! ## TWCC (Transport Wide Congestion Control)
 //!
@@ -246,8 +246,9 @@
 //! ready — from [`handle_timeout`](sansio::Protocol::handle_timeout), say. They leave through
 //! `poll_*` and continue through every interceptor ahead.
 //!
-//! An interceptor that adds a header extension to outbound packets, or resizes one, belongs on the
-//! application side of [`Slot::FecEncoder`]. The encoder protects the header as it is at that point.
+//! An interceptor that adds a header extension to outbound packets, or removes or resizes one, belongs
+//! on the application side of [`Slot::FecEncoder`]. The encoder protects the header as it is at that
+//! point. After it, an extension may only be overwritten with a value of the same size.
 
 #![warn(rust_2018_idioms)]
 #![warn(missing_docs)]

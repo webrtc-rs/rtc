@@ -163,15 +163,15 @@ let chain = Registry::new()
     .unwrap();
 ```
 
-The sender adds the number after a FEC encoder has protected the packet. If the chain has one, build it with
-`FlexFec03SendBuilder::with_twcc_sender`. Otherwise a receiver rebuilds lost packets with a wrong payload:
+The sender writes the number after a FEC encoder has protected the packet. The encoder has added the extension with
+zeros before, so the size of the header does not change. There is nothing to configure for it:
 
 ```rust
 use rtc_interceptor::{FlexFec03SendBuilder, Registry, Slot, TwccSenderBuilder};
 
 let chain = Registry::new()
     .with(Slot::TwccSender, TwccSenderBuilder::new().build())
-    .with(Slot::FecEncoder, FlexFec03SendBuilder::new().with_twcc_sender().build())
+    .with(Slot::FecEncoder, FlexFec03SendBuilder::new().build())
     .build()
     .unwrap();
 ```
@@ -203,6 +203,10 @@ Receiver Side:
            Generates TWCC feedback
            on timeout
 ```
+
+Both only act on streams whose `StreamInfo::rtp_header_extensions` has the TWCC extension. In `rtc`,
+`configure_twcc_sender_only` registers it for sending, `configure_twcc_receiver_only` for receiving, and
+`configure_twcc` for both.
 
 ### Key Components
 

@@ -428,7 +428,7 @@ fn a_packet_is_recovered_as_it_was_sent() {
     const MID: u8 = 3;
     const VIDEO_TIMING: u8 = 4;
 
-    let info = StreamInfo::default()
+    let with_twcc = StreamInfo::default()
         .with_ssrc(MEDIA_SSRC)
         .with_ssrc_fec(REPAIR_SSRC)
         .with_payload_type(96)
@@ -457,6 +457,10 @@ fn a_packet_is_recovered_as_it_was_sent() {
             })
             .to_vec(),
         );
+    let mut without_twcc = with_twcc.clone();
+    without_twcc
+        .rtp_header_extensions
+        .retain(|extension| extension.id != u16::from(TWCC));
     let tagged = |packet| {
         TaggedPacket::new(
             Instant::now(),
@@ -469,21 +473,35 @@ fn a_packet_is_recovered_as_it_was_sent() {
         other => panic!("{other:?}"),
     };
 
-    for (has_twcc_sender, has_extensions) in
-        [(false, false), (false, true), (true, false), (true, true)]
-    {
-        let context = format!("TWCC sender: {has_twcc_sender}, extensions: {has_extensions}");
-        let mut encoder = FlexFec03SendBuilder::new()
+    // TWCC is negotiated for sending, there is a TWCC sender, and the application adds extensions.
+    for (is_negotiated, has_twcc_sender, has_extensions) in [
+        (false, false, false),
+        (false, false, true),
+        (false, true, true),
+        (true, false, false),
+        (true, false, true),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let context = format!(
+            "TWCC negotiated: {is_negotiated}, TWCC sender: {has_twcc_sender}, \
+             extensions: {has_extensions}"
+        );
+        let info = if is_negotiated {
+            &with_twcc
+        } else {
+            &without_twcc
+        };
+        let encoder = FlexFec03SendBuilder::new()
             .with_num_media_packets(5)
             .with_num_fec_packets(1);
         let mut registry = Registry::new();
         if has_twcc_sender {
-            encoder = encoder.with_twcc_sender();
             registry = registry.with(Slot::TwccSender, TwccSenderBuilder::new().build());
         }
         registry = registry.with(Slot::FecEncoder, encoder.build());
         let mut sender = registry.build().unwrap();
-        sender.bind_local_stream(&info);
+        sender.bind_local_stream(info);
         // The first block moves the transport-wide numbers away from zero.
         for (i, mut packet) in block(995, 10).into_iter().enumerate() {
             if has_extensions {
@@ -504,11 +522,9 @@ fn a_packet_is_recovered_as_it_was_sent() {
             .iter()
             .find(|packet| packet.header.sequence_number == 1002)
             .unwrap();
-        assert_eq!(
-            has_twcc_sender,
-            lost.header.get_extension(TWCC).is_some(),
-            "{context}"
-        );
+        // It is the eighth media packet. The repair stream is not bound here, so it has no numbers.
+        let number = is_negotiated.then(|| vec![0, if has_twcc_sender { 7 } else { 0 }].into());
+        assert_eq!(number, lost.header.get_extension(TWCC), "{context}");
         let arrived = || sent.iter().filter(|packet| *packet != lost).cloned();
 
         // A receiver of ours, and one that takes the extensions as they come.
@@ -517,7 +533,7 @@ fn a_packet_is_recovered_as_it_was_sent() {
             .with(Slot::TwccReceiver, TwccReceiverBuilder::new().build())
             .build()
             .unwrap();
-        receiver.bind_remote_stream(&info);
+        receiver.bind_remote_stream(info);
         for packet in arrived() {
             receiver.handle_read(tagged(packet)).unwrap();
         }
@@ -556,4 +572,66 @@ fn a_packet_is_recovered_as_it_was_sent() {
         other.header.extensions = expected.header.extensions.clone();
         assert_eq!(expected, other, "{context}");
     }
+}
+
+/// After FEC has protected a packet, an extension may still be overwritten with a value of the same
+/// size. The encoder keeps a transport-wide number that the application has written itself.
+#[test]
+fn an_extension_may_be_overwritten_after_fec() {
+    use rtc_interceptor::{
+        AttributedPacket, FlexFec03SendBuilder, Interceptor, Packet, RTPHeaderExtension, Registry,
+        Slot, StreamInfo, TaggedPacket,
+    };
+    use sansio::Protocol;
+    use std::time::Instant;
+
+    const TWCC: u8 = 1;
+    const OWN: u8 = 2;
+
+    let info = StreamInfo::default()
+        .with_ssrc(MEDIA_SSRC)
+        .with_ssrc_fec(REPAIR_SSRC)
+        .with_payload_type(96)
+        .with_payload_type_fec(REPAIR_PT)
+        .with_rtp_header_extensions(vec![
+            RTPHeaderExtension::default()
+                .with_uri(crate::twcc::TRANSPORT_CC_URI.to_owned())
+                .with_id(TWCC.into()),
+        ]);
+    let encoder = FlexFec03SendBuilder::new()
+        .with_num_media_packets(5)
+        .with_num_fec_packets(1);
+    let mut sender = Registry::new()
+        .with(Slot::FecEncoder, encoder.build())
+        .build()
+        .unwrap();
+    sender.bind_local_stream(&info);
+
+    let mut sent = Vec::new();
+    for mut packet in block(1000, 5) {
+        packet
+            .header
+            .set_extension(TWCC, vec![1, 2].into())
+            .unwrap();
+        packet.header.set_extension(OWN, vec![0; 4].into()).unwrap();
+        let packet = AttributedPacket::new(Packet::Rtp(packet));
+        let packet = TaggedPacket::new(Instant::now(), Default::default(), packet);
+        sender.handle_write(packet).unwrap();
+    }
+    while let Some(packet) = sender.poll_write() {
+        let Packet::Rtp(mut packet) = packet.message.packet else {
+            panic!("only RTP was sent");
+        };
+        if packet.header.ssrc == MEDIA_SSRC {
+            assert_eq!(Some(vec![1, 2].into()), packet.header.get_extension(TWCC));
+            packet.header.set_extension(OWN, vec![7; 4].into()).unwrap();
+        }
+        sent.push(packet);
+    }
+
+    let lost = sent.remove(2);
+    let mut decoder = FlexFec03Decoder::new(REPAIR_SSRC, MEDIA_SSRC);
+    let recovered: Vec<_> = sent.into_iter().flat_map(|p| decoder.decode(p)).collect();
+    assert_eq!(1, recovered.len());
+    assert_eq!(lost.payload, recovered[0].payload);
 }
