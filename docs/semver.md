@@ -58,11 +58,9 @@ with `SettingEngineBuilder::with_ice_sped`, which is covered.
 No other public item names a type of `rustls` or `rcgen`. `CertificateDer` is from `rustls-pki-types`, which is
 at 1.x.
 
-**The feature `test-support` of `rtc-crypto`**, and all that it adds. It is for the tests of a crypto provider.
-
 ## Features
 
-The other Cargo features are part of the API. A new one is a minor change. Removing one, or taking one out of the
+The Cargo features are part of the API. A new one is a minor change. Removing one, or taking one out of the
 default features, is a breaking change.
 
 | Crate | Features |

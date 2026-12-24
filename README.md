@@ -123,8 +123,8 @@ rtc = { version = "0.22.0-alpha.2", default-features = false, features = ["crypt
 There is **no process-global provider to install**. The provider is selected per peer connection through
 `SettingEngineBuilder::with_crypto_provider`, so two peer connections in one process may use different ones. Applications
 needing OpenSSL, a FIPS-validated module, an HSM, or a platform backend can implement the public traits themselves and
-validate the result against the bundled conformance suite (`rtc_crypto::conformance::assert_provider`, behind the
-`test-support` feature).
+test the result with a copy of the conformance suite of the built-in providers
+([`rtc-crypto/tests/support/conformance.rs`](rtc-crypto/tests/support/conformance.rs)).
 
 [`RTCCryptoProvider`]: https://docs.rs/rtc-crypto
 

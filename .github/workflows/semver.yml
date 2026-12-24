@@ -23,7 +23,7 @@ jobs:
       - name: Install cargo-semver-checks
         run: cargo install cargo-semver-checks --locked
 
-      # The features of the stability policy, see docs/semver.md. The one for tests is left out.
+      # The features of the stability policy, see docs/semver.md.
       - name: Check the crates with a choice of crypto provider
         if: ${{ !cancelled() }}
         run: |

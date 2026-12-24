@@ -117,13 +117,13 @@ jobs:
       matrix:
         include:
           - name: default
-            args: --features test-support
+            args: ""
           - name: ring
-            args: --no-default-features --features crypto-ring,test-support
+            args: --no-default-features --features crypto-ring
           - name: aws-lc-rs
-            args: --no-default-features --features crypto-aws-lc-rs,test-support
+            args: --no-default-features --features crypto-aws-lc-rs
           - name: ring + aws-lc-rs
-            args: --no-default-features --features crypto-ring,crypto-aws-lc-rs,test-support
+            args: --no-default-features --features crypto-ring,crypto-aws-lc-rs
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -139,7 +139,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test downstream-style provider
-        run: cargo test --package rtc-crypto --no-default-features --features test-support --test custom_provider --verbose
+        run: cargo test --package rtc-crypto --no-default-features --test custom_provider --verbose
       - name: Verify publishable package
         run: cargo package --package rtc-crypto --no-default-features
 

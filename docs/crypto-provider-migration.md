@@ -380,13 +380,16 @@ let setting_engine = SettingEngineBuilder::new()
     .build();
 ```
 
-Validate it against the same conformance suite the built-ins use:
+Test it with the conformance suite of the built-in providers. Copy
+[`rtc-crypto/tests/support/conformance.rs`](../rtc-crypto/tests/support/conformance.rs) into your tests; it uses only
+the public API:
 
 ```rust
-// Cargo.toml: rtc-crypto = { version = "0.22.0-alpha.2", features = ["test-support"] }
+mod conformance;
+
 #[test]
 fn my_provider_conforms() {
-    rtc_crypto::conformance::assert_provider(&MyProvider::new());
+    conformance::assert_provider(&MyProvider::new());
 }
 ```
 
@@ -402,7 +405,7 @@ optional: the suite tests them when `supports` reports them.
 
 The suite covers RFC known-answer vectors, round trips, tag-length and nonce-length validation,
 and unsupported-algorithm reporting. `cargo test --package rtc-crypto --no-default-features
---features test-support --test custom_provider` shows a complete downstream-style provider built
+--test custom_provider` shows a complete downstream-style provider built
 with no built-in enabled.
 
 Report unsupported algorithms honestly through `RTCCrypto::supports` — negotiation intersects
@@ -439,4 +442,4 @@ alternate AES-CTR path inside SRTP only and never implemented the full provider 
 keeping the names would imply a completeness that did not exist.
 
 An OpenSSL backend can return as a complete `RTCCryptoProvider` — in an application or a separate
-crate — that passes the public conformance suite. No `rtc` change is required to enable that.
+crate — that passes the conformance suite. No `rtc` change is required to enable that.

@@ -133,9 +133,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RTCCrypto` operations trait and an `RTCRandom` CSPRNG. Two built-in providers ship,
   `RingProvider` and `AwsLcRsProvider`, and applications can supply their own — for OpenSSL, a
   FIPS-validated module, an HSM, or a platform backend — by implementing the public traits. A
-  reusable conformance suite (`rtc_crypto::conformance::assert_provider`, behind the
-  `test-support` feature) validates any implementation against the same RFC vectors the built-ins
-  pass.
+  conformance suite, the file `rtc-crypto/tests/support/conformance.rs`, tests any implementation against
+  the same RFC vectors the built-ins pass.
 - `SettingEngineBuilder::with_crypto_provider` selects the provider per peer connection. Two peer
   connections in one process may use different providers. There is no process-global provider to
   install.
@@ -432,6 +431,8 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 - **BREAKING:** The Cargo features `turn-tls` and `turn-tls-test-support` of rtc, and `tls` and `tls-test-support` of
   rtc-turn. TURN over TLS is always there. Remove them from `features`.
+- **BREAKING:** The Cargo feature `test-support` of rtc-crypto, with the module `conformance` it opened. To test your
+  own provider, copy `rtc-crypto/tests/support/conformance.rs` into your tests.
 - **BREAKING:** The Cargo feature `bench` of rtc-sctp, with the module `fuzzing` it opened. There is a benchmark now,
   `cargo bench --package rtc-sctp`.
 - **BREAKING:** The Cargo features `ifaces`, `marshal` and `replay` of rtc-shared, whose modules are always there
