@@ -188,7 +188,7 @@ impl HevcPayloader {
     }
 
     fn emit(nalu: &Bytes, mtu: usize, payloads: &mut Vec<Bytes>) {
-        if nalu.is_empty() {
+        if nalu.len() < NAL_HEADER_SIZE {
             return;
         }
         let payload_header = H265NALUHeader::new(nalu[0], nalu[1]);

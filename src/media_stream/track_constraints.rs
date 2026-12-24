@@ -237,3 +237,28 @@ pub struct MediaTrackConstraints {
     /// See [advanced](https://www.w3.org/TR/mediacapture-streams/#dfn-advanced).
     advanced: Vec<MediaTrackConstraintSet>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media_stream::MediaStreamTrack;
+    use crate::rtp_transceiver::rtp_sender::RtpCodecKind;
+
+    #[test]
+    fn applying_no_constraints_removes_them() {
+        let mut track = MediaStreamTrack::new(
+            "stream".to_owned(),
+            "track".to_owned(),
+            "label".to_owned(),
+            RtpCodecKind::Video,
+            vec![],
+        );
+        track.apply_constraints(Some(MediaTrackConstraints {
+            advanced: vec![MediaTrackConstraintSet::default()],
+            ..Default::default()
+        }));
+        assert_eq!(track.get_constraints().advanced.len(), 1);
+        track.apply_constraints(None);
+        assert!(track.get_constraints().advanced.is_empty());
+    }
+}

@@ -43,7 +43,7 @@ providers.
 
 **No library code resolves a default provider.** `crypto::default_provider()` is called in exactly
 one place in the workspace — peer-connection construction, where the application either supplied
-one via `SettingEngine::set_crypto_provider` or gets the feature-selected built-in. Everything
+one via `SettingEngineBuilder::with_crypto_provider` or gets the feature-selected built-in. Everything
 below that receives an `Arc<dyn RTCCryptoProvider>` from its caller.
 
 This is why the `*_with_provider` constructor pairs are gone. Each had a default-resolving sibling
@@ -53,7 +53,7 @@ provider:
 
 | Before | Now |
 |---|---|
-| `Context::new(key, salt, profile, a, b)` | `Context::new(key, salt, profile, a, b, provider)` |
+| `Context::new(key, salt, profile, a, b)` | `Context::new(key, salt, profile, provider.crypto())`, then `with_srtp_replay_protection(a)` and `with_srtcp_replay_protection(b)` |
 | `Context::new_with_provider(…)` | (folded into `new`) |
 | `Client::new(config)` | `Client::new(config, provider)` |
 | `Agent::new(config)` | `Agent::new(config, provider)` |
@@ -61,7 +61,7 @@ provider:
 | `Certificate::from_pem(pem)` | `Certificate::from_pem(pem, provider)` |
 | `RTCCertificate::from_pem(pem)` | `RTCCertificate::from_pem(pem, provider)` |
 | `RTCCertificate::get_fingerprints()` | `get_fingerprints(provider) -> Result<…>` |
-| `MessageIntegrity::new_short_term_integrity(pw)` | `…(pw, provider)` |
+| `MessageIntegrity::new_short_term_integrity(pw)` | `MessageIntegrity::new_short_term_integrity_with_provider(pw, provider)` |
 
 `Default` impls that resolved a provider are removed rather than reworked, because `Default` has
 nowhere to accept one. `HandshakeConfig`, `rtc_dtls::State`, `Agent`, and `RTCDtlsTransport` are
@@ -184,11 +184,12 @@ cloned into DTLS, SRTP, STUN, certificate, and fingerprint state.
 
 ```rust
 use std::sync::Arc;
-use rtc::peer_connection::configuration::setting_engine::SettingEngine;
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc_crypto::providers::AwsLcRsProvider;
 
-let mut setting_engine = SettingEngine::default();
-setting_engine.set_crypto_provider(Arc::new(AwsLcRsProvider::new()));
+let setting_engine = SettingEngineBuilder::new()
+    .with_crypto_provider(Arc::new(AwsLcRsProvider::new()))
+    .build();
 ```
 
 Omitting the call keeps the feature-selected default, so existing code needs no change.
@@ -374,13 +375,15 @@ impl RTCCryptoProvider for MyProvider {
     fn random(&self) -> &dyn RTCRandom { &self.random }
 }
 
-setting_engine.set_crypto_provider(Arc::new(MyProvider { /* … */ }));
+let setting_engine = SettingEngineBuilder::new()
+    .with_crypto_provider(Arc::new(MyProvider { /* … */ }))
+    .build();
 ```
 
 Validate it against the same conformance suite the built-ins use:
 
 ```rust
-// Cargo.toml: rtc-crypto = { version = "0.21", features = ["test-support"] }
+// Cargo.toml: rtc-crypto = { version = "0.22.0-alpha.1", features = ["test-support"] }
 #[test]
 fn my_provider_conforms() {
     rtc_crypto::conformance::assert_provider(&MyProvider::new());

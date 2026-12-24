@@ -982,3 +982,19 @@ fn test_h265_packet_real() -> Result<()> {
 
     Ok(())
 }
+
+/// The NAL unit header has two bytes (RFC 7798 section 1.1.4), so there is nothing to send of a
+/// shorter unit.
+#[test]
+fn test_h265_payload_skips_a_truncated_nal() -> Result<()> {
+    let whole = [0x40, 0x01, 0xAA];
+    for truncated in [&[0x40][..], &[0, 0, 1, 0x40], &[0, 0, 0, 1, 0x40]] {
+        let payloads =
+            HevcPayloader::default().payload(1200, &Bytes::copy_from_slice(truncated))?;
+        assert!(payloads.is_empty(), "{truncated:x?} gave {payloads:x?}");
+    }
+    let mixed = [&[0, 0, 0, 1, 0x40, 0, 0, 0, 1][..], &whole].concat();
+    let payloads = HevcPayloader::default().payload(1200, &Bytes::from(mixed))?;
+    assert_eq!(payloads, [Bytes::copy_from_slice(&whole)]);
+    Ok(())
+}
