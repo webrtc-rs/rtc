@@ -158,3 +158,59 @@ fn test_generic_fmtp_compare_mime_type_case_mismatch() {
         "fmtp lines should match even if they use different casing"
     );
 }
+
+#[test]
+fn test_generic_fmtp_parse_ignores_a_stray_separator() {
+    let tests: Vec<(&str, &str, Box<dyn Fmtp>)> = vec![
+        (
+            "TrailingSeparator",
+            "key-name=value;",
+            Box::new(GenericFmtp {
+                mime_type: "generic".to_owned(),
+                parameters: [("key-name".to_owned(), "value".to_owned())]
+                    .iter()
+                    .cloned()
+                    .collect(),
+            }),
+        ),
+        (
+            "EmptyParameterBetweenSeparators",
+            "key1=value1;;key2=value2",
+            Box::new(GenericFmtp {
+                mime_type: "generic".to_owned(),
+                parameters: [
+                    ("key1".to_owned(), "value1".to_owned()),
+                    ("key2".to_owned(), "value2".to_owned()),
+                ]
+                .iter()
+                .cloned()
+                .collect(),
+            }),
+        ),
+        (
+            "EmptyLine",
+            "",
+            Box::new(GenericFmtp {
+                mime_type: "generic".to_owned(),
+                parameters: HashMap::new(),
+            }),
+        ),
+    ];
+
+    for (name, input, expected) in tests {
+        let f = parse("generic", input);
+        assert_eq!(&f, &expected, "{name} failed");
+    }
+}
+
+#[test]
+fn test_generic_fmtp_equal_ignores_a_stray_separator() {
+    // A stray `;` describes no parameter, so two otherwise identical lists are equal.
+    let a = parse("audio/foo", "mode=Wideband;");
+    assert!(a.equal(&*parse("audio/foo", "mode=Wideband")));
+    assert!(parse("audio/foo", "mode=Wideband;;").equal(&*parse("audio/foo", "mode=Wideband")));
+
+    // An empty fmtp line describes no parameters at all, and is not equal to one that has any.
+    assert!(parse("audio/foo", "").equal(&*parse("audio/foo", "")));
+    assert!(!parse("audio/foo", "").equal(&*parse("audio/foo", "mode=Wideband")));
+}
