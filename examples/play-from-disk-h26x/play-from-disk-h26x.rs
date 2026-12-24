@@ -43,6 +43,7 @@ use std::{
 use tokio::net::UdpSocket;
 use tokio::sync::{
     Notify,
+    futures::OwnedNotified,
     mpsc::{Receiver, Sender, channel},
 };
 
@@ -327,8 +328,10 @@ async fn run(
     let (message_tx, mut message_rx) = channel::<(RTCRtpSenderId, rtp::Packet)>(8);
     let (_event_tx, mut event_rx) = channel::<RTCEvent>(8);
     let notify_tx = Arc::new(Notify::new());
-    let video_notify_rx = notify_tx.clone();
-    let audio_notify_rx = notify_tx.clone();
+    // Created before the tasks start, so that a task which is still opening its file when the
+    // connection is established does not miss it.
+    let video_connected = notify_tx.clone().notified_owned();
+    let audio_connected = notify_tx.clone().notified_owned();
 
     // Spawn video streaming task
     let (video_done_tx, mut video_done_rx) = channel::<()>(1);
@@ -343,7 +346,7 @@ async fn run(
                 (ssrc, codec),
                 video_file_name,
                 video_sender_id,
-                video_notify_rx,
+                video_connected,
                 video_done_tx,
                 video_message_tx,
                 is_hevc,
@@ -370,7 +373,7 @@ async fn run(
                 (ssrc, codec),
                 audio_file_name,
                 audio_sender_id,
-                audio_notify_rx,
+                audio_connected,
                 audio_done_tx,
                 audio_message_tx,
             )
@@ -528,13 +531,13 @@ async fn stream_video(
     (ssrc, codec): (SSRC, RTCRtpCodecParameters),
     video_file_name: String,
     video_sender_id: RTCRtpSenderId,
-    video_notify_rx: Arc<Notify>,
+    video_connected: OwnedNotified,
     video_done_tx: Sender<()>,
     video_message_tx: Sender<(RTCRtpSenderId, rtp::Packet)>,
     is_hevc: bool,
 ) -> Result<()> {
     // Wait for connection established
-    video_notify_rx.notified().await;
+    video_connected.await;
 
     println!("play video from disk file {video_file_name}");
 
@@ -598,7 +601,7 @@ async fn stream_audio(
     (ssrc, codec): (SSRC, RTCRtpCodecParameters),
     audio_file_name: String,
     audio_sender_id: RTCRtpSenderId,
-    audio_notify_rx: Arc<Notify>,
+    audio_connected: OwnedNotified,
     audio_done_tx: Sender<()>,
     audio_message_tx: Sender<(RTCRtpSenderId, rtp::Packet)>,
 ) -> Result<()> {
@@ -614,7 +617,7 @@ async fn stream_audio(
     };
 
     // Wait for connection established
-    audio_notify_rx.notified().await;
+    audio_connected.await;
 
     println!("play audio from disk file {audio_file_name}");
 
