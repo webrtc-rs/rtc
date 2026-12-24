@@ -130,6 +130,9 @@ pub enum Slot {
     /// **Why here — a generator, so on the application side of the pacer.** Its repair packets are
     /// real bytes and are metered, numbered and recorded like any other. It is on the application
     /// side of the NACK responder too, so that retransmissions do not break up its blocks.
+    ///
+    /// The packets are protected before [`Slot::TwccSender`] numbers them. If there is a TWCC sender,
+    /// use [`FlexFec03SendBuilder::with_twcc_sender`](crate::FlexFec03SendBuilder::with_twcc_sender).
     FecEncoder,
     /// `TwccReceiverInterceptor` — reports arrival times to the **remote** sender's congestion
     /// controller.

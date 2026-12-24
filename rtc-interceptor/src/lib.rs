@@ -28,6 +28,9 @@
 //! | [`FlexFec03SendInterceptor`] | Adds FlexFEC repair packets to outgoing media |
 //! | [`FlexFec03ReceiveInterceptor`] | Rebuilds lost packets from received repair packets |
 //!
+//! In a chain with a [`TwccSenderInterceptor`], build the FEC encoder with
+//! [`FlexFec03SendBuilder::with_twcc_sender`].
+//!
 //! ## TWCC (Transport Wide Congestion Control)
 //!
 //! | Interceptor | Description |

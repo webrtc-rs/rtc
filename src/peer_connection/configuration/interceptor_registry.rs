@@ -406,6 +406,12 @@ pub fn configure_simulcast_extension_headers(media_engine: &mut MediaEngine) -> 
 /// Use full TWCC when you need bandwidth estimation in both directions,
 /// such as in a two-way video call where both peers send media.
 ///
+/// # With FlexFEC
+///
+/// If the chain also has a FlexFEC encoder, build it with
+/// [`with_twcc_sender`](interceptor::FlexFec03SendBuilder::with_twcc_sender). Otherwise a receiver
+/// rebuilds lost packets with a wrong payload.
+///
 /// # Parameters
 ///
 /// * `registry` - The interceptor registry to configure
@@ -481,6 +487,12 @@ pub fn configure_twcc(registry: Registry, media_engine: &mut MediaEngine) -> Res
 /// - You are sending media but not receiving (e.g., streaming/broadcasting)
 /// - The remote peer handles feedback generation
 /// - You want to minimize local processing overhead
+///
+/// # With FlexFEC
+///
+/// If the chain also has a FlexFEC encoder, build it with
+/// [`with_twcc_sender`](interceptor::FlexFec03SendBuilder::with_twcc_sender). Otherwise a receiver
+/// rebuilds lost packets with a wrong payload.
 ///
 /// # Parameters
 ///
@@ -665,6 +677,12 @@ const PACER_MAX_QUEUE_TIME: Duration = Duration::from_secs(2);
 /// The pacer sends a queue at up to 2.5 times the estimate, so that a keyframe does not hold up the
 /// frames after it, and holds no packet longer than 2 s. Audio is not queued. For other values, put
 /// your own pacer at [`Slot::Pacer`] afterwards.
+///
+/// # With FlexFEC
+///
+/// With [`CongestionFeedback::Twcc`], if the chain also has a FlexFEC encoder, build it with
+/// [`with_twcc_sender`](interceptor::FlexFec03SendBuilder::with_twcc_sender). Otherwise a receiver
+/// rebuilds lost packets with a wrong payload.
 ///
 /// # Not a default (D6)
 ///
