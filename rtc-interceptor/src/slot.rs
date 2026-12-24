@@ -52,8 +52,10 @@ use std::fmt;
 /// * *It repairs or recovers inbound packets.* Put it on the application side of
 ///   [`Slot::ReceiverReport`], the last one that reports what arrived, and on the wire side of
 ///   [`Slot::NackGenerator`], which would otherwise ask for them again.
-/// * *It adds a header extension to outbound packets, or resizes one.* Put it on the application side
-///   of [`Slot::FecEncoder`], or the packet that is sent is not the one that FEC protects.
+/// * *It adds a header extension to outbound packets, or removes or resizes one.* Put it on the
+///   application side of [`Slot::FecEncoder`], or the packet that is sent is not the one that FEC
+///   protects. If the value is only known closer to the wire, add zeros there, and overwrite them
+///   with a value of the same size.
 /// * *It only observes, and emits nothing.* Nothing pins it.
 ///
 /// Nothing checks these rules for an interceptor of your own.

@@ -164,7 +164,7 @@ let chain = Registry::new()
 ```
 
 The sender writes the number after a FEC encoder has protected the packet. The encoder has added the extension with
-zeros before, so the size of the header does not change:
+zeros before, so the size of the header does not change. There is nothing to configure for it:
 
 ```rust
 use rtc_interceptor::{FlexFec03SendBuilder, Registry, Slot, TwccSenderBuilder};
@@ -203,6 +203,10 @@ Receiver Side:
            Generates TWCC feedback
            on timeout
 ```
+
+Both only act on streams whose `StreamInfo::rtp_header_extensions` has the TWCC extension. In `rtc`,
+`configure_twcc_sender_only` registers it for sending, `configure_twcc_receiver_only` for receiving, and
+`configure_twcc` for both.
 
 ### Key Components
 
