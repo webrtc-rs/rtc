@@ -493,6 +493,12 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- An inbound compound RTCP packet reaches every track it is about
+  ([#466](https://github.com/webrtc-rs/rtc/issues/466)). It was routed by the first SSRC of its
+  first packet only, so in `[SR(video), SR(audio), SDES]` the audio track never saw its sender
+  report, and the video track was given the audio one. Each track now gets one message with its
+  packets in arrival order; a packet about several tracks goes to each, and one about no known
+  track is dropped alone.
 - `HevcPayloader` skips a NAL unit that is shorter than its two-byte header. It panicked.
 - `MediaStreamTrack::apply_constraints(None)` removes the constraints, as documented. It did nothing.
 - `jitter` in the statistics is in seconds. It was in units of the RTP timestamp.
