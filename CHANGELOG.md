@@ -171,6 +171,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** the variants with named fields of `sctp::Event`, `sctp::StreamEvent`, `turn::server::Event` and
+  `DataChannelOutput` are `#[non_exhaustive]`. A pattern needs `..`.
+- The crates state the oldest Rust they support, which is 1.89. `docs/semver.md` says what the stability policy
+  covers: Cargo features, the Rust version, and variants with named fields.
 - **BREAKING:** `Context::new` of rtc-srtp takes four arguments. Set the replay protection of a context that
   decrypts with the new methods `with_srtp_replay_protection` and `with_srtcp_replay_protection`.
 - **BREAKING:** the numbers of rtc-sdp have a fixed size instead of `isize`: `u64` for `Version`, `u16` for
@@ -420,6 +424,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. Every entry has a replacement;
 see `docs/crypto-provider-migration.md` for before/after examples.
 
+- **BREAKING:** The Cargo features `ifaces`, `marshal` and `replay` of rtc-shared, whose modules are always there
+  now, and `metrics` of rtc-turn and `bench` of rtc-stun, which did nothing.
 - **BREAKING:** The modules `rand` and `stats` of rtc-ice. `CandidatePairStats` and `CandidateStats` stay at the root
   of the crate. The methods and types for SPED are hidden from the docs, and the stability policy does not cover them.
 - **BREAKING:** 286 variants of `shared::error::Error` that nothing in rtc or webrtc used, such as
