@@ -66,6 +66,19 @@ impl DataChannelHandlerContext {
     fn observe(&mut self, now: Instant) {
         self.now = now.max(self.now);
     }
+
+    /// Drops the open of channel `channel_id` if it has not been handed on yet.
+    pub(crate) fn drop_open(&mut self, channel_id: RTCDataChannelId) {
+        self.read_outs.retain(|out| {
+            !matches!(
+                &out.message,
+                RTCMessageInternal::Dtls(DTLSMessage::DataChannel(ApplicationMessage {
+                    data_channel_id,
+                    data_channel_event: DataChannelEvent::Open,
+                })) if *data_channel_id == channel_id
+            )
+        });
+    }
 }
 
 /// DataChannelHandler implements DataChannel Protocol handling
@@ -170,15 +183,7 @@ impl<'a> DataChannelHandler<'a> {
         label: &str,
         protocol: &str,
     ) {
-        self.ctx.read_outs.retain(|out| {
-            !matches!(
-                &out.message,
-                RTCMessageInternal::Dtls(DTLSMessage::DataChannel(ApplicationMessage {
-                    data_channel_id,
-                    data_channel_event: DataChannelEvent::Open,
-                })) if *data_channel_id == channel_id
-            )
-        });
+        self.ctx.drop_open(channel_id);
         self.stats
             .on_data_channel_closed(channel_id, label, protocol);
         self.ctx.event_outs.push_back(TaggedRTCEventInternal {

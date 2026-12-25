@@ -851,6 +851,8 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
   data channel stats appear as it opens and count its messages; they used to appear only as it
   closed, with no messages. An in-band channel created then gets its DCEP handshake deadline, so a
   lost DATA_CHANNEL_ACK no longer leaves it connecting for good.
+- A data channel the application closes before it has polled the channel's `OnOpen` no longer reports
+  it, only `OnClose`. W3C does not announce a channel open that is closing or closed.
 - Data channels get every stream id the association negotiated. With N streams the ids are 0 to
   N - 1, but the last id of each side's half was never handed out: with 4 streams, the DTLS server
   got only id 1, not 3. Running out of ids also returned an error from the whole connected

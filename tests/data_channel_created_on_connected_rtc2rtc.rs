@@ -460,3 +460,90 @@ fn channels_created_once_the_association_is_up_open_on_both_sides() -> Result<()
     answerer.pc.close(now)?;
     Ok(())
 }
+
+/// A channel the application closes before it has polled the channel's `OnOpen` does not report it:
+/// W3C does not announce a channel open that is closing or closed. `OnClose` still follows.
+#[test]
+fn a_channel_closed_before_its_open_is_polled_reports_only_its_close() -> Result<()> {
+    let start = Instant::now();
+    let mut now = start;
+    let (mut offerer, mut answerer) = negotiated_pair(now, SctpSnapMode::Disabled)?;
+    let up = [
+        "created before the offer",
+        "created by offerer on connected",
+        "created by answerer on connected",
+        "negotiated on connected",
+    ];
+    exchange(
+        &mut offerer,
+        &mut answerer,
+        start,
+        &mut now,
+        |offerer, answerer| offerer.got_all(&up, "answerer") && answerer.got_all(&up, "offerer"),
+    )?;
+
+    // A negotiated channel is open as it is created, and an in-band one once its
+    // DATA_CHANNEL_ACK has been read. Another channel's OnOpen, pending too, is still reported.
+    for negotiated in [Some(11), None] {
+        while offerer.pc.poll_event().is_some() {}
+        let mut init = RTCDataChannelInit::default();
+        init.negotiated = negotiated;
+        let id = offerer.pc.create_data_channel("closed", Some(init))?.id();
+
+        let mut other = None;
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            for datagram in offerer.inbox.drain(..) {
+                offerer.pc.handle_read(datagram)?;
+            }
+            let state = offerer.pc.data_channel(id).map(|dc| dc.ready_state());
+            if other.is_none() && state == Some(RTCDataChannelState::Open) {
+                let mut init = RTCDataChannelInit::default();
+                init.negotiated = Some(if negotiated.is_some() { 13 } else { 15 });
+                other = Some(offerer.pc.create_data_channel("kept", Some(init))?.id());
+                offerer
+                    .pc
+                    .data_channel(id)
+                    .expect("the channel is open")
+                    .close()?;
+            }
+            // Until then its events stay unpolled.
+            while other.is_some()
+                && let Some(event) = offerer.pc.poll_event()
+            {
+                if let RTCPeerConnectionEvent::OnDataChannel(event) = event {
+                    events.push(event);
+                }
+            }
+            while offerer.pc.poll_read().is_some() {}
+            let mut written = Vec::new();
+            while let Some(datagram) = offerer.pc.poll_write() {
+                written.push(datagram);
+            }
+            answerer.deliver(offerer.addr, written, now);
+            let written = answerer.turn(now)?;
+            offerer.deliver(answerer.addr, written, now);
+            now += Duration::from_millis(50);
+            offerer.pc.handle_timeout(now)?;
+            answerer.pc.handle_timeout(now)?;
+        }
+
+        let other = other.expect("the channel never opened");
+        let opened: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                RTCDataChannelEvent::OnOpen(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(vec![other], opened, "negotiated {negotiated:?}: {events:?}");
+        let closed = events
+            .iter()
+            .filter(|event| matches!(event, RTCDataChannelEvent::OnClose(closed) if *closed == id))
+            .count();
+        assert_eq!(1, closed, "negotiated {negotiated:?}: {events:?}");
+    }
+    offerer.pc.close(now)?;
+    answerer.pc.close(now)?;
+    Ok(())
+}
