@@ -230,10 +230,12 @@ pub(crate) fn codec_parameters_fuzzy_search(
         };
         if let Some(found) = haystack.iter().find(|c| match &wanted_pts {
             Some(pts) => audio_red_covers(&c.rtp_codec, needle_rtp_codec, pts),
-            None => crate::rtp_transceiver::codec_preferences::is_same_format(
-                &c.rtp_codec,
-                needle_rtp_codec,
-            ),
+            None => {
+                crate::rtp_transceiver::codec_preferences::is_same_format(
+                    &c.rtp_codec,
+                    needle_rtp_codec,
+                ) && parse_red_payload_types(&c.rtp_codec.sdp_fmtp_line).is_some()
+            }
         }) {
             return (found.clone(), CodecMatch::Exact);
         }
@@ -320,6 +322,31 @@ pub(crate) fn is_audio_red(codec: &RTCRtpCodec) -> bool {
     codec.mime_type.eq_ignore_ascii_case(MIME_TYPE_RED)
 }
 
+/// Whether RFC 2198 `red` can carry `encoding`: another codec than RED, with the same clock rate. The
+/// timestamp of the packet is that of the primary encoding, and the offsets of the redundant ones
+/// count in its clock (section 3).
+pub(crate) fn can_wrap(red: &RTCRtpCodec, encoding: &RTCRtpCodec) -> bool {
+    !is_audio_red(encoding) && encoding.clock_rate == red.clock_rate
+}
+
+/// `codec`, or if that is `audio/red` without a format, the registered one it stands for.
+pub(crate) fn with_registered_red_format<'a>(
+    codec: &'a RTCRtpCodec,
+    registered: &'a [RTCRtpCodecParameters],
+) -> &'a RTCRtpCodec {
+    if !is_audio_red(codec) || !codec.sdp_fmtp_line.trim().is_empty() {
+        return codec;
+    }
+    registered
+        .iter()
+        .map(|registered| &registered.rtp_codec)
+        .find(|registered| {
+            crate::rtp_transceiver::codec_preferences::is_same_format(registered, codec)
+                && parse_red_payload_types(&registered.sdp_fmtp_line).is_some()
+        })
+        .unwrap_or(codec)
+}
+
 /// Parses the ordered 7-bit payload types named in an RFC 2198 `audio/red` `sdp_fmtp_line`
 /// (for example, `"111/111"` -> `Some([111, 111])`). Returns `None` if the line is empty or any
 /// token is not a valid 7-bit payload type (`0..=127`).
@@ -376,7 +403,7 @@ pub(crate) fn infer_red_formats(
                 map_red_payload_types(&local.rtp_codec.sdp_fmtp_line, |pt| {
                     let primary = registered
                         .iter()
-                        .find(|c| c.payload_type == pt && !is_audio_red(&c.rtp_codec))?;
+                        .find(|c| c.payload_type == pt && can_wrap(codec, &c.rtp_codec))?;
                     let (remote, match_type) =
                         codec_parameters_fuzzy_search(&primary.rtp_codec, &primaries);
                     (match_type != CodecMatch::None).then_some(remote.payload_type)
@@ -448,7 +475,7 @@ pub(crate) fn find_matching_audio_red(
 }
 
 /// Whether `codec` is a valid `audio/red` entry whose referenced payload types all resolve to
-/// non-RED codecs in `available`.
+/// codecs in `available` that it can wrap.
 pub(crate) fn red_primaries_present(
     codec: &RTCRtpCodec,
     available: &[RTCRtpCodecParameters],
@@ -457,7 +484,7 @@ pub(crate) fn red_primaries_present(
         pts.iter().all(|pt| {
             available
                 .iter()
-                .any(|c| c.payload_type == *pt && !is_audio_red(&c.rtp_codec))
+                .any(|c| c.payload_type == *pt && can_wrap(codec, &c.rtp_codec))
         })
     })
 }
@@ -766,5 +793,53 @@ mod codec_match_test {
         let (matched, match_type) = codec_parameters_fuzzy_search(&needle.rtp_codec, &haystack);
         assert_eq!(match_type, CodecMatch::Exact);
         assert_eq!(matched.rtp_codec, haystack[0].rtp_codec);
+    }
+}
+
+#[cfg(test)]
+mod audio_red_test {
+    use super::*;
+
+    fn codec(name: &str, payload_type: PayloadType, fmtp: &str) -> RTCRtpCodecParameters {
+        RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: format!("audio/{name}"),
+                clock_rate: 8000,
+                channels: 1,
+                sdp_fmtp_line: fmtp.to_owned(),
+                rtcp_feedback: vec![],
+            },
+            payload_type,
+        }
+    }
+
+    #[test]
+    fn red_without_a_format_matches_only_red_with_a_valid_one() {
+        let needle = codec("red", 0, "").rtp_codec;
+        let find = |fmtps: &[&str]| {
+            let haystack: Vec<_> = (60..)
+                .zip(fmtps)
+                .map(|(payload_type, fmtp)| codec("red", payload_type, fmtp))
+                .collect();
+            let (found, match_type) = codec_parameters_fuzzy_search(&needle, &haystack);
+            (match_type != CodecMatch::None).then_some(found.payload_type)
+        };
+        assert_eq!(find(&["", "0/x", "0/0"]), Some(62));
+        assert_eq!(find(&["", "0/x"]), None);
+    }
+
+    #[test]
+    fn red_cannot_wrap_red_or_another_clock_rate() {
+        let mut available = vec![
+            codec("PCMU", 0, ""),
+            codec("red", 63, "0/0"),
+            codec("opus", 111, ""),
+        ];
+        available[2].rtp_codec.clock_rate = 48000;
+        let present = |fmtp| red_primaries_present(&codec("red", 62, fmtp).rtp_codec, &available);
+        assert!(present("0/0"));
+        assert!(!present("63/63"));
+        assert!(!present("0/63"));
+        assert!(!present("111/111"));
     }
 }

@@ -160,7 +160,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rtc_ice::Agent::new_with_nat_1to1_ips` builds an agent with 1:1 NAT mappings
   ([webrtc#985](https://github.com/webrtc-rs/webrtc/issues/985)), leaving `AgentConfig` as it was.
 - `MIME_TYPE_RED` for redundant audio (RFC 2198), which is not registered by default. Register it with
-  the payload types it wraps, e.g. `audio/red` with `111/111` next to Opus on 111.
+  the payload types it wraps, e.g. `audio/red` with `111/111` next to Opus on 111. It needs the clock
+  rate of the codecs it wraps, and is not offered otherwise.
 
 ### Changed
 

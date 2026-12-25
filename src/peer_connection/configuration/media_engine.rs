@@ -84,9 +84,9 @@ use crate::rtp_transceiver::codec_preferences::{is_rtx, is_same_format};
 use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
 use crate::rtp_transceiver::fmtp;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
-    CodecMatch, RTCRtpCodec, RtpCodecKind, audio_red_covers, codec_parameters_fuzzy_search,
-    find_rtx_payload_type, infer_red_formats, is_audio_red, parse_red_payload_types, parse_rtx_apt,
-    rtcp_feedback_intersection,
+    CodecMatch, RTCRtpCodec, RtpCodecKind, audio_red_covers, can_wrap,
+    codec_parameters_fuzzy_search, find_rtx_payload_type, infer_red_formats, is_audio_red,
+    parse_red_payload_types, parse_rtx_apt, rtcp_feedback_intersection,
 };
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
 use crate::rtp_transceiver::rtp_sender::rtp_header_extension_capability::RTCRtpHeaderExtensionCapability;
@@ -868,17 +868,21 @@ impl MediaEngine {
             else {
                 return Ok((RTCRtpCodecParameters::default(), CodecMatch::None));
             };
+            let is_encoding = |codec: &RTCRtpCodecParameters, payload_type| {
+                codec.payload_type == payload_type
+                    && can_wrap(&remote_codec.rtp_codec, &codec.rtp_codec)
+            };
             let mut worst_match = CodecMatch::Exact;
             let mut local_pts = Vec::with_capacity(remote_pts.len());
             for remote_pt in remote_pts {
                 let matched = exact_matches
                     .iter()
-                    .find(|c| c.payload_type == remote_pt)
+                    .find(|c| is_encoding(c, remote_pt))
                     .map(|c| (c, CodecMatch::Exact))
                     .or_else(|| {
                         partial_matches
                             .iter()
-                            .find(|c| c.payload_type == remote_pt)
+                            .find(|c| is_encoding(c, remote_pt))
                             .map(|c| (c, CodecMatch::Partial))
                     });
                 let Some((remote_primary, primary_match)) = matched else {
@@ -1051,6 +1055,8 @@ impl MediaEngine {
             }
         };
 
+        infer_red_formats(&mut codecs, self.registered_codecs_by_kind(typ));
+
         let mut exact_matches = vec![];
         let mut partial_matches = vec![];
 
@@ -1133,9 +1139,7 @@ impl MediaEngine {
                 }
             }
 
-            let mut codecs = codecs_from_media_description(media)?;
-            infer_red_formats(&mut codecs, self.registered_codecs_by_kind(typ));
-            let codecs = self.match_remote_codecs(codecs, typ)?;
+            let codecs = self.match_remote_codecs(codecs_from_media_description(media)?, typ)?;
             if codecs.is_empty() {
                 // no match, not negotiated
                 continue;

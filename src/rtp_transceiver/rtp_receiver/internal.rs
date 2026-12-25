@@ -10,8 +10,7 @@ use crate::rtp_transceiver::rtp_sender::rtp_capabilities::RTCRtpCapabilities;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     CodecMatch, RtpCodecKind, codec_parameters_fuzzy_search, find_fec_payload_type,
     find_matching_audio_red, find_rtx_payload_type, is_audio_red, is_repair_codec,
-    map_red_payload_types, parse_red_payload_types, parse_rtx_apt, red_primaries_present,
-    resolve_red_primary_in_haystack,
+    parse_red_payload_types, parse_rtx_apt, red_primaries_present, resolve_red_primary_in_haystack,
 };
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
 use crate::rtp_transceiver::rtp_sender::rtp_coding_parameters::RTCRtpCodingParameters;
@@ -255,11 +254,10 @@ impl RTCRtpReceiverInternal {
         let mut filtered_codecs: Vec<RTCRtpCodecParameters> = vec![];
         for codec in codecs {
             if is_audio_red(&codec.rtp_codec) {
-                if let Some(red) = find_matching_audio_red(
-                    &codec.rtp_codec,
-                    &media_engine_codecs,
-                    registered_codecs,
-                ) {
+                let codec = &codec.rtp_codec;
+                if let Some(red) =
+                    find_matching_audio_red(codec, &media_engine_codecs, registered_codecs)
+                {
                     // `red` already lives in `media_engine_codecs`'s payload-type namespace; do
                     // not re-translate its fmtp through `registered_codecs`.
                     if red_primaries_present(&red.rtp_codec, &media_engine_codecs)
@@ -280,14 +278,12 @@ impl RTCRtpReceiverInternal {
                             }
                         }
                     }
-                } else if let Some(pts) =
-                    map_red_payload_types(&codec.rtp_codec.sdp_fmtp_line, |pt| {
+                } else if let Some(pts) = parse_red_payload_types(&codec.sdp_fmtp_line) {
+                    // The peer declined RED in favor of codecs it wraps: keep those that are
+                    // negotiated so answers and sender parameters remain valid.
+                    for pt in pts.into_iter().filter_map(|pt| {
                         resolve_red_primary_in_haystack(pt, &media_engine_codecs, registered_codecs)
-                    })
-                {
-                    // The peer declined RED in favor of its primary codec: keep the negotiated
-                    // primary so answers and sender parameters remain valid.
-                    for pt in pts {
+                    }) {
                         if !filtered_codecs.iter().any(|c| c.payload_type == pt)
                             && let Some(primary) =
                                 media_engine_codecs.iter().find(|c| c.payload_type == pt)

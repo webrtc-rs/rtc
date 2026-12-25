@@ -408,27 +408,27 @@ fn codec_preferences_handle_audio_red_renumbering_and_rejection() -> Result<()> 
 #[test]
 fn bundle_sections_do_not_share_payload_type_for_different_audio_red_fmtp() -> Result<()> {
     let mut pc = build_pc(audio_me(&[
-        opus(111),
         pcmu(0),
-        audio_red(63, "111/111"),
-        audio_red(62, "0/0"),
+        pcma(8),
+        g711_red(63, "0/0"),
+        g711_red(62, "8/8"),
     ])?)?;
     let t1 = pc.add_transceiver_from_kind(RtpCodecKind::Audio, recvonly_init())?;
     pc.rtp_transceiver(t1)
         .expect("t1")
-        .set_codec_preferences(vec![audio_red(63, "111/111"), opus(111)])?;
+        .set_codec_preferences(vec![g711_red(63, "0/0"), pcmu(0)])?;
     let t2 = pc.add_transceiver_from_kind(RtpCodecKind::Audio, recvonly_init())?;
     pc.rtp_transceiver(t2)
         .expect("t2")
-        .set_codec_preferences(vec![audio_red(63, "0/0"), pcmu(0)])?;
+        .set_codec_preferences(vec![g711_red(63, "8/8"), pcma(8)])?;
 
     let offer = pc.create_offer(None)?;
     let m_lines = all_audio_m_lines(&offer.sdp);
     assert_eq!(m_lines.len(), 2);
-    assert_eq!(m_lines[0], vec!["63", "111"]);
+    assert_eq!(m_lines[0], vec!["63", "0"]);
     assert_ne!(m_lines[1][0], "63");
-    assert!(offer.sdp.contains("a=fmtp:63 111/111"));
-    assert!(offer.sdp.contains(&format!("a=fmtp:{} 0/0", m_lines[1][0])));
+    assert!(offer.sdp.contains("a=fmtp:63 0/0"));
+    assert!(offer.sdp.contains(&format!("a=fmtp:{} 8/8", m_lines[1][0])));
     Ok(())
 }
 
@@ -581,5 +581,248 @@ fn sender_interceptor_binds_primary_codec_when_red_is_declined() -> Result<()> {
         .find(|stream| stream.ssrc == 0xCAFE_BABE)
         .expect("sender stream bound");
     assert_eq!((stream.payload_type, stream.clock_rate), (111, 48000));
+    Ok(())
+}
+
+fn g711_red(pt: u8, fmtp: &str) -> RTCRtpCodecParameters {
+    codec(MIME_TYPE_RED, 8000, 1, fmtp, pt)
+}
+
+fn pcma(pt: u8) -> RTCRtpCodecParameters {
+    codec("audio/PCMA", 8000, 1, "", pt)
+}
+
+/// The payload type and fmtp line of each `audio/red` in `sdp`.
+fn red_formats(sdp: &str) -> Vec<(u8, String)> {
+    let pts = sdp
+        .lines()
+        .filter_map(|line| line.strip_prefix("a=rtpmap:")?.split_once(" red/"));
+    pts.map(|(pt, _)| {
+        let prefix = format!("a=fmtp:{pt} ");
+        let fmtp = sdp.lines().find_map(|line| line.strip_prefix(&prefix));
+        (pt.parse().unwrap(), fmtp.unwrap_or_default().to_owned())
+    })
+    .collect()
+}
+
+#[test]
+fn payload_type_is_not_reused_for_audio_red_of_other_encodings() -> Result<()> {
+    // RFC 3264 section 8.3.2: what a payload type stands for doesn't change within a session.
+    let red_payload_types = |first: &str, second: &str| -> Result<(u8, u8)> {
+        let registered = [
+            g711_red(61, "0/8"),
+            g711_red(62, "8/0"),
+            g711_red(63, "0/0"),
+            pcmu(0),
+            pcma(8),
+        ];
+        let mut pc = build_pc(audio_me(&registered)?)?;
+        let id = pc.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+        let mut offered = vec![];
+        for fmtp in [first, second] {
+            pc.rtp_transceiver(id)
+                .expect("transceiver")
+                .set_codec_preferences(vec![g711_red(63, fmtp), pcmu(0), pcma(8)])?;
+            let offer = pc.create_offer(None)?;
+            let red = red_formats(&offer.sdp);
+            assert_eq!(red.len(), 1);
+            assert_eq!(red[0].1, fmtp);
+            offered.push(red[0].0);
+            pc.set_local_description(Instant::now(), offer)?;
+        }
+        Ok((offered[0], offered[1]))
+    };
+    for (first, second) in [("0/0", "0/8"), ("0/8", "8/0"), ("0/8", "0/0")] {
+        let (before, after) = red_payload_types(first, second)?;
+        assert_ne!(before, after, "{first} and {second}");
+    }
+    let (before, after) = red_payload_types("0/0", "0/0")?;
+    assert_eq!(before, after);
+    Ok(())
+}
+
+#[test]
+fn audio_red_keeps_its_payload_type_if_the_peer_recommends_another_depth() -> Result<()> {
+    let now = Instant::now();
+    let codecs = [audio_red(63, "111/111"), opus(111)];
+    let mut offerer = build_pc(audio_me(&codecs)?)?;
+    let id = offerer.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+    offerer
+        .rtp_transceiver(id)
+        .expect("transceiver")
+        .set_codec_preferences(codecs.to_vec())?;
+    let mut answerer = build_pc(audio_me(&codecs)?)?;
+    for _ in 0..3 {
+        let offer = offerer.create_offer(None)?;
+        assert_eq!(audio_m_line_formats(&offer.sdp), vec!["63", "111"]);
+        offerer.set_local_description(now, offer.clone())?;
+        answerer.set_remote_description(now, offer)?;
+        let answer = answerer.create_answer(None)?;
+        answerer.set_local_description(now, answer.clone())?;
+        let sdp = answer
+            .sdp
+            .replace("a=fmtp:63 111/111", "a=fmtp:63 111/111/111");
+        assert_ne!(sdp, answer.sdp);
+        offerer.set_remote_description(now, RTCSessionDescription::answer(sdp)?)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn track_with_audio_red_without_fmtp_falls_back_to_its_primary() -> Result<()> {
+    let now = Instant::now();
+    let registered = [pcmu(0), opus(111), audio_red(63, "111/111")];
+    let (mut offerer, bound) = build_pc_recording_binds(audio_me(&registered)?)?;
+    offerer.add_track(audio_track("red", 7, audio_red(63, "").rtp_codec))?;
+    let mut answerer = build_pc(audio_me(&[pcmu(0), opus(111)])?)?;
+    let (offer, answer) = exchange_offer_answer(now, &mut offerer, &mut answerer)?;
+    assert_eq!(audio_m_line_formats(&offer.sdp), vec!["63", "111"]);
+    assert_eq!(audio_m_line_formats(&answer.sdp), vec!["111"]);
+    let offer = offerer.create_offer(None)?;
+    assert_eq!(audio_m_line_formats(&offer.sdp), vec!["111"]);
+    let bound = bound.lock().unwrap();
+    assert_eq!(
+        bound.iter().find(|s| s.ssrc == 7).map(|s| s.payload_type),
+        Some(111)
+    );
+    Ok(())
+}
+
+#[test]
+fn track_with_audio_red_falls_back_to_the_encodings_that_are_accepted() -> Result<()> {
+    let now = Instant::now();
+    for (accepted, pt) in [(pcmu(0), 0), (pcma(8), 8)] {
+        let registered = [pcmu(0), pcma(8), g711_red(63, "0/8")];
+        let (mut offerer, bound) = build_pc_recording_binds(audio_me(&registered)?)?;
+        let red = g711_red(63, "0/8").rtp_codec;
+        let id = offerer.add_track(audio_track("red", 7, red))?;
+        let mut answerer = build_pc(audio_me(&[accepted])?)?;
+        exchange_offer_answer(now, &mut offerer, &mut answerer)?;
+        let sender = offerer
+            .rtp_sender(id)
+            .expect("sender")
+            .get_parameters()
+            .clone();
+        let codecs = sender.rtp_parameters.codecs;
+        assert_eq!(
+            codecs.iter().map(|c| c.payload_type).collect::<Vec<_>>(),
+            vec![pt]
+        );
+        let bound = bound.lock().unwrap();
+        assert_eq!(
+            bound.iter().find(|s| s.ssrc == 7).map(|s| s.payload_type),
+            Some(pt)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn preferred_audio_red_accepts_an_offer_of_some_of_its_encodings() -> Result<()> {
+    let mut offerer = build_pc(audio_me(&[g711_red(62, "0/0"), pcmu(0)])?)?;
+    offerer.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+    let offer = offerer.create_offer(None)?;
+    let codecs = [g711_red(63, "0/8"), pcmu(0), pcma(8)];
+    let mut answerer = build_pc(audio_me(&codecs)?)?;
+    let id = answerer.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+    answerer
+        .rtp_transceiver(id)
+        .expect("transceiver")
+        .set_codec_preferences(codecs.to_vec())?;
+    answerer.set_remote_description(Instant::now(), offer)?;
+    let answer = answerer.create_answer(None)?;
+    assert_eq!(audio_m_line_formats(&answer.sdp), vec!["62", "0"]);
+    assert_eq!(red_formats(&answer.sdp), vec![(62, "0/0".to_owned())]);
+    Ok(())
+}
+
+#[test]
+fn audio_red_without_fmtp_is_read_as_the_preferred_one() -> Result<()> {
+    let codecs = [g711_red(61, "0/0"), g711_red(62, "8/8"), pcmu(0), pcma(8)];
+    let mut offerer = build_pc(audio_me(&[g711_red(63, "8/8"), pcmu(0), pcma(8)])?)?;
+    offerer.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+    let sdp = offerer
+        .create_offer(None)?
+        .sdp
+        .replace("a=fmtp:63 8/8\r\n", "");
+    // The preferences can be set before or after the offer.
+    for before in [true, false] {
+        let mut answerer = build_pc(audio_me(&codecs)?)?;
+        let id = answerer.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+        let preferences = vec![g711_red(62, "8/8"), pcma(8)];
+        let offer = RTCSessionDescription::offer(sdp.clone())?;
+        if before {
+            answerer
+                .rtp_transceiver(id)
+                .expect("transceiver")
+                .set_codec_preferences(preferences)?;
+            answerer.set_remote_description(Instant::now(), offer)?;
+        } else {
+            answerer.set_remote_description(Instant::now(), offer)?;
+            answerer
+                .rtp_transceiver(id)
+                .expect("transceiver")
+                .set_codec_preferences(preferences)?;
+        }
+        let answer = answerer.create_answer(None)?;
+        assert_eq!(
+            audio_m_line_formats(&answer.sdp),
+            vec!["63", "8"],
+            "{before}"
+        );
+        assert_eq!(red_formats(&answer.sdp), vec![(63, "8/8".to_owned())]);
+    }
+    Ok(())
+}
+
+#[test]
+fn audio_red_of_another_clock_rate_is_not_negotiated() -> Result<()> {
+    // RFC 2198 section 3: the offsets of the blocks count in the clock of the packet's timestamp.
+    let codecs = [audio_red(63, "0/0"), pcmu(0)];
+    for preferences in [false, true] {
+        let mut pc = build_pc(audio_me(&codecs)?)?;
+        let id = pc.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+        if preferences {
+            pc.rtp_transceiver(id)
+                .expect("transceiver")
+                .set_codec_preferences(codecs.to_vec())?;
+        }
+        assert_eq!(audio_m_line_formats(&pc.create_offer(None)?.sdp), vec!["0"]);
+
+        let mut offerer = build_pc(audio_me(&[pcmu(0)])?)?;
+        offerer.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+        let sdp = offerer
+            .create_offer(None)?
+            .sdp
+            .replace("SAVPF 0", "SAVPF 63 0")
+            .replace(
+                "a=rtpmap:0 ",
+                "a=rtpmap:63 red/48000/2\r\na=fmtp:63 0/0\r\na=rtpmap:0 ",
+            );
+        pc.set_remote_description(Instant::now(), RTCSessionDescription::offer(sdp)?)?;
+        assert_eq!(
+            audio_m_line_formats(&pc.create_answer(None)?.sdp),
+            vec!["0"]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn second_audio_red_track_is_offered_with_its_primary_after_red_was_declined() -> Result<()> {
+    let now = Instant::now();
+    for (fmtp, accepted) in [("0/8", pcma(8)), ("", pcma(8)), ("0/8", pcmu(0))] {
+        // This offer has one section, so the second track has to wait for the next.
+        let mut peer = build_pc(audio_me(std::slice::from_ref(&accepted))?)?;
+        peer.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+        let mut pc = build_pc(audio_me(&[pcmu(0), pcma(8), g711_red(63, "0/8")])?)?;
+        for (id, ssrc) in [("first", 1), ("second", 2)] {
+            pc.add_track(audio_track(id, ssrc, g711_red(63, fmtp).rtp_codec))?;
+        }
+        exchange_offer_answer(now, &mut peer, &mut pc)?;
+        let offer = pc.create_offer(None)?;
+        let expected = vec![accepted.payload_type.to_string()];
+        assert_eq!(all_audio_m_lines(&offer.sdp), vec![expected; 2], "{fmtp}");
+    }
     Ok(())
 }

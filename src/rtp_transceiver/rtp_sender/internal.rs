@@ -7,7 +7,7 @@ use crate::rtp_transceiver::rtp_sender::rtp_capabilities::RTCRtpCapabilities;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     CodecMatch, RtpCodecKind, codec_parameters_fuzzy_search, find_fec_payload_type,
     find_matching_audio_red, find_rtx_payload_type, is_audio_red, is_repair_codec,
-    parse_red_payload_types, resolve_red_primary_in_haystack,
+    parse_red_payload_types, resolve_red_primary_in_haystack, with_registered_red_format,
 };
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
 use crate::rtp_transceiver::rtp_sender::rtp_encoding_parameters::RTCRtpEncodingParameters;
@@ -447,9 +447,12 @@ impl RTCRtpSenderInternal {
                         // primary so sender interceptors (SR, TWCC) still bind.
                         let registered = media_engine.registered_codecs_by_kind(self.kind);
                         find_matching_audio_red(codec, codecs, registered).or_else(|| {
-                            let pt = *parse_red_payload_types(&codec.sdp_fmtp_line)?.first()?;
-                            let primary_pt =
-                                resolve_red_primary_in_haystack(pt, codecs, registered)?;
+                            let codec = with_registered_red_format(codec, registered);
+                            let primary_pt = parse_red_payload_types(&codec.sdp_fmtp_line)?
+                                .into_iter()
+                                .find_map(|pt| {
+                                    resolve_red_primary_in_haystack(pt, codecs, registered)
+                                })?;
                             codecs
                                 .iter()
                                 .find(|c| c.payload_type == primary_pt)

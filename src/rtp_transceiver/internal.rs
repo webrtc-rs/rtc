@@ -515,8 +515,13 @@ impl RTCRtpTransceiverInternal {
         media_engine: &MediaEngine,
     ) -> Option<Vec<RTCRtpCodecParameters>> {
         let registered = media_engine.registered_codecs_by_kind(self.kind());
-        let remote_codecs = self.remote_codecs.as_ref()?;
-        Some(codec_preferences::supported(remote_codecs, registered))
+        let mut remote_codecs = self.remote_codecs.clone()?;
+        // The preferences first: these tell which RED the application wants.
+        if self.preferred_by_application {
+            infer_red_formats(&mut remote_codecs, &self.preferred_codecs);
+        }
+        infer_red_formats(&mut remote_codecs, registered);
+        Some(codec_preferences::supported(&remote_codecs, registered))
     }
 
     pub(crate) fn preferred_by_application(&self) -> bool {
@@ -611,11 +616,7 @@ impl RTCRtpTransceiverInternal {
         media_engine: &mut MediaEngine,
         role: DescriptionRole,
     ) -> Result<()> {
-        let mut remote_codecs = codecs_from_media_description(media)?;
-        infer_red_formats(
-            &mut remote_codecs,
-            media_engine.registered_codecs_by_kind(self.kind()),
-        );
+        let remote_codecs = codecs_from_media_description(media)?;
         if role == DescriptionRole::Offer && self.codecs_before_offer.is_none() {
             self.codecs_before_offer = Some(CodecsBeforeOffer {
                 remote: self.remote_codecs.clone(),
