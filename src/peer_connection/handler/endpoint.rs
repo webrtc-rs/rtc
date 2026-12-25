@@ -1080,6 +1080,33 @@ mod rtx_test {
     }
 
     #[test]
+    fn packet_about_two_layers_of_one_track_is_delivered_once() {
+        let mut transceivers = vec![rtx_receiver_transceiver(1000, 2000, 96, 97)];
+        let encoding = |ssrc| RTCRtpEncodingParameters {
+            rtp_coding_parameters: coding(ssrc, None),
+            ..Default::default()
+        };
+        transceivers[0]
+            .receiver_mut()
+            .as_mut()
+            .unwrap()
+            .set_track(MediaStreamTrack::new(
+                "stream".to_string(),
+                "simulcast".to_string(),
+                "label".to_string(),
+                RtpCodecKind::Video,
+                vec![encoding(1000), encoding(1001)],
+            ));
+
+        let routed = route_rtcp(&mut transceivers, vec![receiver_report(&[1000, 1001])]);
+
+        assert_eq!(
+            routed,
+            vec![("simulcast".to_string(), vec![vec![1000, 1001]])]
+        );
+    }
+
+    #[test]
     fn a_compound_about_no_known_track_is_dropped() {
         assert!(route_rtcp(&mut two_receivers(), vec![]).is_empty());
         assert!(route_rtcp(&mut two_receivers(), vec![sdes(&[])]).is_empty());
