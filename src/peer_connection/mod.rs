@@ -1904,6 +1904,8 @@ impl RTCPeerConnection {
     /// Returns an error if:
     /// - The peer connection is closed (`ErrConnectionClosed`)
     /// - The label or sub-protocol exceeds the length the DCEP OPEN message can carry
+    /// - Another channel has the stream id given for a negotiated one (`ErrDataChannelIdInUse`).
+    ///   The id is free again once that channel has reported `OnClose`
     ///
     /// # Specification
     ///
@@ -1963,6 +1965,16 @@ impl RTCPeerConnection {
         // its stream id has to wait for the DTLS role, per RFC 8832 §6. Nothing is guessed
         // here — see `assign_stream_ids`.
         params.negotiated = options.negotiated;
+
+        // W3C createDataChannel: "if the value of the [[DataChannelId]] slot is being used by an
+        // existing RTCDataChannel, throw an OperationError exception". A channel holds its id
+        // until its stream has been reset, whichever side created it.
+        if params
+            .negotiated
+            .is_some_and(|stream_id| self.data_channels.stream_id_in_use(&stream_id))
+        {
+            return Err(Error::ErrDataChannelIdInUse);
+        }
 
         // The registry assigns the handle. Note this happens before any dial: the channel is
         // addressable from the moment it exists, whether or not it has a stream id yet.

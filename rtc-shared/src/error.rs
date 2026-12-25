@@ -1095,6 +1095,11 @@ pub enum Error {
     #[error("data channel stream identifier has not been assigned yet")]
     ErrDataChannelStreamIdNotAssigned,
 
+    /// ErrDataChannelIdInUse indicates that a data channel was to be created with the SCTP
+    /// stream identifier of another channel, which holds it until it has closed.
+    #[error("data channel stream identifier is in use by another data channel")]
+    ErrDataChannelIdInUse,
+
     /// ErrDataChannelNonExist indicates an operation executed when the data
     /// channel not existed.
     #[error("data channel not existed")]

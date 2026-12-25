@@ -24,6 +24,7 @@ use rtc::peer_connection::transport::{
 };
 use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
 use rtc::sansio::Protocol;
+use rtc::shared::error::Error;
 use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -543,6 +544,99 @@ fn a_channel_closed_before_its_open_is_polled_reports_only_its_close() -> Result
             .count();
         assert_eq!(1, closed, "negotiated {negotiated:?}: {events:?}");
     }
+    offerer.pc.close(now)?;
+    answerer.pc.close(now)?;
+    Ok(())
+}
+
+/// W3C createDataChannel throws if another channel has the id. The other channel keeps working,
+/// and once it has closed its id can be used again.
+#[test]
+fn a_negotiated_id_in_use_is_refused_until_its_channel_has_closed() -> Result<()> {
+    const ID: u16 = 11;
+    let refused = |peer: &mut Peer, id: u16| {
+        let mut init = RTCDataChannelInit::default();
+        init.negotiated = Some(id);
+        let result = peer.pc.create_data_channel("duplicate", Some(init));
+        matches!(result.err(), Some(Error::ErrDataChannelIdInUse))
+    };
+
+    let start = Instant::now();
+    let mut now = start;
+    let (mut offerer, mut answerer) = negotiated_pair(now, SctpSnapMode::Disabled)?;
+    // Before the association is up, and by either side's channels.
+    offerer.create("first", Some(ID))?;
+    answerer.create("first", Some(ID))?;
+    assert!(refused(&mut offerer, ID));
+    let up = [
+        "first",
+        "created before the offer",
+        "created by offerer on connected",
+        "created by answerer on connected",
+        "negotiated on connected",
+    ];
+    exchange(
+        &mut offerer,
+        &mut answerer,
+        start,
+        &mut now,
+        |offerer, answerer| offerer.got_all(&up, "answerer") && answerer.got_all(&up, "offerer"),
+    )?;
+    // Both sides have the ids of the in-band channels, 0 and 1, and the peer opened one of them.
+    for id in [0, 1, NEGOTIATED_ID, ID] {
+        assert!(refused(&mut offerer, id), "id {id}");
+        assert!(refused(&mut answerer, id), "id {id}");
+    }
+    assert!(!offerer.labels.iter().any(|(_, label)| label == "duplicate"));
+
+    // The refused channels took nothing from the one that has the id.
+    let id_of = |peer: &Peer| {
+        let first = peer.labels.iter().find(|(_, label)| label == "first");
+        first.expect("created above").0
+    };
+    let (first, answerers_first) = (id_of(&offerer), id_of(&answerer));
+    answerer.received.clear();
+    offerer
+        .pc
+        .data_channel(first)
+        .expect("still open")
+        .send_text(now, "from offerer")?;
+    exchange(
+        &mut offerer,
+        &mut answerer,
+        start,
+        &mut now,
+        |_, answerer| answerer.got_all(&["first"], "offerer"),
+    )?;
+    assert!(answerer.got_all(&["first"], "offerer"));
+
+    offerer.pc.data_channel(first).expect("open").close()?;
+    assert!(refused(&mut offerer, ID), "closing, so still in use");
+    for _ in 0..100 {
+        let written = offerer.turn(now)?;
+        answerer.deliver(offerer.addr, written, now);
+        let written = answerer.turn(now)?;
+        offerer.deliver(answerer.addr, written, now);
+        now += Duration::from_millis(50);
+        offerer.pc.handle_timeout(now)?;
+        answerer.pc.handle_timeout(now)?;
+    }
+    assert!(offerer.pc.data_channel(first).is_none());
+    assert!(answerer.pc.data_channel(answerers_first).is_none());
+    offerer.create("second", Some(ID))?;
+    answerer.create("second", Some(ID))?;
+    let since = now;
+    exchange(
+        &mut offerer,
+        &mut answerer,
+        since,
+        &mut now,
+        |offerer, answerer| {
+            offerer.got_all(&["second"], "answerer") && answerer.got_all(&["second"], "offerer")
+        },
+    )?;
+    assert!(offerer.got_all(&["second"], "answerer"));
+    assert!(answerer.got_all(&["second"], "offerer"));
     offerer.pc.close(now)?;
     answerer.pc.close(now)?;
     Ok(())
