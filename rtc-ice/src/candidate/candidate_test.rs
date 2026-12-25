@@ -557,3 +557,14 @@ fn test_unmarshal_candidate_component_out_of_range() {
     let c = unmarshal_candidate("candidate:1 256 udp 0 1.2.3.4 9 typ host").unwrap();
     assert_eq!(c.priority() & 0xff, 0);
 }
+
+#[test]
+fn a_candidate_with_an_mdns_name_keeps_its_protocol() -> Result<()> {
+    for line in [
+        "1380287402 1 udp 2130706431 e2494022-4d9a-4c1e-a750-cc48d4f8d6ee.local 60542 typ host",
+        "1380287402 1 tcp 2128609279 e2494022-4d9a-4c1e-a750-cc48d4f8d6ee.local 9 typ host tcptype active",
+    ] {
+        assert_eq!(unmarshal_candidate(line)?.marshal(), line);
+    }
+    Ok(())
+}
