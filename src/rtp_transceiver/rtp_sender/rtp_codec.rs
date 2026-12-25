@@ -348,6 +348,50 @@ pub(crate) fn map_red_payload_types(
         .collect()
 }
 
+/// Gives each `audio/red` of a remote media section that came without an fmtp line the format of a
+/// registered one, in the payload types of the section.
+///
+/// The fmtp line is only a recommendation to whoever sends RED: without it "this is all that is
+/// required" to receive it (RFC 2198 section 5). RED whose primary codecs the section does not have
+/// stays without one, and is declined.
+pub(crate) fn infer_red_formats(
+    remote_codecs: &mut [RTCRtpCodecParameters],
+    registered: &[RTCRtpCodecParameters],
+) {
+    let primaries: Vec<RTCRtpCodecParameters> = remote_codecs
+        .iter()
+        .filter(|codec| !is_audio_red(&codec.rtp_codec))
+        .cloned()
+        .collect();
+    for codec in remote_codecs.iter_mut().map(|codec| &mut codec.rtp_codec) {
+        if !is_audio_red(codec) || !codec.sdp_fmtp_line.trim().is_empty() {
+            continue;
+        }
+        let payload_types = registered
+            .iter()
+            .filter(|local| {
+                crate::rtp_transceiver::codec_preferences::is_same_format(&local.rtp_codec, codec)
+            })
+            .find_map(|local| {
+                map_red_payload_types(&local.rtp_codec.sdp_fmtp_line, |pt| {
+                    let primary = registered
+                        .iter()
+                        .find(|c| c.payload_type == pt && !is_audio_red(&c.rtp_codec))?;
+                    let (remote, match_type) =
+                        codec_parameters_fuzzy_search(&primary.rtp_codec, &primaries);
+                    (match_type != CodecMatch::None).then_some(remote.payload_type)
+                })
+            });
+        if let Some(payload_types) = payload_types {
+            codec.sdp_fmtp_line = payload_types
+                .iter()
+                .map(|pt| pt.to_string())
+                .collect::<Vec<_>>()
+                .join("/");
+        }
+    }
+}
+
 /// Whether `candidate` matches `template`'s `audio/red` format and its fmtp covers all
 /// `required_pts`.
 pub(crate) fn audio_red_covers(

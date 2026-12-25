@@ -5,7 +5,8 @@ use crate::rtp_transceiver::codec_preferences::{self, OfferContext, is_rtx, is_s
 use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
 use crate::rtp_transceiver::rtp_sender::internal::RTCRtpSenderInternal;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
-    CodecMatch, codec_parameters_fuzzy_search, find_rtx_payload_type, is_audio_red, is_repair_codec,
+    CodecMatch, codec_parameters_fuzzy_search, find_rtx_payload_type, infer_red_formats,
+    is_audio_red, is_repair_codec,
 };
 use crate::rtp_transceiver::rtp_sender::{RTCRtpCodecParameters, RtpCodecKind};
 use crate::rtp_transceiver::{PayloadType, RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
@@ -610,7 +611,11 @@ impl RTCRtpTransceiverInternal {
         media_engine: &mut MediaEngine,
         role: DescriptionRole,
     ) -> Result<()> {
-        let remote_codecs = codecs_from_media_description(media)?;
+        let mut remote_codecs = codecs_from_media_description(media)?;
+        infer_red_formats(
+            &mut remote_codecs,
+            media_engine.registered_codecs_by_kind(self.kind()),
+        );
         if role == DescriptionRole::Offer && self.codecs_before_offer.is_none() {
             self.codecs_before_offer = Some(CodecsBeforeOffer {
                 remote: self.remote_codecs.clone(),

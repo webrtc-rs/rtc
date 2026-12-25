@@ -85,7 +85,7 @@ use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
 use crate::rtp_transceiver::fmtp;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     CodecMatch, RTCRtpCodec, RtpCodecKind, audio_red_covers, codec_parameters_fuzzy_search,
-    find_rtx_payload_type, is_audio_red, parse_red_payload_types, parse_rtx_apt,
+    find_rtx_payload_type, infer_red_formats, is_audio_red, parse_red_payload_types, parse_rtx_apt,
     rtcp_feedback_intersection,
 };
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
@@ -1133,7 +1133,9 @@ impl MediaEngine {
                 }
             }
 
-            let codecs = self.match_remote_codecs(codecs_from_media_description(media)?, typ)?;
+            let mut codecs = codecs_from_media_description(media)?;
+            infer_red_formats(&mut codecs, self.registered_codecs_by_kind(typ));
+            let codecs = self.match_remote_codecs(codecs, typ)?;
             if codecs.is_empty() {
                 // no match, not negotiated
                 continue;

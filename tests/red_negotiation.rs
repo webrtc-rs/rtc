@@ -482,3 +482,104 @@ fn sender_interceptor_binds_matching_audio_red_clock_rate() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn remote_audio_red_without_fmtp_is_accepted() -> Result<()> {
+    // RFC 2198 section 5: only sending RED needs the fmtp line, receiving it does not.
+    let now = Instant::now();
+    let me = || audio_me(&[opus(111), pcmu(0), audio_red(63, "111/111")]);
+    let answer_formats = |offer: &str, with_preferences: bool| -> Result<(Vec<String>, String)> {
+        let mut answerer = build_pc(me()?)?;
+        let id = answerer.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+        if with_preferences {
+            answerer
+                .rtp_transceiver(id)
+                .expect("transceiver")
+                .set_codec_preferences(vec![audio_red(63, "111/111"), opus(111)])?;
+        }
+        answerer.set_remote_description(now, RTCSessionDescription::offer(offer.to_owned())?)?;
+        let sdp = answerer.create_answer(None)?.sdp;
+        Ok((audio_m_line_formats(&sdp), sdp))
+    };
+
+    let mut offerer = build_pc(audio_me(&[audio_red(62, "109/109"), opus(109), pcmu(0)])?)?;
+    offerer.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+    let offer = offerer.create_offer(None)?.sdp;
+    let without_fmtp = offer.replace("a=fmtp:62 109/109\r\n", "");
+    assert_ne!(offer, without_fmtp);
+
+    let (formats, answer) = answer_formats(&without_fmtp, false)?;
+    assert_eq!(formats, vec!["62", "109", "0"]);
+    assert!(answer.contains("a=fmtp:62 109/109\r\n"), "{answer}");
+    let (formats, answer) = answer_formats(&without_fmtp, true)?;
+    assert_eq!(formats, vec!["62", "109"]);
+    assert!(answer.contains("a=fmtp:62 109/109\r\n"), "{answer}");
+
+    // A section added later can use it, also if this one doesn't.
+    let mut answerer = build_pc(me()?)?;
+    let id = answerer.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+    answerer
+        .rtp_transceiver(id)
+        .expect("transceiver")
+        .set_codec_preferences(vec![opus(111)])?;
+    answerer.set_remote_description(now, RTCSessionDescription::offer(without_fmtp.clone())?)?;
+    let answer = answerer.create_answer(None)?;
+    assert_eq!(audio_m_line_formats(&answer.sdp), vec!["109"]);
+    answerer.set_local_description(now, answer)?;
+    answerer.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+    let offer = answerer.create_offer(None)?;
+    assert_eq!(all_audio_m_lines(&offer.sdp)[1], vec!["62", "109", "0"]);
+
+    // Nothing to wrap: the section has no Opus.
+    let without_opus: String = without_fmtp
+        .replace(" 62 109 0", " 62 0")
+        .lines()
+        .filter(|line| !line.contains(":109 "))
+        .map(|line| format!("{line}\r\n"))
+        .collect();
+    assert_eq!(answer_formats(&without_opus, false)?.0, vec!["0"]);
+    Ok(())
+}
+
+#[test]
+fn answer_only_takes_audio_red_of_accepted_codecs() -> Result<()> {
+    let now = Instant::now();
+    let red = |pt, fmtp| codec(MIME_TYPE_RED, 8000, 1, fmtp, pt);
+    let pcma = codec("audio/PCMA", 8000, 1, "", 8);
+    let codecs = [red(61, "0/8"), red(62, "0/0"), pcmu(0), pcma];
+    let mut offerer = build_pc(audio_me(&codecs)?)?;
+    offerer.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+    let offer = offerer.create_offer(None)?;
+    assert_eq!(audio_m_line_formats(&offer.sdp), vec!["61", "62", "0", "8"]);
+
+    // Without PCMA, the RED that wraps it can't be in the answer (RFC 2198 section 5).
+    let mut answerer = build_pc(audio_me(&codecs)?)?;
+    let id = answerer.add_transceiver_from_kind(RtpCodecKind::Audio, sendrecv_init())?;
+    answerer
+        .rtp_transceiver(id)
+        .expect("transceiver")
+        .set_codec_preferences(vec![red(62, "0/0"), pcmu(0)])?;
+    answerer.set_remote_description(now, offer)?;
+    let answer = answerer.create_answer(None)?;
+    assert_eq!(audio_m_line_formats(&answer.sdp), vec!["62", "0"]);
+    Ok(())
+}
+
+#[test]
+fn sender_interceptor_binds_primary_codec_when_red_is_declined() -> Result<()> {
+    let now = Instant::now();
+    let red = audio_red(63, "111/111");
+    let (mut offerer, bound) =
+        build_pc_recording_binds(audio_me(&[pcmu(0), opus(111), red.clone()])?)?;
+    offerer.add_track(audio_track("red", 0xCAFE_BABE, red.rtp_codec))?;
+    let mut answerer = build_pc(audio_me(&[pcmu(0), opus(111)])?)?;
+    exchange_offer_answer(now, &mut offerer, &mut answerer)?;
+
+    let streams = bound.lock().unwrap();
+    let stream = streams
+        .iter()
+        .find(|stream| stream.ssrc == 0xCAFE_BABE)
+        .expect("sender stream bound");
+    assert_eq!((stream.payload_type, stream.clock_rate), (111, 48000));
+    Ok(())
+}
