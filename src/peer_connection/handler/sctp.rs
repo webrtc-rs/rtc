@@ -743,7 +743,23 @@ impl<'a>
                             ::datachannel::data_channel::DataChannel::get_reliability_params(
                                 data_channel_open.channel_type,
                             );
-                        let mut stream = conn.open_stream(stream_id, message.ppi)?;
+                        let mut stream = match conn.open_stream(stream_id, message.ppi) {
+                            Ok(stream) => stream,
+                            // The peer's data reached SCTP before this side opened the stream,
+                            // and SCTP created the stream from it: the peer sent before this
+                            // side created its negotiated channel, or, both having created it
+                            // before negotiating, with the end of the SCTP handshake, before the
+                            // connected procedure here opened it. No other channel of this side
+                            // has the stream, as `create_data_channel` refuses an id in use, so
+                            // the channel takes it over, with its own settings.
+                            Err(Error::ErrStreamAlreadyExist) if message.negotiated => {
+                                debug!(
+                                    "negotiated channel takes over stream {stream_id}, which the peer's data opened"
+                                );
+                                conn.stream(stream_id)?
+                            }
+                            Err(err) => return Err(err),
+                        };
                         stream.set_reliability_params(
                             unordered,
                             reliability_type,
@@ -3067,6 +3083,68 @@ mod tests {
         );
         let after = lose_probe(&mut ctx, probe, now);
         assert_recovery(&after, probe, now, Recovery::Retransmit);
+    }
+
+    /// The peer sends on a negotiated channel before this side has created it, so SCTP creates
+    /// the stream from that data, which the data channel handler drops. The OPEN of the channel
+    /// this side creates next finds the stream there. A negotiated channel takes it over with its
+    /// own settings, where the stream used to stay ordered and reliable; an in-band one, which the
+    /// peer would answer, still may not open a stream the peer is using.
+    #[test]
+    fn a_negotiated_open_takes_over_a_stream_the_peer_sent_on_first() {
+        let now = Instant::now();
+        let e = establish();
+        let mut server_conn = e.server_conn;
+        let early = server_send(
+            &mut server_conn,
+            PEER_STREAM,
+            &[(
+                PayloadProtocolIdentifier::String,
+                Bytes::from_static(b"early"),
+            )],
+            now,
+        );
+        let ch = e.client_ch;
+        let mut ctx = client_ctx(now, e.client_ep, ch, e.client_conn);
+        client_read(&mut ctx, 0, early, now);
+        assert!(
+            matches!(
+                ctx.read_outs.pop_front().map(|m| m.message),
+                Some(RTCMessageInternal::Dtls(DTLSMessage::SctpRead(m)))
+                    if m.ppi == PayloadProtocolIdentifier::String && m.stream_id == PEER_STREAM
+            ),
+            "precondition: the early message is read, for the data channel handler to drop"
+        );
+
+        let open = |channel_type, negotiated| {
+            sctp_write(
+                now,
+                DataChannelOutput::Message(
+                    DataChannelMessage::default()
+                        .with_association_handle(ch.0)
+                        .with_stream_id(PEER_STREAM)
+                        .with_ppi(PayloadProtocolIdentifier::Dcep)
+                        .with_payload(BytesMut::from(&dcep_open(channel_type, 0)[..]))
+                        .with_negotiated(negotiated),
+                ),
+            )
+        };
+        let mut handler = SctpHandler::new(&mut ctx, 0);
+        assert!(matches!(
+            handler.handle_write(open(ChannelType::Reliable, false)),
+            Err(Error::ErrStreamAlreadyExist)
+        ));
+        handler
+            .handle_write(open(ChannelType::PartialReliableRexmitUnordered, true))
+            .expect("the negotiated channel takes the stream over");
+
+        let probe = send_probe(&mut ctx, ch, PEER_STREAM, now);
+        assert!(
+            probe.unordered(),
+            "the stream follows the channel's settings"
+        );
+        let after = lose_probe(&mut ctx, probe, now);
+        assert_recovery(&after, probe, now, Recovery::AbandonAtFirstRetry);
     }
 
     /// `handle_write` drops the peer-opened record of a stream this side opens, so a stale
