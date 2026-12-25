@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SettingEngine::network_types` and `SettingEngine::lite` tell the owner of the sockets what
+  `with_network_types` and `with_lite` were set to
+  ([webrtc#1038](https://github.com/webrtc-rs/webrtc/issues/1038)).
 - **DTLS 1.3** (RFC 9147), without resumption and 0-RTT
   ([#149](https://github.com/webrtc-rs/rtc/issues/149)). It is on by default: a
   connection uses it if the peer has it, and DTLS 1.2 otherwise, also for the handshake in
@@ -513,6 +516,9 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- With `MulticastDnsMode::QueryAndGather`, an active TCP candidate no longer reveals the address
+  that mDNS hides in the UDP candidate
+  ([webrtc#1038](https://github.com/webrtc-rs/webrtc/issues/1038)).
 - `audio/red` is offered and answered together with the codecs it wraps, by the payload types these
   have in the session ([#446](https://github.com/webrtc-rs/rtc/issues/446)). A track with
   `audio/red` was offered without Opus, which the remote side then rejected. RED whose codecs are not

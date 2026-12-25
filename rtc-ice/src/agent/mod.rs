@@ -594,9 +594,14 @@ impl Agent {
         Ok(true)
     }
 
+    /// Whether the address that `c` is sent from is known to the peer by its mDNS name only.
+    ///
+    /// An active TCP candidate counts too: it names the interface, although nobody connects to it.
+    /// A passive one keeps its address, which the peer needs to connect.
     fn mdns_hides_base(&self, c: &Candidate) -> bool {
         self.mdns_mode == MulticastDnsMode::QueryAndGather
-            && c.network_type == NetworkType::Udp4
+            && (c.network_type == NetworkType::Udp4
+                || (c.network_type == NetworkType::Tcp4 && c.tcp_type() == TcpType::Active))
             && self.mdns_local_ip == Some(c.base_addr().ip())
     }
 
