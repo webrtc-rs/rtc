@@ -2895,6 +2895,18 @@ mod tests {
     }
 
     #[test]
+    fn ice_filters_tell_whether_to_include_loopback() {
+        let settings = SettingEngineBuilder::new().build();
+        assert!(!settings.ice_candidate_filters().includes_loopback());
+        let settings = SettingEngineBuilder::new()
+            .with_include_loopback_candidate(true)
+            .build();
+        let filters = settings.ice_candidate_filters();
+        assert!(filters.includes_loopback());
+        assert!(filters.is_empty(), "loopback is not a predicate");
+    }
+
+    #[test]
     fn ice_filter_rejects_hosts_before_pairing_and_mdns_even_after_restart() {
         let blocked = "100.64.0.1".parse::<std::net::IpAddr>().unwrap();
         let settings = SettingEngineBuilder::new()
