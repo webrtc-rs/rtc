@@ -23,6 +23,7 @@ use crate::peer_connection::transport::ice::sped;
 use crate::peer_connection::transport::{RTCIceCandidateType, RTCTransportId, TransportKind};
 use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
 use crate::rtp_transceiver::rtp_sender::RTCRtpCodec;
+use crate::rtp_transceiver::rtp_sender::rtp_codec::{find_matching_audio_red, is_audio_red};
 use crate::rtp_transceiver::rtp_sender::rtp_coding_parameters::{
     RTCRtpCodingParameters, RTCRtpFecParameters, RTCRtpRtxParameters,
 };
@@ -2243,10 +2244,21 @@ impl RTCPeerConnection {
                 continue;
             };
 
-            let (codec, match_type) = codec_parameters_fuzzy_search(codec, &media_engine_codecs);
-            if match_type == CodecMatch::None {
-                return Err(Error::ErrRTPTransceiverCodecUnsupported);
-            }
+            let codec = if is_audio_red(codec) {
+                find_matching_audio_red(
+                    codec,
+                    &media_engine_codecs,
+                    self.media_engine.registered_codecs_by_kind(kind),
+                )
+                .ok_or(Error::ErrRTPTransceiverCodecUnsupported)?
+            } else {
+                let (codec, match_type) =
+                    codec_parameters_fuzzy_search(codec, &media_engine_codecs);
+                if match_type == CodecMatch::None {
+                    return Err(Error::ErrRTPTransceiverCodecUnsupported);
+                }
+                codec
+            };
 
             if !codec_preferences
                 .iter()

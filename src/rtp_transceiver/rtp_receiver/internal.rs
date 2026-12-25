@@ -9,7 +9,8 @@ use crate::rtp_transceiver::rtp_receiver::rtp_contributing_source::{
 use crate::rtp_transceiver::rtp_sender::rtp_capabilities::RTCRtpCapabilities;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     CodecMatch, RtpCodecKind, codec_parameters_fuzzy_search, find_fec_payload_type,
-    find_rtx_payload_type, is_repair_codec, parse_rtx_apt,
+    find_matching_audio_red, find_rtx_payload_type, is_audio_red, is_repair_codec,
+    parse_red_payload_types, parse_rtx_apt, red_primaries_present, resolve_red_primary_in_haystack,
 };
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
 use crate::rtp_transceiver::rtp_sender::rtp_coding_parameters::RTCRtpCodingParameters;
@@ -240,10 +241,59 @@ impl RTCRtpReceiverInternal {
     ) -> Vec<RTCRtpCodecParameters> {
         let media_engine_codecs = media_engine.get_codecs_by_kind(kind);
         if codecs.is_empty() {
-            return media_engine_codecs;
+            return media_engine_codecs
+                .iter()
+                .filter(|c| {
+                    !is_audio_red(&c.rtp_codec)
+                        || red_primaries_present(&c.rtp_codec, &media_engine_codecs)
+                })
+                .cloned()
+                .collect();
         }
-        let mut filtered_codecs = vec![];
+        let registered_codecs = media_engine.registered_codecs_by_kind(kind);
+        let mut filtered_codecs: Vec<RTCRtpCodecParameters> = vec![];
         for codec in codecs {
+            if is_audio_red(&codec.rtp_codec) {
+                let codec = &codec.rtp_codec;
+                if let Some(red) =
+                    find_matching_audio_red(codec, &media_engine_codecs, registered_codecs)
+                {
+                    // `red` already lives in `media_engine_codecs`'s payload-type namespace; do
+                    // not re-translate its fmtp through `registered_codecs`.
+                    if red_primaries_present(&red.rtp_codec, &media_engine_codecs)
+                        && let Some(pts) = parse_red_payload_types(&red.rtp_codec.sdp_fmtp_line)
+                    {
+                        if !filtered_codecs
+                            .iter()
+                            .any(|c| c.payload_type == red.payload_type)
+                        {
+                            filtered_codecs.push(red);
+                        }
+                        for pt in pts {
+                            if !filtered_codecs.iter().any(|c| c.payload_type == pt)
+                                && let Some(primary) =
+                                    media_engine_codecs.iter().find(|c| c.payload_type == pt)
+                            {
+                                filtered_codecs.push(primary.clone());
+                            }
+                        }
+                    }
+                } else if let Some(pts) = parse_red_payload_types(&codec.sdp_fmtp_line) {
+                    // The peer declined RED in favor of codecs it wraps: keep those that are
+                    // negotiated so answers and sender parameters remain valid.
+                    for pt in pts.into_iter().filter_map(|pt| {
+                        resolve_red_primary_in_haystack(pt, &media_engine_codecs, registered_codecs)
+                    }) {
+                        if !filtered_codecs.iter().any(|c| c.payload_type == pt)
+                            && let Some(primary) =
+                                media_engine_codecs.iter().find(|c| c.payload_type == pt)
+                        {
+                            filtered_codecs.push(primary.clone());
+                        }
+                    }
+                }
+                continue;
+            }
             let (c, match_type) =
                 codec_parameters_fuzzy_search(&codec.rtp_codec, &media_engine_codecs);
             if match_type != CodecMatch::None {
@@ -269,11 +319,19 @@ impl RTCRtpReceiverInternal {
             }
 
             // An RTX codec repairs one specific primary (RFC 4588 `apt`), so it belongs here only
-            // when that primary survived. FEC and RED are not bound to a payload type and always do.
+            // when that primary survived.
             if let Some(apt) = parse_rtx_apt(&codec.rtp_codec.sdp_fmtp_line)
                 && !filtered_codecs
                     .iter()
                     .any(|filtered| filtered.payload_type == apt)
+            {
+                continue;
+            }
+
+            // Audio RED names the payload types it wraps in `sdp_fmtp_line` (RFC 2198 §5); keep
+            // it only when its fmtp is valid and every referenced codec survived.
+            if is_audio_red(&codec.rtp_codec)
+                && !red_primaries_present(&codec.rtp_codec, &filtered_codecs)
             {
                 continue;
             }
@@ -895,6 +953,88 @@ mod repair_association_test {
         assert_eq!(None, media.payload_type_fec);
         assert_eq!(None, media.ssrc_rtx);
         assert_eq!(None, media.payload_type_rtx);
+    }
+
+    #[test]
+    fn rebind_keeps_opus_red_clock_rate_when_pcmu_red_precedes_it() {
+        use crate::peer_connection::configuration::media_engine::{
+            MIME_TYPE_OPUS, MIME_TYPE_PCMU, MIME_TYPE_RED,
+        };
+        let pcmu_red = RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: MIME_TYPE_RED.to_owned(),
+                clock_rate: 8000,
+                channels: 1,
+                sdp_fmtp_line: "0/0".to_owned(),
+                rtcp_feedback: vec![],
+            },
+            payload_type: 61,
+        };
+        let pcmu = RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: MIME_TYPE_PCMU.to_owned(),
+                clock_rate: 8000,
+                channels: 1,
+                sdp_fmtp_line: String::new(),
+                rtcp_feedback: vec![],
+            },
+            payload_type: 0,
+        };
+        let opus_red = RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: MIME_TYPE_RED.to_owned(),
+                clock_rate: 48000,
+                channels: 2,
+                sdp_fmtp_line: "111/111".to_owned(),
+                rtcp_feedback: vec![],
+            },
+            payload_type: 63,
+        };
+        let opus = RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: MIME_TYPE_OPUS.to_owned(),
+                clock_rate: 48000,
+                channels: 2,
+                sdp_fmtp_line: String::new(),
+                rtcp_feedback: vec![],
+            },
+            payload_type: 111,
+        };
+
+        let mut me = MediaEngine::default();
+        // PCMU RED (8 kHz) precedes Opus RED (48 kHz).
+        me.register_codec(pcmu_red.clone(), RtpCodecKind::Audio)
+            .unwrap();
+        me.register_codec(pcmu.clone(), RtpCodecKind::Audio)
+            .unwrap();
+        me.register_codec(opus_red.clone(), RtpCodecKind::Audio)
+            .unwrap();
+        me.register_codec(opus.clone(), RtpCodecKind::Audio)
+            .unwrap();
+
+        let coding = RTCRtpCodingParameters {
+            ssrc: Some(4242),
+            ..Default::default()
+        };
+        let track = MediaStreamTrack::new(
+            "stream".to_owned(),
+            "audio".to_owned(),
+            "audio".to_owned(),
+            RtpCodecKind::Audio,
+            vec![RTCRtpEncodingParameters {
+                rtp_coding_parameters: coding.clone(),
+                codec: Some(opus_red.rtp_codec.clone()),
+                ..Default::default()
+            }],
+        );
+        let mut receiver = RTCRtpReceiverInternal::new(RtpCodecKind::Audio, vec![coding]);
+        receiver.set_track(track);
+        receiver.set_codecs(vec![pcmu_red, pcmu, opus_red, opus], true);
+
+        let streams = receiver.remote_streams(&me);
+        let media = primary(&streams, 4242);
+        assert_eq!(media.payload_type, 63);
+        assert_eq!(media.clock_rate, 48000);
     }
 }
 

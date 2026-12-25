@@ -159,6 +159,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   STAP-A. The depacketized access unit is then the one that was packetized. Off by default.
 - `rtc_ice::Agent::new_with_nat_1to1_ips` builds an agent with 1:1 NAT mappings
   ([webrtc#985](https://github.com/webrtc-rs/webrtc/issues/985)), leaving `AgentConfig` as it was.
+- `MIME_TYPE_RED` for redundant audio (RFC 2198), which is not registered by default. Register it with
+  the payload types it wraps, e.g. `audio/red` with `111/111` next to Opus on 111. It needs the clock
+  rate of the codecs it wraps, and is not offered otherwise.
 
 ### Changed
 
@@ -504,6 +507,10 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- `audio/red` is offered and answered together with the codecs it wraps, by the payload types these
+  have in the session ([#446](https://github.com/webrtc-rs/rtc/issues/446)). A track with
+  `audio/red` was offered without Opus, which the remote side then rejected. RED whose codecs are not
+  accepted is left out, and if the remote side declines RED, the sender keeps the primary codec.
 - Codec matching takes the clock rate and channel count into account, per the W3C "codec dictionary
   match algorithm"; previously an answer accepted a clock rate that is not registered, e.g.
   `telephone-event/8000` with only `telephone-event/48000` registered, and with codec preferences it

@@ -5,7 +5,8 @@ use crate::rtp_transceiver::codec_preferences::{self, OfferContext, is_rtx, is_s
 use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
 use crate::rtp_transceiver::rtp_sender::internal::RTCRtpSenderInternal;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
-    CodecMatch, codec_parameters_fuzzy_search, find_rtx_payload_type, is_repair_codec,
+    CodecMatch, codec_parameters_fuzzy_search, find_rtx_payload_type, infer_red_formats,
+    is_audio_red, is_repair_codec,
 };
 use crate::rtp_transceiver::rtp_sender::{RTCRtpCodecParameters, RtpCodecKind};
 use crate::rtp_transceiver::{PayloadType, RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
@@ -320,8 +321,14 @@ impl RTCRtpTransceiverInternal {
         // All of them can be preferred, also those that were not negotiated so far.
         let registered = media_engine.registered_codecs_by_kind(self.kind());
         for codec in &codecs {
-            let (_, match_type) = codec_parameters_fuzzy_search(&codec.rtp_codec, registered);
-            if match_type == CodecMatch::None {
+            let supported = if is_audio_red(&codec.rtp_codec) {
+                registered
+                    .iter()
+                    .any(|c| codec_preferences::is_same_format(&c.rtp_codec, &codec.rtp_codec))
+            } else {
+                codec_parameters_fuzzy_search(&codec.rtp_codec, registered).1 != CodecMatch::None
+            };
+            if !supported {
                 return Err(Error::ErrRTPTransceiverCodecUnsupported);
             }
         }
@@ -508,8 +515,13 @@ impl RTCRtpTransceiverInternal {
         media_engine: &MediaEngine,
     ) -> Option<Vec<RTCRtpCodecParameters>> {
         let registered = media_engine.registered_codecs_by_kind(self.kind());
-        let remote_codecs = self.remote_codecs.as_ref()?;
-        Some(codec_preferences::supported(remote_codecs, registered))
+        let mut remote_codecs = self.remote_codecs.clone()?;
+        // The preferences first: these tell which RED the application wants.
+        if self.preferred_by_application {
+            infer_red_formats(&mut remote_codecs, &self.preferred_codecs);
+        }
+        infer_red_formats(&mut remote_codecs, registered);
+        Some(codec_preferences::supported(&remote_codecs, registered))
     }
 
     pub(crate) fn preferred_by_application(&self) -> bool {

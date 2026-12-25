@@ -84,8 +84,9 @@ use crate::rtp_transceiver::codec_preferences::{is_rtx, is_same_format};
 use crate::rtp_transceiver::direction::RTCRtpTransceiverDirection;
 use crate::rtp_transceiver::fmtp;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
-    CodecMatch, RTCRtpCodec, RtpCodecKind, codec_parameters_fuzzy_search, find_rtx_payload_type,
-    parse_rtx_apt, rtcp_feedback_intersection,
+    CodecMatch, RTCRtpCodec, RtpCodecKind, audio_red_covers, can_wrap,
+    codec_parameters_fuzzy_search, find_rtx_payload_type, infer_red_formats, is_audio_red,
+    parse_red_payload_types, parse_rtx_apt, rtcp_feedback_intersection,
 };
 use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParameters;
 use crate::rtp_transceiver::rtp_sender::rtp_header_extension_capability::RTCRtpHeaderExtensionCapability;
@@ -117,6 +118,14 @@ pub const MIME_TYPE_HEVC: &str = "video/H265";
 /// Recommended for most WebRTC applications.
 /// Note: MIME type matching is case-insensitive.
 pub const MIME_TYPE_OPUS: &str = "audio/opus";
+
+/// Audio RED (Redundant Audio Data, RFC 2198) MIME type.
+///
+/// Carries redundant copies of previous audio frames (typically Opus) inside each RTP packet so
+/// lost frames are recovered without a round trip. Opt-in: register alongside the primary audio
+/// codec named in `sdp_fmtp_line` (for example, `"111/111"` for Opus on payload type 111).
+/// Note: MIME type matching is case-insensitive.
+pub const MIME_TYPE_RED: &str = "audio/red";
 
 /// VP8 video codec MIME type.
 ///
@@ -854,6 +863,46 @@ impl MediaEngine {
             RtpCodecKind::Unspecified => unreachable!(),
         };
 
+        if is_audio_red(&remote_codec.rtp_codec) {
+            let Some(remote_pts) = parse_red_payload_types(&remote_codec.rtp_codec.sdp_fmtp_line)
+            else {
+                return Ok((RTCRtpCodecParameters::default(), CodecMatch::None));
+            };
+            let is_encoding = |codec: &RTCRtpCodecParameters, payload_type| {
+                codec.payload_type == payload_type
+                    && can_wrap(&remote_codec.rtp_codec, &codec.rtp_codec)
+            };
+            let mut worst_match = CodecMatch::Exact;
+            let mut local_pts = Vec::with_capacity(remote_pts.len());
+            for remote_pt in remote_pts {
+                let matched = exact_matches
+                    .iter()
+                    .find(|c| is_encoding(c, remote_pt))
+                    .map(|c| (c, CodecMatch::Exact))
+                    .or_else(|| {
+                        partial_matches
+                            .iter()
+                            .find(|c| is_encoding(c, remote_pt))
+                            .map(|c| (c, CodecMatch::Partial))
+                    });
+                let Some((remote_primary, primary_match)) = matched else {
+                    return Ok((RTCRtpCodecParameters::default(), CodecMatch::None));
+                };
+                if primary_match == CodecMatch::Partial {
+                    worst_match = CodecMatch::Partial;
+                }
+                let (local_primary, _) =
+                    codec_parameters_fuzzy_search(&remote_primary.rtp_codec, codecs);
+                local_pts.push(local_primary.payload_type);
+            }
+            if let Some(local_red) = codecs.iter().find(|local| {
+                audio_red_covers(&local.rtp_codec, &remote_codec.rtp_codec, &local_pts)
+            }) {
+                return Ok((local_red.clone(), worst_match));
+            }
+            return Ok((RTCRtpCodecParameters::default(), CodecMatch::None));
+        }
+
         let remote_fmtp = fmtp::parse(
             &remote_codec.rtp_codec.mime_type,
             remote_codec.rtp_codec.sdp_fmtp_line.as_str(),
@@ -1006,14 +1055,20 @@ impl MediaEngine {
             }
         };
 
+        infer_red_formats(&mut codecs, self.registered_codecs_by_kind(typ));
+
         let mut exact_matches = vec![];
         let mut partial_matches = vec![];
 
-        // second pass in case there were missed RTX codecs
+        // second pass in case there were missed RTX or RED codecs
         for _ in 0..2 {
             for remote_codec in &mut codecs {
                 let (local_codec, match_type) =
                     self.match_remote_codec(remote_codec, typ, &exact_matches, &partial_matches)?;
+
+                if match_type == CodecMatch::None {
+                    continue;
+                }
 
                 remote_codec.rtp_codec.rtcp_feedback = rtcp_feedback_intersection(
                     &local_codec.rtp_codec.rtcp_feedback,
@@ -1028,12 +1083,22 @@ impl MediaEngine {
             }
         }
 
-        // use exact matches when they exist, otherwise fall back to partial
-        if exact_matches.is_empty() {
-            Ok(partial_matches)
+        // Preserve the remote offer's codec order even when repair codecs (RTX, RED) only match
+        // on the second pass after their primary codec.
+        let winners = if exact_matches.is_empty() {
+            partial_matches
         } else {
-            Ok(exact_matches)
-        }
+            exact_matches
+        };
+        Ok(codecs
+            .into_iter()
+            .filter_map(|c| {
+                winners
+                    .iter()
+                    .find(|w| w.payload_type == c.payload_type)
+                    .cloned()
+            })
+            .collect())
     }
 
     /// Update the MediaEngine from a remote description
@@ -1157,7 +1222,10 @@ impl MediaEngine {
         if !is_negotiated {
             return;
         }
-        for codec in section.iter().filter(|codec| !is_rtx(codec)) {
+        for codec in section
+            .iter()
+            .filter(|codec| !is_rtx(codec) && !is_audio_red(&codec.rtp_codec))
+        {
             let is_known = negotiated.iter().any(|known| {
                 known.payload_type == codec.payload_type
                     || is_same_format(&known.rtp_codec, &codec.rtp_codec)
@@ -1166,23 +1234,41 @@ impl MediaEngine {
                 negotiated.push(codec.clone());
             }
         }
+        let has_primary = |pt, negotiated: &[RTCRtpCodecParameters]| {
+            negotiated.iter().any(|known| {
+                known.payload_type == pt
+                    && section.iter().any(|codec| {
+                        codec.payload_type == pt
+                            && is_same_format(&known.rtp_codec, &codec.rtp_codec)
+                    })
+            })
+        };
+        for red in section
+            .iter()
+            .filter(|codec| is_audio_red(&codec.rtp_codec))
+        {
+            let Some(pts) = parse_red_payload_types(&red.rtp_codec.sdp_fmtp_line) else {
+                continue;
+            };
+            let is_known = negotiated.iter().any(|known| {
+                known.payload_type == red.payload_type
+                    || (is_same_format(&known.rtp_codec, &red.rtp_codec)
+                        && parse_red_payload_types(&known.rtp_codec.sdp_fmtp_line).as_ref()
+                            == Some(&pts))
+            });
+            if pts.iter().all(|pt| has_primary(*pt, negotiated)) && !is_known {
+                negotiated.push(red.clone());
+            }
+        }
         for rtx in section.iter().filter(|codec| is_rtx(codec)) {
             let Some(apt) = parse_rtx_apt(&rtx.rtp_codec.sdp_fmtp_line) else {
                 continue;
             };
-            // Only if the primary codec has the same payload type here.
-            let has_primary = negotiated.iter().any(|known| {
-                known.payload_type == apt
-                    && section.iter().any(|codec| {
-                        codec.payload_type == apt
-                            && is_same_format(&known.rtp_codec, &codec.rtp_codec)
-                    })
-            });
             let is_known = find_rtx_payload_type(apt, negotiated).is_some()
                 || negotiated
                     .iter()
                     .any(|known| known.payload_type == rtx.payload_type);
-            if has_primary && !is_known {
+            if has_primary(apt, negotiated) && !is_known {
                 negotiated.push(rtx.clone());
             }
         }
