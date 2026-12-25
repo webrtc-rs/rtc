@@ -3252,6 +3252,50 @@ mod tests {
         assert_eq!(pc.data_channels.len(), kept, "a failed channel is not kept");
     }
 
+    /// W3C createDataChannel: a negotiated channel on the id of an existing channel throws an
+    /// OperationError, and is not kept (RFC 8831 §6.5: "the addition MUST fail"). A channel
+    /// still closing keeps its id.
+    #[test]
+    fn create_data_channel_refuses_a_negotiated_id_in_use() {
+        let mut pc = RTCPeerConnectionBuilder::new()
+            .build(Instant::now())
+            .unwrap();
+        let negotiated = |id| RTCDataChannelInit {
+            negotiated: Some(id),
+            ..Default::default()
+        };
+        let first = pc
+            .create_data_channel("first", Some(negotiated(7)))
+            .unwrap()
+            .id();
+        pc.create_data_channel("in-band", None).unwrap();
+        let kept = pc.data_channels.len();
+        assert!(matches!(
+            pc.create_data_channel("again", Some(negotiated(7))).err(),
+            Some(Error::ErrDataChannelIdInUse)
+        ));
+        assert_eq!(
+            pc.data_channels.len(),
+            kept,
+            "a refused channel is not kept"
+        );
+
+        // Closed before the association is up, a negotiated channel stays closing until its
+        // stream is reset.
+        pc.data_channel(first).unwrap().close().unwrap();
+        assert_eq!(
+            pc.data_channels.get(&first).map(|dc| dc.ready_state),
+            Some(RTCDataChannelState::Closing)
+        );
+        assert!(matches!(
+            pc.create_data_channel("while closing", Some(negotiated(7)))
+                .err(),
+            Some(Error::ErrDataChannelIdInUse)
+        ));
+        pc.create_data_channel("another id", Some(negotiated(9)))
+            .unwrap();
+    }
+
     /// The mirror of the first case: with no resolved DTLS role there is no correct parity, so
     /// the channel is created without a stream id and waits for the connected procedure rather
     /// than being dialed or rejected.
