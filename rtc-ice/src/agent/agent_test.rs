@@ -4551,6 +4551,33 @@ fn mapped_srflx_preserves_hidden_base_for_routing() -> Result<()> {
 }
 
 #[test]
+fn mdns_hides_the_address_of_an_active_tcp_candidate() -> Result<()> {
+    let ip: IpAddr = "10.0.0.1".parse().unwrap();
+    let mut a = Agent::new(
+        Instant::now(),
+        Arc::new(AgentConfig {
+            multicast_dns_mode: MulticastDnsMode::QueryAndGather,
+            multicast_dns_local_ip: Some(ip),
+            ..Default::default()
+        }),
+        test_crypto_provider(),
+    )?;
+    a.add_local_candidate(unmarshal_candidate(
+        "1 1 tcp 2128609279 10.0.0.1 9 typ host tcptype active",
+    )?)?;
+    let active = &a.get_local_candidates()[0];
+    assert!(active.address().ends_with(".local"));
+    assert!(!active.marshal().contains("10.0.0.1"));
+
+    // Its connections still belong to it, from whatever port they are.
+    assert_eq!(
+        a.find_local_candidate(SocketAddr::new(ip, 50000), TransportProtocol::TCP),
+        Some(0)
+    );
+    Ok(())
+}
+
+#[test]
 fn shared_external_address_keeps_both_local_bases() -> Result<()> {
     let mut a = Agent::new_with_nat_1to1_ips(
         Instant::now(),

@@ -520,6 +520,18 @@ impl SettingEngine {
         &self.candidate_filters
     }
 
+    /// The network types that [`SettingEngineBuilder::with_network_types`] restricts ICE to, for
+    /// the socket owner. Empty if it was not called, which allows all of them.
+    pub fn network_types(&self) -> &[NetworkType] {
+        &self.candidates.ice_network_types
+    }
+
+    /// Whether ICE is lite, for the socket owner. A lite agent sends no connectivity checks, so
+    /// there is nothing to open a TCP connection for (RFC 6544 section 4.4).
+    pub fn lite(&self) -> bool {
+        self.candidates.ice_lite
+    }
+
     /// The crypto provider configured on this engine, if any.
     ///
     /// `None` means no provider has been set, so building a peer connection will resolve the
@@ -1000,7 +1012,8 @@ impl SettingEngineBuilder {
     ///
     /// # Parameters
     ///
-    /// * `candidate_types` - List of allowed network types (e.g., UDP4, UDP6, TCP4)
+    /// * `candidate_types` - List of allowed network types (e.g., UDP4, UDP6, TCP4). Without this
+    ///   call, or with an empty list, all of them are allowed, TCP included.
     ///
     /// # Examples
     ///
@@ -1937,6 +1950,20 @@ impl SettingEngineBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_socket_owner_can_read_what_ice_may_use() {
+        let default = SettingEngine::default();
+        assert!(default.network_types().is_empty());
+        assert!(!default.lite());
+
+        let set = SettingEngineBuilder::new()
+            .with_network_types(vec![NetworkType::Tcp4])
+            .with_lite(true)
+            .build();
+        assert_eq!(set.network_types(), [NetworkType::Tcp4]);
+        assert!(set.lite());
+    }
 
     #[test]
     fn each_ice_timeout_has_its_own_setter() {
