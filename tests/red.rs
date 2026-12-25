@@ -87,6 +87,16 @@ fn red_codec_payloader_uses_fmtp_primary_payload_type() {
             .expect("packetize");
         assert_eq!(pkts.len(), 1);
         assert_eq!(pkts[0].payload.as_ref(), &[expected_pt, 0xAA, 0xBB]);
+
+        // One redundant copy for each payload type after the primary one.
+        let mut last = pkts;
+        for _ in 0..4 {
+            last = packetizer
+                .packetize(now, &Bytes::from_static(&[0xAA, 0xBB]), OPUS_20MS)
+                .expect("packetize");
+        }
+        let blocks = depacketize_packet(&last[0]).expect("depacketize");
+        assert_eq!(blocks.len(), fmtp.split('/').count(), "{fmtp}");
     }
 
     // Missing, malformed, out-of-range, or heterogeneous fmtp is rejected cleanly.

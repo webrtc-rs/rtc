@@ -394,3 +394,40 @@ fn reset_and_depth_shrinking_clear_redundant_history() {
         1
     );
 }
+
+#[test]
+fn mtu_counts_the_headers_of_redundant_blocks() {
+    let frame = Bytes::from_static(&[1, 2, 3]);
+    // The primary block with its header, and the redundant one with its header.
+    let full = (1 + frame.len()) + (4 + frame.len());
+    for (mtu, blocks) in [(full, 2), (full - 1, 1)] {
+        let mut payloader = RedPayloader::new(OPUS_PT).unwrap();
+        payloader.payload_at(mtu, 0, &frame).unwrap();
+        let payload = payloader.payload_at(mtu, OPUS_20MS, &frame).unwrap();
+        assert!(payload.len() <= mtu);
+        assert_eq!(depacketize(OPUS_20MS, &payload).unwrap().len(), blocks);
+    }
+}
+
+#[test]
+fn frames_of_one_batch_have_their_own_timestamps() {
+    let now = Instant::now();
+    let mut packetizer = new_packetizer(
+        now,
+        1200,
+        RED_PT,
+        1,
+        Box::new(RedPayloader::new(OPUS_PT).unwrap()),
+        Box::new(new_fixed_sequencer(1)),
+        OPUS_RATE,
+    );
+    let frames = [1u8, 2, 3].map(|n| Frame::new(Bytes::from(vec![n]), OPUS_20MS));
+    let packets = packetizer.packetize_frames(now, &frames).unwrap();
+    assert_eq!(packets.len(), 3);
+    for (i, pair) in packets.windows(2).enumerate() {
+        let blocks = depacketize_packet(&pair[1]).unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].timestamp, pair[0].header.timestamp);
+        assert_eq!(blocks[0].payload, frames[i].data);
+    }
+}

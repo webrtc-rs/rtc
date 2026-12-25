@@ -162,6 +162,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MIME_TYPE_RED` for redundant audio (RFC 2198), which is not registered by default. Register it with
   the payload types it wraps, e.g. `audio/red` with `111/111` next to Opus on 111. It needs the clock
   rate of the codecs it wraps, and is not offered otherwise.
+- `rtp::codec::red` packetizes and unpacks redundant audio (RFC 2198,
+  [#443](https://github.com/webrtc-rs/rtc/issues/443)). `RedPayloader` adds the previous frames to
+  each packet, and `depacketize_packet` returns every frame of a packet with its own timestamp.
+  `RTCRtpCodec::payloader` supports `audio/red`: call it on the negotiated codec, whose format has the
+  payload type of the wrapped codec. The new `Payloader::payload_frames_at` tells a payloader the
+  timestamp; it has a default.
 
 ### Changed
 
