@@ -421,6 +421,8 @@ impl RTCDataChannel<'_> {
     /// which the peer has not heard of, closes at once and is gone. A negotiated one stays
     /// `Closing` until the association is up, when its stream is reset.
     ///
+    /// If the channel has opened and its `OnOpen` has not been polled yet, it is not reported.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::ErrDataChannelClosed`] if no channel with this id is registered on the
@@ -453,6 +455,7 @@ impl RTCDataChannel<'_> {
             dc.ready_state = previous;
             return Err(err);
         }
+        self.peer_connection.drop_undelivered_open(self.id);
         Ok(())
     }
 }

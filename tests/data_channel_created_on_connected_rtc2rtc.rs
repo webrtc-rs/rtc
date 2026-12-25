@@ -5,7 +5,8 @@
 //! opened at once on the association. An in-band channel's DATA_CHANNEL_OPEN was then dropped as
 //! the association was not established yet, and as the channel counted as opened,
 //! `SCTPHandshakeComplete` did not open it again: it never opened on either side. A negotiated
-//! channel never reported `OnOpen` there.
+//! channel never reported `OnOpen` there. With SNAP the association is up before `Connected`, so
+//! a channel created on it is opened at once, as one created later.
 //!
 //! The peers exchange datagrams in memory, on a virtual clock. Each turn, a peer reads everything
 //! that reached it, then polls its events, then its reads, then writes.
@@ -13,16 +14,17 @@
 use anyhow::Result;
 use rtc::data_channel::{RTCDataChannelId, RTCDataChannelInit, RTCDataChannelState};
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
-use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+use rtc::peer_connection::configuration::setting_engine::{SctpSnapMode, SettingEngineBuilder};
 use rtc::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
 use rtc::peer_connection::message::RTCMessage;
 use rtc::peer_connection::state::RTCPeerConnectionState;
 use rtc::peer_connection::transport::{
     CandidateConfig, CandidateHostConfig, RTCDtlsRole, RTCDtlsTransportState, RTCIceCandidate,
-    RTCSctpTransportState,
+    RTCSctpSnapOutcome, RTCSctpTransportState,
 };
 use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
 use rtc::sansio::Protocol;
+use rtc::shared::error::Error;
 use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -46,6 +48,7 @@ impl Peer {
         name: &'static str,
         addr: SocketAddr,
         answering_dtls_role: RTCDtlsRole,
+        snap: SctpSnapMode,
         now: Instant,
     ) -> Result<Self> {
         let mut pc = RTCPeerConnectionBuilder::new()
@@ -53,6 +56,7 @@ impl Peer {
             .with_setting_engine(
                 SettingEngineBuilder::new()
                     .with_answering_dtls_role(answering_dtls_role)
+                    .with_sctp_snap(snap)
                     .build(),
             )
             .build(now)?;
@@ -110,6 +114,22 @@ impl Peer {
         for datagram in self.inbox.drain(..) {
             self.pc.handle_read(datagram)?;
         }
+        self.handle_events(now)?;
+        while let Some(read) = self.pc.poll_read() {
+            if let RTCMessage::DataChannelMessage(id, message) = read.message {
+                let label = self.label(id);
+                let text = String::from_utf8_lossy(&message.data).into_owned();
+                self.received.push((label, text));
+            }
+        }
+        let mut written = Vec::new();
+        while let Some(datagram) = self.pc.poll_write() {
+            written.push(datagram);
+        }
+        Ok(written)
+    }
+
+    fn handle_events(&mut self, now: Instant) -> Result<()> {
         while let Some(event) = self.pc.poll_event() {
             match event {
                 RTCPeerConnectionEvent::OnConnectionStateChangeEvent(
@@ -131,18 +151,7 @@ impl Peer {
                 _ => {}
             }
         }
-        while let Some(read) = self.pc.poll_read() {
-            if let RTCMessage::DataChannelMessage(id, message) = read.message {
-                let label = self.label(id);
-                let text = String::from_utf8_lossy(&message.data).into_owned();
-                self.received.push((label, text));
-            }
-        }
-        let mut written = Vec::new();
-        while let Some(datagram) = self.pc.poll_write() {
-            written.push(datagram);
-        }
-        Ok(written)
+        Ok(())
     }
 
     fn deliver(&mut self, from: SocketAddr, datagrams: Vec<TaggedBytesMut>, now: Instant) {
@@ -165,17 +174,19 @@ impl Peer {
 }
 
 /// Two peers that have exchanged an offer, made with one in-band channel, and an answer.
-fn negotiated_pair(now: Instant) -> Result<(Peer, Peer)> {
+fn negotiated_pair(now: Instant, snap: SctpSnapMode) -> Result<(Peer, Peer)> {
     let mut offerer = Peer::new(
         "offerer",
         "127.0.0.1:50080".parse()?,
         RTCDtlsRole::Server,
+        snap,
         now,
     )?;
     let mut answerer = Peer::new(
         "answerer",
         "127.0.0.1:50081".parse()?,
         RTCDtlsRole::Client,
+        snap,
         now,
     )?;
     // The offer needs a data channel to negotiate SCTP at all.
@@ -221,9 +232,23 @@ fn exchange(
 
 #[test]
 fn channels_created_as_the_connection_comes_up_open_on_both_sides() -> Result<()> {
+    channels_created_on_connected_open_on_both_sides(SctpSnapMode::Disabled)
+}
+
+/// With SNAP the association is up before `Connected`, so the channels created on it are opened
+/// at once. A negotiated one used to be opened without `OnOpen` there.
+///
+/// Its message is not checked. The offerer, the DTLS server, is up first and sends on it at once,
+/// before the answerer has created its side, and data on a stream with no channel is dropped.
+#[test]
+fn channels_created_on_connected_with_snap_open_on_both_sides() -> Result<()> {
+    channels_created_on_connected_open_on_both_sides(SctpSnapMode::Enabled)
+}
+
+fn channels_created_on_connected_open_on_both_sides(snap: SctpSnapMode) -> Result<()> {
     let start = Instant::now();
     let mut now = start;
-    let (mut offerer, mut answerer) = negotiated_pair(now)?;
+    let (mut offerer, mut answerer) = negotiated_pair(now, snap)?;
 
     let labels = [
         "created before the offer",
@@ -231,16 +256,31 @@ fn channels_created_as_the_connection_comes_up_open_on_both_sides() -> Result<()
         "created by answerer on connected",
         "negotiated on connected",
     ];
+    let carried: &[&str] = if snap == SctpSnapMode::Enabled {
+        &labels[..3]
+    } else {
+        &labels
+    };
     exchange(
         &mut offerer,
         &mut answerer,
         start,
         &mut now,
         |offerer, answerer| {
-            offerer.got_all(&labels, "answerer") && answerer.got_all(&labels, "offerer")
+            offerer.got_all(carried, "answerer") && answerer.got_all(carried, "offerer")
         },
     )?;
 
+    if snap == SctpSnapMode::Enabled {
+        for peer in [&offerer, &answerer] {
+            assert_eq!(
+                Some(RTCSctpSnapOutcome::Negotiated),
+                peer.pc.sctp().map(|sctp| sctp.snap_outcome()),
+                "{}: SNAP must bring the association up",
+                peer.name
+            );
+        }
+    }
     for (peer, from) in [(&offerer, "answerer"), (&answerer, "offerer")] {
         for label in labels {
             assert!(
@@ -251,7 +291,7 @@ fn channels_created_as_the_connection_comes_up_open_on_both_sides() -> Result<()
             );
         }
         assert!(
-            peer.got_all(&labels, from),
+            peer.got_all(carried, from),
             "{}: a message is missing: {:?}",
             peer.name,
             peer.received
@@ -279,7 +319,7 @@ fn a_channel_created_after_the_association_closes_does_not_open() -> Result<()> 
 
     let start = Instant::now();
     let mut now = start;
-    let (mut offerer, mut answerer) = negotiated_pair(now)?;
+    let (mut offerer, mut answerer) = negotiated_pair(now, SctpSnapMode::Disabled)?;
     exchange(
         &mut offerer,
         &mut answerer,
@@ -341,5 +381,263 @@ fn a_channel_created_after_the_association_closes_does_not_open() -> Result<()> 
         offerer.opened
     );
     offerer.pc.close(now)?;
+    Ok(())
+}
+
+/// Channels created once the association is up open at once on it. A negotiated one has no DCEP
+/// handshake, so its data transport is ready at once, and W3C announces it open as soon as that
+/// is so. It used to be opened without `OnOpen`, so an application that waits for it never sent
+/// on it.
+#[test]
+fn channels_created_once_the_association_is_up_open_on_both_sides() -> Result<()> {
+    const LATE_ID: u16 = 11;
+
+    let start = Instant::now();
+    let mut now = start;
+    let (mut offerer, mut answerer) = negotiated_pair(now, SctpSnapMode::Disabled)?;
+    let up = [
+        "created before the offer",
+        "created by offerer on connected",
+        "created by answerer on connected",
+        "negotiated on connected",
+    ];
+    exchange(
+        &mut offerer,
+        &mut answerer,
+        start,
+        &mut now,
+        |offerer, answerer| offerer.got_all(&up, "answerer") && answerer.got_all(&up, "offerer"),
+    )?;
+
+    let since = now;
+    offerer.create("in-band once up", None)?;
+    offerer.create("negotiated once up", Some(LATE_ID))?;
+    answerer.create("negotiated once up", Some(LATE_ID))?;
+    // The open of a negotiated channel is reported by the next `poll_event`, without waiting for
+    // a datagram or a `poll_read`.
+    for peer in [&mut offerer, &mut answerer] {
+        peer.handle_events(now)?;
+        assert!(
+            peer.opened
+                .iter()
+                .any(|opened| opened == "negotiated once up"),
+            "{}: the negotiated channel is not reported open at once: opened {:?}",
+            peer.name,
+            peer.opened
+        );
+    }
+    let late = ["in-band once up", "negotiated once up"];
+    exchange(
+        &mut offerer,
+        &mut answerer,
+        start,
+        &mut now,
+        |offerer, answerer| {
+            offerer.got_all(&late, "answerer") && answerer.got_all(&late, "offerer")
+        },
+    )?;
+
+    for (peer, from) in [(&offerer, "answerer"), (&answerer, "offerer")] {
+        for label in late {
+            assert!(
+                peer.opened.iter().any(|opened| opened == label),
+                "{}: {label} never opened: opened {:?}",
+                peer.name,
+                peer.opened
+            );
+        }
+        assert!(
+            peer.got_all(&late, from),
+            "{}: a message is missing: {:?}",
+            peer.name,
+            peer.received
+        );
+    }
+    assert!(
+        now.duration_since(since) < Duration::from_secs(5),
+        "opening should not wait for a timeout"
+    );
+    offerer.pc.close(now)?;
+    answerer.pc.close(now)?;
+    Ok(())
+}
+
+/// A channel the application closes before it has polled the channel's `OnOpen` does not report it:
+/// W3C does not announce a channel open that is closing or closed. `OnClose` still follows.
+#[test]
+fn a_channel_closed_before_its_open_is_polled_reports_only_its_close() -> Result<()> {
+    let start = Instant::now();
+    let mut now = start;
+    let (mut offerer, mut answerer) = negotiated_pair(now, SctpSnapMode::Disabled)?;
+    let up = [
+        "created before the offer",
+        "created by offerer on connected",
+        "created by answerer on connected",
+        "negotiated on connected",
+    ];
+    exchange(
+        &mut offerer,
+        &mut answerer,
+        start,
+        &mut now,
+        |offerer, answerer| offerer.got_all(&up, "answerer") && answerer.got_all(&up, "offerer"),
+    )?;
+
+    // A negotiated channel is open as it is created, and an in-band one once its
+    // DATA_CHANNEL_ACK has been read. Another channel's OnOpen, pending too, is still reported.
+    for negotiated in [Some(11), None] {
+        while offerer.pc.poll_event().is_some() {}
+        let mut init = RTCDataChannelInit::default();
+        init.negotiated = negotiated;
+        let id = offerer.pc.create_data_channel("closed", Some(init))?.id();
+
+        let mut other = None;
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            for datagram in offerer.inbox.drain(..) {
+                offerer.pc.handle_read(datagram)?;
+            }
+            let state = offerer.pc.data_channel(id).map(|dc| dc.ready_state());
+            if other.is_none() && state == Some(RTCDataChannelState::Open) {
+                let mut init = RTCDataChannelInit::default();
+                init.negotiated = Some(if negotiated.is_some() { 13 } else { 15 });
+                other = Some(offerer.pc.create_data_channel("kept", Some(init))?.id());
+                offerer
+                    .pc
+                    .data_channel(id)
+                    .expect("the channel is open")
+                    .close()?;
+            }
+            // Until then its events stay unpolled.
+            while other.is_some()
+                && let Some(event) = offerer.pc.poll_event()
+            {
+                if let RTCPeerConnectionEvent::OnDataChannel(event) = event {
+                    events.push(event);
+                }
+            }
+            while offerer.pc.poll_read().is_some() {}
+            let mut written = Vec::new();
+            while let Some(datagram) = offerer.pc.poll_write() {
+                written.push(datagram);
+            }
+            answerer.deliver(offerer.addr, written, now);
+            let written = answerer.turn(now)?;
+            offerer.deliver(answerer.addr, written, now);
+            now += Duration::from_millis(50);
+            offerer.pc.handle_timeout(now)?;
+            answerer.pc.handle_timeout(now)?;
+        }
+
+        let other = other.expect("the channel never opened");
+        let opened: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                RTCDataChannelEvent::OnOpen(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(vec![other], opened, "negotiated {negotiated:?}: {events:?}");
+        let closed = events
+            .iter()
+            .filter(|event| matches!(event, RTCDataChannelEvent::OnClose(closed) if *closed == id))
+            .count();
+        assert_eq!(1, closed, "negotiated {negotiated:?}: {events:?}");
+    }
+    offerer.pc.close(now)?;
+    answerer.pc.close(now)?;
+    Ok(())
+}
+
+/// W3C createDataChannel throws if another channel has the id. The other channel keeps working,
+/// and once it has closed its id can be used again.
+#[test]
+fn a_negotiated_id_in_use_is_refused_until_its_channel_has_closed() -> Result<()> {
+    const ID: u16 = 11;
+    let refused = |peer: &mut Peer, id: u16| {
+        let mut init = RTCDataChannelInit::default();
+        init.negotiated = Some(id);
+        let result = peer.pc.create_data_channel("duplicate", Some(init));
+        matches!(result.err(), Some(Error::ErrDataChannelIdInUse))
+    };
+
+    let start = Instant::now();
+    let mut now = start;
+    let (mut offerer, mut answerer) = negotiated_pair(now, SctpSnapMode::Disabled)?;
+    // Before the association is up, and by either side's channels.
+    offerer.create("first", Some(ID))?;
+    answerer.create("first", Some(ID))?;
+    assert!(refused(&mut offerer, ID));
+    let up = [
+        "first",
+        "created before the offer",
+        "created by offerer on connected",
+        "created by answerer on connected",
+        "negotiated on connected",
+    ];
+    exchange(
+        &mut offerer,
+        &mut answerer,
+        start,
+        &mut now,
+        |offerer, answerer| offerer.got_all(&up, "answerer") && answerer.got_all(&up, "offerer"),
+    )?;
+    // Both sides have the ids of the in-band channels, 0 and 1, and the peer opened one of them.
+    for id in [0, 1, NEGOTIATED_ID, ID] {
+        assert!(refused(&mut offerer, id), "id {id}");
+        assert!(refused(&mut answerer, id), "id {id}");
+    }
+    assert!(!offerer.labels.iter().any(|(_, label)| label == "duplicate"));
+
+    // The refused channels took nothing from the one that has the id.
+    let id_of = |peer: &Peer| {
+        let first = peer.labels.iter().find(|(_, label)| label == "first");
+        first.expect("created above").0
+    };
+    let (first, answerers_first) = (id_of(&offerer), id_of(&answerer));
+    answerer.received.clear();
+    offerer
+        .pc
+        .data_channel(first)
+        .expect("still open")
+        .send_text(now, "from offerer")?;
+    exchange(
+        &mut offerer,
+        &mut answerer,
+        start,
+        &mut now,
+        |_, answerer| answerer.got_all(&["first"], "offerer"),
+    )?;
+    assert!(answerer.got_all(&["first"], "offerer"));
+
+    offerer.pc.data_channel(first).expect("open").close()?;
+    assert!(refused(&mut offerer, ID), "closing, so still in use");
+    for _ in 0..100 {
+        let written = offerer.turn(now)?;
+        answerer.deliver(offerer.addr, written, now);
+        let written = answerer.turn(now)?;
+        offerer.deliver(answerer.addr, written, now);
+        now += Duration::from_millis(50);
+        offerer.pc.handle_timeout(now)?;
+        answerer.pc.handle_timeout(now)?;
+    }
+    assert!(offerer.pc.data_channel(first).is_none());
+    assert!(answerer.pc.data_channel(answerers_first).is_none());
+    offerer.create("second", Some(ID))?;
+    answerer.create("second", Some(ID))?;
+    let since = now;
+    exchange(
+        &mut offerer,
+        &mut answerer,
+        since,
+        &mut now,
+        |offerer, answerer| {
+            offerer.got_all(&["second"], "answerer") && answerer.got_all(&["second"], "offerer")
+        },
+    )?;
+    assert!(offerer.got_all(&["second"], "answerer"));
+    assert!(answerer.got_all(&["second"], "offerer"));
+    offerer.pc.close(now)?;
+    answerer.pc.close(now)?;
     Ok(())
 }

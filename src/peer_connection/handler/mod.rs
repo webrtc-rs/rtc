@@ -303,7 +303,7 @@ impl RTCPeerConnection {
         );
     }
 
-    fn pump_reads(&mut self, msg: Option<TaggedRTCMessageInternal>) {
+    pub(super) fn pump_reads(&mut self, msg: Option<TaggedRTCMessageInternal>) {
         let mut intermediate_routs = VecDeque::<TaggedRTCMessageInternal>::new();
 
         if let Some(msg) = msg {
@@ -368,6 +368,26 @@ impl RTCPeerConnection {
                 }
             }
         }
+    }
+
+    /// Drops the `OnOpen` of channel `id` if the application has not polled it yet. The
+    /// application is closing the channel, and W3C does not announce a channel open that is
+    /// closing or closed.
+    pub(crate) fn drop_undelivered_open(&mut self, id: crate::data_channel::RTCDataChannelId) {
+        let is_open = |event: &RTCPeerConnectionEvent| {
+            matches!(
+                event,
+                RTCPeerConnectionEvent::OnDataChannel(
+                    crate::peer_connection::event::RTCDataChannelEvent::OnOpen(opened),
+                ) if *opened == id
+            )
+        };
+        let ctx = &mut self.pipeline_context;
+        ctx.datachannel_handler_context.drop_open(id);
+        ctx.endpoint_handler_context.event_outs.retain(|out| {
+            !matches!(&out.event, RTCEventInternal::RTCPeerConnectionEvent(event) if is_open(event))
+        });
+        ctx.event_outs.retain(|event| !is_open(event));
     }
 
     /// Close follows already-queued data for that channel. Other channels can

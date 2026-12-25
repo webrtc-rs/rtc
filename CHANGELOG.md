@@ -895,7 +895,19 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
   created before negotiation, and only while that association is established: once SCTP has closed
   or removed it with DTLS still up, as after the peer's ABORT, a channel waits for the next one
   rather than being opened on it, where a negotiated channel reported open with nothing to carry
-  it. A negotiated channel created after the association is up still reports no `OnOpen`.
+  it.
+- A negotiated data channel created once the SCTP association is up reports `OnOpen`, to the next
+  `poll_event`. W3C announces a channel open as soon as its data transport is ready, which for a
+  negotiated channel is at once. It was opened without `OnOpen`, so an application that waits for
+  it never sent on the channel. Such a channel now also counts in `dataChannelsOpened`, and its
+  data channel stats appear as it opens and count its messages; they used to appear only as it
+  closed, with no messages. An in-band channel created then gets its DCEP handshake deadline, so a
+  lost DATA_CHANNEL_ACK no longer leaves it connecting for good.
+- A data channel the application closes before it has polled the channel's `OnOpen` no longer reports
+  it, only `OnClose`. W3C does not announce a channel open that is closing or closed.
+- `create_data_channel` returns the new `Error::ErrDataChannelIdInUse` for a negotiated channel whose
+  id another data channel has, as W3C requires. It accepted both, and the older one then got no more
+  messages. The id is free again once the other channel has closed.
 - Data channels get every stream id the association negotiated. With N streams the ids are 0 to
   N - 1, but the last id of each side's half was never handed out: with 4 streams, the DTLS server
   got only id 1, not 3. Running out of ids also returned an error from the whole connected

@@ -68,7 +68,8 @@ pub struct RTCDataChannelInit {
     ///
     /// When set to `Some(id)`, the application is responsible for negotiating the channel and
     /// creating a matching data channel with the same `id` on the remote peer. The data channel
-    /// will not be announced in-band.
+    /// will not be announced in-band. The `id` must not be in use by another data channel of this
+    /// peer connection.
     ///
     /// When set to `None` (the default), the user agent will announce the channel in-band and
     /// automatically create a corresponding data channel on the remote peer.
