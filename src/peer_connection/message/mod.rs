@@ -474,8 +474,9 @@ pub enum RTCMessage {
     ///
     /// - A packet about several tracks is delivered to each of them. An application that forwards
     ///   everything it receives here must expect to see such a packet more than once.
-    /// - A packet about no known track, such as an empty Receiver Report, goes with the first
-    ///   track the compound is about. If the compound is about no known track, it is dropped.
+    /// - A packet about no stream in particular, such as an empty Receiver Report, goes with the
+    ///   first track the compound is about.
+    /// - A packet about unknown streams only is dropped, and so is a compound about no known track.
     ///
     /// # Examples
     ///

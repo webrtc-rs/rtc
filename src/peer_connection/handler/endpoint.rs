@@ -293,9 +293,10 @@ impl<'a> EndpointHandler<'a> {
             routes.push((rtcp_packet, matched));
         }
 
-        // Some packets belong to no track: an empty RR, an XR reference time and an APP name no
-        // SSRC, and transport-wide feedback may name 0. They go with the first track the compound
-        // is about, so the application still sees them.
+        // Some packets are about no stream in particular: an empty RR, an XR reference time and an
+        // APP name no SSRC, and transport-wide feedback may name 0. They go with the first track
+        // the compound is about, so the application still sees them. A packet about an unknown
+        // SSRC does not: that track would take another stream's sender report for its own.
         let Some(first_track) = routes
             .iter()
             .find_map(|(_, matched)| matched.first().cloned())
@@ -306,7 +307,16 @@ impl<'a> EndpointHandler<'a> {
 
         let mut per_track: Vec<(MediaStreamTrackId, Vec<Box<dyn rtcp::Packet>>)> = Vec::new();
         for (rtcp_packet, mut matched) in routes {
-            let last = matched.pop().unwrap_or_else(|| first_track.clone());
+            let last = match matched.pop() {
+                Some(track_id) => track_id,
+                None if rtcp_packet.destination_ssrc().iter().all(|&s| s == 0) => {
+                    first_track.clone()
+                }
+                None => {
+                    debug!("drop rtcp packet, no known track for its ssrcs");
+                    continue;
+                }
+            };
             for track_id in matched {
                 push_track_packet(&mut per_track, track_id, rtcp_packet.clone());
             }
@@ -1077,6 +1087,21 @@ mod rtx_test {
                 ("track-1000".to_string(), vec![vec![1001, 1000]]),
             ]
         );
+    }
+
+    #[test]
+    fn a_packet_about_an_unknown_ssrc_is_dropped_alone() {
+        // 9999 is unknown, and 2001 is the RTX stream of the other track.
+        let routed = route_rtcp(
+            &mut two_receivers(),
+            vec![
+                sender_report(9999),
+                sender_report(1000),
+                sender_report(2001),
+            ],
+        );
+
+        assert_eq!(routed, vec![("track-1000".to_string(), vec![vec![1000]])]);
     }
 
     #[test]
