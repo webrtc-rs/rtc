@@ -505,8 +505,8 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
   ([#466](https://github.com/webrtc-rs/rtc/issues/466)). It was routed by the first SSRC of its
   first packet only, so in `[SR(video), SR(audio), SDES]` the audio track never saw its sender
   report, and the video track was given the audio one. Each track now gets one message with its
-  packets in arrival order; a packet about several tracks goes to each, and one about no known
-  track is dropped alone.
+  packets in arrival order; a packet about several tracks goes to each, and one about no
+  known track goes with the first track of its compound.
 - `IceCandidateFilters::includes_loopback` tells the socket owner about
   `SettingEngineBuilder::with_include_loopback_candidate`. Nothing read that setting
   ([webrtc#1040](https://github.com/webrtc-rs/webrtc/issues/1040)).

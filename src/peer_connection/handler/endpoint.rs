@@ -279,9 +279,8 @@ impl<'a> EndpointHandler<'a> {
         // A compound RTCP datagram (RFC 3550 section 6.1) routinely carries reports about several
         // streams, e.g. [SR(video), SR(audio), SDES] from an SFU. Route every packet by the
         // SSRCs it is about, and hand each track one message holding its packets in arrival
-        // order. A packet about several tracks goes to each of them; one about no known track
-        // is dropped without affecting its neighbours.
-        let mut per_track: Vec<(MediaStreamTrackId, Vec<Box<dyn rtcp::Packet>>)> = Vec::new();
+        // order. A packet about several tracks goes to each of them.
+        let mut routes = Vec::with_capacity(rtcp_packets.len());
         for rtcp_packet in rtcp_packets {
             let mut matched: Vec<MediaStreamTrackId> = Vec::new();
             for ssrc in rtcp_packet.destination_ssrc() {
@@ -291,15 +290,27 @@ impl<'a> EndpointHandler<'a> {
                     None => debug!("no track for rtcp ssrc = {}", ssrc),
                 }
             }
+            routes.push((rtcp_packet, matched));
+        }
 
-            let Some((last, rest)) = matched.split_last() else {
-                debug!("drop rtcp packet, no known track for its ssrcs");
-                continue;
-            };
-            for track_id in rest {
-                push_track_packet(&mut per_track, track_id.clone(), rtcp_packet.clone());
+        // Some packets belong to no track: an empty RR, an XR reference time and an APP name no
+        // SSRC, and transport-wide feedback may name 0. They go with the first track the compound
+        // is about, so the application still sees them.
+        let Some(first_track) = routes
+            .iter()
+            .find_map(|(_, matched)| matched.first().cloned())
+        else {
+            debug!("drop rtcp packets, no known track for their ssrcs");
+            return Ok(());
+        };
+
+        let mut per_track: Vec<(MediaStreamTrackId, Vec<Box<dyn rtcp::Packet>>)> = Vec::new();
+        for (rtcp_packet, mut matched) in routes {
+            let last = matched.pop().unwrap_or_else(|| first_track.clone());
+            for track_id in matched {
+                push_track_packet(&mut per_track, track_id, rtcp_packet.clone());
             }
-            push_track_packet(&mut per_track, last.clone(), rtcp_packet);
+            push_track_packet(&mut per_track, last, rtcp_packet);
         }
 
         for (track_id, packets) in per_track {
@@ -1017,10 +1028,42 @@ mod rtx_test {
     fn unroutable_first_packet_does_not_drop_the_rest_of_the_compound() {
         let routed = route_rtcp(
             &mut two_receivers(),
-            vec![sender_report(9999), sender_report(1001)],
+            vec![receiver_report(&[]), sender_report(1001)],
         );
 
-        assert_eq!(routed, vec![("track-1001".to_string(), vec![vec![1001]])]);
+        assert_eq!(
+            routed,
+            vec![("track-1001".to_string(), vec![vec![], vec![1001]])]
+        );
+    }
+
+    #[test]
+    fn packets_about_no_track_go_with_the_first_track_of_the_compound() {
+        // An XR reference time names no SSRC, and transport-wide feedback may name 0.
+        let mut reference_time = rtcp::extended_report::ExtendedReport::default();
+        reference_time.reports = vec![Box::new(
+            rtcp::extended_report::ReceiverReferenceTimeReportBlock::default(),
+        )];
+        let transport_cc =
+            rtcp::transport_feedbacks::transport_layer_cc::TransportLayerCc::default();
+
+        let routed = route_rtcp(
+            &mut two_receivers(),
+            vec![
+                sender_report(1000),
+                Box::new(reference_time),
+                sender_report(1001),
+                Box::new(transport_cc),
+            ],
+        );
+
+        assert_eq!(
+            routed,
+            vec![
+                ("track-1000".to_string(), vec![vec![1000], vec![], vec![0]]),
+                ("track-1001".to_string(), vec![vec![1001]]),
+            ]
+        );
     }
 
     #[test]
@@ -1037,7 +1080,7 @@ mod rtx_test {
     }
 
     #[test]
-    fn packets_for_unknown_ssrcs_or_without_ssrcs_are_dropped() {
+    fn a_compound_about_no_known_track_is_dropped() {
         assert!(route_rtcp(&mut two_receivers(), vec![]).is_empty());
         assert!(route_rtcp(&mut two_receivers(), vec![sdes(&[])]).is_empty());
         assert!(
