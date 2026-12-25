@@ -2,7 +2,7 @@
 
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     CodecMatch, codec_parameters_fuzzy_search, find_rtx_payload_type, is_repair_codec,
-    parse_rtx_apt, rtcp_feedback_intersection,
+    parse_rtx_apt, rtcp_feedback_intersection, same_format_family,
 };
 use crate::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters};
 use crate::rtp_transceiver::{PayloadType, fmtp};
@@ -15,9 +15,9 @@ enum Closeness {
     Exact,
     /// Same format, not counting parameters that only declare what a receiver can do.
     Format,
-    /// Same MIME type. Not for what a remote side offered: another format of the same MIME type
-    /// is one the preferences exclude.
-    MimeType,
+    /// Same MIME type, clock rate and channel count. Not for what a remote side offered: another
+    /// format of the same family is one the preferences exclude.
+    Family,
 }
 
 /// The preferences an application gives as they are kept: each with a payload type of its own, and
@@ -52,7 +52,7 @@ pub(crate) fn resolve(
     let matches = find_matches(
         &codecs,
         registered,
-        &[Closeness::Exact, Closeness::Format, Closeness::MimeType],
+        &[Closeness::Exact, Closeness::Format, Closeness::Family],
         false,
     );
     // The payload types RTX and RED name the codecs by.
@@ -465,9 +465,7 @@ fn is_match(
             is_same_format(preference, available) && preferred.match_fmtp(&*available_fmtp)
         }
         Closeness::Format => is_same_format(preference, available),
-        Closeness::MimeType => preference
-            .mime_type
-            .eq_ignore_ascii_case(&available.mime_type),
+        Closeness::Family => same_format_family(preference, available),
     }
 }
 
@@ -475,10 +473,7 @@ fn is_match(
 /// which an answer has to keep or else leave the format out, are equal or inferred to be. Others,
 /// such as the level of H.264 or Opus' `sprop-stereo`, may differ.
 pub(crate) fn is_same_format(a: &RTCRtpCodec, b: &RTCRtpCodec) -> bool {
-    if !a.mime_type.eq_ignore_ascii_case(&b.mime_type)
-        || (a.clock_rate != b.clock_rate && a.clock_rate != 0 && b.clock_rate != 0)
-        || (a.channels != b.channels && a.channels != 0 && b.channels != 0)
-    {
+    if !same_format_family(a, b) {
         return false;
     }
     // The parameters and the values inferred without them.
@@ -933,6 +928,14 @@ mod codec_preferences_test {
             ..codec("audio/telephone-event", 1, "0-16", &[]).rtp_codec
         };
         assert!(!is_same_format(&events(8000), &events(48000)));
+
+        // An audio codec without a channel count has one (RFC 8866 section 6.6), not any.
+        let linear = |channels| RTCRtpCodec {
+            channels,
+            ..codec("audio/L16", 1, "", &[]).rtp_codec
+        };
+        assert!(is_same_format(&linear(0), &linear(1)));
+        assert!(!is_same_format(&linear(0), &linear(2)));
     }
 
     #[test]
@@ -1388,5 +1391,23 @@ mod codec_preferences_test {
             &[],
         )];
         assert!(answer(&preferences, &registered()).is_empty());
+    }
+
+    #[test]
+    fn a_preference_does_not_take_the_payload_type_of_another_clock_rate() {
+        let h264 = |clock_rate, payload_type, fmtp| {
+            let mut codec = codec("video/H264", payload_type, fmtp, &[]);
+            codec.rtp_codec.clock_rate = clock_rate;
+            codec
+        };
+        let registered = [
+            h264(45000, 100, "packetization-mode=1"),
+            h264(90000, 102, "packetization-mode=1"),
+        ];
+        // Another packetization mode, so that it is no closer to either.
+        let preferences = [h264(90000, 0, "packetization-mode=0")];
+
+        let codecs = resolve(&preferences, &registered, &[]).unwrap();
+        assert_eq!(codecs[0].payload_type, 102);
     }
 }

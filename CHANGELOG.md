@@ -419,6 +419,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `add_transceiver_from_kind` with a sending direction and no `send_encodings` returns
   `ErrPeerConnAddTransceiverFromKindNoSendEncodings`, and no longer `ErrInvalidDirection`
   ([#445](https://github.com/webrtc-rs/rtc/issues/445)).
+- `MediaEngine::register_codec` rejects a codec with a clock rate of `0` with the new
+  `Error::ErrCodecClockRateUnspecified`. The clock rate is part of a codec's identity, and with
+  matching now strict such a codec could never match a real offer.
 
 ### Deprecated
 
@@ -501,6 +504,14 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- Codec matching takes the clock rate and channel count into account, per the W3C "codec dictionary
+  match algorithm"; previously an answer accepted a clock rate that is not registered, e.g.
+  `telephone-event/8000` with only `telephone-event/48000` registered, and with codec preferences it
+  could describe a stereo payload type as mono. An unspecified channel count of an audio codec is 1.
+  **Behavior change:** an audio codec registered with `channels: 0` now only matches a mono offer,
+  so register multi-channel formats with their explicit count, e.g. Opus as `opus/48000/2` and RED
+  as `red/48000/2`. The codecs of `send_encodings` and `set_codec_preferences` have to match in the
+  same way, or `ErrRTPTransceiverCodecUnsupported` is returned.
 - An inbound compound RTCP packet reaches every track it is about
   ([#466](https://github.com/webrtc-rs/rtc/issues/466)). It was routed by the first SSRC of its
   first packet only, so in `[SR(video), SR(audio), SDES]` the audio track never saw its sender

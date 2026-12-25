@@ -638,12 +638,17 @@ impl MediaEngine {
     /// ```
     /// # Errors
     ///
-    /// Returns [`Error::ErrUnknownType`] if `typ` is not `Audio`, `Video` or `Application`.
+    /// Returns [`Error::ErrUnknownType`] if `typ` is not `Audio`, `Video` or `Application`, and
+    /// [`Error::ErrCodecClockRateUnspecified`] if the codec's clock rate is `0`.
     pub fn register_codec(
         &mut self,
         codec: RTCRtpCodecParameters,
         typ: RtpCodecKind,
     ) -> Result<()> {
+        if codec.rtp_codec.clock_rate == 0 {
+            return Err(Error::ErrCodecClockRateUnspecified);
+        }
+
         match typ {
             RtpCodecKind::Audio => {
                 MediaEngine::add_codec(&mut self.audio_codecs, codec);
@@ -1477,6 +1482,21 @@ mod register_feedback_test {
             .iter()
             .filter(|fb| fb.typ == typ && fb.parameter == parameter)
             .count()
+    }
+
+    // The clock rate is part of a codec's identity; a registration without one could only ever be
+    // matched by treating `0` as a wildcard, letting one entry stand in for distinct formats.
+    #[test]
+    fn registering_a_codec_without_a_clock_rate_fails() {
+        let mut me = MediaEngine::default();
+        let mut codec = video_codec(96);
+        codec.rtp_codec.clock_rate = 0;
+
+        assert_eq!(
+            me.register_codec(codec, RtpCodecKind::Video),
+            Err(Error::ErrCodecClockRateUnspecified)
+        );
+        assert!(me.video_codecs.is_empty());
     }
 
     // `configure_congestion_control` and `configure_twcc_receiver_only` both need transport-cc,

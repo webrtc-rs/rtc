@@ -72,9 +72,10 @@ impl fmt::Display for RtpCodecKind {
 pub struct RTCRtpCodec {
     /// MIME type of the codec (e.g., "video/VP8", "audio/opus")
     pub mime_type: String,
-    /// Codec clock rate in Hz
+    /// Codec clock rate in Hz.
     pub clock_rate: u32,
-    /// Number of audio channels (0 for video codecs)
+    /// Number of audio channels. `0` if unspecified (e.g. video codecs, or audio using
+    /// RFC 8866 default channel count).
     pub channels: u16,
     /// Format-specific parameters as SDP fmtp line
     pub sdp_fmtp_line: String,
@@ -115,6 +116,26 @@ impl RTCRtpCodec {
 }
 
 impl RTCRtpCodec {
+    /// The channel count this codec describes. An unspecified (`0`) one is one channel for an audio
+    /// codec, as in `a=rtpmap`, and `None` for others.
+    ///
+    /// That includes Opus: its two channels are required to be signaled (RFC 7587 section 7), not
+    /// what leaving them out means.
+    pub(crate) fn effective_channels(&self) -> Option<u16> {
+        if self.channels != 0 {
+            Some(self.channels)
+        } else if self
+            .mime_type
+            .get(..AUDIO_PREFIX.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(AUDIO_PREFIX))
+        {
+            // RFC 8866: "may be omitted if the number of channels is one"
+            Some(1)
+        } else {
+            None
+        }
+    }
+
     /// Creates an RTP payloader for this codec.
     ///
     /// Returns a boxed trait object implementing the Payloader interface
@@ -153,22 +174,38 @@ impl RTCRtpCodec {
     }
 }
 
+const AUDIO_PREFIX: &str = "audio/";
+
 /// Codec match quality result from fuzzy search.
 #[derive(Default, Debug, Copy, Clone, PartialEq)]
 pub(crate) enum CodecMatch {
     /// No match found
     #[default]
     None = 0,
-    /// Partial match (MIME type matches)
+    /// Partial match (MIME type, clock rate and channel count match; format parameters differ)
     Partial = 1,
-    /// Exact match (MIME type and format parameters match)
+    /// Exact match (MIME type, clock rate, channel count, and format parameters match)
     Exact = 2,
+}
+
+/// Whether two codecs agree on the members that identify a media format apart from its format
+/// parameters: MIME type, clock rate and channel count (the first three steps of the W3C "codec
+/// dictionary match" algorithm).
+///
+/// Codecs that disagree here are different formats needing distinct payload types, so they must
+/// not match at any tier. Only the format parameters may differ for a partial match.
+pub(crate) fn same_format_family(a: &RTCRtpCodec, b: &RTCRtpCodec) -> bool {
+    a.mime_type.eq_ignore_ascii_case(&b.mime_type)
+        && a.clock_rate == b.clock_rate
+        && a.effective_channels() == b.effective_channels()
 }
 
 /// Performs fuzzy search for a codec in a list of available codecs.
 ///
-/// First attempts an exact match on both MIME type and format parameters,
-/// then falls back to matching only the MIME type.
+/// Only codecs with the same MIME type, clock rate and channel count are candidates (see
+/// [`same_format_family`]). Among them, first attempts an exact match that also agrees on format
+/// parameters (per the W3C "codec dictionary match algorithm"), then falls back to the first
+/// candidate whose format parameters differ.
 ///
 /// # Parameters
 ///
@@ -186,17 +223,20 @@ pub(crate) fn codec_parameters_fuzzy_search(
 
     //TODO: add unicode case-folding equal support
 
-    // First attempt to match on mime_type + sdpfmtp_line
+    // First attempt to match on mime_type + clock_rate + channels + sdpfmtp_line
     for c in haystack {
+        if !same_format_family(needle_rtp_codec, &c.rtp_codec) {
+            continue;
+        }
         let cfmpt = fmtp::parse(&c.rtp_codec.mime_type, &c.rtp_codec.sdp_fmtp_line);
         if needle_fmtp.match_fmtp(&*cfmpt) {
             return (c.clone(), CodecMatch::Exact);
         }
     }
 
-    // Fallback to just mime_type
+    // Fall back to mime_type + clock_rate + channels, ignoring format parameters
     for c in haystack {
-        if c.rtp_codec.mime_type.to_uppercase() == needle_rtp_codec.mime_type.to_uppercase() {
+        if same_format_family(needle_rtp_codec, &c.rtp_codec) {
             return (c.clone(), CodecMatch::Partial);
         }
     }
@@ -366,5 +406,196 @@ mod rtx_apt_test {
         assert_eq!(parse_rtx_apt("apt=notanumber"), None);
         // Out of the u8 payload-type range.
         assert_eq!(parse_rtx_apt("apt=300"), None);
+    }
+}
+
+#[cfg(test)]
+mod codec_match_test {
+    use super::{CodecMatch, RTCRtpCodec, RTCRtpCodecParameters, codec_parameters_fuzzy_search};
+
+    fn codec(mime: &str, clock_rate: u32, channels: u16, fmtp: &str) -> RTCRtpCodecParameters {
+        RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: mime.to_owned(),
+                clock_rate,
+                channels,
+                sdp_fmtp_line: fmtp.to_owned(),
+                rtcp_feedback: vec![],
+            },
+            payload_type: 96,
+        }
+    }
+
+    fn search(needle: &RTCRtpCodecParameters, haystack: &[RTCRtpCodecParameters]) -> CodecMatch {
+        codec_parameters_fuzzy_search(&needle.rtp_codec, haystack).1
+    }
+
+    #[test]
+    fn clock_rate_is_part_of_a_codec_identity() {
+        // W3C "codec dictionary match algorithm": clockRate differences fail the match. Two
+        // formats that differ only in clock rate need distinct payload types (e.g.
+        // telephone-event/48000 and /8000), so they must not match each other at any tier.
+        let haystack = [codec("audio/telephone-event", 48000, 0, "")];
+        let needle = codec("audio/telephone-event", 8000, 0, "");
+        assert_eq!(search(&needle, &haystack), CodecMatch::None);
+    }
+
+    #[test]
+    fn same_clock_rate_is_an_exact_match() {
+        let haystack = [codec("audio/telephone-event", 48000, 0, "")];
+        let needle = codec("audio/telephone-event", 48000, 0, "");
+        assert_eq!(search(&needle, &haystack), CodecMatch::Exact);
+    }
+
+    #[test]
+    fn unspecified_clock_rate_is_not_a_wildcard() {
+        // `clockRate` is a required member of the W3C `RTCRtpCodec`: there is no absent case to
+        // match. A `0` must not match every clock rate, which would let one entry stand in for
+        // several distinct formats (e.g. CN at 8000 and 16000 Hz).
+        let unspecified = [codec("audio/cn", 0, 0, "")];
+        let needle = codec("audio/cn", 16000, 0, "");
+        assert_eq!(search(&needle, &unspecified), CodecMatch::None);
+
+        let haystack = [codec("audio/cn", 16000, 0, "")];
+        let unspecified_needle = codec("audio/cn", 0, 0, "");
+        assert_eq!(search(&unspecified_needle, &haystack), CodecMatch::None);
+    }
+
+    #[test]
+    fn channel_count_is_part_of_a_codec_identity() {
+        // W3C "codec dictionary match algorithm": mono and stereo are different codecs.
+        let haystack = [codec("audio/opus", 48000, 2, "minptime=10")];
+        let mono = codec("audio/opus", 48000, 1, "minptime=10");
+        assert_eq!(search(&mono, &haystack), CodecMatch::None);
+
+        let stereo = codec("audio/opus", 48000, 2, "minptime=10");
+        assert_eq!(search(&stereo, &haystack), CodecMatch::Exact);
+    }
+
+    #[test]
+    fn unspecified_channel_count_of_an_audio_codec_is_one() {
+        // Without a count an audio codec has one channel (RFC 8866 section 6.6). Opus is no
+        // exception: it MUST be signaled with two (RFC 7587 section 7), so `opus/48000` is not it.
+        let unspecified = [codec("audio/opus", 48000, 0, "")];
+        let stereo = codec("audio/opus", 48000, 2, "");
+        assert_eq!(search(&stereo, &unspecified), CodecMatch::None);
+        assert_eq!(search(&unspecified[0], &[stereo]), CodecMatch::None);
+
+        let unspecified = [codec("audio/PCMU", 8000, 0, "")];
+        let needle = codec("audio/PCMU", 8000, 0, "");
+        assert_eq!(search(&needle, &unspecified), CodecMatch::Exact);
+        let mono = codec("audio/PCMU", 8000, 1, "");
+        assert_eq!(search(&mono, &unspecified), CodecMatch::Exact);
+
+        // Including RED, whose WebRTC rtpmap carries an explicit `/2`: a registration that leaves
+        // the count unset describes `red/48000` (mono), not what Chrome offers.
+        let unspecified = [codec("audio/red", 48000, 0, "")];
+        let chrome_red = codec("audio/red", 48000, 2, "");
+        assert_eq!(search(&chrome_red, &unspecified), CodecMatch::None);
+    }
+
+    #[test]
+    fn effective_channels_resolves_the_placeholder() {
+        let channels = |mime: &str, channels: u16| {
+            codec(mime, 48000, channels, "")
+                .rtp_codec
+                .effective_channels()
+        };
+        assert_eq!(channels("audio/opus", 0), Some(1));
+        assert_eq!(channels("audio/opus", 2), Some(2));
+        assert_eq!(channels("audio/PCMU", 0), Some(1));
+        assert_eq!(channels("Audio/PCMU", 0), Some(1));
+        assert_eq!(channels("audio/multiopus", 6), Some(6));
+        assert_eq!(channels("video/VP8", 0), None);
+        assert_eq!(channels("application/foo", 0), None);
+    }
+
+    #[test]
+    fn video_codecs_have_no_channel_count() {
+        // Video rtpmaps never carry an encoding-parameters field, and the W3C `RTCRtpCodec`
+        // dictionary has no `channels` member for video: absent matches absent.
+        let haystack = [codec("video/VP8", 90000, 0, "")];
+        let needle = codec("video/VP8", 90000, 0, "");
+        assert_eq!(search(&needle, &haystack), CodecMatch::Exact);
+    }
+
+    #[test]
+    fn fmtp_still_gates_the_exact_match() {
+        let haystack = [
+            codec(
+                "video/h264",
+                90000,
+                0,
+                "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f",
+            ),
+            codec(
+                "video/h264",
+                90000,
+                0,
+                "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42001f",
+            ),
+        ];
+        let needle = codec(
+            "video/h264",
+            90000,
+            0,
+            "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42001f",
+        );
+        let (matched, match_type) = codec_parameters_fuzzy_search(&needle.rtp_codec, &haystack);
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(
+            matched.rtp_codec.sdp_fmtp_line,
+            haystack[1].rtp_codec.sdp_fmtp_line
+        );
+    }
+
+    #[test]
+    fn partial_match_differs_only_in_format_parameters() {
+        // Same MIME type, clock rate and channel count but incompatible fmtp: the partial tier.
+        let haystack = [codec(
+            "video/h264",
+            90000,
+            0,
+            "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f",
+        )];
+        let needle = codec(
+            "video/h264",
+            90000,
+            0,
+            "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42001f",
+        );
+        assert_eq!(search(&needle, &haystack), CodecMatch::Partial);
+
+        // A differing clock rate rules the candidate out even when only fmtp would differ.
+        let other_clock_rate = codec(
+            "video/h264",
+            45000,
+            0,
+            "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42001f",
+        );
+        assert_eq!(search(&other_clock_rate, &haystack), CodecMatch::None);
+    }
+
+    #[test]
+    fn partial_match_skips_other_clock_rates() {
+        // The partial tier must pick the candidate of the right clock rate, not merely the first
+        // entry with the same MIME type.
+        let haystack = [
+            codec("audio/opus", 48000, 2, "stereo=0"),
+            codec("audio/opus", 16000, 2, "stereo=0"),
+        ];
+        let needle = codec("audio/opus", 16000, 2, "stereo=1");
+        let (matched, match_type) = codec_parameters_fuzzy_search(&needle.rtp_codec, &haystack);
+        assert_eq!(match_type, CodecMatch::Partial);
+        assert_eq!(matched.rtp_codec.clock_rate, 16000);
+    }
+
+    #[test]
+    fn the_matched_codec_is_returned_not_the_needle() {
+        let haystack = [codec("audio/telephone-event", 8000, 0, "")];
+        let needle = codec("audio/telephone-event", 8000, 0, "");
+        let (matched, match_type) = codec_parameters_fuzzy_search(&needle.rtp_codec, &haystack);
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(matched.rtp_codec, haystack[0].rtp_codec);
     }
 }
