@@ -15,9 +15,9 @@ enum Closeness {
     Exact,
     /// Same format, not counting parameters that only declare what a receiver can do.
     Format,
-    /// Same MIME type. Not for what a remote side offered: another format of the same MIME type
-    /// is one the preferences exclude.
-    MimeType,
+    /// Same MIME type, clock rate and channel count. Not for what a remote side offered: another
+    /// format of the same family is one the preferences exclude.
+    Family,
 }
 
 /// The preferences an application gives as they are kept: each with a payload type of its own, and
@@ -52,7 +52,7 @@ pub(crate) fn resolve(
     let matches = find_matches(
         &codecs,
         registered,
-        &[Closeness::Exact, Closeness::Format, Closeness::MimeType],
+        &[Closeness::Exact, Closeness::Format, Closeness::Family],
         false,
     );
     // The payload types RTX and RED name the codecs by.
@@ -465,9 +465,7 @@ fn is_match(
             is_same_format(preference, available) && preferred.match_fmtp(&*available_fmtp)
         }
         Closeness::Format => is_same_format(preference, available),
-        Closeness::MimeType => preference
-            .mime_type
-            .eq_ignore_ascii_case(&available.mime_type),
+        Closeness::Family => same_format_family(preference, available),
     }
 }
 
@@ -1393,5 +1391,23 @@ mod codec_preferences_test {
             &[],
         )];
         assert!(answer(&preferences, &registered()).is_empty());
+    }
+
+    #[test]
+    fn a_preference_does_not_take_the_payload_type_of_another_clock_rate() {
+        let h264 = |clock_rate, payload_type, fmtp| {
+            let mut codec = codec("video/H264", payload_type, fmtp, &[]);
+            codec.rtp_codec.clock_rate = clock_rate;
+            codec
+        };
+        let registered = [
+            h264(45000, 100, "packetization-mode=1"),
+            h264(90000, 102, "packetization-mode=1"),
+        ];
+        // Another packetization mode, so that it is no closer to either.
+        let preferences = [h264(90000, 0, "packetization-mode=0")];
+
+        let codecs = resolve(&preferences, &registered, &[]).unwrap();
+        assert_eq!(codecs[0].payload_type, 102);
     }
 }
