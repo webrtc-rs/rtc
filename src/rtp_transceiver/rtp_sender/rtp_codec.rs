@@ -194,7 +194,7 @@ pub(crate) enum CodecMatch {
 ///
 /// Codecs that disagree here are different formats needing distinct payload types, so they must
 /// not match at any tier. Only the format parameters may differ for a partial match.
-fn same_format_family(a: &RTCRtpCodec, b: &RTCRtpCodec) -> bool {
+pub(crate) fn same_format_family(a: &RTCRtpCodec, b: &RTCRtpCodec) -> bool {
     a.mime_type.eq_ignore_ascii_case(&b.mime_type)
         && a.clock_rate == b.clock_rate
         && a.effective_channels() == b.effective_channels()

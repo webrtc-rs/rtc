@@ -2,7 +2,7 @@
 
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     CodecMatch, codec_parameters_fuzzy_search, find_rtx_payload_type, is_repair_codec,
-    parse_rtx_apt, rtcp_feedback_intersection,
+    parse_rtx_apt, rtcp_feedback_intersection, same_format_family,
 };
 use crate::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters};
 use crate::rtp_transceiver::{PayloadType, fmtp};
@@ -475,10 +475,7 @@ fn is_match(
 /// which an answer has to keep or else leave the format out, are equal or inferred to be. Others,
 /// such as the level of H.264 or Opus' `sprop-stereo`, may differ.
 pub(crate) fn is_same_format(a: &RTCRtpCodec, b: &RTCRtpCodec) -> bool {
-    if !a.mime_type.eq_ignore_ascii_case(&b.mime_type)
-        || (a.clock_rate != b.clock_rate && a.clock_rate != 0 && b.clock_rate != 0)
-        || (a.channels != b.channels && a.channels != 0 && b.channels != 0)
-    {
+    if !same_format_family(a, b) {
         return false;
     }
     // The parameters and the values inferred without them.
@@ -933,6 +930,14 @@ mod codec_preferences_test {
             ..codec("audio/telephone-event", 1, "0-16", &[]).rtp_codec
         };
         assert!(!is_same_format(&events(8000), &events(48000)));
+
+        // An audio codec without a channel count has one (RFC 8866 section 6.6), not any.
+        let linear = |channels| RTCRtpCodec {
+            channels,
+            ..codec("audio/L16", 1, "", &[]).rtp_codec
+        };
+        assert!(is_same_format(&linear(0), &linear(1)));
+        assert!(!is_same_format(&linear(0), &linear(2)));
     }
 
     #[test]
