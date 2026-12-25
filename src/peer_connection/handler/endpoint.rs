@@ -1132,6 +1132,46 @@ mod rtx_test {
     }
 
     #[test]
+    fn a_sender_report_with_a_block_about_our_sender_reaches_both_tracks() {
+        // The remote sends 1000 and reports on 3000, which we send.
+        let encoding = RTCRtpEncodingParameters {
+            rtp_coding_parameters: coding(3000, None),
+            ..Default::default()
+        };
+        let sender = RTCRtpTransceiverInternal::new(
+            RtpCodecKind::Video,
+            Some(MediaStreamTrack::new(
+                "stream".to_string(),
+                "sent-3000".to_string(),
+                "label".to_string(),
+                RtpCodecKind::Video,
+                vec![encoding.clone()],
+            )),
+            RTCRtpTransceiverInit {
+                direction: RTCRtpTransceiverDirection::Sendonly,
+                streams: vec![],
+                send_encodings: vec![encoding],
+            },
+        );
+        let mut transceivers = vec![rtx_receiver_transceiver(1000, 2000, 96, 97), sender];
+        let report = rtcp::sender_report::SenderReport::default()
+            .with_ssrc(1000)
+            .with_reports(vec![
+                rtcp::reception_report::ReceptionReport::default().with_ssrc(3000),
+            ]);
+
+        let routed = route_rtcp(&mut transceivers, vec![Box::new(report)]);
+
+        assert_eq!(
+            routed,
+            vec![
+                ("sent-3000".to_string(), vec![vec![3000, 1000]]),
+                ("track-1000".to_string(), vec![vec![3000, 1000]]),
+            ]
+        );
+    }
+
+    #[test]
     fn a_compound_about_no_known_track_is_dropped() {
         assert!(route_rtcp(&mut two_receivers(), vec![]).is_empty());
         assert!(route_rtcp(&mut two_receivers(), vec![sdes(&[])]).is_empty());
