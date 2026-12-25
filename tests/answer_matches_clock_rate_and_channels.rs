@@ -92,6 +92,17 @@ fn a_clock_rate_that_is_not_registered_is_not_accepted() {
 }
 
 #[test]
+fn opus_without_its_channel_count_is_not_accepted() {
+    // RFC 7587 section 7: the number of channels in a=rtpmap MUST be 2.
+    let (port, _) = answer(
+        &[audio("opus", 48000, 0, 111)],
+        &[audio("opus", 48000, 2, 111)],
+        &[],
+    );
+    assert_eq!(port, "0");
+}
+
+#[test]
 fn a_preference_without_a_channel_count_is_not_matched_by_stereo() {
     let stereo = audio("L16", 44100, 2, 96);
     let mono = audio("L16", 44100, 0, 97);

@@ -507,12 +507,11 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 - Codec matching takes the clock rate and channel count into account, per the W3C "codec dictionary
   match algorithm"; previously an answer accepted a clock rate that is not registered, e.g.
   `telephone-event/8000` with only `telephone-event/48000` registered, and with codec preferences it
-  could describe a stereo payload type as mono. An unspecified channel count resolves to the codec's
-  default (1 for most audio codecs, 2 for Opus). **Behavior change:** an audio codec other than Opus
-  registered with `channels: 0` now only matches a mono offer, so register multi-channel formats
-  with their explicit count, e.g. RED as `red/48000/2`. The codecs of `send_encodings` and
-  `set_codec_preferences` have to match in the same way, or `ErrRTPTransceiverCodecUnsupported` is
-  returned.
+  could describe a stereo payload type as mono. An unspecified channel count of an audio codec is 1.
+  **Behavior change:** an audio codec registered with `channels: 0` now only matches a mono offer,
+  so register multi-channel formats with their explicit count, e.g. Opus as `opus/48000/2` and RED
+  as `red/48000/2`. The codecs of `send_encodings` and `set_codec_preferences` have to match in the
+  same way, or `ErrRTPTransceiverCodecUnsupported` is returned.
 - An inbound compound RTCP packet reaches every track it is about
   ([#466](https://github.com/webrtc-rs/rtc/issues/466)). It was routed by the first SSRC of its
   first packet only, so in `[SR(video), SR(audio), SDES]` the audio track never saw its sender

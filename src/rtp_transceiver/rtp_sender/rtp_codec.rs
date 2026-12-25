@@ -116,14 +116,14 @@ impl RTCRtpCodec {
 }
 
 impl RTCRtpCodec {
-    /// The channel count this codec describes, with an unspecified (`0`) count resolved to the
-    /// codec's default. Non-audio codecs have no channel count and therefore get `None`.
+    /// The channel count this codec describes. An unspecified (`0`) one is one channel for an audio
+    /// codec, as in `a=rtpmap`, and `None` for others.
+    ///
+    /// That includes Opus: its two channels are required to be signaled (RFC 7587 section 7), not
+    /// what leaving them out means.
     pub(crate) fn effective_channels(&self) -> Option<u16> {
         if self.channels != 0 {
             Some(self.channels)
-        } else if self.mime_type.eq_ignore_ascii_case(MIME_TYPE_OPUS) {
-            // RFC 7587: "the number of channels MUST be 2"
-            Some(2)
         } else if self
             .mime_type
             .get(..AUDIO_PREFIX.len())
@@ -473,19 +473,14 @@ mod codec_match_test {
     }
 
     #[test]
-    fn unspecified_channel_count_resolves_to_the_codec_default() {
-        // An unspecified count resolves to an audio codec's known default (1, except for Opus
-        // which MUST have 2 channels). Opus offered as stereo against an under-specified
-        // registration is an exact match, but a count that contradicts the default (mono Opus)
-        // fails the match.
+    fn unspecified_channel_count_of_an_audio_codec_is_one() {
+        // Without a count an audio codec has one channel (RFC 8866 section 6.6). Opus is no
+        // exception: it MUST be signaled with two (RFC 7587 section 7), so `opus/48000` is not it.
         let unspecified = [codec("audio/opus", 48000, 0, "")];
         let stereo = codec("audio/opus", 48000, 2, "");
-        assert_eq!(search(&stereo, &unspecified), CodecMatch::Exact);
+        assert_eq!(search(&stereo, &unspecified), CodecMatch::None);
+        assert_eq!(search(&unspecified[0], &[stereo]), CodecMatch::None);
 
-        let mono = codec("audio/opus", 48000, 1, "");
-        assert_eq!(search(&mono, &unspecified), CodecMatch::None);
-
-        // Audio codecs other than Opus default to mono.
         let unspecified = [codec("audio/PCMU", 8000, 0, "")];
         let needle = codec("audio/PCMU", 8000, 0, "");
         assert_eq!(search(&needle, &unspecified), CodecMatch::Exact);
@@ -506,8 +501,8 @@ mod codec_match_test {
                 .rtp_codec
                 .effective_channels()
         };
-        assert_eq!(channels("audio/opus", 0), Some(2));
-        assert_eq!(channels("AUDIO/OPUS", 0), Some(2));
+        assert_eq!(channels("audio/opus", 0), Some(1));
+        assert_eq!(channels("audio/opus", 2), Some(2));
         assert_eq!(channels("audio/PCMU", 0), Some(1));
         assert_eq!(channels("Audio/PCMU", 0), Some(1));
         assert_eq!(channels("audio/multiopus", 6), Some(6));
