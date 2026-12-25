@@ -863,6 +863,16 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
   until now the peer's side of it stayed open. The SCTP handler now also drops what the data channel
   handler writes to a stream SCTP has removed before the data channel handler has heard of it, which
   could open the stream again and reset it once more.
+- A negotiated data channel whose stream the peer's data reached first sends with its own settings.
+  SCTP created the stream from that data, so the channel failed to open it ("there already exists a
+  stream with identifier", logged as a warning) and sent on it ordered and fully reliable, whatever
+  it asked for. That happened when both sides created the channel before negotiating, as W3C
+  advises, and the SCTP server sent as its channel opened: the message reached the SCTP client with
+  the end of the SCTP handshake, before the client opened its side. It also happened when the peer
+  sent before this side created the channel. The channel now takes the stream over. User data on a
+  stream no channel has, which W3C lets be dropped ("it may be silently dropped"), is dropped with a
+  debug log, where the data channel handler failed with `Unknown PayloadProtocolIdentifier`, which
+  the pipeline logged as a warning.
 - `dataChannelsClosed` in the peer connection stats counts only data channels that were open, as
   W3C webrtc-stats defines it, so `dataChannelsOpened - dataChannelsClosed` is the number still
   open. A channel whose DCEP handshake timed out was counted, and so were channels closed before

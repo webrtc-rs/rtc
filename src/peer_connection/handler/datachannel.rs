@@ -451,6 +451,13 @@ impl<'a>
                     opened = true;
                 }
                 opened
+            } else if message.ppi != PayloadProtocolIdentifier::Dcep {
+                // User data on a stream no channel has, as when the peer sends on a negotiated
+                // channel before this side has created it. W3C `RTCDataChannelInit.negotiated`:
+                // "Receiving a message on an SCTP stream with no associated data channel is
+                // undefined behavior, and it may be silently dropped."
+                debug!("drop a message on stream {stream_id}, which no data channel has");
+                return Ok(());
             } else {
                 let association_handle = message.association_handle;
                 let mut data_channel_internal = RTCDataChannelInternal::accept(
@@ -1971,9 +1978,11 @@ mod tests {
                     matches!(&written[..], [DataChannelOutput::Close { stream_id: id, .. }] if *id == stream_id),
                     "{role}: {stream_id}: {written:?}"
                 );
-                // What follows doesn't bring it back.
-                assert!(read(&mut handler, data_message(0, stream_id, b"data")).is_err());
+                // What follows doesn't bring it back: no channel has the stream, so it is
+                // dropped.
+                read(&mut handler, data_message(0, stream_id, b"data")).unwrap();
                 assert!(handler.poll_read().is_none());
+                assert!(handler.poll_write().is_none(), "{role}: {stream_id}");
             }
             for stream_id in remote {
                 read(&mut handler, open_message(stream_id)).unwrap();
@@ -1993,6 +2002,42 @@ mod tests {
                 assert!(!data_channels.stream_id_in_use(&stream_id));
             }
         }
+    }
+
+    /// The peer can send on a negotiated channel before this side has created it. W3C allows
+    /// dropping such data ("it may be silently dropped"), and it is dropped: nothing is
+    /// delivered, no channel is made of it, and the stream is not reset, which would close the
+    /// peer's channel.
+    #[test]
+    fn user_data_on_a_stream_without_a_channel_is_dropped() {
+        let now = Instant::now();
+        let mut ctx = DataChannelHandlerContext::new(now);
+        let mut data_channels = DataChannelRegistry::new();
+        let mut stats = RTCStatsAccumulator::new();
+        let mut handler = DataChannelHandler::new(
+            &mut ctx,
+            &mut data_channels,
+            &mut stats,
+            None,
+            RTCDtlsRole::Client,
+            None,
+        );
+        for message in [
+            data_message(0, 11, b"early"),
+            data_message(0, 11, b"").with_ppi(PayloadProtocolIdentifier::BinaryEmpty),
+        ] {
+            handler
+                .handle_read(TaggedRTCMessageInternal {
+                    now,
+                    transport: TransportContext::default(),
+                    message: RTCMessageInternal::Dtls(DTLSMessage::SctpRead(message)),
+                })
+                .unwrap();
+        }
+        assert!(handler.poll_read().is_none());
+        assert!(handler.poll_write().is_none(), "the stream is not reset");
+        assert!(handler.poll_event().is_none());
+        assert_eq!(data_channels.len(), 0);
     }
 
     fn read(handler: &mut DataChannelHandler<'_>, message: DataChannelMessage) {
