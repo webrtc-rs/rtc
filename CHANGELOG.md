@@ -501,6 +501,9 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- `IceCandidateFilters::includes_loopback` tells the socket owner about
+  `SettingEngineBuilder::with_include_loopback_candidate`. Nothing read that setting
+  ([webrtc#1040](https://github.com/webrtc-rs/webrtc/issues/1040)).
 - `HevcPayloader` skips a NAL unit that is shorter than its two-byte header. It panicked.
 - `MediaStreamTrack::apply_constraints(None)` removes the constraints, as documented. It did nothing.
 - `jitter` in the statistics is in seconds. It was in units of the RTP timestamp.
