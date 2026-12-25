@@ -1,10 +1,29 @@
-//! Reusable conformance assertions for built-in and application-provided crypto providers.
+//! Conformance assertions for the built-in crypto providers, and for one of an application.
+//!
+//! The file uses only the public API of `rtc-crypto`. An author of a provider copies it into their own tests,
+//! includes it as a module, and calls [`assert_provider`]. Cargo builds no test of its own from it, as it is in a
+//! subfolder of `tests`.
 
-use crate::{
+use rtc_crypto::{
     AeadAlgorithm, BlockCipherAlgorithm, CbcAlgorithm, CryptoAlgorithm, CryptoError, HashAlgorithm,
-    HmacAlgorithm, KeyExchangeAlgorithm, PublicKey, PublicKeyEncoding, RTCCrypto,
-    RTCCryptoProvider, RecordNumberMaskAlgorithm, SignatureScheme, StreamCipherAlgorithm, kdf,
+    HmacAlgorithm, KeyExchangeAlgorithm, Mac, PublicKey, PublicKeyEncoding, RTCCrypto,
+    RTCCryptoProvider, RTCRandom, RecordNumberMaskAlgorithm, SignatureScheme,
+    StreamCipherAlgorithm,
 };
+
+/// The key derivation that `RTCCrypto` provides on top of the HMAC of a provider, for a comparison with the
+/// provider's own.
+struct ProvidedKeyDerivation<'a>(&'a dyn RTCCrypto);
+
+impl RTCCrypto for ProvidedKeyDerivation<'_> {
+    fn supports(&self, algorithm: CryptoAlgorithm) -> bool {
+        self.0.supports(algorithm)
+    }
+
+    fn new_hmac(&self, algorithm: HmacAlgorithm, key: &[u8]) -> Result<Box<dyn Mac>, CryptoError> {
+        self.0.new_hmac(algorithm, key)
+    }
+}
 
 /// Exercises the complete initial RTC crypto contract implemented by the built-in providers.
 ///
@@ -163,6 +182,7 @@ pub fn assert_hashes_and_hmac(crypto: &dyn RTCCrypto) {
 /// Checks the HKDF and TLS 1.2 PRF known-answer vectors, and that a provider with its own
 /// implementation gets the same as the one built on its HMAC.
 pub fn assert_key_derivation(crypto: &dyn RTCCrypto) {
+    let provided = ProvidedKeyDerivation(crypto);
     let sha256 = HmacAlgorithm::Sha256;
 
     // RFC 5869 A.1 and A.3.
@@ -297,7 +317,8 @@ pub fn assert_key_derivation(crypto: &dyn RTCCrypto) {
                         .hkdf_expand(hash, &secret, b"info", len)
                         .unwrap()
                         .as_ref(),
-                    kdf::hkdf_expand(crypto, hash, &secret, b"info", len)
+                    provided
+                        .hkdf_expand(hash, &secret, b"info", len)
                         .unwrap()
                         .as_ref()
                 );
@@ -307,7 +328,8 @@ pub fn assert_key_derivation(crypto: &dyn RTCCrypto) {
                         .tls12_prf(hash, &secret, b"label", &seed, len)
                         .unwrap()
                         .as_ref(),
-                    kdf::tls12_prf(crypto, hash, &secret, b"label", &seed, len)
+                    provided
+                        .tls12_prf(hash, &secret, b"label", &seed, len)
                         .unwrap()
                         .as_ref()
                 );
@@ -317,7 +339,8 @@ pub fn assert_key_derivation(crypto: &dyn RTCCrypto) {
                     .hkdf_extract(hash, &secret, b"secret")
                     .unwrap()
                     .as_ref(),
-                kdf::hkdf_extract(crypto, hash, &secret, b"secret")
+                provided
+                    .hkdf_extract(hash, &secret, b"secret")
                     .unwrap()
                     .as_ref()
             );
@@ -903,10 +926,7 @@ pub fn assert_signatures(crypto: &dyn RTCCrypto) {
     assert_eq!(
         crypto.verify_signature(
             SignatureScheme::Ed25519,
-            PublicKey {
-                encoding: PublicKeyEncoding::SubjectPublicKeyInfoDer,
-                bytes: &[0; 32],
-            },
+            PublicKey::new(PublicKeyEncoding::SubjectPublicKeyInfoDer, &[0; 32]),
             b"message",
             &[0; 64],
         ),
@@ -957,10 +977,7 @@ fn assert_verification_only_schemes(crypto: &dyn RTCCrypto) {
     crypto
         .verify_signature(
             SignatureScheme::EcdsaP384Sha384,
-            PublicKey {
-                encoding: PublicKeyEncoding::EcUncompressedPoint,
-                bytes: &p384_public_key,
-            },
+            PublicKey::new(PublicKeyEncoding::EcUncompressedPoint, &p384_public_key),
             message,
             &p384_signature,
         )
@@ -975,10 +992,10 @@ fn assert_verification_only_schemes(crypto: &dyn RTCCrypto) {
     crypto
         .verify_signature(
             SignatureScheme::EcdsaP384Sha256,
-            PublicKey {
-                encoding: PublicKeyEncoding::EcUncompressedPoint,
-                bytes: &p384_sha256_public_key,
-            },
+            PublicKey::new(
+                PublicKeyEncoding::EcUncompressedPoint,
+                &p384_sha256_public_key,
+            ),
             message,
             &p384_sha256_signature,
         )
@@ -999,10 +1016,10 @@ fn assert_verification_only_schemes(crypto: &dyn RTCCrypto) {
         crypto
             .verify_signature(
                 p256_sha384,
-                PublicKey {
-                    encoding: PublicKeyEncoding::EcUncompressedPoint,
-                    bytes: &p256_sha384_public_key,
-                },
+                PublicKey::new(
+                    PublicKeyEncoding::EcUncompressedPoint,
+                    &p256_sha384_public_key,
+                ),
                 message,
                 &p256_sha384_signature,
             )
@@ -1034,10 +1051,7 @@ fn assert_verification_only_schemes(crypto: &dyn RTCCrypto) {
         crypto
             .verify_signature(
                 scheme,
-                PublicKey {
-                    encoding: PublicKeyEncoding::RsaPkcs1Der,
-                    bytes: &rsa_public_key,
-                },
+                PublicKey::new(PublicKeyEncoding::RsaPkcs1Der, &rsa_public_key),
                 message,
                 &bytes(signature),
             )
@@ -1063,10 +1077,7 @@ fn assert_verification_only_schemes(crypto: &dyn RTCCrypto) {
         if !crypto.supports(CryptoAlgorithm::Signature(scheme)) {
             continue;
         }
-        let public_key = PublicKey {
-            encoding: PublicKeyEncoding::RsaPkcs1Der,
-            bytes: &rsa_public_key,
-        };
+        let public_key = PublicKey::new(PublicKeyEncoding::RsaPkcs1Der, &rsa_public_key);
         crypto
             .verify_signature(scheme, public_key, message, &bytes(signature))
             .unwrap();
@@ -1099,7 +1110,7 @@ pub fn assert_unsupported_hash(crypto: &dyn RTCCrypto) {
 }
 
 /// Checks the provider-neutral failure returned by a deliberately failing random source.
-pub fn assert_random_failure(random: &dyn crate::RTCRandom) {
+pub fn assert_random_failure(random: &dyn RTCRandom) {
     assert_eq!(random.fill(&mut [0; 1]), Err(CryptoError::RandomnessFailed));
 }
 

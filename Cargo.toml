@@ -30,7 +30,7 @@ exhaustive_enums = "deny"
 exhaustive_structs = "deny"
 
 [workspace.package]
-version = "0.22.0-alpha.1"
+version = "0.22.0-alpha.2"
 authors = ["Rain Liu <yliu@webrtc.rs>"]
 edition = "2024"
 # The oldest Rust that builds the library, see docs/semver.md. The MSRV job in CI uses this value.
@@ -42,22 +42,22 @@ keywords = ["sansio", "networking", "protocols"]
 categories = ["network-programming"]
 
 [workspace.dependencies]
-crypto = { version = "0.22.0-alpha.1", path = "rtc-crypto", package = "rtc-crypto", default-features = false }
-datachannel = { version = "0.22.0-alpha.1", path = "rtc-datachannel", package = "rtc-datachannel" }
-dtls = { version = "0.22.0-alpha.1", path = "rtc-dtls", package = "rtc-dtls", default-features = false }
-ice = { version = "0.22.0-alpha.1", path = "rtc-ice", package = "rtc-ice", default-features = false }
-interceptor = { version = "0.22.0-alpha.1", path = "rtc-interceptor", package = "rtc-interceptor" }
-mdns = { version = "0.22.0-alpha.1", path = "rtc-mdns", package = "rtc-mdns" }
-media = { version = "0.22.0-alpha.1", path = "rtc-media", package = "rtc-media" }
-rtcp = { version = "0.22.0-alpha.1", path = "rtc-rtcp", package = "rtc-rtcp" }
-rtp = { version = "0.22.0-alpha.1", path = "rtc-rtp", package = "rtc-rtp" }
-sctp = { version = "0.22.0-alpha.1", path = "rtc-sctp", package = "rtc-sctp" }
-sdp = { version = "0.22.0-alpha.1", path = "rtc-sdp", package = "rtc-sdp" }
-shared = { version = "0.22.0-alpha.1", path = "rtc-shared", package = "rtc-shared" }
-srtp = { version = "0.22.0-alpha.1", path = "rtc-srtp", package = "rtc-srtp", default-features = false }
-stun = { version = "0.22.0-alpha.1", path = "rtc-stun", package = "rtc-stun", default-features = false }
-turn = { version = "0.22.0-alpha.1", path = "rtc-turn", package = "rtc-turn", default-features = false }
-signal = { version = "0.22.0-alpha.1", path = "examples/signal", package = "rtc-signal" }
+crypto = { version = "0.22.0-alpha.2", path = "rtc-crypto", package = "rtc-crypto", default-features = false }
+datachannel = { version = "0.22.0-alpha.2", path = "rtc-datachannel", package = "rtc-datachannel" }
+dtls = { version = "0.22.0-alpha.2", path = "rtc-dtls", package = "rtc-dtls", default-features = false }
+ice = { version = "0.22.0-alpha.2", path = "rtc-ice", package = "rtc-ice", default-features = false }
+interceptor = { version = "0.22.0-alpha.2", path = "rtc-interceptor", package = "rtc-interceptor" }
+mdns = { version = "0.22.0-alpha.2", path = "rtc-mdns", package = "rtc-mdns" }
+media = { version = "0.22.0-alpha.2", path = "rtc-media", package = "rtc-media" }
+rtcp = { version = "0.22.0-alpha.2", path = "rtc-rtcp", package = "rtc-rtcp" }
+rtp = { version = "0.22.0-alpha.2", path = "rtc-rtp", package = "rtc-rtp" }
+sctp = { version = "0.22.0-alpha.2", path = "rtc-sctp", package = "rtc-sctp" }
+sdp = { version = "0.22.0-alpha.2", path = "rtc-sdp", package = "rtc-sdp" }
+shared = { version = "0.22.0-alpha.2", path = "rtc-shared", package = "rtc-shared" }
+srtp = { version = "0.22.0-alpha.2", path = "rtc-srtp", package = "rtc-srtp", default-features = false }
+stun = { version = "0.22.0-alpha.2", path = "rtc-stun", package = "rtc-stun", default-features = false }
+turn = { version = "0.22.0-alpha.2", path = "rtc-turn", package = "rtc-turn", default-features = false }
+signal = { version = "0.22.0-alpha.2", path = "examples/signal", package = "rtc-signal" }
 
 # common dependencies
 sansio = "2"
@@ -150,9 +150,6 @@ readme = "README.md"
 default = ["crypto-ring"]
 crypto-ring = ["crypto/crypto-ring", "dtls/crypto-ring", "ice/crypto-ring", "stun/crypto-ring", "srtp/crypto-ring", "turn/crypto-ring"]
 crypto-aws-lc-rs = ["crypto/crypto-aws-lc-rs", "dtls/crypto-aws-lc-rs", "ice/crypto-aws-lc-rs", "stun/crypto-aws-lc-rs", "srtp/crypto-aws-lc-rs", "turn/crypto-aws-lc-rs"]
-turn-tls = ["turn/tls"]
-# For tests only, and not covered by the stability policy in docs/semver.md.
-turn-tls-test-support = ["turn-tls", "turn/tls-test-support"]
 
 [lints]
 workspace = true

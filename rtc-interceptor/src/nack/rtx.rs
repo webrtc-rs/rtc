@@ -1,7 +1,7 @@
 //! Turns inbound RTX packets back into the packets they carry.
 
 use crate::stream_info::StreamInfo;
-use crate::{Attribute, Interceptor, Packet, Role, TaggedInterceptorEvent, TaggedPacket};
+use crate::{Attribute, Interceptor, Packet, TaggedInterceptorEvent, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::{HashMap, VecDeque};
@@ -113,10 +113,6 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for RtxReceive
 }
 
 impl Interceptor for RtxReceiverInterceptor {
-    fn roles(&self) -> &'static [Role] {
-        &[Role::UnwrapsRetransmissions]
-    }
-
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
         self.unbind_remote_stream(info);
         if let (Some(ssrc_rtx), Some(payload_type)) = (info.ssrc_rtx, info.payload_type_rtx) {

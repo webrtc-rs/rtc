@@ -102,7 +102,7 @@ whole session reproducible in a test without a socket or a sleep.
 
 ```toml
 [dependencies]
-rtc = "0.22.0-alpha.1"
+rtc = "0.22.0-alpha.2"
 ```
 
 RTC requires Rust 1.89 or newer. Raising this is a minor change, see [docs/semver.md](docs/semver.md).
@@ -114,17 +114,17 @@ Cargo features are **additive** — enabling both builds successfully, and `ring
 
 ```toml
 # Default: the ring provider, no C toolchain required.
-rtc = "0.22.0-alpha.1"
+rtc = "0.22.0-alpha.2"
 
 # aws-lc-rs instead (pulls in the aws-lc-sys C toolchain).
-rtc = { version = "0.22.0-alpha.1", default-features = false, features = ["crypto-aws-lc-rs"] }
+rtc = { version = "0.22.0-alpha.2", default-features = false, features = ["crypto-aws-lc-rs"] }
 ```
 
 There is **no process-global provider to install**. The provider is selected per peer connection through
 `SettingEngineBuilder::with_crypto_provider`, so two peer connections in one process may use different ones. Applications
 needing OpenSSL, a FIPS-validated module, an HSM, or a platform backend can implement the public traits themselves and
-validate the result against the bundled conformance suite (`rtc_crypto::conformance::assert_provider`, behind the
-`test-support` feature).
+test the result with a copy of the conformance suite of the built-in providers
+([`rtc-crypto/tests/support/conformance.rs`](rtc-crypto/tests/support/conformance.rs)).
 
 [`RTCCryptoProvider`]: https://docs.rs/rtc-crypto
 
@@ -342,7 +342,7 @@ over SRTP and is subject to none of SCTP's flow control.
 - ✅ **Interceptors** - Composable RTP/RTCP pipeline (NACK, TWCC, reports, bandwidth estimation)
 - ✅ **Pluggable crypto** - `ring` or `aws-lc-rs` built in, or bring your own provider
 - ✅ **TURN over TLS** - `turns:` configuration and a Sans-I/O TLS session for an I/O layer, with
-  post-quantum key exchange, behind the `turn-tls` feature (off by default)
+  post-quantum key exchange
 
 ## What's New in 0.22
 

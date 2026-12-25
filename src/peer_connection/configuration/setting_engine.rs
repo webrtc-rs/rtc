@@ -252,6 +252,7 @@ type IceRestartCredentials = dyn Fn() -> (String, String) + Send + Sync;
 pub struct IceCandidateFilters {
     interface: Option<Arc<InterfaceFilter>>,
     ip: Option<Arc<IpFilter>>,
+    include_loopback: bool,
 }
 
 impl IceCandidateFilters {
@@ -273,6 +274,12 @@ impl IceCandidateFilters {
     /// Whether a local IP address is eligible as a base for ICE gathering.
     pub fn allows_ip(&self, ip: IpAddr) -> bool {
         self.ip.as_ref().is_none_or(|filter| filter(ip))
+    }
+
+    /// Whether the socket owner should include loopback addresses when it enumerates the local
+    /// interfaces, see [`SettingEngineBuilder::with_include_loopback_candidate`].
+    pub fn includes_loopback(&self) -> bool {
+        self.include_loopback
     }
 }
 
@@ -301,10 +308,6 @@ pub(crate) struct Candidates {
 
     /// Whether to discard local candidates during ICE restart.
     pub discard_local_candidates_during_ice_restart: bool,
-
-    /// Allow gathering loopback candidates (useful for some VM configurations).
-    /// Note: This is non-standard per RFC 8445.
-    pub include_loopback_candidate: bool,
 }
 
 /// Replay attack protection window sizes.
@@ -459,7 +462,6 @@ pub struct SettingEngine {
     pub(crate) timeout: Timeout,
     pub(crate) data_channel: DataChannel,
     pub(crate) turn_allocation_refresh_interval_cap: Option<Duration>,
-    #[cfg(feature = "turn-tls")]
     pub(crate) turn_tls: Option<turn::tls::TurnTlsConfig>,
     pub(crate) candidates: Candidates,
     candidate_filters: IceCandidateFilters,
@@ -553,7 +555,6 @@ impl SettingEngine {
     /// Returns the TLS configuration an I/O layer uses for `turns:` servers.
     ///
     /// `None` means no TLS decision was made.
-    #[cfg(feature = "turn-tls")]
     pub fn turn_tls(&self) -> Option<&turn::tls::TurnTlsConfig> {
         self.turn_tls.as_ref()
     }
@@ -808,7 +809,6 @@ impl SettingEngineBuilder {
     }
 
     /// Sets the TLS configuration an I/O layer uses for `turns:` servers.
-    #[cfg(feature = "turn-tls")]
     pub fn with_turn_tls(mut self, config: turn::tls::TurnTlsConfig) -> Self {
         self.0.turn_tls = Some(config);
         self
@@ -1440,6 +1440,10 @@ impl SettingEngineBuilder {
     /// RFC 8445. However, some VM configurations map public IPs to the loopback
     /// interface, making this necessary.
     ///
+    /// The Sans-I/O core does not enumerate interfaces. The socket owner reads this from
+    /// [the filters](SettingEngine::ice_candidate_filters) while doing so. A loopback address
+    /// that is bound explicitly does not need it.
+    ///
     /// # Parameters
     ///
     /// * `allow_loopback` - `true` to gather loopback candidates, `false` to skip
@@ -1463,7 +1467,7 @@ impl SettingEngineBuilder {
     /// This is non-standard behavior per [RFC 8445 §5.1.1.1](https://datatracker.ietf.org/doc/html/rfc8445#section-5.1.1.1).
     /// Use with caution.
     pub fn with_include_loopback_candidate(mut self, allow_loopback: bool) -> Self {
-        self.0.candidates.include_loopback_candidate = allow_loopback;
+        self.0.candidate_filters.include_loopback = allow_loopback;
         self
     }
 
@@ -1979,14 +1983,15 @@ mod tests {
         );
     }
 
-    #[cfg(all(
-        feature = "turn-tls-test-support",
-        any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")
-    ))]
+    #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
     #[test]
     fn test_turn_tls() {
+        use turn::tls::{TurnTlsConfig, TurnTlsTrust};
+
         assert!(SettingEngine::default().turn_tls().is_none());
-        let config = turn::tls::test_support::TestCa::generate().config();
+        let authority = rcgen::generate_simple_self_signed(vec![]).unwrap().cert;
+        let roots = vec![authority.der().clone()];
+        let config = TurnTlsConfig::new(TurnTlsTrust::Roots(roots)).unwrap();
         let setting_engine = SettingEngineBuilder::new().with_turn_tls(config).build();
         assert!(setting_engine.turn_tls().is_some());
     }

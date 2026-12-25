@@ -2,11 +2,12 @@
 
 use super::encoder::FlexFec03Encoder;
 use super::send_time::SendTimeExtensions;
+use crate::Interceptor;
 use crate::stream_info::StreamInfo;
+use crate::twcc::stream_supports_twcc;
 use crate::{
     Attribute, AttributedPacket, Packet, PacketLoss, TaggedInterceptorEvent, TaggedPacket,
 };
-use crate::{Interceptor, Role};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::{HashMap, VecDeque};
@@ -88,11 +89,7 @@ impl FlexFec03SendBuilder {
 
     /// Build the interceptor.
     pub fn build(self) -> FlexFec03SendInterceptor {
-        FlexFec03SendInterceptor::new(
-            self.num_media_packets,
-            self.num_fec_packets,
-            self.adapts_to_loss,
-        )
+        FlexFec03SendInterceptor::new(self)
     }
 }
 
@@ -110,6 +107,8 @@ struct ProtectedStream {
     /// The number of media and of repair packets of the block, set when it starts.
     block_size: (u32, u32),
     send_time_extensions: SendTimeExtensions,
+    /// The id of the header extension for the transport-wide sequence number, if it is negotiated.
+    twcc_extension_id: Option<u8>,
     /// False while a renegotiation has given up FEC: the stream is kept for the sequence numbers of
     /// its repair stream, which SRTP allows to be used only once.
     is_protected: bool,
@@ -126,10 +125,23 @@ struct ProtectedStream {
 /// At [`Slot::FecEncoder`](crate::Slot::FecEncoder), on the application side of the pacer, the TWCC
 /// sender and the send history, so that its repair packets are paced, numbered and recorded.
 ///
-/// It protects a packet with zero in the header extensions that are written as it is sent, such as
-/// the transport-wide sequence number. An interceptor on the wire side that adds an extension has to
-/// reserve its space with [`Interceptor::reserve_header`]. Otherwise the packet that is sent is
-/// longer than the one that was protected, and a receiver rebuilds it with a wrong payload.
+/// # The header of a protected packet
+///
+/// A receiver can only rebuild a packet that is sent with the size that it had here. So what comes
+/// after this interceptor may overwrite a header extension with a value of the same size, but must
+/// not add, remove or resize one. This is not checked: a receiver then rebuilds lost packets with a
+/// wrong payload, or not at all.
+///
+/// - The transport-wide sequence number is taken care of. If its extension is negotiated for sending,
+///   this interceptor adds it with zeros, and a
+///   [`TwccSenderInterceptor`](crate::TwccSenderInterceptor) overwrites them. Without one, the packets
+///   are sent with the number zero.
+/// - Any other interceptor that adds an extension belongs on the application side of this one. If the
+///   value is not known there, add zeros of the same size, and overwrite them on the wire side.
+///
+/// The extensions that are written as a packet is sent, such as the transport-wide sequence number, are
+/// protected as zero, and a receiver takes them as zero. A rebuilt packet has the value that any other
+/// extension had here.
 pub struct FlexFec03SendInterceptor {
     num_media_packets: u32,
     num_fec_packets: u32,
@@ -147,13 +159,13 @@ pub struct FlexFec03SendInterceptor {
 }
 
 impl FlexFec03SendInterceptor {
-    fn new(num_media_packets: u32, num_fec_packets: u32, adapts_to_loss: bool) -> Self {
+    fn new(builder: FlexFec03SendBuilder) -> Self {
         Self {
             read_queue: VecDeque::new(),
             write_queue: VecDeque::new(),
-            num_media_packets: num_media_packets.max(1),
-            num_fec_packets,
-            adapts_to_loss,
+            num_media_packets: builder.num_media_packets.max(1),
+            num_fec_packets: builder.num_fec_packets,
+            adapts_to_loss: builder.adapts_to_loss,
             loss: None,
             streams: HashMap::new(),
         }
@@ -215,10 +227,10 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for FlexFec03S
         self.read_queue.pop_front()
     }
 
-    fn handle_write(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
+    fn handle_write(&mut self, mut msg: TaggedPacket) -> Result<(), Self::Error> {
         self.follow(&msg.message);
         let block_size = self.block_size();
-        let Packet::Rtp(rtp_packet) = &msg.message.packet else {
+        let Packet::Rtp(rtp_packet) = &mut msg.message.packet else {
             self.write_queue.push_back(msg);
             return Ok(());
         };
@@ -241,6 +253,13 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for FlexFec03S
             return Ok(());
         }
 
+        // The TWCC sender overwrites it, so the header no longer grows after it has been protected.
+        if let Some(id) = stream.twcc_extension_id
+            && rtp_packet.header.get_extension(id).is_none()
+        {
+            // As in the TWCC sender, a failure leaves the packet as it is.
+            let _ = rtp_packet.header.set_extension(id, vec![0; 2].into());
+        }
         let mut protected = rtp_packet.clone();
         stream.send_time_extensions.clear(&mut protected.header);
         stream.block.push(protected);
@@ -284,22 +303,20 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for FlexFec03S
 }
 
 impl Interceptor for FlexFec03SendInterceptor {
-    fn roles(&self) -> &'static [Role] {
-        &[Role::ProtectsPackets]
-    }
-
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         // The gate FEC-PRE-01 exists to open. Both halves or neither: an SSRC with no payload
         // type has nothing to mark its packets with, and a payload type with no SSRC has nowhere
         // to send them.
         if let (Some(ssrc_fec), Some(payload_type_fec)) = (info.ssrc_fec, info.payload_type_fec) {
             let send_time_extensions = SendTimeExtensions::new(info);
+            let twcc_extension_id = stream_supports_twcc(info).filter(|&id| id != 0);
             // If it is bound again, the repair stream's sequence numbers go on.
             if let Some(stream) = self.streams.get_mut(&info.ssrc)
                 && stream.encoder.ssrc() == ssrc_fec
             {
                 stream.encoder.set_payload_type(payload_type_fec);
                 stream.send_time_extensions = send_time_extensions;
+                stream.twcc_extension_id = twcc_extension_id;
                 stream.is_protected = true;
                 return;
             }
@@ -310,6 +327,7 @@ impl Interceptor for FlexFec03SendInterceptor {
                     block: Vec::new(),
                     block_size: (0, 0),
                     send_time_extensions,
+                    twcc_extension_id,
                     is_protected: true,
                 },
             );

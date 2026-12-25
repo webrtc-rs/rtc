@@ -21,7 +21,7 @@ let chain = Registry::new()
         Slot::SenderReport,
         SenderReportBuilder::new()
             .with_interval(Duration::from_secs(1))
-            .with_use_latest_packet(true)
+            .with_use_latest_packet()
             .build(),
     )
     .with(

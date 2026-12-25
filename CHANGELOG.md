@@ -39,10 +39,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `at_unix`.
 - `RtxReceiverInterceptor` and `Slot::RtxReceiver` turn RTX packets back into the packets they carry
   before the NACK generator and the jitter buffer. `configure_nack` adds it.
-- `Interceptor::reserve_header`: an interceptor that writes a header extension adds it to a packet
-  before the other interceptors get it, so that the size of the header does not change any more.
-- `Interceptor::roles`: an interceptor can say what it does, such as `Role::RecordsArrivals`. The order
-  of a chain is checked for that when it is built.
 - `FlexFec03SendBuilder::with_loss_adaptation` lets the number of FlexFEC repair packets follow the
   loss that the congestion controller measures, down to none on a path without loss
   ([#442](https://github.com/webrtc-rs/rtc/issues/442)). An interceptor can read the loss from the
@@ -75,21 +71,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   initial, 1 s minimum and 60 s maximum, as recommended by RFC 9260 §16.
 - **TURN over TLS building blocks (`turns:` URLs, RFC 7065)**
   ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
-  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). Behind new Cargo features, all
-  off by default: `tls` and `tls-test-support` on `rtc-turn`, and `turn-tls` and
-  `turn-tls-test-support` on `rtc`, which enable them. With `tls`, the new `rtc_turn::tls` module
+  [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). The new `rtc_turn::tls` module
   holds the TLS configuration (`TurnTlsConfig` built from `TurnTlsTrust::Roots` or
   `TurnTlsTrust::Verifier`; nothing is trusted by default), the server name checked against the
   certificate (`TurnTlsServerName`), and a Sans-I/O client session, `TurnTlsHandshake` and then
   `TurnTlsStream`, that takes and returns bytes and reports how the connection ended as
   `TurnTlsClosed`. It re-exports the rustls it takes as `rtc_turn::tls::rustls`.
-  `TurnTlsConfig::new` uses the `crypto-ring` or `crypto-aws-lc-rs` backend;
+  `TurnTlsConfig::new` uses the built-in crypto provider, `ring` or `aws-lc-rs`;
   `TurnTlsConfig::with_crypto_provider` takes any rustls `CryptoProvider`, and
-  `TurnTlsConfig::with_stun_turn_alpn` offers the `stun.turn` ALPN ID (RFC 7443). With `turn-tls`,
+  `TurnTlsConfig::with_stun_turn_alpn` offers the `stun.turn` ALPN ID (RFC 7443).
   `SettingEngineBuilder::with_turn_tls` and `SettingEngine::turn_tls` hold the configuration an
-  I/O layer uses for `turns:` servers; `rtc` itself opens no connection. `tls-test-support` adds an
-  in-memory certificate authority and TLS server (`rtc_turn::tls::test_support`). With the
-  features off, `rtc-turn` does not depend on rustls.
+  I/O layer uses for `turns:` servers; `rtc` itself opens no connection.
 - **A rejected TURN Allocate carries the server's STUN error code**
   ([webrtc#1005](https://github.com/webrtc-rs/webrtc/issues/1005),
   [webrtc#848](https://github.com/webrtc-rs/webrtc/issues/848)). `rtc_turn::client::Client`
@@ -141,9 +133,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RTCCrypto` operations trait and an `RTCRandom` CSPRNG. Two built-in providers ship,
   `RingProvider` and `AwsLcRsProvider`, and applications can supply their own — for OpenSSL, a
   FIPS-validated module, an HSM, or a platform backend — by implementing the public traits. A
-  reusable conformance suite (`rtc_crypto::conformance::assert_provider`, behind the
-  `test-support` feature) validates any implementation against the same RFC vectors the built-ins
-  pass.
+  conformance suite, the file `rtc-crypto/tests/support/conformance.rs`, tests any implementation against
+  the same RFC vectors the built-ins pass.
 - `SettingEngineBuilder::with_crypto_provider` selects the provider per peer connection. Two peer
   connections in one process may use different providers. There is no process-global provider to
   install.
@@ -171,6 +162,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- TURN over TLS runs on the crypto providers of rtc-crypto, as the rest of the library does, and no longer on a
+  backend of rustls. An application that uses rustls itself, with another backend, doesn't panic any more with "Could
+  not automatically determine the process-level CryptoProvider". Certificates with a P-521 or an ML-DSA key are no
+  longer accepted with `aws-lc-rs`; they never were with `ring`.
+- `rtc_turn::tls::default_provider` returns the provider as rustls takes it, for a certificate verifier of rustls.
 - TURN over TLS uses the post-quantum key exchange X25519MLKEM768 (RFC 10024) with `ring` too, if the server has it.
   With both crypto features on, `TurnTlsConfig::new` uses `ring` and no longer `aws-lc-rs`, as the rest of the
   library does.
@@ -209,6 +205,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** `SettingEngineBuilder::with_ice_timeouts` is replaced by `with_ice_disconnected_timeout`,
   `with_ice_failed_timeout` and `with_ice_keepalive_interval`. The three arguments were easy to swap. The
   docs of all setters that take an `Option` say what `None` means.
+- `configure_twcc_receiver_only`, which is one of the default interceptors, and `configure_twcc_sender_only`
+  register the header extension of TWCC for that direction only. So with the defaults, a media section that
+  only sends has no `a=extmap` line for it. `MediaEngine::register_header_extension` adds the direction to
+  that of an extension that is already registered. It replaced it.
+- `RTCRtpSender::write_rtp` leaves out header extensions that are not negotiated for sending, as those of a packet
+  forwarded from another connection. It refused such a packet with `Error::ErrHeaderExtensionNotFound`.
 - **BREAKING:** `MediaEngine::get_header_extension_id` returns an `Option<NegotiatedHeaderExtension>`, which is
   `None` if the extension was not negotiated. It returned `(0, false, false)`.
 - **BREAKING:** `configure_nack` and `configure_rtcp_reports` return a `Result<Registry>`, as the other
@@ -293,8 +295,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [#444](https://github.com/webrtc-rs/rtc/issues/444)). It gives up after 100 requests, where it had
   no limit, and sets no timer while nothing is missing. `NackGeneratorBuilder::with_interval` still
   gives a fixed cycle, and `with_max_nacks_per_packet(0)` no limit.
-- **BREAKING:** `Registry::build` returns a `Result`. It is an error if two interceptors are the wrong
-  way round for their roles. `RTCPeerConnectionBuilder::build` passes it on.
+- **BREAKING:** `Registry::build` returns a `Result`. There is no error yet: this leaves room for one
+  after 1.0. `RTCPeerConnectionBuilder::build` passes it on.
 - **BREAKING:** an interceptor of an application is placed next to a named `Slot`, with
   `Slot::app_side(distance)` or `Slot::wire_side(distance)`, and no longer at a number. `Registry::with`
   takes a `Slot` or such a `Place`, and `Registry::slots` returns places. For example,
@@ -427,6 +429,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These are deliberate pre-1.0 API removals, not behaviour changes. An entry names the replacement if there is
 one. `docs/crypto-provider-migration.md` has before/after examples for the crypto API.
 
+- **BREAKING:** The Cargo features `turn-tls` and `turn-tls-test-support` of rtc, and `tls` and `tls-test-support` of
+  rtc-turn. TURN over TLS is always there. Remove them from `features`.
+- **BREAKING:** The Cargo feature `test-support` of rtc-crypto, with the module `conformance` it opened. To test your
+  own provider, copy `rtc-crypto/tests/support/conformance.rs` into your tests.
+- **BREAKING:** The Cargo feature `bench` of rtc-sctp, with the module `fuzzing` it opened. There is a benchmark now,
+  `cargo bench --package rtc-sctp`.
 - **BREAKING:** The Cargo features `ifaces`, `marshal` and `replay` of rtc-shared, whose modules are always there
   now, and `metrics` of rtc-turn and `bench` of rtc-stun, which did nothing.
 - **BREAKING:** The modules `rand` and `stats` of rtc-ice. `CandidatePairStats` and `CandidateStats` stay at the root
@@ -499,6 +507,9 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
   report, and the video track was given the audio one. Each track now gets one message with its
   packets in arrival order; a packet about several tracks goes to each, and one about no known
   track is dropped alone.
+- `IceCandidateFilters::includes_loopback` tells the socket owner about
+  `SettingEngineBuilder::with_include_loopback_candidate`. Nothing read that setting
+  ([webrtc#1040](https://github.com/webrtc-rs/webrtc/issues/1040)).
 - `HevcPayloader` skips a NAL unit that is shorter than its two-byte header. It panicked.
 - `MediaStreamTrack::apply_constraints(None)` removes the constraints, as documented. It did nothing.
 - `jitter` in the statistics is in seconds. It was in units of the RTP timestamp.
@@ -537,8 +548,10 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 - `JitterBufferInterceptor` puts a packet recovered by RTX in its place. It released the packet out of
   order.
 - FlexFEC rebuilds a packet with the right payload when `TwccSenderInterceptor` numbers the packets
-  after they are protected ([#438](https://github.com/webrtc-rs/rtc/issues/438)). Repair packets
-  cover the header extensions that are written as a packet is sent as zero, and
+  after they are protected ([#438](https://github.com/webrtc-rs/rtc/issues/438)). If the number is
+  negotiated for sending, `FlexFec03SendInterceptor` adds its extension with zeros, which are
+  overwritten later. Any other interceptor that adds an extension belongs on the application side of
+  `Slot::FecEncoder`. Repair packets cover the header extensions that are written as a packet is sent as zero, and
   `FlexFec03ReceiveInterceptor` takes them as zero, as libwebrtc does.
 - `TwccReceiverInterceptor`, `Rfc8888Interceptor` and `ReceiverReportInterceptor` report FlexFEC repair
   packets as received, and no longer report packets as received that were lost and rebuilt by FEC

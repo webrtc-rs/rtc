@@ -92,12 +92,12 @@ pub use crate::queue::reassembly_queue::{Chunk, Chunks};
 
 pub(crate) mod util;
 
-/// Entry points for fuzz targets and benchmarks.
+/// Entry points for fuzz targets.
 ///
-/// Thin wrappers that drive one encode or decode step over a raw byte slice, so a fuzzer or
-/// a benchmark can reach the packet codec without setting up an association. Gated behind
-/// `cfg(fuzzing)` or the `bench` feature; not part of the supported API.
-#[cfg(any(fuzzing, feature = "bench"))]
+/// Thin wrappers that drive one decode step over a raw byte slice, so a fuzzer can reach the
+/// packet codec without setting up an association. Only compiled with `cfg(fuzzing)`, which
+/// cargo-fuzz sets; not part of the supported API.
+#[cfg(fuzzing)]
 pub mod fuzzing;
 
 /// Whether an endpoint was the initiator of an association

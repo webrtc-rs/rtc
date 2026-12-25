@@ -18,9 +18,6 @@ mod common;
 mod hybrid;
 pub mod providers;
 
-#[cfg(feature = "test-support")]
-pub mod conformance;
-
 pub use algorithm::*;
 pub use error::CryptoError;
 pub use provider::default_provider;

@@ -29,7 +29,7 @@
 //! | `TwccSender` | numbers every departing packet, before the history keys on it |
 //! | `Pacer` | gates departures; everything that generates a packet is on its application side |
 //! | `NackResponder` | its retransmissions are paced, numbered and recorded |
-//! | `FecEncoder` | so are its repair packets, and retransmissions do not break up its blocks |
+//! | `FecEncoder` | so are its repair packets, and retransmissions do not break up its blocks; the size of the header is fixed from here on |
 //! | `TwccReceiver`, `Rfc8888`, `ReceiverReport` | **arrival recorders — before anything adds, removes or delays a packet** |
 //! | `FecDecoder` | recovery before anything looks for loss |
 //! | `RtxReceiver` | a retransmission takes its place in the stream |
@@ -39,8 +39,7 @@
 //! | `App` | the application; holds no interceptor |
 //!
 //! An interceptor of an application goes next to one of these, at a [`Place`](crate::Place).
-//! [`Registry::build`](crate::Registry::build) compares the [`Role`](crate::Role)s of all of them,
-//! and refuses a chain in which two are the wrong way round.
+//! Nothing checks where it is; [`Slot`](crate::Slot) has the rules to follow.
 //!
 //! TWCC receiver and RFC 8888 do the same job in different formats — a chain carries one or the
 //! other — so they are listed together; the receiver reports beside them are RFC 3550 reception
@@ -56,7 +55,7 @@
 
 use crate::Interceptor;
 use crate::stream_info::StreamInfo;
-use crate::{Packet, TaggedInterceptorEvent, TaggedPacket};
+use crate::{TaggedInterceptorEvent, TaggedPacket};
 use sansio::Protocol;
 use shared::error::Error;
 use std::collections::VecDeque;
@@ -174,10 +173,7 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Chain {
         self.read_outs.pop_front()
     }
 
-    fn handle_write(&mut self, mut msg: TaggedPacket) -> Result<(), Self::Error> {
-        if let Packet::Rtp(packet) = &mut msg.message.packet {
-            self.reserve_header(&mut packet.header);
-        }
+    fn handle_write(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
         let belt = Self::walk(
             self.interceptors.iter_mut().rev(),
             VecDeque::from([msg]),
@@ -222,12 +218,6 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Chain {
 /// A chain is itself an interceptor: it implements the same `Protocol`, and binding a stream
 /// on it binds that stream on every interceptor inside it.
 impl Interceptor for Chain {
-    fn reserve_header(&self, header: &mut rtp::Header) {
-        for interceptor in &self.interceptors {
-            interceptor.reserve_header(header);
-        }
-    }
-
     /// A local stream this endpoint is now sending.
     fn bind_local_stream(&mut self, info: &StreamInfo) {
         for interceptor in self.interceptors.iter_mut() {
