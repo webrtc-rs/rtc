@@ -65,6 +65,19 @@ fn receiver_track_has_ssrc(transceiver: &RTCRtpTransceiverInternal, ssrc: SSRC) 
         .is_some_and(|receiver| receiver.track().ssrcs().any(|s| s == ssrc))
 }
 
+/// Appends `packet` to `track_id`'s bucket, creating the bucket on first use so buckets stay in
+/// order of first appearance.
+fn push_track_packet(
+    per_track: &mut Vec<(MediaStreamTrackId, Vec<Box<dyn rtcp::Packet>>)>,
+    track_id: MediaStreamTrackId,
+    packet: Box<dyn rtcp::Packet>,
+) {
+    match per_track.iter_mut().find(|(id, _)| *id == track_id) {
+        Some((_, packets)) => packets.push(packet),
+        None => per_track.push((track_id, vec![packet])),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct EndpointHandlerContext {
     pub(crate) ssrc_owners: SsrcOwners,
@@ -263,27 +276,62 @@ impl<'a> EndpointHandler<'a> {
     ) -> Result<()> {
         debug!("handle_rtcp_message {}", transport_context.peer_addr);
 
-        let rtcp_ssrc = if let Some(rtcp_packet) = rtcp_packets.first() {
-            rtcp_packet.destination_ssrc().first().cloned()
-        } else {
-            None
+        // A compound RTCP datagram (RFC 3550 section 6.1) routinely carries reports about several
+        // streams, e.g. [SR(video), SR(audio), SDES] from an SFU. Route every packet by the
+        // SSRCs it is about, and hand each track one message holding its packets in arrival
+        // order. A packet about several tracks goes to each of them.
+        let mut routes = Vec::with_capacity(rtcp_packets.len());
+        for rtcp_packet in rtcp_packets {
+            let mut matched: Vec<MediaStreamTrackId> = Vec::new();
+            for ssrc in rtcp_packet.destination_ssrc() {
+                match self.find_track_id(ssrc, None) {
+                    Some(track_id) if !matched.contains(&track_id) => matched.push(track_id),
+                    Some(_) => {}
+                    None => debug!("no track for rtcp ssrc = {}", ssrc),
+                }
+            }
+            routes.push((rtcp_packet, matched));
+        }
+
+        // Some packets are about no stream in particular: an empty RR, an XR reference time and an
+        // APP name no SSRC, and transport-wide feedback may name 0. They go with the first track
+        // the compound is about, so the application still sees them. A packet about an unknown
+        // SSRC does not: that track would take another stream's sender report for its own.
+        let Some(first_track) = routes
+            .iter()
+            .find_map(|(_, matched)| matched.first().cloned())
+        else {
+            debug!("drop rtcp packets, no known track for their ssrcs");
+            return Ok(());
         };
 
-        if let Some(rtcp_ssrc) = rtcp_ssrc {
-            if let Some(track_id) = self.find_track_id(rtcp_ssrc, None) {
-                self.ctx.read_outs.push_back(TaggedRTCMessageInternal {
-                    now,
-                    transport: transport_context,
-                    message: RTCMessageInternal::Rtp(RTPMessage::TrackPacket(TrackPacket {
-                        track_id,
-                        packet: Packet::Rtcp(rtcp_packets),
-                    })),
-                });
-            } else {
-                debug!("drop rtcp packet ssrc = {}", rtcp_ssrc);
+        let mut per_track: Vec<(MediaStreamTrackId, Vec<Box<dyn rtcp::Packet>>)> = Vec::new();
+        for (rtcp_packet, mut matched) in routes {
+            let last = match matched.pop() {
+                Some(track_id) => track_id,
+                None if rtcp_packet.destination_ssrc().iter().all(|&s| s == 0) => {
+                    first_track.clone()
+                }
+                None => {
+                    debug!("drop rtcp packet, no known track for its ssrcs");
+                    continue;
+                }
+            };
+            for track_id in matched {
+                push_track_packet(&mut per_track, track_id, rtcp_packet.clone());
             }
-        } else {
-            debug!("drop rtcp packet due to empty ssrc");
+            push_track_packet(&mut per_track, last, rtcp_packet);
+        }
+
+        for (track_id, packets) in per_track {
+            self.ctx.read_outs.push_back(TaggedRTCMessageInternal {
+                now,
+                transport: transport_context,
+                message: RTCMessageInternal::Rtp(RTPMessage::TrackPacket(TrackPacket {
+                    track_id,
+                    packet: Packet::Rtcp(packets),
+                })),
+            });
         }
 
         Ok(())
@@ -871,5 +919,274 @@ mod rtx_test {
             ctx.read_outs.is_empty(),
             "an RTX probe packet with no OSN should be dropped, not dispatched"
         );
+    }
+
+    // ---- inbound compound RTCP routing (RFC 3550 section 6.1) ----
+
+    fn sender_report(ssrc: u32) -> Box<dyn rtcp::Packet> {
+        Box::new(rtcp::sender_report::SenderReport::default().with_ssrc(ssrc))
+    }
+
+    fn sdes(ssrcs: &[u32]) -> Box<dyn rtcp::Packet> {
+        Box::new(
+            rtcp::source_description::SourceDescription::default().with_chunks(
+                ssrcs
+                    .iter()
+                    .map(|&source| {
+                        rtcp::source_description::SourceDescriptionChunk::default()
+                            .with_source(source)
+                    })
+                    .collect(),
+            ),
+        )
+    }
+
+    /// An RR from an unrelated remote SSRC with one report block per `reported` SSRC.
+    fn receiver_report(reported: &[u32]) -> Box<dyn rtcp::Packet> {
+        Box::new(
+            rtcp::receiver_report::ReceiverReport::default()
+                .with_ssrc(0xFFFF_0000)
+                .with_reports(
+                    reported
+                        .iter()
+                        .map(|&ssrc| {
+                            rtcp::reception_report::ReceptionReport::default().with_ssrc(ssrc)
+                        })
+                        .collect(),
+                ),
+        )
+    }
+
+    /// Feeds one inbound compound RTCP datagram through the handler and returns, per emitted
+    /// `TrackPacket`, the track id and the `destination_ssrc()` lists of the packets it carries.
+    fn route_rtcp(
+        transceivers: &mut Vec<RTCRtpTransceiverInternal>,
+        packets: Vec<Box<dyn rtcp::Packet>>,
+    ) -> Vec<(String, Vec<Vec<u32>>)> {
+        let mut stats = RTCStatsAccumulator::new();
+        let mut ctx = EndpointHandlerContext::default();
+        EndpointHandler::new(&mut ctx, transceivers, &mut stats)
+            .handle_rtcp_message(Instant::now(), test_transport(), packets)
+            .expect("handle_rtcp_message");
+
+        ctx.read_outs
+            .drain(..)
+            .map(|out| match out.message {
+                RTCMessageInternal::Rtp(RTPMessage::TrackPacket(TrackPacket {
+                    track_id,
+                    packet: Packet::Rtcp(packets),
+                })) => (
+                    track_id,
+                    packets.iter().map(|p| p.destination_ssrc()).collect(),
+                ),
+                _ => panic!("expected an RTCP TrackPacket"),
+            })
+            .collect()
+    }
+
+    fn two_receivers() -> Vec<RTCRtpTransceiverInternal> {
+        vec![
+            rtx_receiver_transceiver(1000, 2000, 96, 97),
+            rtx_receiver_transceiver(1001, 2001, 96, 97),
+        ]
+    }
+
+    #[test]
+    fn compound_rtcp_reaches_every_track_it_mentions() {
+        // [SR(video), SR(audio), SDES] as bundled by an SFU (webrtc-rs/rtc#466).
+        let routed = route_rtcp(
+            &mut two_receivers(),
+            vec![
+                sender_report(1000),
+                sender_report(1001),
+                sdes(&[1000, 1001]),
+            ],
+        );
+
+        assert_eq!(
+            routed,
+            vec![
+                ("track-1000".to_string(), vec![vec![1000], vec![1000, 1001]]),
+                ("track-1001".to_string(), vec![vec![1001], vec![1000, 1001]]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_track_gets_one_message_with_its_packets_in_arrival_order() {
+        // Same track mentioned by non-adjacent packets: one message, original order.
+        let routed = route_rtcp(
+            &mut two_receivers(),
+            vec![
+                sender_report(1000),
+                sender_report(1001),
+                sdes(&[1000]),
+                receiver_report(&[1001]),
+            ],
+        );
+
+        assert_eq!(
+            routed,
+            vec![
+                ("track-1000".to_string(), vec![vec![1000], vec![1000]]),
+                ("track-1001".to_string(), vec![vec![1001], vec![1001]]),
+            ]
+        );
+    }
+
+    #[test]
+    fn unroutable_first_packet_does_not_drop_the_rest_of_the_compound() {
+        let routed = route_rtcp(
+            &mut two_receivers(),
+            vec![receiver_report(&[]), sender_report(1001)],
+        );
+
+        assert_eq!(
+            routed,
+            vec![("track-1001".to_string(), vec![vec![], vec![1001]])]
+        );
+    }
+
+    #[test]
+    fn packets_about_no_track_go_with_the_first_track_of_the_compound() {
+        // An XR reference time names no SSRC, and transport-wide feedback may name 0.
+        let mut reference_time = rtcp::extended_report::ExtendedReport::default();
+        reference_time.reports = vec![Box::new(
+            rtcp::extended_report::ReceiverReferenceTimeReportBlock::default(),
+        )];
+        let transport_cc =
+            rtcp::transport_feedbacks::transport_layer_cc::TransportLayerCc::default();
+
+        let routed = route_rtcp(
+            &mut two_receivers(),
+            vec![
+                sender_report(1000),
+                Box::new(reference_time),
+                sender_report(1001),
+                Box::new(transport_cc),
+            ],
+        );
+
+        assert_eq!(
+            routed,
+            vec![
+                ("track-1000".to_string(), vec![vec![1000], vec![], vec![0]]),
+                ("track-1001".to_string(), vec![vec![1001]]),
+            ]
+        );
+    }
+
+    #[test]
+    fn packet_about_several_tracks_is_delivered_to_each() {
+        let routed = route_rtcp(&mut two_receivers(), vec![receiver_report(&[1001, 1000])]);
+
+        assert_eq!(
+            routed,
+            vec![
+                ("track-1001".to_string(), vec![vec![1001, 1000]]),
+                ("track-1000".to_string(), vec![vec![1001, 1000]]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_packet_about_an_unknown_ssrc_is_dropped_alone() {
+        // 9999 is unknown, and 2001 is the RTX stream of the other track.
+        let routed = route_rtcp(
+            &mut two_receivers(),
+            vec![
+                sender_report(9999),
+                sender_report(1000),
+                sender_report(2001),
+            ],
+        );
+
+        assert_eq!(routed, vec![("track-1000".to_string(), vec![vec![1000]])]);
+    }
+
+    #[test]
+    fn packet_about_two_layers_of_one_track_is_delivered_once() {
+        let mut transceivers = vec![rtx_receiver_transceiver(1000, 2000, 96, 97)];
+        let encoding = |ssrc| RTCRtpEncodingParameters {
+            rtp_coding_parameters: coding(ssrc, None),
+            ..Default::default()
+        };
+        transceivers[0]
+            .receiver_mut()
+            .as_mut()
+            .unwrap()
+            .set_track(MediaStreamTrack::new(
+                "stream".to_string(),
+                "simulcast".to_string(),
+                "label".to_string(),
+                RtpCodecKind::Video,
+                vec![encoding(1000), encoding(1001)],
+            ));
+
+        let routed = route_rtcp(&mut transceivers, vec![receiver_report(&[1000, 1001])]);
+
+        assert_eq!(
+            routed,
+            vec![("simulcast".to_string(), vec![vec![1000, 1001]])]
+        );
+    }
+
+    #[test]
+    fn a_sender_report_with_a_block_about_our_sender_reaches_both_tracks() {
+        // The remote sends 1000 and reports on 3000, which we send.
+        let encoding = RTCRtpEncodingParameters {
+            rtp_coding_parameters: coding(3000, None),
+            ..Default::default()
+        };
+        let sender = RTCRtpTransceiverInternal::new(
+            RtpCodecKind::Video,
+            Some(MediaStreamTrack::new(
+                "stream".to_string(),
+                "sent-3000".to_string(),
+                "label".to_string(),
+                RtpCodecKind::Video,
+                vec![encoding.clone()],
+            )),
+            RTCRtpTransceiverInit {
+                direction: RTCRtpTransceiverDirection::Sendonly,
+                streams: vec![],
+                send_encodings: vec![encoding],
+            },
+        );
+        let mut transceivers = vec![rtx_receiver_transceiver(1000, 2000, 96, 97), sender];
+        let report = rtcp::sender_report::SenderReport::default()
+            .with_ssrc(1000)
+            .with_reports(vec![
+                rtcp::reception_report::ReceptionReport::default().with_ssrc(3000),
+            ]);
+
+        let routed = route_rtcp(&mut transceivers, vec![Box::new(report)]);
+
+        assert_eq!(
+            routed,
+            vec![
+                ("sent-3000".to_string(), vec![vec![3000, 1000]]),
+                ("track-1000".to_string(), vec![vec![3000, 1000]]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_compound_about_no_known_track_is_dropped() {
+        assert!(route_rtcp(&mut two_receivers(), vec![]).is_empty());
+        assert!(route_rtcp(&mut two_receivers(), vec![sdes(&[])]).is_empty());
+        assert!(
+            route_rtcp(
+                &mut two_receivers(),
+                vec![sender_report(9999), receiver_report(&[8888])]
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn single_packet_rtcp_routing_is_unchanged() {
+        let routed = route_rtcp(&mut two_receivers(), vec![sender_report(1001)]);
+        assert_eq!(routed, vec![("track-1001".to_string(), vec![vec![1001]])]);
     }
 }
