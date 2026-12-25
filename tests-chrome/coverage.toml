@@ -82,6 +82,8 @@ fixture = "local Chrome peer"
 evidence = "scenario assertions in the named integration function"
 
 [api]
+"chrome_audio_red::red_browser" = { id = "api/chrome_audio_red/red_browser", capabilities = [], risk = false }
+"chrome_audio_red::red_rtc" = { id = "api/chrome_audio_red/red_rtc", capabilities = [], risk = false }
 "chrome_codec_preferences::prefs_answer" = { id = "api/chrome_codec_preferences/prefs_answer", capabilities = [], risk = false }
 "chrome_codec_preferences::prefs_browser" = { id = "api/chrome_codec_preferences/prefs_browser", capabilities = [], risk = false }
 "chrome_codec_preferences::prefs_bundle" = { id = "api/chrome_codec_preferences/prefs_bundle", capabilities = [], risk = false }

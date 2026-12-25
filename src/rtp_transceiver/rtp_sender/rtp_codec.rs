@@ -141,9 +141,16 @@ impl RTCRtpCodec {
     /// Returns a boxed trait object implementing the Payloader interface
     /// for packetizing media frames into RTP packets.
     ///
+    /// For `audio/red`, `sdp_fmtp_line` tells the payload type written into each block and how many
+    /// redundant copies are sent: `111/111` stands for the primary encoding and one copy. The remote
+    /// side may have given the wrapped codec another payload type, or declined RED. So take the codec
+    /// from the parameters of the sender after negotiation, not the one the track was made with, and
+    /// send the packets with the payload type of that same codec.
+    ///
     /// # Errors
     ///
-    /// Returns `Error::ErrNoPayloaderForCodec` if the codec is not supported.
+    /// Returns `Error::ErrNoPayloaderForCodec` if the codec is not supported, or if the
+    /// `sdp_fmtp_line` of `audio/red` doesn't name one payload type.
     pub fn payloader(&self) -> Result<Box<dyn rtp::packetizer::Payloader>> {
         let mime_type = self.mime_type.to_lowercase();
         if mime_type == MIME_TYPE_H264.to_lowercase() {
@@ -158,6 +165,11 @@ impl RTCRtpCodec {
             Ok(Box::<rtp::codec::vp9::Vp9Payloader>::default())
         } else if mime_type == MIME_TYPE_OPUS.to_lowercase() {
             Ok(Box::<rtp::codec::opus::OpusPayloader>::default())
+        } else if is_audio_red(self) {
+            let (primary_pt, depth) =
+                parse_red_primary(&self.sdp_fmtp_line).ok_or(Error::ErrNoPayloaderForCodec)?;
+            let payloader = rtp::codec::red::RedPayloader::new(primary_pt)?.with_depth(depth);
+            Ok(Box::new(payloader))
         } else if mime_type == MIME_TYPE_G722.to_lowercase()
             || mime_type == MIME_TYPE_PCMU.to_lowercase()
             || mime_type == MIME_TYPE_PCMA.to_lowercase()
@@ -345,6 +357,17 @@ pub(crate) fn with_registered_red_format<'a>(
                 && parse_red_payload_types(&registered.sdp_fmtp_line).is_some()
         })
         .unwrap_or(codec)
+}
+
+/// Parses a homogeneous RFC 2198 `audio/red` `sdp_fmtp_line` into its payload type and the number of
+/// redundant encodings after the primary one (for example `"111/111"` -> `Some((111, 1))`).
+/// Returns `None` if the line is empty, malformed, or names more than one distinct payload type.
+pub(crate) fn parse_red_primary(sdp_fmtp_line: &str) -> Option<(PayloadType, usize)> {
+    let pts = parse_red_payload_types(sdp_fmtp_line)?;
+    let first = *pts.first()?;
+    pts.iter()
+        .all(|&pt| pt == first)
+        .then_some((first, pts.len() - 1))
 }
 
 /// Parses the ordered 7-bit payload types named in an RFC 2198 `audio/red` `sdp_fmtp_line`

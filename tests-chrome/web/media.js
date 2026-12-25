@@ -130,7 +130,7 @@ async function mediaTest(mode) {
         if (track.kind === "video") video.srcObject = new MediaStream([track]);
     };
     const rtcOffers = ["rtcp_rtc", "reflect_rtc", "reports_custom", "sender_report",
-        "reports_default", "send_layers", "feedback", "loss_rtc", "nack_rtc", "statistics"].includes(mode);
+        "reports_default", "send_layers", "feedback", "loss_rtc", "nack_rtc", "statistics", "red_rtc"].includes(mode);
     const loop = ["reflect_rtc", "reports_custom", "reports_default"].includes(mode);
     function transmit(source, init = {}) {
         sources.push(source);
@@ -142,7 +142,7 @@ async function mediaTest(mode) {
             const sdp = await call("offer");
             await pc.setRemoteDescription({type:"offer", sdp});
             const t = pc.getTransceivers().find(t => t.receiver.track.kind === "video");
-            preferVP8(t);
+            if (t) preferVP8(t);
             if (mode === "feedback") {
                 const script = new Blob([`
                     self.onrtctransform = ({transformer}) => {
@@ -180,6 +180,14 @@ async function mediaTest(mode) {
                 transmit(pattern(), {sendEncodings: LAYERS});
             } else if (mode === "three_tracks") {
                 for (let i=0; i<3; ++i) transmit(pattern());
+            } else if (mode === "red_browser") {
+                const source = tone();
+                sources.push(source);
+                const t = pc.addTransceiver(source.track, {direction:"sendonly"});
+                const codecs = RTCRtpSender.getCapabilities("audio").codecs;
+                const red = codecs.filter(c => c.mimeType.toLowerCase() === "audio/red");
+                const opus = codecs.filter(c => c.mimeType.toLowerCase() === "audio/opus");
+                t.setCodecPreferences([...red, ...opus]);
             } else {
                 transmit(pattern(), {direction:mode === "reflect_browser" ? "sendrecv" : "sendonly"});
                 if (["record","reject_audio"].includes(mode)) transmit(tone());
@@ -254,6 +262,33 @@ async function mediaTest(mode) {
                 return s.video >= 10 && s.rtcp >= 2 && s.inboundSR > 0;
             }, "incoming reports");
             break;
+        case "red_browser": {
+            check(/ red\/48000\/2/.test(pc.remoteDescription.sdp), "RED not negotiated");
+            let s;
+            await waitFor(async () => {
+                s = await snapshot();
+                return s.dropped >= 8 && s.redRecovered >= s.dropped - 2 && s.redPrimary >= 30;
+            }, "RED recovery of Chrome audio", 20);
+            break;
+        }
+        case "red_rtc": {
+            check(/ red\/48000\/2/.test(pc.remoteDescription.sdp) &&
+                / opus\/48000\/2/.test(pc.remoteDescription.sdp), "RED+Opus not offered by rtc");
+            check(/ red\/48000\/2/.test(pc.localDescription.sdp), "RED not accepted by Chrome");
+            // Wait past initial jitter-buffer startup before measuring concealment so startup
+            // buffering cannot mask RED recovery under 20% packet loss.
+            await waitFor(async () => await audio() >= 15, "Chrome receiving rtc RED audio", 20);
+            const baseTotal = await received("audio", "totalSamplesReceived");
+            const baseConcealed = await received("audio", "concealedSamples");
+            await waitFor(async () =>
+                await received("audio", "totalSamplesReceived") >= baseTotal + 48000,
+                "Chrome decoding rtc RED audio", 20);
+            const deltaTotal = (await received("audio", "totalSamplesReceived")) - baseTotal;
+            const deltaConcealed = (await received("audio", "concealedSamples")) - baseConcealed;
+            check(deltaConcealed < deltaTotal * 0.10,
+                `expected RED recovery on Chrome, concealed=${deltaConcealed} total=${deltaTotal}`);
+            break;
+        }
         case "loss_browser": {
             // Every lost packet comes back through RTX, and is not requested again after that.
             check(/ rtx\/90000/.test(pc.remoteDescription.sdp), "RTX not negotiated");
