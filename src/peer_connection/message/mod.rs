@@ -469,8 +469,13 @@ pub enum RTCMessage {
     ///
     /// # Note
     ///
-    /// Multiple RTCP packets can be combined into a single compound RTCP message
-    /// for efficiency.
+    /// One compound RTCP packet can be about several tracks. Each of them then gets its own
+    /// message, holding the packets about it in arrival order:
+    ///
+    /// - A packet about several tracks is delivered to each of them. An application that forwards
+    ///   everything it receives here must expect to see such a packet more than once.
+    /// - A packet about no known track, such as an empty Receiver Report, goes with the first
+    ///   track the compound is about. If the compound is about no known track, it is dropped.
     ///
     /// # Examples
     ///
