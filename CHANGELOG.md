@@ -516,6 +516,8 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- A TCP candidate with an mDNS name is no longer signaled as `udp`, which made Chrome reject the whole
+  description ([webrtc#1038](https://github.com/webrtc-rs/webrtc/issues/1038)).
 - With `MulticastDnsMode::QueryAndGather`, an active TCP candidate no longer reveals the address
   that mDNS hides in the UDP candidate
   ([webrtc#1038](https://github.com/webrtc-rs/webrtc/issues/1038)).

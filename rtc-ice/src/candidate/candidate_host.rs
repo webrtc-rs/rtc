@@ -44,9 +44,12 @@ impl CandidateHostConfig {
                 determine_network_type(&self.base_config.network, &ip)?,
             )
         } else {
+            // The family is not known before the name is resolved; see `Candidate::set_ip`.
+            let unresolved = IpAddr::from([0, 0, 0, 0]);
             (
-                SocketAddr::new(IpAddr::from([0, 0, 0, 0]), 0),
-                NetworkType::Udp4,
+                SocketAddr::new(unresolved, 0),
+                determine_network_type(&self.base_config.network, &unresolved)
+                    .unwrap_or(NetworkType::Udp4),
             )
         };
 

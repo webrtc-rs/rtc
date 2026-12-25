@@ -4568,6 +4568,7 @@ fn mdns_hides_the_address_of_an_active_tcp_candidate() -> Result<()> {
     let active = &a.get_local_candidates()[0];
     assert!(active.address().ends_with(".local"));
     assert!(!active.marshal().contains("10.0.0.1"));
+    assert!(active.marshal().contains(" tcp "));
 
     // Its connections still belong to it, from whatever port they are.
     assert_eq!(
