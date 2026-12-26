@@ -79,6 +79,9 @@ pub struct CandidatePair {
     pub(crate) binding_request_count: u16,
     pub(crate) state: CandidatePairState,
     pub(crate) nominated: bool,
+    /// A controlled agent received a nomination of this pair before its own check on the pair
+    /// succeeded (RFC 8445 Section 7.3.1.5); it is applied when the check succeeds.
+    pub(crate) nomination_pending: bool,
 
     // STUN transaction stats
     /// Total number of STUN connectivity check requests sent (not including retransmissions).
@@ -154,6 +157,7 @@ impl CandidatePair {
             state: CandidatePairState::Waiting,
             binding_request_count: 0,
             nominated: false,
+            nomination_pending: false,
             // STUN transaction stats
             requests_sent: 0,
             requests_received: 0,
