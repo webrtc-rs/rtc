@@ -1376,6 +1376,14 @@ impl RTCPeerConnection {
                     continue;
                 }
 
+                // Or NACKs and receiver reports for the replaced streams go on. A stream that stays is
+                // bound again by its next packet.
+                receiver.interceptor_remote_streams_op(
+                    &self.media_engine,
+                    self.interceptor.as_mut(),
+                    false,
+                );
+
                 let mut receive_codings = vec![];
                 if !incoming_track.rids.is_empty() {
                     // for incoming_track with rids, defer adding track until received the first RTP
@@ -1460,11 +1468,6 @@ impl RTCPeerConnection {
                             rtp_coding_parameters: coding.clone(),
                             ..Default::default()
                         });
-                        receiver.interceptor_remote_streams_op(
-                            &self.media_engine,
-                            self.interceptor.as_mut(),
-                            false,
-                        );
                     }
                     receiver.set_track(MediaStreamTrack::new(
                         incoming_track.stream_id,
@@ -1487,6 +1490,18 @@ impl RTCPeerConnection {
                 }
             }
         }
+
+        let transceivers = &self.rtp_transceivers;
+        self.pipeline_context.stats.retain_rtp_streams(
+            |id, ssrc| {
+                let receiver = transceivers[id.0].receiver().as_ref();
+                receiver.is_some_and(|receiver| receiver.track().ssrcs().any(|s| s == ssrc))
+            },
+            |id, ssrc| {
+                let sender = transceivers[id.0].sender().as_ref();
+                sender.is_some_and(|sender| sender.track().ssrcs().any(|s| s == ssrc))
+            },
+        );
 
         Ok(())
     }

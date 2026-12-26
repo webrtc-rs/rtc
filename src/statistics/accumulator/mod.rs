@@ -524,6 +524,24 @@ impl RTCStatsAccumulator {
             .retain(|_, primary| *primary != ssrc);
     }
 
+    /// Removes the accumulators of streams that their transceiver no longer has.
+    pub(crate) fn retain_rtp_streams(
+        &mut self,
+        is_received: impl Fn(RTCRtpTransceiverId, SSRC) -> bool,
+        is_sent: impl Fn(RTCRtpTransceiverId, SSRC) -> bool,
+    ) {
+        let (inbound, outbound) = (
+            &mut self.inbound_rtp_streams,
+            &mut self.outbound_rtp_streams,
+        );
+        inbound.retain(|ssrc, stream| is_received(stream.transceiver_id, *ssrc));
+        outbound.retain(|ssrc, stream| is_sent(stream.transceiver_id, *ssrc));
+        self.rtx_ssrc_to_primary
+            .retain(|_, primary| inbound.contains_key(primary) || outbound.contains_key(primary));
+        self.fec_ssrc_to_primary
+            .retain(|_, primary| inbound.contains_key(primary));
+    }
+
     /// Gets or creates an outbound stream accumulator for the given SSRC.
     ///
     /// # Parameters
