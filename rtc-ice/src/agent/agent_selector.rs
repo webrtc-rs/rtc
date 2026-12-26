@@ -553,6 +553,9 @@ impl ControlledSelector for Agent {
                     self.remote_candidates[p.remote_index].addr(),
                     rtt.as_millis()
                 );
+                if self.candidate_pairs[pair_index].nomination_pending {
+                    self.select_nominated_pair(now, pair_index);
+                }
             } else {
                 // This shouldn't happen
                 error!("Success response from invalid candidate pair");
@@ -613,9 +616,7 @@ impl ControlledSelector for Agent {
                     // The peer must select the pair before receiving a direct
                     // ClientHello that SPED held until nomination.
                     self.send_binding_success(now, m, local_index, remote_index);
-                    if self.get_selected_pair().is_none() {
-                        self.set_selected_pair(now, Some(pair_index));
-                    }
+                    self.select_nominated_pair(now, pair_index);
                 } else {
                     // If the received Binding request triggered a new check to be
                     // enqueued in the triggered-check queue (Section 7.3.1.4), once the
@@ -625,6 +626,12 @@ impl ControlledSelector for Agent {
                     // MUST remove the candidate pair from the valid list, set the
                     // candidate pair state to Failed, and set the checklist state to
                     // Failed.
+                    //
+                    // The nomination is remembered, and applied when that check succeeds.
+                    // The request itself is valid, so it is answered now (Section 7.3.1):
+                    // otherwise the peer retransmits it until the pair is valid.
+                    self.candidate_pairs[pair_index].nomination_pending = true;
+                    self.send_binding_success(now, m, local_index, remote_index);
                     self.ping_candidate(now, local_index, remote_index);
                 }
             } else {

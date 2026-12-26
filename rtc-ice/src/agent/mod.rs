@@ -1095,6 +1095,23 @@ impl Agent {
         }
     }
 
+    /// Applies an accepted nomination of `pair_index` on a full controlled agent.
+    ///
+    /// https://tools.ietf.org/html/rfc8445#section-8.1.1: a controlling agent should nominate
+    /// once, but if it nominates several pairs and the controlled agent accepts them, the agents
+    /// MUST use the one with the highest priority. So a later nomination moves the selection only
+    /// to a strictly better pair; a worse or equal one is answered but ignored, whatever the
+    /// arrival order.
+    pub(crate) fn select_nominated_pair(&mut self, now: Instant, pair_index: usize) {
+        self.candidate_pairs[pair_index].nomination_pending = false;
+        let better = self.get_selected_pair().is_none_or(|selected| {
+            self.candidate_pairs[pair_index].priority() > self.candidate_pairs[selected].priority()
+        });
+        if better {
+            self.set_selected_pair(now, Some(pair_index));
+        }
+    }
+
     pub(crate) fn set_selected_pair(&mut self, now: Instant, selected_pair: Option<usize>) {
         if let Some(pair_index) = selected_pair {
             trace!(
