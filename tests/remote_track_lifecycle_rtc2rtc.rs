@@ -803,3 +803,37 @@ async fn dropping_a_simulcast_layer_keeps_the_others() -> Result<()> {
     assert_eq!(pair.received_stats(), [(11, 2), (22, 1)]);
     Ok(())
 }
+
+/// A track gets a new RTX SSRC, and the old one is another track's: that one's packets are not
+/// retransmissions of the first.
+#[tokio::test]
+async fn a_former_rtx_ssrc_is_not_counted_as_retransmission() -> Result<()> {
+    let mut pair = Pair::connected().await?;
+    let mut rtx = pair.answerer.bound.lock().unwrap().clone();
+    rtx.remove(&pair.ssrc);
+    let rtx = *rtx.first().expect("RTX SSRC");
+    let video = pair.ssrc;
+
+    pair.offerer.pc.remove_track(pair.sender)?;
+    pair.offerer.pc.add_track(track("video", video))?;
+    pair.sender = pair.offerer.pc.add_track(track("other", rtx))?;
+    pair.ssrc = rtx;
+    pair.negotiate()?;
+    let received = pair.received;
+    pair.run(true, |p| p.received >= received + 5).await?;
+
+    let now = Instant::now();
+    let stats = pair.answerer.pc.get_stats(now, StatsSelector::None);
+    let retransmitted: Vec<_> = stats
+        .inbound_rtp_streams()
+        .map(|stream| stream.retransmitted_packets_received.unwrap_or_default())
+        .collect();
+    assert_eq!(retransmitted, [0, 0]);
+    let stats = pair.offerer.pc.get_stats(now, StatsSelector::None);
+    let retransmitted: Vec<_> = stats
+        .outbound_rtp_streams()
+        .map(|stream| stream.retransmitted_packets_sent.unwrap_or_default())
+        .collect();
+    assert_eq!(retransmitted, [0, 0]);
+    Ok(())
+}

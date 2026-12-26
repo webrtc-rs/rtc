@@ -508,10 +508,26 @@ impl RTCStatsAccumulator {
             })
     }
 
-    /// Names the track an inbound stream now belongs to, if the stream has an accumulator.
-    pub(crate) fn set_inbound_track_identifier(&mut self, ssrc: SSRC, track_identifier: &str) {
-        if let Some(stream) = self.inbound_rtp_streams.get_mut(&ssrc) {
-            stream.track_identifier = track_identifier.to_string();
+    /// Describes an inbound stream as the last negotiation has it, if the stream has an accumulator:
+    /// the track it now belongs to and the streams that repair it.
+    pub(crate) fn update_inbound_rtp_stream(
+        &mut self,
+        ssrc: SSRC,
+        track_identifier: &str,
+        rtx_ssrc: Option<SSRC>,
+        fec_ssrc: Option<SSRC>,
+    ) {
+        let Some(stream) = self.inbound_rtp_streams.get_mut(&ssrc) else {
+            return;
+        };
+        stream.track_identifier = track_identifier.to_string();
+        stream.rtx_ssrc = rtx_ssrc;
+        stream.fec_ssrc = fec_ssrc;
+        if let Some(rtx) = rtx_ssrc {
+            self.rtx_ssrc_to_primary.insert(rtx, ssrc);
+        }
+        if let Some(fec) = fec_ssrc {
+            self.fec_ssrc_to_primary.insert(fec, ssrc);
         }
     }
 
@@ -536,10 +552,16 @@ impl RTCStatsAccumulator {
         );
         inbound.retain(|ssrc, _| is_received(*ssrc));
         outbound.retain(|ssrc, stream| is_sent(stream.transceiver_id, *ssrc));
-        self.rtx_ssrc_to_primary
-            .retain(|_, primary| inbound.contains_key(primary) || outbound.contains_key(primary));
-        self.fec_ssrc_to_primary
-            .retain(|_, primary| inbound.contains_key(primary));
+        // A stream that stays may have another repair stream now.
+        self.rtx_ssrc_to_primary.retain(|rtx, primary| {
+            let received = inbound.get(primary).and_then(|stream| stream.rtx_ssrc);
+            let sent = outbound.get(primary).and_then(|stream| stream.rtx_ssrc);
+            received == Some(*rtx) || sent == Some(*rtx)
+        });
+        self.fec_ssrc_to_primary.retain(|fec, primary| {
+            let received = inbound.get(primary).and_then(|stream| stream.fec_ssrc);
+            received == Some(*fec)
+        });
     }
 
     /// Gets or creates an outbound stream accumulator for the given SSRC.
@@ -886,6 +908,7 @@ impl RTCStatsAccumulator {
     ) -> bool {
         if let Some(primary_ssrc) = self.rtx_ssrc_to_primary.get(&rtx_ssrc)
             && let Some(stream) = self.outbound_rtp_streams.get_mut(primary_ssrc)
+            && stream.rtx_ssrc == Some(rtx_ssrc)
         {
             stream.on_rtx_sent(payload_bytes);
             return true;
@@ -906,6 +929,7 @@ impl RTCStatsAccumulator {
     ) -> bool {
         if let Some(primary_ssrc) = self.rtx_ssrc_to_primary.get(&rtx_ssrc)
             && let Some(stream) = self.inbound_rtp_streams.get_mut(primary_ssrc)
+            && stream.rtx_ssrc == Some(rtx_ssrc)
         {
             stream.on_rtx_received(payload_bytes);
             return true;
@@ -926,6 +950,7 @@ impl RTCStatsAccumulator {
     ) -> bool {
         if let Some(primary_ssrc) = self.fec_ssrc_to_primary.get(&fec_ssrc)
             && let Some(stream) = self.inbound_rtp_streams.get_mut(primary_ssrc)
+            && stream.fec_ssrc == Some(fec_ssrc)
         {
             stream.on_fec_received(payload_bytes);
             return true;

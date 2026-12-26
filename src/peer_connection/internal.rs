@@ -1492,12 +1492,18 @@ impl RTCPeerConnection {
                 // without its codec is bound again by its next packet.
                 receiver.rebind_remote_streams(&self.media_engine, self.interceptor.as_mut());
 
-                // A stream that stays may now be another track's, and stats name the track.
+                // A stream that stays may now be another track's, or have another repair stream.
                 let track = receiver.track();
-                for ssrc in track.ssrcs() {
-                    self.pipeline_context
-                        .stats
-                        .set_inbound_track_identifier(ssrc, track.track_id());
+                for coding in track.codings() {
+                    let coding = &coding.rtp_coding_parameters;
+                    if let Some(ssrc) = coding.ssrc {
+                        self.pipeline_context.stats.update_inbound_rtp_stream(
+                            ssrc,
+                            track.track_id(),
+                            coding.rtx.as_ref().map(|rtx| rtx.ssrc),
+                            coding.fec.as_ref().map(|fec| fec.ssrc),
+                        );
+                    }
                 }
             }
         }
