@@ -17,8 +17,8 @@ use rtc::peer_connection::RTCPeerConnectionBuilder;
 use rtc::peer_connection::configuration::media_engine::MediaEngine;
 use rtc::peer_connection::event::RTCPeerConnectionEvent;
 use rtc::peer_connection::sdp::RTCSessionDescription;
-use rtc::rtp_transceiver::RTCRtpTransceiverDirection;
 use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
+use rtc::rtp_transceiver::{RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
 use sansio::Protocol;
 use std::time::Instant;
 
@@ -347,6 +347,63 @@ fn test_remote_offer_preserves_local_preference() -> Result<(), Box<dyn std::err
         "an offer must advertise the local preference:\n{}",
         offer.sdp
     );
+
+    Ok(())
+}
+
+/// An SFU offers a `recvonly` section before it has anything to send on it. The answerer has no
+/// track either, so the answer is `inactive`, and the transceiver made for the section is
+/// `recvonly` (RFC 9429 section 5.10), so that it receives once the SFU does send.
+#[test]
+fn test_recvonly_offer_can_send_later() -> Result<(), Box<dyn std::error::Error>> {
+    let mut me = MediaEngine::default();
+    me.register_default_codecs()?;
+    let me2 = me.clone();
+
+    let mut remote = RTCPeerConnectionBuilder::new()
+        .with_media_engine(me)
+        .build(Instant::now())?;
+    let mut local = RTCPeerConnectionBuilder::new()
+        .with_media_engine(me2)
+        .build(Instant::now())?;
+
+    remote.add_transceiver_from_kind(
+        RtpCodecKind::Video,
+        Some(RTCRtpTransceiverInit::default().with_direction(RTCRtpTransceiverDirection::Recvonly)),
+    )?;
+    let answer = negotiate(&mut remote, &mut local)?;
+    assert_eq!(
+        video_direction(&answer.sdp),
+        RTCRtpTransceiverDirection::Inactive,
+        "there is nothing to send to a recvonly offer:\n{}",
+        answer.sdp
+    );
+    let transceiver_id = local.get_transceivers().next().expect("transceiver");
+    let transceiver = local.rtp_transceiver(transceiver_id).expect("transceiver");
+    assert_eq!(
+        transceiver.direction(),
+        RTCRtpTransceiverDirection::Recvonly
+    );
+
+    remote.add_track(new_video_track("remote-stream", "remote-track"))?;
+    let answer = negotiate(&mut remote, &mut local)?;
+    assert_eq!(
+        video_direction(&answer.sdp),
+        RTCRtpTransceiverDirection::Recvonly,
+        "the track the remote peer added must be received:\n{}",
+        answer.sdp
+    );
+
+    // A track added here goes out on the same section.
+    local.add_track(new_video_track("local-stream", "local-track"))?;
+    let answer = negotiate(&mut remote, &mut local)?;
+    assert_eq!(
+        video_direction(&answer.sdp),
+        RTCRtpTransceiverDirection::Sendrecv,
+        "{}",
+        answer.sdp
+    );
+    assert_eq!(local.get_transceivers().count(), 1);
 
     Ok(())
 }

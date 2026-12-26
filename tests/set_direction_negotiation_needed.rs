@@ -53,6 +53,12 @@ fn test_set_direction_updates_negotiation_needed_flag() -> Result<(), Box<dyn st
     let offer = offerer.create_offer(None)?;
     offerer.set_local_description(Instant::now(), offer.clone())?;
     answerer.set_remote_description(Instant::now(), offer)?;
+    // Something is sent, so that the offerer has a direction to change.
+    let id = answerer.get_transceivers().last().expect("transceiver");
+    answerer
+        .rtp_transceiver(id)
+        .expect("transceiver should exist")
+        .set_direction(RTCRtpTransceiverDirection::Sendonly);
 
     let answer = answerer.create_answer(None)?;
     answerer.set_local_description(Instant::now(), answer.clone())?;
