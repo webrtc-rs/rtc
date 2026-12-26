@@ -356,6 +356,13 @@ impl Depacketizer for H264Packet {
         }
     }
 
+    fn finish_sample(&mut self) -> Result<()> {
+        match self.fua_buffer.take() {
+            Some(_) => Err(Error::ErrUnfinishedFragment),
+            None => Ok(()),
+        }
+    }
+
     /// is_partition_head checks if this is the head of a packetized nalu stream.
     fn is_partition_head(&self, payload: &Bytes) -> bool {
         if payload.len() < 2 {

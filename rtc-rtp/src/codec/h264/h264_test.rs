@@ -425,3 +425,22 @@ fn test_h264_fua_needs_a_start_fragment() -> Result<()> {
     assert!(pkt.fua_buffer.is_none());
     Ok(())
 }
+
+#[test]
+fn test_h264_finish_sample() -> Result<()> {
+    let mut pkt = H264Packet::default();
+    assert_eq!(pkt.finish_sample(), Ok(()));
+
+    pkt.depacketize(&fua(FU_START_BITMASK, &[1]))?;
+    pkt.depacketize(&fua(FU_END_BITMASK, &[2]))?;
+    assert_eq!(pkt.finish_sample(), Ok(()));
+
+    // A whole NAL unit after it doesn't end the fragmented one.
+    pkt.depacketize(&fua(FU_START_BITMASK, &[1]))?;
+    pkt.depacketize(&Bytes::from_static(&[0x41, 1, 2]))?;
+    assert_eq!(pkt.finish_sample(), Err(Error::ErrUnfinishedFragment));
+
+    assert!(pkt.depacketize(&fua(FU_END_BITMASK, &[2]))?.is_empty());
+    assert_eq!(pkt.finish_sample(), Ok(()));
+    Ok(())
+}

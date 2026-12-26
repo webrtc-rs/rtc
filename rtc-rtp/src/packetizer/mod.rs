@@ -155,6 +155,20 @@ pub trait Depacketizer: Send + Sync + fmt::Debug {
         Ok(vec![Frame::new(self.depacketize(b)?, 0)])
     }
 
+    /// Ends the sample that the payloads so far belong to.
+    ///
+    /// Call this after the last payload of a sample, and also if one of them failed. In either case
+    /// no fragment is left that the next sample could continue.
+    ///
+    /// By default this does nothing, for formats that don't keep fragments.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the last fragment of a unit is missing, so the sample is incomplete.
+    fn finish_sample(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Checks if the packet is at the beginning of a partition.  This
     /// should return false if the result could not be determined, in
     /// which case the caller will detect timestamp discontinuities.

@@ -1671,3 +1671,88 @@ fn test_duration_across_sequence_number_wrap() {
     }
     assert_eq!(durations, vec![Duration::from_millis(20); 5]);
 }
+
+/// The timestamp, the data and the packets dropped before it of each sample from packets with a
+/// timestamp, a marker and a payload.
+fn samples_of(
+    mut builder: SampleBuilder<impl Depacketizer>,
+    packets: &[(u32, bool, &'static [u8])],
+) -> Vec<(u32, Bytes, u16)> {
+    let now = Instant::now();
+    let mut samples = vec![];
+    for (i, (timestamp, marker, payload)) in packets.iter().enumerate() {
+        let header = Header::default()
+            .with_marker(*marker)
+            .with_sequence_number(i as u16)
+            .with_timestamp(*timestamp);
+        builder.push(now, Packet::new(header, Bytes::from_static(payload)));
+        while let Some(s) = builder.pop(now) {
+            samples.push((s.packet_timestamp, s.data, s.prev_dropped_packets));
+        }
+    }
+    samples
+}
+
+/// The second sample ends a fragmented unit that it didn't start. It must not get the start that
+/// the first sample left behind.
+#[test]
+fn test_unfinished_fragment_stays_out_of_the_next_sample() {
+    use rtp::codec::h264::H264Packet;
+    const START: &[u8] = &[0x7c, 0x85, 0xaa];
+    const END: &[u8] = &[0x7c, 0x45, 0xbb];
+    const WHOLE: &[u8] = &[0x41, 1, 2];
+    const UNKNOWN_TYPE: &[u8] = &[0x1e, 1, 2];
+    let whole = bytes!(0, 0, 0, 1, 0x41, 1, 2);
+    let builder = || SampleBuilder::new(50, H264Packet::default(), 90_000);
+
+    let unfinished = [
+        (0, true, START),
+        (1, false, WHOLE),
+        (1, true, END),
+        (2, true, WHOLE),
+    ];
+    assert_eq!(
+        samples_of(builder(), &unfinished),
+        [(0, Bytes::new(), 0), (1, whole.clone(), 0)]
+    );
+    assert_eq!(
+        samples_of(builder().with_complete_samples(), &unfinished),
+        [(1, whole.clone(), 1), (2, whole.clone(), 0)]
+    );
+
+    let failed = [
+        (0, false, START),
+        (0, true, UNKNOWN_TYPE),
+        (1, false, WHOLE),
+        (1, true, END),
+        (2, true, WHOLE),
+    ];
+    assert_eq!(samples_of(builder(), &failed), [(1, whole.clone(), 2)]);
+    assert_eq!(
+        samples_of(builder().with_complete_samples(), &failed),
+        [(1, whole.clone(), 2), (2, whole, 0)]
+    );
+}
+
+#[test]
+fn test_complete_samples_have_no_unfinished_fragment() {
+    use rtp::codec::{av1::Av1Depacketizer, h265::H265Packet};
+
+    let h265 = SampleBuilder::new(50, H265Packet::default(), 90_000).with_complete_samples();
+    assert_eq!(
+        samples_of(
+            h265,
+            &[(0, true, &[0x62, 1, 0x93, 1]), (1, true, &[2, 1, 1])]
+        ),
+        [(1, bytes!(2, 1, 1), 1)]
+    );
+
+    let av1 = SampleBuilder::new(50, Av1Depacketizer::default(), 90_000).with_complete_samples();
+    assert_eq!(
+        samples_of(
+            av1,
+            &[(0, true, &[0x50, 0x30, 1]), (1, true, &[0x10, 0x30, 1])]
+        ),
+        [(1, bytes!(0x32, 1, 1), 1)]
+    );
+}
