@@ -128,12 +128,17 @@ pub(crate) struct RTCStatsAccumulator {
     /// Audio playout stats keyed by playout ID.
     pub(crate) audio_playouts: HashMap<String, AudioPlayoutStatsAccumulator>,
 
-    // Reverse lookup maps for O(1) RTX/FEC SSRC detection
-    /// Maps RTX SSRC to primary SSRC for O(1) lookup.
-    rtx_ssrc_to_primary: HashMap<SSRC, SSRC>,
+    /// Primary SSRC by the RTX SSRC of an inbound stream, for O(1) lookup.
+    ///
+    /// In these maps an SSRC has the role it was given last. The stats of streams that ended may
+    /// name it in another one.
+    inbound_rtx_to_primary: HashMap<SSRC, SSRC>,
 
-    /// Maps FEC SSRC to primary SSRC for O(1) lookup.
-    fec_ssrc_to_primary: HashMap<SSRC, SSRC>,
+    /// Primary SSRC by the FEC SSRC of an inbound stream.
+    inbound_fec_to_primary: HashMap<SSRC, SSRC>,
+
+    /// Primary SSRC by the RTX SSRC of an outbound stream.
+    outbound_rtx_to_primary: HashMap<SSRC, SSRC>,
 }
 
 /// Asserts a stats record was stamped with `expected`, ignoring the wall-clock half.
@@ -475,13 +480,7 @@ impl RTCStatsAccumulator {
         fec_ssrc: Option<u32>,
         transceiver_id: RTCRtpTransceiverId,
     ) -> &mut InboundRtpStreamAccumulator {
-        // Populate reverse lookup maps for O(1) RTX/FEC detection
-        if let Some(rtx) = rtx_ssrc {
-            self.rtx_ssrc_to_primary.insert(rtx, ssrc);
-        }
-        if let Some(fec) = fec_ssrc {
-            self.fec_ssrc_to_primary.insert(fec, ssrc);
-        }
+        self.set_inbound_roles(ssrc, rtx_ssrc, fec_ssrc);
 
         let transport_id = self.transport.transport_id.clone();
         self.inbound_rtp_streams
@@ -523,20 +522,29 @@ impl RTCStatsAccumulator {
         stream.track_identifier = track_identifier.to_string();
         stream.rtx_ssrc = rtx_ssrc;
         stream.fec_ssrc = fec_ssrc;
+        self.set_inbound_roles(ssrc, rtx_ssrc, fec_ssrc);
+    }
+
+    /// Records what the SSRCs of an inbound stream are for, in place of what they were for before.
+    fn set_inbound_roles(&mut self, ssrc: SSRC, rtx_ssrc: Option<SSRC>, fec_ssrc: Option<SSRC>) {
+        for ssrc in [Some(ssrc), rtx_ssrc, fec_ssrc].into_iter().flatten() {
+            self.inbound_rtx_to_primary.remove(&ssrc);
+            self.inbound_fec_to_primary.remove(&ssrc);
+        }
         if let Some(rtx) = rtx_ssrc {
-            self.rtx_ssrc_to_primary.insert(rtx, ssrc);
+            self.inbound_rtx_to_primary.insert(rtx, ssrc);
         }
         if let Some(fec) = fec_ssrc {
-            self.fec_ssrc_to_primary.insert(fec, ssrc);
+            self.inbound_fec_to_primary.insert(fec, ssrc);
         }
     }
 
     /// Removes the accumulator of an inbound stream whose SSRC another one replaced.
     pub(crate) fn remove_inbound_rtp_stream(&mut self, ssrc: SSRC) {
         self.inbound_rtp_streams.remove(&ssrc);
-        self.rtx_ssrc_to_primary
+        self.inbound_rtx_to_primary
             .retain(|_, primary| *primary != ssrc);
-        self.fec_ssrc_to_primary
+        self.inbound_fec_to_primary
             .retain(|_, primary| *primary != ssrc);
     }
 
@@ -553,12 +561,15 @@ impl RTCStatsAccumulator {
         inbound.retain(|ssrc, _| is_received(*ssrc));
         outbound.retain(|ssrc, stream| is_sent(stream.transceiver_id, *ssrc));
         // A stream that stays may have another repair stream now.
-        self.rtx_ssrc_to_primary.retain(|rtx, primary| {
+        self.inbound_rtx_to_primary.retain(|rtx, primary| {
             let received = inbound.get(primary).and_then(|stream| stream.rtx_ssrc);
-            let sent = outbound.get(primary).and_then(|stream| stream.rtx_ssrc);
-            received == Some(*rtx) || sent == Some(*rtx)
+            received == Some(*rtx)
         });
-        self.fec_ssrc_to_primary.retain(|fec, primary| {
+        self.outbound_rtx_to_primary.retain(|rtx, primary| {
+            let sent = outbound.get(primary).and_then(|stream| stream.rtx_ssrc);
+            sent == Some(*rtx)
+        });
+        self.inbound_fec_to_primary.retain(|fec, primary| {
             let received = inbound.get(primary).and_then(|stream| stream.fec_ssrc);
             received == Some(*fec)
         });
@@ -586,8 +597,10 @@ impl RTCStatsAccumulator {
         rtx_ssrc: Option<u32>,
         transceiver_id: RTCRtpTransceiverId,
     ) -> &mut OutboundRtpStreamAccumulator {
+        // It is media now, also if it was the RTX stream of one that still has stats.
+        self.outbound_rtx_to_primary.remove(&ssrc);
         if let Some(rtx) = rtx_ssrc {
-            self.rtx_ssrc_to_primary.insert(rtx, ssrc);
+            self.outbound_rtx_to_primary.insert(rtx, ssrc);
         }
 
         self.outbound_rtp_streams
@@ -903,17 +916,13 @@ impl RTCStatsAccumulator {
 
     /// Tracks an RTX packet sent for an outbound stream.
     ///
-    /// Not if the SSRC is by now that of a stream of its own, in place of the RTX stream of one that
-    /// is no longer sent but still has stats. The same goes for the received ones below.
-    ///
     /// Returns `true` if the RTX packet was tracked, `false` if no matching stream found.
     pub(crate) fn on_rtx_packet_sent_if_rtx(
         &mut self,
         rtx_ssrc: SSRC,
         payload_bytes: usize,
     ) -> bool {
-        if !self.outbound_rtp_streams.contains_key(&rtx_ssrc)
-            && let Some(primary_ssrc) = self.rtx_ssrc_to_primary.get(&rtx_ssrc)
+        if let Some(primary_ssrc) = self.outbound_rtx_to_primary.get(&rtx_ssrc)
             && let Some(stream) = self.outbound_rtp_streams.get_mut(primary_ssrc)
             && stream.rtx_ssrc == Some(rtx_ssrc)
         {
@@ -934,8 +943,7 @@ impl RTCStatsAccumulator {
         rtx_ssrc: SSRC,
         payload_bytes: usize,
     ) -> bool {
-        if !self.inbound_rtp_streams.contains_key(&rtx_ssrc)
-            && let Some(primary_ssrc) = self.rtx_ssrc_to_primary.get(&rtx_ssrc)
+        if let Some(primary_ssrc) = self.inbound_rtx_to_primary.get(&rtx_ssrc)
             && let Some(stream) = self.inbound_rtp_streams.get_mut(primary_ssrc)
             && stream.rtx_ssrc == Some(rtx_ssrc)
         {
@@ -956,8 +964,7 @@ impl RTCStatsAccumulator {
         fec_ssrc: SSRC,
         payload_bytes: usize,
     ) -> bool {
-        if !self.inbound_rtp_streams.contains_key(&fec_ssrc)
-            && let Some(primary_ssrc) = self.fec_ssrc_to_primary.get(&fec_ssrc)
+        if let Some(primary_ssrc) = self.inbound_fec_to_primary.get(&fec_ssrc)
             && let Some(stream) = self.inbound_rtp_streams.get_mut(primary_ssrc)
             && stream.fec_ssrc == Some(fec_ssrc)
         {

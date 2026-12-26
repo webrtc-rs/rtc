@@ -1612,4 +1612,24 @@ fn test_replaced_repair_ssrc_is_not_counted() {
     assert!(!stats.on_rtx_packet_received_if_rtx(6, 10));
     assert!(!stats.on_fec_packet_received_if_fec(7, 10));
     assert!(!stats.on_rtx_packet_sent_if_rtx(14, 10));
+
+    // And the reverse: the first streams' own SSRCs repair others now.
+    stats.get_or_create_inbound_rtp_streams(21, video, "third", "2", Some(1), Some(6), id);
+    stats.get_or_create_outbound_rtp_streams(31, video, "2", None, 0, Some(11), id);
+    assert!(stats.on_rtx_packet_received_if_rtx(1, 10));
+    assert!(stats.on_fec_packet_received_if_fec(6, 10));
+    assert!(stats.on_rtx_packet_sent_if_rtx(11, 10));
+    stats.retain_rtp_streams(|_| true, |_, _| true);
+    assert!(stats.on_rtx_packet_received_if_rtx(1, 10));
+    assert!(stats.on_fec_packet_received_if_fec(6, 10));
+    assert!(stats.on_rtx_packet_sent_if_rtx(11, 10));
+
+    // An RTX SSRC that is for FEC now.
+    stats.get_or_create_inbound_rtp_streams(41, video, "fifth", "4", None, Some(1), id);
+    assert!(!stats.on_rtx_packet_received_if_rtx(1, 10));
+    assert!(stats.on_fec_packet_received_if_fec(1, 10));
+
+    // Each direction has SSRCs of its own.
+    stats.get_or_create_inbound_rtp_streams(11, video, "fourth", "3", None, None, id);
+    assert!(stats.on_rtx_packet_sent_if_rtx(11, 10));
 }

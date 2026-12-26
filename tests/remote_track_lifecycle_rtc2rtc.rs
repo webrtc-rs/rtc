@@ -34,7 +34,7 @@ use rtc::rtcp::receiver_report::ReceiverReport;
 use rtc::rtp;
 use rtc::rtp_transceiver::rtp_sender::{
     RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
-    RtpCodecKind,
+    RTCRtpRtxParameters, RtpCodecKind,
 };
 use rtc::rtp_transceiver::{
     RTCRtpSenderId, RTCRtpTransceiverDirection, RTCRtpTransceiverId, RTCRtpTransceiverInit,
@@ -851,5 +851,51 @@ async fn a_former_rtx_ssrc_is_not_counted_as_retransmission() -> Result<()> {
             .collect();
         assert_eq!(retransmitted, [0, 0], "sent, removed: {is_removed}");
     }
+    Ok(())
+}
+
+/// The reverse: the RTX SSRC of a track is the one that a removed track, whose stats are kept, had
+/// for its media. A lost packet is retransmitted, and counted.
+#[tokio::test]
+async fn retransmission_on_a_former_media_ssrc_is_counted() -> Result<()> {
+    let mut pair = Pair::connected().await?;
+    let (old, new) = (pair.ssrc, pair.ssrc.wrapping_add(1));
+    pair.offerer.pc.remove_track(pair.sender)?;
+    pair.negotiate()?;
+
+    let coding = RTCRtpCodingParameters::default()
+        .with_ssrc(new)
+        .with_rtx(RTCRtpRtxParameters::default().with_ssrc(old));
+    let encoding = RTCRtpEncodingParameters::default()
+        .with_rtp_coding_parameters(coding)
+        .with_codec(vp8());
+    let init = RTCRtpTransceiverInit::default()
+        .with_direction(RTCRtpTransceiverDirection::Sendonly)
+        .with_send_encodings(vec![encoding]);
+    let id = (pair.offerer.pc).add_transceiver_from_track(track("second", new), Some(init))?;
+    pair.sender = id.into();
+    pair.ssrc = new;
+    pair.negotiate()?;
+    let received = pair.received;
+    pair.run(true, |p| p.received >= received + 5).await?;
+
+    pair.send_rtp()?;
+    while pair.offerer.pc.poll_write().is_some() {}
+    pair.settle(true, 500).await?;
+
+    let now = Instant::now();
+    let stats = pair.offerer.pc.get_stats(now, StatsSelector::None);
+    let mut sent = stats.outbound_rtp_streams().map(|stream| {
+        let ssrc = stream.sent_rtp_stream_stats.rtp_stream_stats.ssrc;
+        (ssrc, stream.retransmitted_packets_sent.unwrap_or_default())
+    });
+    assert!(sent.all(|(ssrc, count)| (ssrc == new) == (count > 0)));
+    let stats = pair.answerer.pc.get_stats(now, StatsSelector::None);
+    let mut received = stats.inbound_rtp_streams().map(|stream| {
+        let ssrc = stream.received_rtp_stream_stats.rtp_stream_stats.ssrc;
+        let count = stream.retransmitted_packets_received.unwrap_or_default();
+        (ssrc, count)
+    });
+    assert!(received.all(|(ssrc, count)| (ssrc == new) == (count > 0)));
     Ok(())
 }
