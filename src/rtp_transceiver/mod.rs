@@ -507,6 +507,12 @@ mod tests {
         answerer
             .set_remote_description(Instant::now(), offer)
             .expect("answerer set remote");
+        // Something is sent, so that the offerer has a direction to change.
+        let id = answerer.get_transceivers().last().expect("transceiver");
+        answerer
+            .rtp_transceiver(id)
+            .expect("transceiver exists")
+            .set_direction(RTCRtpTransceiverDirection::Sendonly);
         let answer = answerer.create_answer(None).expect("create answer");
         answerer
             .set_local_description(Instant::now(), answer.clone())
