@@ -520,6 +520,12 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- When a codec matches several locally registered ones of the same format family — whose fmtp
+  lines are mutually compatible, as parameters missing on either side count as matching (e.g.
+  opus `minptime=10` and `minptime=10;useinbandfec=1`, or `telephone-event/8000` with and without
+  a DTMF range) — it lands on the registered entry whose fmtp line is identical, not on the first
+  compatible one. Previously all variants of one family collapsed onto that first entry, so a
+  receiver's negotiated codecs could describe one payload type twice.
 - `restart_ice` leads to `OnNegotiationNeededEvent`, as W3C webrtc-pc specifies, so an application that makes its
   offers on that event restarts ICE. A restart whose offer is rolled back or not used is still due: the event
   comes again, and `create_offer` no longer forgets the restart.
