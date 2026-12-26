@@ -127,6 +127,8 @@ pub(crate) struct PipelineContext {
     /// step with it: the queue is the count.
     pub(crate) data_read_outs: VecDeque<TaggedRTCMessage>,
     pub(crate) write_outs: VecDeque<TaggedBytesMut>,
+    /// Empty between calls. Carries messages from handler to handler, kept for its capacity.
+    pub(crate) belt: VecDeque<TaggedRTCMessageInternal>,
     pub(crate) event_outs: VecDeque<RTCPeerConnectionEvent>,
 
     // Statistics accumulator
@@ -260,7 +262,7 @@ impl RTCPeerConnection {
     pub(crate) fn flush_writes(&mut self) {
         use sansio::Protocol;
 
-        let mut intermediate_wouts = VecDeque::new();
+        let mut intermediate_wouts = std::mem::take(&mut self.pipeline_context.belt);
 
         for_each_handler!(reverse: process_handler!(self, handler, {
             while let Some(msg) = intermediate_wouts.pop_front() {
@@ -281,6 +283,7 @@ impl RTCPeerConnection {
                     .push_back(TaggedBytesMut::new(msg.now, msg.transport, message));
             }
         }
+        self.pipeline_context.belt = intermediate_wouts;
     }
 
     /// The answer fixes the DTLS role and fingerprint. Deliver authenticated
@@ -304,7 +307,7 @@ impl RTCPeerConnection {
     }
 
     pub(super) fn pump_reads(&mut self, msg: Option<TaggedRTCMessageInternal>) {
-        let mut intermediate_routs = VecDeque::<TaggedRTCMessageInternal>::new();
+        let mut intermediate_routs = std::mem::take(&mut self.pipeline_context.belt);
 
         if let Some(msg) = msg {
             intermediate_routs.push_back(msg);
@@ -368,6 +371,7 @@ impl RTCPeerConnection {
                 }
             }
         }
+        self.pipeline_context.belt = intermediate_routs;
     }
 
     /// Drops the `OnOpen` of channel `id` if the application has not polled it yet. The
