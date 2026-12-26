@@ -1501,6 +1501,7 @@ impl RTCPeerConnection {
                 .all(MediaDescriptionExt::is_rejected)
             {
                 if we_offer {
+                    self.release_rtp_stats();
                     self.resume_early_checks(now);
                 }
                 return Ok(());

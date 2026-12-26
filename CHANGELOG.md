@@ -524,6 +524,13 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 - With `MulticastDnsMode::QueryAndGather`, an active TCP candidate no longer reveals the address
   that mDNS hides in the UDP candidate
   ([webrtc#1038](https://github.com/webrtc-rs/webrtc/issues/1038)).
+- When a media section is used again for another track, the old remote stream is unbound from the
+  interceptors. The receiver kept sending NACKs and receiver reports for it as long as the connection
+  lasted. The stats of streams that are gone are deleted as well, as W3C webrtc-stats specifies.
+  When a remote simulcast track drops a layer, the other layers go on without being found again.
+  An RTX or FEC SSRC that a stream no longer has does not count towards its repair stats.
+- `packets_sent`, `bytes_sent` and `header_bytes_sent` of `outbound-rtp` stats include retransmissions
+  by RTX, as W3C webrtc-stats specifies.
 - `audio/red` is offered and answered together with the codecs it wraps, by the payload types these
   have in the session ([#446](https://github.com/webrtc-rs/rtc/issues/446)). A track with
   `audio/red` was offered without Opus, which the remote side then rejected. RED whose codecs are not

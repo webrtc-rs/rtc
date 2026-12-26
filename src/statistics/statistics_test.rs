@@ -1565,3 +1565,72 @@ fn json_with_a_bad_timestamp_is_an_error() {
         );
     }
 }
+
+/// A repair SSRC that a stream no longer has may be another stream's: its packets do not count as
+/// repair of the first one, in either direction.
+#[test]
+fn test_replaced_repair_ssrc_is_not_counted() {
+    let (video, id) = (RtpCodecKind::Video, RTCRtpTransceiverId(0));
+    let now = Instant::now();
+    let mut stats = RTCStatsAccumulator::default();
+    let receive = |stats: &mut RTCStatsAccumulator, rtx, fec| {
+        stats.get_or_create_inbound_rtp_streams(1, video, "track", "0", Some(rtx), Some(fec), id);
+    };
+    let send = |stats: &mut RTCStatsAccumulator, rtx| {
+        stats.get_or_create_outbound_rtp_streams(11, video, "0", None, 0, Some(rtx), id);
+    };
+    receive(&mut stats, 2, 3);
+    send(&mut stats, 12);
+    assert!(stats.on_rtx_packet_received_if_rtx(2, 10));
+    assert!(stats.on_fec_packet_received_if_fec(3, 10));
+    assert!(stats.on_rtx_packet_sent_if_rtx(12, 12, 10, now));
+
+    receive(&mut stats, 4, 5);
+    send(&mut stats, 14);
+    for _ in 0..2 {
+        assert!(!stats.on_rtx_packet_received_if_rtx(2, 10));
+        assert!(!stats.on_fec_packet_received_if_fec(3, 10));
+        assert!(!stats.on_rtx_packet_sent_if_rtx(12, 12, 10, now));
+        assert!(stats.on_rtx_packet_received_if_rtx(4, 10));
+        assert!(stats.on_fec_packet_received_if_fec(5, 10));
+        assert!(stats.on_rtx_packet_sent_if_rtx(14, 12, 10, now));
+        // And the same after a cleanup that keeps the streams.
+        stats.retain_rtp_streams(|_| true, |_, _| true);
+    }
+
+    // As after a negotiation, before the stream's next packet.
+    stats.update_inbound_rtp_stream(1, "track", Some(6), None);
+    assert!(!stats.on_rtx_packet_received_if_rtx(4, 10));
+    assert!(!stats.on_fec_packet_received_if_fec(5, 10));
+    assert!(stats.on_rtx_packet_received_if_rtx(6, 10));
+
+    // The first streams keep their repair SSRCs, which are streams of their own now.
+    receive(&mut stats, 6, 7);
+    for ssrc in [6, 7] {
+        stats.get_or_create_inbound_rtp_streams(ssrc, video, "other", "1", None, None, id);
+    }
+    stats.get_or_create_outbound_rtp_streams(14, video, "1", None, 0, None, id);
+    assert!(!stats.on_rtx_packet_received_if_rtx(6, 10));
+    assert!(!stats.on_fec_packet_received_if_fec(7, 10));
+    assert!(!stats.on_rtx_packet_sent_if_rtx(14, 12, 10, now));
+
+    // And the reverse: the first streams' own SSRCs repair others now.
+    stats.get_or_create_inbound_rtp_streams(21, video, "third", "2", Some(1), Some(6), id);
+    stats.get_or_create_outbound_rtp_streams(31, video, "2", None, 0, Some(11), id);
+    assert!(stats.on_rtx_packet_received_if_rtx(1, 10));
+    assert!(stats.on_fec_packet_received_if_fec(6, 10));
+    assert!(stats.on_rtx_packet_sent_if_rtx(11, 12, 10, now));
+    stats.retain_rtp_streams(|_| true, |_, _| true);
+    assert!(stats.on_rtx_packet_received_if_rtx(1, 10));
+    assert!(stats.on_fec_packet_received_if_fec(6, 10));
+    assert!(stats.on_rtx_packet_sent_if_rtx(11, 12, 10, now));
+
+    // An RTX SSRC that is for FEC now.
+    stats.get_or_create_inbound_rtp_streams(41, video, "fifth", "4", None, Some(1), id);
+    assert!(!stats.on_rtx_packet_received_if_rtx(1, 10));
+    assert!(stats.on_fec_packet_received_if_fec(1, 10));
+
+    // Each direction has SSRCs of its own.
+    stats.get_or_create_inbound_rtp_streams(11, video, "fourth", "3", None, None, id);
+    assert!(stats.on_rtx_packet_sent_if_rtx(11, 12, 10, now));
+}
