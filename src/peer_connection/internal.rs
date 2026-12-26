@@ -28,7 +28,7 @@ use crate::rtp_transceiver::rtp_sender::rtp_coding_parameters::{
     RTCRtpCodingParameters, RTCRtpFecParameters, RTCRtpRtxParameters,
 };
 use crate::rtp_transceiver::rtp_sender::rtp_encoding_parameters::RTCRtpEncodingParameters;
-use crate::rtp_transceiver::{PayloadType, RTCRtpTransceiverDirection, RTCRtpTransceiverId};
+use crate::rtp_transceiver::{PayloadType, RTCRtpTransceiverDirection, RTCRtpTransceiverId, SSRC};
 use ::sdp::description::session::*;
 use ::sdp::util::ConnectionRole;
 use rand::RngExt;
@@ -1373,14 +1373,6 @@ impl RTCPeerConnection {
                     continue;
                 }
 
-                // Or NACKs and receiver reports for the replaced streams go on. A stream that stays is
-                // bound again by its next packet.
-                receiver.interceptor_remote_streams_op(
-                    &self.media_engine,
-                    self.interceptor.as_mut(),
-                    false,
-                );
-
                 let mut receive_codings = vec![];
                 if !incoming_track.rids.is_empty() {
                     // for incoming_track with rids, defer adding track until received the first RTP
@@ -1389,8 +1381,27 @@ impl RTCPeerConnection {
                     // map the unknown ssrc to m= line. Here, we should add a track but with 0 ssrc.
                     // The reason is to provide stream_id and track_id information for later usage
                     // when received the first RTP packet. So, it is placeholder here.
+                    //
+                    // A layer already found stays as it is when others of the track come or go.
+                    let is_same_track = receiver.track().track_id() == &incoming_track.track_id;
                     let mut codings = vec![];
                     for rid in incoming_track.rids {
+                        let has_rid = |coding: &RTCRtpCodingParameters| {
+                            coding.rid.as_ref() == Some(&rid) && coding.ssrc.is_some()
+                        };
+                        if is_same_track
+                            && let Some(found) =
+                                receiver.get_coding_parameters().iter().find(|c| has_rid(c))
+                            && let Some(coding) = receiver
+                                .track()
+                                .codings()
+                                .iter()
+                                .find(|c| has_rid(&c.rtp_coding_parameters))
+                        {
+                            receive_codings.push(found.clone());
+                            codings.push(coding.clone());
+                            continue;
+                        }
                         let rtp_coding_parameters = RTCRtpCodingParameters {
                             rid: Some(rid),
                             ssrc: None, // Defer receiver's track's ssrc until received the first RTP packet with mid/rid header extension in endpoint handler
@@ -1477,6 +1488,9 @@ impl RTCPeerConnection {
 
                 receiver.set_coding_parameters(receive_codings);
                 receiver.set_stream_declared(is_declared);
+                // Or NACKs and receiver reports for the replaced streams go on. A stream that stays
+                // without its codec is bound again by its next packet.
+                receiver.rebind_remote_streams(&self.media_engine, self.interceptor.as_mut());
 
                 // A stream that stays may now be another track's, and stats name the track.
                 let track = receiver.track();
@@ -1488,19 +1502,34 @@ impl RTCPeerConnection {
             }
         }
 
-        let transceivers = &self.rtp_transceivers;
-        self.pipeline_context.stats.retain_rtp_streams(
-            |id, ssrc| {
-                let receiver = transceivers[id.0].receiver().as_ref();
-                receiver.is_some_and(|receiver| receiver.track().ssrcs().any(|s| s == ssrc))
-            },
-            |id, ssrc| {
-                let sender = transceivers[id.0].sender().as_ref();
-                sender.is_some_and(|sender| sender.track().ssrcs().any(|s| s == ssrc))
-            },
-        );
+        self.release_rtp_stats();
 
         Ok(())
+    }
+
+    /// Deletes the stats of the streams that a negotiation removed (W3C webrtc-stats section 8.1).
+    ///
+    /// Those of a sender that `remove_track` took away stay until another one replaces it or the
+    /// transceiver is stopped: its transceiver only became inactive in that direction.
+    pub(super) fn release_rtp_stats(&mut self) {
+        let transceivers = &self.rtp_transceivers;
+        let received: HashSet<SSRC> = transceivers
+            .iter()
+            .filter_map(|transceiver| transceiver.receiver().as_ref())
+            .flat_map(|receiver| receiver.track().ssrcs())
+            .collect();
+        let sent: HashSet<SSRC> = transceivers
+            .iter()
+            .filter_map(|transceiver| transceiver.sender().as_ref())
+            .flat_map(|sender| sender.track().ssrcs())
+            .collect();
+        self.pipeline_context.stats.retain_rtp_streams(
+            |ssrc| received.contains(&ssrc),
+            |id, ssrc| {
+                let transceiver = &transceivers[id.0];
+                sent.contains(&ssrc) || !transceiver.retired() && transceiver.sender().is_none()
+            },
+        );
     }
 
     /// Assigns a track id to every incoming track whose `a=msid` carried only the stream id, or that

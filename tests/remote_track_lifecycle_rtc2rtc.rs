@@ -18,9 +18,12 @@ use rtc::interceptor::{
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
 use rtc::peer_connection::configuration::interceptor_registry::register_default_interceptors;
-use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_VP8, MediaEngine};
+use rtc::peer_connection::configuration::media_engine::{
+    MIME_TYPE_RTX, MIME_TYPE_VP8, MediaEngine,
+};
 use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::{RTCPeerConnectionEvent, RTCTrackEvent};
+use rtc::peer_connection::sdp::RTCSessionDescription;
 use rtc::peer_connection::state::RTCPeerConnectionState;
 use rtc::peer_connection::transport::{
     CandidateConfig, CandidateHostConfig, RTCDtlsRole, RTCIceCandidate,
@@ -38,7 +41,7 @@ use rtc::sansio::Protocol;
 use rtc::shared::error::Error;
 use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
 use rtc::statistics::StatsSelector;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -60,10 +63,11 @@ fn vp8() -> RTCRtpCodec {
         .with_channels(0)
 }
 
-/// Notes the SSRCs that outgoing receiver reports are about.
+/// Notes the SSRCs that outgoing receiver reports are about, and those of the bound remote streams.
 #[derive(Default)]
 struct ReportRecorder {
     reported: Arc<Mutex<Vec<u32>>>,
+    bound: Arc<Mutex<BTreeSet<u32>>>,
     read_queue: VecDeque<TaggedPacket>,
     write_queue: VecDeque<TaggedPacket>,
 }
@@ -102,14 +106,20 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for ReportReco
 impl Interceptor for ReportRecorder {
     fn bind_local_stream(&mut self, _info: &StreamInfo) {}
     fn unbind_local_stream(&mut self, _info: &StreamInfo) {}
-    fn bind_remote_stream(&mut self, _info: &StreamInfo) {}
-    fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
+    fn bind_remote_stream(&mut self, info: &StreamInfo) {
+        self.bound.lock().unwrap().insert(info.ssrc);
+    }
+    fn unbind_remote_stream(&mut self, info: &StreamInfo) {
+        self.bound.lock().unwrap().remove(&info.ssrc);
+    }
 }
 
 struct Side {
     pc: RTCPeerConnection,
     /// The SSRCs its receiver reports were about.
     reported: Arc<Mutex<Vec<u32>>>,
+    /// The SSRCs of the remote streams its interceptors have.
+    bound: Arc<Mutex<BTreeSet<u32>>>,
     socket: UdpSocket,
     addr: SocketAddr,
     connected: bool,
@@ -124,8 +134,19 @@ impl Side {
                 .with_payload_type(96),
             RtpCodecKind::Video,
         )?;
+        media_engine.register_codec(
+            RTCRtpCodecParameters::default()
+                .with_rtp_codec(
+                    RTCRtpCodec::default()
+                        .with_mime_type(MIME_TYPE_RTX.to_owned())
+                        .with_clock_rate(90000)
+                        .with_sdp_fmtp_line("apt=96".to_owned()),
+                )
+                .with_payload_type(97),
+            RtpCodecKind::Video,
+        )?;
         let recorder = ReportRecorder::default();
-        let reported = recorder.reported.clone();
+        let (reported, bound) = (recorder.reported.clone(), recorder.bound.clone());
         let registry = register_default_interceptors(Registry::new(), &mut media_engine)?
             .with(Slot::Wire.app_side(1), recorder);
         let mut pc = RTCPeerConnectionBuilder::new()
@@ -153,6 +174,7 @@ impl Side {
         Ok(Self {
             pc,
             reported,
+            bound,
             socket,
             addr,
             connected: false,
@@ -235,9 +257,15 @@ impl Pair {
 
     /// An offer from the offerer and the answerer's answer.
     fn negotiate(&mut self) -> Result<()> {
+        self.negotiate_edited(str::to_owned)
+    }
+
+    /// As `negotiate`, but what reaches the answerer is `edit` of the offer.
+    fn negotiate_edited(&mut self, edit: impl Fn(&str) -> String) -> Result<()> {
         let now = Instant::now();
         let offer = self.offerer.pc.create_offer(None)?;
         self.offerer.pc.set_local_description(now, offer.clone())?;
+        let offer = RTCSessionDescription::offer(edit(&offer.sdp))?;
         self.answerer.pc.set_remote_description(now, offer)?;
         let answer = self.answerer.pc.create_answer(None)?;
         self.answerer
@@ -245,6 +273,35 @@ impl Pair {
             .set_local_description(now, answer.clone())?;
         self.offerer.pc.set_remote_description(now, answer)?;
         Ok(())
+    }
+
+    /// SSRC and packet count of each of the offerer's outbound streams in the stats, by SSRC.
+    fn sent_stats(&mut self) -> Vec<(u32, u64)> {
+        let stats = (self.offerer.pc).get_stats(Instant::now(), StatsSelector::None);
+        let mut streams: Vec<_> = stats
+            .outbound_rtp_streams()
+            .map(|stream| &stream.sent_rtp_stream_stats)
+            .map(|s| (s.rtp_stream_stats.ssrc, s.packets_sent.unwrap_or_default()))
+            .collect();
+        streams.sort_unstable();
+        streams
+    }
+
+    /// SSRC and packet count of each of the answerer's inbound streams in the stats, by SSRC.
+    fn received_stats(&mut self) -> Vec<(u32, u64)> {
+        let stats = (self.answerer.pc).get_stats(Instant::now(), StatsSelector::None);
+        let mut streams: Vec<_> = stats
+            .inbound_rtp_streams()
+            .map(|stream| &stream.received_rtp_stream_stats)
+            .map(|s| {
+                (
+                    s.rtp_stream_stats.ssrc,
+                    s.packets_received.unwrap_or_default(),
+                )
+            })
+            .collect();
+        streams.sort_unstable();
+        streams
     }
 
     fn offerer_transceiver(&self) -> RTCRtpTransceiverId {
@@ -575,18 +632,174 @@ async fn a_replaced_track_is_released() -> Result<()> {
     let reported = pair.answerer.reported.lock().unwrap().clone();
     ensure!(!reported.contains(&old), "reports on {reported:?}");
 
-    let now = Instant::now();
-    let sent = pair.offerer.pc.get_stats(now, StatsSelector::None);
-    let sent: Vec<u32> = sent
-        .outbound_rtp_streams()
-        .map(|stream| stream.sent_rtp_stream_stats.rtp_stream_stats.ssrc)
-        .collect();
-    ensure!(sent == [new], "outbound stats of {sent:?}");
-    let received = pair.answerer.pc.get_stats(now, StatsSelector::None);
-    let received: Vec<u32> = received
-        .inbound_rtp_streams()
-        .map(|stream| stream.received_rtp_stream_stats.rtp_stream_stats.ssrc)
-        .collect();
-    ensure!(received == [new], "inbound stats of {received:?}");
+    let sent = pair.sent_stats();
+    ensure!(matches!(sent[..], [(ssrc, _)] if ssrc == new), "{sent:?}");
+    let received = pair.received_stats();
+    ensure!(
+        matches!(received[..], [(ssrc, _)] if ssrc == new),
+        "{received:?}"
+    );
+    Ok(())
+}
+
+/// The RTX stream of a replaced track is released too when the same offer no longer has RTX.
+#[tokio::test]
+async fn a_replaced_track_is_released_with_its_rtx_stream() -> Result<()> {
+    let mut pair = Pair::connected().await?;
+    ensure!(pair.answerer.bound.lock().unwrap().len() == 2);
+
+    pair.offerer.pc.remove_track(pair.sender)?;
+    let new = pair.ssrc.wrapping_add(1);
+    pair.sender = pair.offerer.pc.add_track(track("second", new))?;
+    pair.negotiate_edited(|offer| {
+        let is_rtx = |line: &str| {
+            line.starts_with("a=rtpmap:97")
+                || line.starts_with("a=fmtp:97")
+                || line.starts_with("a=rtcp-fb:97")
+                || line.starts_with("a=ssrc-group:FID")
+        };
+        let lines = offer.split_inclusive("\r\n").filter(|line| !is_rtx(line));
+        lines
+            .collect::<String>()
+            .replace("UDP/TLS/RTP/SAVPF 96 97", "UDP/TLS/RTP/SAVPF 96")
+    })?;
+    let bound = pair.answerer.bound.lock().unwrap().clone();
+    ensure!(bound.is_empty(), "still bound: {bound:?}");
+    Ok(())
+}
+
+/// Without its track the transceiver only stops sending, which does not delete stats (W3C
+/// webrtc-stats section 8.1): the counters go on when the stream is back.
+#[tokio::test]
+async fn removing_a_track_keeps_its_stats() -> Result<()> {
+    let mut pair = Pair::connected().await?;
+    let sent = pair.sent_stats();
+
+    pair.offerer.pc.remove_track(pair.sender)?;
+    pair.negotiate()?;
+    assert_eq!(pair.sent_stats(), sent);
+
+    pair.sender = pair.offerer.pc.add_track(track("video", pair.ssrc))?;
+    pair.negotiate()?;
+    assert_eq!(pair.sent_stats(), sent);
+    let received = pair.received;
+    pair.run(true, |p| p.received > received).await?;
+    assert!(pair.sent_stats()[0].1 > sent[0].1);
+    Ok(())
+}
+
+/// A stream that another transceiver takes over keeps its stats, also when the first one gets
+/// another stream.
+#[tokio::test]
+async fn tracks_that_swap_sections_keep_their_stats() -> Result<()> {
+    let mut pair = Pair::connected().await?;
+    let other = pair.ssrc.wrapping_add(1);
+    let other_sender = pair.offerer.pc.add_track(track("other", other))?;
+    pair.negotiate()?;
+    let (sent, received) = (pair.sent_stats(), pair.received_stats());
+    assert_eq!(sent.len(), 2);
+
+    pair.offerer.pc.remove_track(pair.sender)?;
+    pair.offerer.pc.remove_track(other_sender)?;
+    pair.offerer.pc.add_track(track("other", other))?;
+    pair.sender = pair.offerer.pc.add_track(track("video", pair.ssrc))?;
+    pair.negotiate()?;
+    assert_eq!(pair.sent_stats(), sent);
+    assert_eq!(pair.received_stats(), received);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stopped_transceiver_has_no_stats() -> Result<()> {
+    let mut pair = Pair::connected().await?;
+    let id = pair.offerer_transceiver();
+    let mut transceiver = pair.offerer.pc.rtp_transceiver(id).expect("transceiver");
+    transceiver.stop()?;
+    pair.negotiate()?;
+    assert_eq!(pair.sent_stats(), []);
+    assert_eq!(pair.received_stats(), []);
+    Ok(())
+}
+
+/// Only the stream of a simulcast layer that is dropped ends (W3C webrtc-stats section 8.1).
+#[tokio::test]
+async fn dropping_a_simulcast_layer_keeps_the_others() -> Result<()> {
+    const LAYERS: [(&str, u32); 3] = [("low", 11), ("mid", 22), ("high", 33)];
+    let codings = LAYERS.map(|(rid, ssrc)| {
+        RTCRtpEncodingParameters::default()
+            .with_rtp_coding_parameters(
+                RTCRtpCodingParameters::default()
+                    .with_ssrc(ssrc)
+                    .with_rid(rid.to_owned()),
+            )
+            .with_codec(vp8())
+    });
+    let mut offerer = Side::new(RTCDtlsRole::Server).await?;
+    let sender = offerer.pc.add_track(MediaStreamTrack::new(
+        "stream".to_owned(),
+        "video".to_owned(),
+        "video".to_owned(),
+        RtpCodecKind::Video,
+        codings.to_vec(),
+    ))?;
+    let mut pair = Pair {
+        offerer,
+        answerer: Side::new(RTCDtlsRole::Client).await?,
+        sender,
+        ssrc: 0,
+        sequence: 0,
+        events: vec![],
+        received: 0,
+    };
+    pair.negotiate()?;
+    pair.run(false, |p| p.offerer.connected && p.answerer.connected)
+        .await?;
+
+    for (rid, ssrc) in LAYERS {
+        let mut sender = pair.offerer.pc.rtp_sender(sender).expect("sender");
+        let mut header = rtp::header::Header::default()
+            .with_version(2)
+            .with_payload_type(96)
+            .with_sequence_number(1)
+            .with_ssrc(ssrc);
+        for extension in sender
+            .get_parameters()
+            .rtp_parameters
+            .header_extensions
+            .clone()
+        {
+            let value = match extension.uri.as_str() {
+                "urn:ietf:params:rtp-hdrext:sdes:mid" => "0",
+                "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id" => rid,
+                _ => continue,
+            };
+            header.set_extension(extension.id as u8, value.to_owned().into())?;
+        }
+        let payload = bytes::Bytes::from_static(&[0xAA; 200]);
+        sender.write_rtp(Instant::now(), rtp::packet::Packet::new(header, payload))?;
+    }
+    pair.run(false, |p| p.received == 3).await?;
+    assert_eq!(pair.received_stats(), [(11, 1), (22, 1), (33, 1)]);
+
+    pair.negotiate_edited(|offer| {
+        let lines = offer.split_inclusive("\r\n");
+        let lines = lines.filter(|line| !line.starts_with("a=rid:high"));
+        lines.collect::<String>().replace(";high", "")
+    })?;
+    assert_eq!(pair.received_stats(), [(11, 1), (22, 1)]);
+    let bound = pair.answerer.bound.lock().unwrap().clone();
+    assert_eq!(bound, BTreeSet::from([11, 22]));
+
+    // Found once, a layer needs no header extensions.
+    let mut sender = pair.offerer.pc.rtp_sender(sender).expect("sender");
+    let header = rtp::header::Header::default()
+        .with_version(2)
+        .with_payload_type(96)
+        .with_sequence_number(2)
+        .with_ssrc(11);
+    let payload = bytes::Bytes::from_static(&[0xAA; 200]);
+    sender.write_rtp(Instant::now(), rtp::packet::Packet::new(header, payload))?;
+    pair.run(false, |p| p.received == 4).await?;
+    assert_eq!(pair.received_stats(), [(11, 2), (22, 1)]);
     Ok(())
 }

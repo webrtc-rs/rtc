@@ -524,17 +524,17 @@ impl RTCStatsAccumulator {
             .retain(|_, primary| *primary != ssrc);
     }
 
-    /// Removes the accumulators of streams that their transceiver no longer has.
+    /// Removes the accumulators of the streams that are neither received nor sent any more.
     pub(crate) fn retain_rtp_streams(
         &mut self,
-        is_received: impl Fn(RTCRtpTransceiverId, SSRC) -> bool,
+        is_received: impl Fn(SSRC) -> bool,
         is_sent: impl Fn(RTCRtpTransceiverId, SSRC) -> bool,
     ) {
         let (inbound, outbound) = (
             &mut self.inbound_rtp_streams,
             &mut self.outbound_rtp_streams,
         );
-        inbound.retain(|ssrc, stream| is_received(stream.transceiver_id, *ssrc));
+        inbound.retain(|ssrc, _| is_received(*ssrc));
         outbound.retain(|ssrc, stream| is_sent(stream.transceiver_id, *ssrc));
         self.rtx_ssrc_to_primary
             .retain(|_, primary| inbound.contains_key(primary) || outbound.contains_key(primary));
@@ -570,6 +570,15 @@ impl RTCStatsAccumulator {
 
         self.outbound_rtp_streams
             .entry(ssrc)
+            .and_modify(|stream| {
+                // The stream may have been given to another sender. Its counters go on.
+                stream.kind = kind;
+                stream.mid = mid.to_string();
+                stream.rid = rid.unwrap_or_default().to_string();
+                stream.encoding_index = encoding_index;
+                stream.rtx_ssrc = rtx_ssrc;
+                stream.transceiver_id = transceiver_id;
+            })
             .or_insert_with(|| OutboundRtpStreamAccumulator {
                 ssrc,
                 kind,
