@@ -70,6 +70,8 @@ pub(crate) struct Chain {
     interceptors: Vec<Box<dyn Interceptor>>,
     read_outs: VecDeque<TaggedPacket>,
     write_outs: VecDeque<TaggedPacket>,
+    /// Empty between calls. Carries packets from stage to stage, kept for its capacity.
+    belt: VecDeque<TaggedPacket>,
 }
 
 impl Chain {
@@ -104,10 +106,10 @@ impl Chain {
     /// bypass with.
     fn walk<'a, T>(
         interceptors: impl Iterator<Item = &'a mut Box<dyn Interceptor>>,
-        mut belt: VecDeque<T>,
+        belt: &mut VecDeque<T>,
         handle: fn(&mut dyn Interceptor, T) -> Result<(), Error>,
         poll: fn(&mut dyn Interceptor) -> Option<T>,
-    ) -> VecDeque<T> {
+    ) {
         for interceptor in interceptors {
             while let Some(next) = belt.pop_front() {
                 // An interceptor takes the packet and decides what becomes of it: hold it, drop
@@ -122,27 +124,26 @@ impl Chain {
                 belt.push_back(next);
             }
         }
-        belt
     }
 
     fn drain_read(&mut self) {
-        let belt = Self::walk(
+        Self::walk(
             self.interceptors.iter_mut(),
-            VecDeque::new(),
+            &mut self.belt,
             |s, p| s.handle_read(p),
             |s| s.poll_read(),
         );
-        self.read_outs.extend(belt);
+        self.read_outs.append(&mut self.belt);
     }
 
     fn drain_write(&mut self) {
-        let belt = Self::walk(
+        Self::walk(
             self.interceptors.iter_mut().rev(),
-            VecDeque::new(),
+            &mut self.belt,
             |s, p| s.handle_write(p),
             |s| s.poll_write(),
         );
-        self.write_outs.extend(belt);
+        self.write_outs.append(&mut self.belt);
     }
 }
 
@@ -154,13 +155,14 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Chain {
     type Time = Instant;
 
     fn handle_read(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
-        let belt = Self::walk(
+        self.belt.push_back(msg);
+        Self::walk(
             self.interceptors.iter_mut(),
-            VecDeque::from([msg]),
+            &mut self.belt,
             |s, p| s.handle_read(p),
             |s| s.poll_read(),
         );
-        self.read_outs.extend(belt);
+        self.read_outs.append(&mut self.belt);
         Ok(())
     }
 
@@ -174,13 +176,14 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Chain {
     }
 
     fn handle_write(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
-        let belt = Self::walk(
+        self.belt.push_back(msg);
+        Self::walk(
             self.interceptors.iter_mut().rev(),
-            VecDeque::from([msg]),
+            &mut self.belt,
             |s, p| s.handle_write(p),
             |s| s.poll_write(),
         );
-        self.write_outs.extend(belt);
+        self.write_outs.append(&mut self.belt);
         Ok(())
     }
 
