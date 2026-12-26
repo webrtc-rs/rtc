@@ -1074,18 +1074,23 @@ impl<'a>
                         // Track outbound RTP stats if the stream accumulator exists
                         let ssrc = rtp_packet.header.ssrc;
                         let payload_bytes = rtp_packet.payload.len();
-                        self.stats.on_rtx_packet_sent_if_rtx(ssrc, payload_bytes);
+                        let header_bytes = rtp_packet.header.marshal_size();
+                        let is_rtx = self.stats.on_rtx_packet_sent_if_rtx(
+                            ssrc,
+                            header_bytes,
+                            payload_bytes,
+                            packet.now,
+                        );
 
-                        if let Some(stream) = self.stats.outbound_rtp_streams.get_mut(&ssrc) {
+                        // The SSRC of an RTX stream can be that of a removed track, whose stats stay.
+                        if !is_rtx
+                            && let Some(stream) = self.stats.outbound_rtp_streams.get_mut(&ssrc)
+                        {
                             stream
                                 .first_sequence_number
                                 .get_or_insert(rtp_packet.header.sequence_number);
                             stream.last_payload_type = Some(rtp_packet.header.payload_type);
-                            stream.on_rtp_sent(
-                                rtp_packet.header.marshal_size(),
-                                payload_bytes,
-                                packet.now,
-                            );
+                            stream.on_rtp_sent(header_bytes, payload_bytes, packet.now);
                         }
                     }
                     _ => {}

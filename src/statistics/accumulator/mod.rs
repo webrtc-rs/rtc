@@ -916,16 +916,22 @@ impl RTCStatsAccumulator {
 
     /// Tracks an RTX packet sent for an outbound stream.
     ///
+    /// It counts as sent by the stream it repairs: W3C webrtc-stats has retransmissions be a subset
+    /// of `packetsSent` and `bytesSent`, also those with an SSRC of their own.
+    ///
     /// Returns `true` if the RTX packet was tracked, `false` if no matching stream found.
     pub(crate) fn on_rtx_packet_sent_if_rtx(
         &mut self,
         rtx_ssrc: SSRC,
+        header_bytes: usize,
         payload_bytes: usize,
+        now: Instant,
     ) -> bool {
         if let Some(primary_ssrc) = self.outbound_rtx_to_primary.get(&rtx_ssrc)
             && let Some(stream) = self.outbound_rtp_streams.get_mut(primary_ssrc)
             && stream.rtx_ssrc == Some(rtx_ssrc)
         {
+            stream.on_rtp_sent(header_bytes, payload_bytes, now);
             stream.on_rtx_sent(payload_bytes);
             return true;
         }

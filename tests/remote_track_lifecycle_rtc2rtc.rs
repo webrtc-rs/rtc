@@ -854,48 +854,71 @@ async fn a_former_rtx_ssrc_is_not_counted_as_retransmission() -> Result<()> {
     Ok(())
 }
 
-/// The reverse: the RTX SSRC of a track is the one that a removed track, whose stats are kept, had
-/// for its media. A lost packet is retransmitted, and counted.
+/// A lost packet is retransmitted, and that counts for the track that lost it (W3C webrtc-stats
+/// section 8.8: as a part of `packetsSent`). Also if the RTX SSRC is the one that a removed track,
+/// whose stats are kept, had for its media.
 #[tokio::test]
-async fn retransmission_on_a_former_media_ssrc_is_counted() -> Result<()> {
-    let mut pair = Pair::connected().await?;
-    let (old, new) = (pair.ssrc, pair.ssrc.wrapping_add(1));
-    pair.offerer.pc.remove_track(pair.sender)?;
-    pair.negotiate()?;
+async fn a_retransmission_counts_for_the_track_it_repairs() -> Result<()> {
+    for is_reused in [false, true] {
+        let mut pair = Pair::connected().await?;
+        let (old, new) = (pair.ssrc, pair.ssrc.wrapping_add(1));
+        pair.offerer.pc.remove_track(pair.sender)?;
+        pair.negotiate()?;
+        let (old_sent, old_received) = (pair.sent_stats()[0], pair.received_stats()[0]);
 
-    let coding = RTCRtpCodingParameters::default()
-        .with_ssrc(new)
-        .with_rtx(RTCRtpRtxParameters::default().with_ssrc(old));
-    let encoding = RTCRtpEncodingParameters::default()
-        .with_rtp_coding_parameters(coding)
-        .with_codec(vp8());
-    let init = RTCRtpTransceiverInit::default()
-        .with_direction(RTCRtpTransceiverDirection::Sendonly)
-        .with_send_encodings(vec![encoding]);
-    let id = (pair.offerer.pc).add_transceiver_from_track(track("second", new), Some(init))?;
-    pair.sender = id.into();
-    pair.ssrc = new;
-    pair.negotiate()?;
-    let received = pair.received;
-    pair.run(true, |p| p.received >= received + 5).await?;
+        let rtx = if is_reused { old } else { new.wrapping_add(1) };
+        let coding = RTCRtpCodingParameters::default()
+            .with_ssrc(new)
+            .with_rtx(RTCRtpRtxParameters::default().with_ssrc(rtx));
+        let encoding = RTCRtpEncodingParameters::default()
+            .with_rtp_coding_parameters(coding)
+            .with_codec(vp8());
+        let init = RTCRtpTransceiverInit::default()
+            .with_direction(RTCRtpTransceiverDirection::Sendonly)
+            .with_send_encodings(vec![encoding]);
+        let track = track("second", new);
+        let id = (pair.offerer.pc).add_transceiver_from_track(track, Some(init))?;
+        pair.sender = id.into();
+        pair.ssrc = new;
+        pair.negotiate()?;
+        let (sequence, received) = (pair.sequence, pair.received);
+        pair.run(true, |p| p.received >= received + 5).await?;
 
-    pair.send_rtp()?;
-    while pair.offerer.pc.poll_write().is_some() {}
-    pair.settle(true, 500).await?;
+        // Lost.
+        pair.send_rtp()?;
+        while pair.offerer.pc.poll_write().is_some() {}
+        pair.run(true, |p| p.received >= received + 10).await?;
+        pair.run(false, |p| {
+            p.received - received == usize::from(p.sequence - sequence)
+        })
+        .await?;
 
-    let now = Instant::now();
-    let stats = pair.offerer.pc.get_stats(now, StatsSelector::None);
-    let mut sent = stats.outbound_rtp_streams().map(|stream| {
-        let ssrc = stream.sent_rtp_stream_stats.rtp_stream_stats.ssrc;
-        (ssrc, stream.retransmitted_packets_sent.unwrap_or_default())
-    });
-    assert!(sent.all(|(ssrc, count)| (ssrc == new) == (count > 0)));
-    let stats = pair.answerer.pc.get_stats(now, StatsSelector::None);
-    let mut received = stats.inbound_rtp_streams().map(|stream| {
-        let ssrc = stream.received_rtp_stream_stats.rtp_stream_stats.ssrc;
-        let count = stream.retransmitted_packets_received.unwrap_or_default();
-        (ssrc, count)
-    });
-    assert!(received.all(|(ssrc, count)| (ssrc == new) == (count > 0)));
+        let written = u64::from(pair.sequence - sequence);
+        let now = Instant::now();
+        let stats = pair.offerer.pc.get_stats(now, StatsSelector::None);
+        let stream = stats
+            .outbound_rtp_streams()
+            .find(|stream| stream.sent_rtp_stream_stats.rtp_stream_stats.ssrc == new)
+            .expect("outbound stats");
+        let retransmitted = stream.retransmitted_packets_sent.unwrap_or_default();
+        assert!(retransmitted > 0);
+        let sent = &stream.sent_rtp_stream_stats;
+        assert_eq!(sent.packets_sent, Some(written + retransmitted));
+        // The payload of an RTX packet starts with the original sequence number (RFC 4588).
+        let bytes = written * 200 + retransmitted * 202;
+        assert_eq!(sent.bytes_sent, Some(bytes));
+        assert_eq!(stream.retransmitted_bytes_sent, Some(retransmitted * 202));
+
+        let stats = pair.answerer.pc.get_stats(now, StatsSelector::None);
+        let stream = stats
+            .inbound_rtp_streams()
+            .find(|stream| stream.received_rtp_stream_stats.rtp_stream_stats.ssrc == new)
+            .expect("inbound stats");
+        assert!(stream.retransmitted_packets_received > Some(0));
+
+        // And not for the removed one.
+        assert!(pair.sent_stats().contains(&old_sent));
+        assert!(pair.received_stats().contains(&old_received));
+    }
     Ok(())
 }
