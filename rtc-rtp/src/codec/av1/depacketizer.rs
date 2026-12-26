@@ -216,6 +216,14 @@ impl Depacketizer for Av1Depacketizer {
         Ok(result.freeze())
     }
 
+    fn finish_sample(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.buffer).is_empty() {
+            Ok(())
+        } else {
+            Err(Error::ErrUnfinishedFragment)
+        }
+    }
+
     /// Returns true if Z flag is not set (first OBU is not a continuation)
     fn is_partition_head(&self, payload: &Bytes) -> bool {
         if payload.is_empty() {
@@ -438,6 +446,26 @@ mod tests {
             moves += usize::from(depacketizer.buffer.as_ptr() != before);
         }
         assert!(moves <= 16, "the buffer was reallocated {moves} times");
+    }
+
+    #[test]
+    fn finish_sample_needs_the_last_fragment() {
+        let mut depacketizer = Av1Depacketizer::new();
+        let start = Bytes::from_static(&[0x50, 0x30, 1]);
+        let end = Bytes::from_static(&[0x90, 2]);
+        assert_eq!(depacketizer.finish_sample(), Ok(()));
+
+        depacketizer.depacketize(&start).unwrap();
+        assert!(!depacketizer.depacketize(&end).unwrap().is_empty());
+        assert_eq!(depacketizer.finish_sample(), Ok(()));
+
+        depacketizer.depacketize(&start).unwrap();
+        assert_eq!(
+            depacketizer.finish_sample(),
+            Err(Error::ErrUnfinishedFragment)
+        );
+        assert!(depacketizer.depacketize(&end).unwrap().is_empty());
+        assert_eq!(depacketizer.finish_sample(), Ok(()));
     }
 
     /// Fragmenting in the middle of every kind of element gives back what was sent.

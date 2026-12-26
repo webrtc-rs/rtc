@@ -144,6 +144,7 @@ where
     /// before the first observed head, or verify codec-level frame boundaries.
     /// This policy also applies during expiry:
     /// incomplete partitions are discarded, never emitted as partial samples.
+    /// So is one with a fragmented unit whose last fragment is missing.
     /// When no following timestamp is available, `duration` is what the payload
     /// tells, or zero.
     pub fn with_complete_samples(mut self) -> Self {
@@ -540,6 +541,12 @@ where
         // Assembly can fail after invoking the head handler. Retire this
         // range once on either outcome so a later pop cannot replay it.
         let result = self.assemble_frames(&consume);
+        // After an error too, or the next sample could continue a fragment of this one.
+        let finished = self.depacketizer.finish_sample();
+        let result = result.and_then(|frames| match finished {
+            Err(_) if self.require_tail => Err(BuildError::DepacketizerFailed),
+            _ => Ok(frames),
+        });
         self.committed_head = true;
         self.purge_consumed_location(&consume, true);
         self.purge_consumed_buffers();
@@ -737,6 +744,6 @@ enum BuildError {
     /// There was a gap in the active segment because of one or more missing RTP packets.
     GapInSegment,
 
-    /// We failed to depacketize an RTP packet.
+    /// We failed to depacketize an RTP packet, or a complete sample lacks the last fragment of a unit.
     DepacketizerFailed,
 }

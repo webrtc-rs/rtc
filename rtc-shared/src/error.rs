@@ -178,6 +178,9 @@ pub enum Error {
     /// A unit fragmented across packets is larger than what is reassembled.
     #[error("reassembled unit is too large")]
     ErrReassembledUnitTooLarge,
+    /// The last fragment of a unit that is fragmented across packets is missing.
+    #[error("fragmented unit is not finished")]
+    ErrUnfinishedFragment,
     /// Too many spatial layers.
     #[error("too many spatial layers")]
     ErrTooManySpatialLayers,
