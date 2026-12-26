@@ -3,14 +3,18 @@ use crate::peer_connection::message::internal::{
     RTCMessageInternal, RTPMessage, TaggedRTCMessageInternal,
 };
 
+use bytes::BytesMut;
 use interceptor::Packet;
 use log::debug;
 use shared::error::{Error, Result};
-use shared::marshal::{Marshal, Unmarshal};
+use shared::marshal::{Marshal, MarshalSize, Unmarshal};
 use shared::util::is_rtcp;
 use srtp::context::Context;
 use std::collections::VecDeque;
 use std::time::Instant;
+
+/// The longest tag of the supported profiles, so that encrypting does not grow the buffer.
+const MAX_AUTH_TAG_LEN: usize = 16;
 
 #[derive(Default)]
 pub(crate) struct SrtpHandlerContext {
@@ -48,14 +52,14 @@ impl<'a>
     type Time = Instant;
 
     fn handle_read(&mut self, msg: TaggedRTCMessageInternal) -> Result<()> {
-        if let RTCMessageInternal::Rtp(RTPMessage::Raw(message)) = msg.message {
+        if let RTCMessageInternal::Rtp(RTPMessage::Raw(mut message)) = msg.message {
             debug!("srtp read {:?}", msg.transport.peer_addr);
 
             #[allow(clippy::collapsible_else_if)]
             if is_rtcp(&message) {
                 if let Some(context) = self.ctx.remote_srtp_context.as_mut() {
-                    let mut decrypted = context.decrypt_rtcp(&message)?;
-                    let rtcp_packets = rtcp::packet::unmarshal(&mut decrypted)?;
+                    context.decrypt_rtcp_in_place(&mut message)?;
+                    let rtcp_packets = rtcp::packet::unmarshal(&mut message)?;
                     if rtcp_packets.is_empty() {
                         return Err(Error::Other("empty rtcp_packets".to_string()));
                     }
@@ -75,8 +79,8 @@ impl<'a>
                 }
             } else {
                 if let Some(context) = self.ctx.remote_srtp_context.as_mut() {
-                    let mut decrypted = context.decrypt_rtp(&message)?;
-                    let rtp_packet = rtp::Packet::unmarshal(&mut decrypted)?;
+                    context.decrypt_rtp_in_place(&mut message)?;
+                    let rtp_packet = rtp::Packet::unmarshal(&mut message)?;
 
                     self.ctx.read_outs.push_back(TaggedRTCMessageInternal {
                         now: msg.now,
@@ -125,8 +129,13 @@ impl<'a>
                 }
                 RTPMessage::Packet(Packet::Rtp(rtp_message)) => {
                     if let Some(context) = self.ctx.local_srtp_context.as_mut() {
-                        let packet = rtp_message.marshal()?;
-                        context.encrypt_rtp(&packet)?
+                        let len = rtp_message.marshal_size();
+                        let mut packet = BytesMut::with_capacity(len + MAX_AUTH_TAG_LEN);
+                        packet.resize(len, 0);
+                        rtp_message.marshal_to(&mut packet)?;
+                        context
+                            .encrypt_rtp_with_header_in_place(&mut packet, &rtp_message.header)?;
+                        packet
                     } else {
                         return Err(Error::Other(format!(
                             "local_srtp_context is not set yet for rtp_packet {:?}",
