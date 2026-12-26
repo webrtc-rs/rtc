@@ -36,7 +36,9 @@ use rtc::rtp_transceiver::rtp_sender::{
     RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
     RtpCodecKind,
 };
-use rtc::rtp_transceiver::{RTCRtpSenderId, RTCRtpTransceiverDirection, RTCRtpTransceiverId};
+use rtc::rtp_transceiver::{
+    RTCRtpSenderId, RTCRtpTransceiverDirection, RTCRtpTransceiverId, RTCRtpTransceiverInit,
+};
 use rtc::sansio::Protocol;
 use rtc::shared::error::Error;
 use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
@@ -804,36 +806,50 @@ async fn dropping_a_simulcast_layer_keeps_the_others() -> Result<()> {
     Ok(())
 }
 
-/// A track gets a new RTX SSRC, and the old one is another track's: that one's packets are not
-/// retransmissions of the first.
+/// The RTX SSRC that a track had is another track's now: that one's packets are not retransmissions
+/// of the first, whether it is sent with another RTX SSRC or not at all any more.
 #[tokio::test]
 async fn a_former_rtx_ssrc_is_not_counted_as_retransmission() -> Result<()> {
-    let mut pair = Pair::connected().await?;
-    let mut rtx = pair.answerer.bound.lock().unwrap().clone();
-    rtx.remove(&pair.ssrc);
-    let rtx = *rtx.first().expect("RTX SSRC");
-    let video = pair.ssrc;
+    for is_removed in [false, true] {
+        let mut pair = Pair::connected().await?;
+        let mut rtx = pair.answerer.bound.lock().unwrap().clone();
+        rtx.remove(&pair.ssrc);
+        let rtx = *rtx.first().expect("RTX SSRC");
+        let video = pair.ssrc;
 
-    pair.offerer.pc.remove_track(pair.sender)?;
-    pair.offerer.pc.add_track(track("video", video))?;
-    pair.sender = pair.offerer.pc.add_track(track("other", rtx))?;
-    pair.ssrc = rtx;
-    pair.negotiate()?;
-    let received = pair.received;
-    pair.run(true, |p| p.received >= received + 5).await?;
+        pair.offerer.pc.remove_track(pair.sender)?;
+        let other = track("other", rtx);
+        pair.sender = if is_removed {
+            pair.negotiate()?;
+            // In a section of its own, so that the first one stays inactive.
+            let encoding = other.codings()[0].clone();
+            let init = RTCRtpTransceiverInit::default()
+                .with_direction(RTCRtpTransceiverDirection::Sendonly)
+                .with_send_encodings(vec![encoding]);
+            let id = (pair.offerer.pc).add_transceiver_from_track(other, Some(init))?;
+            id.into()
+        } else {
+            pair.offerer.pc.add_track(track("video", video))?;
+            pair.offerer.pc.add_track(other)?
+        };
+        pair.ssrc = rtx;
+        pair.negotiate()?;
+        let received = pair.received;
+        pair.run(true, |p| p.received >= received + 5).await?;
 
-    let now = Instant::now();
-    let stats = pair.answerer.pc.get_stats(now, StatsSelector::None);
-    let retransmitted: Vec<_> = stats
-        .inbound_rtp_streams()
-        .map(|stream| stream.retransmitted_packets_received.unwrap_or_default())
-        .collect();
-    assert_eq!(retransmitted, [0, 0]);
-    let stats = pair.offerer.pc.get_stats(now, StatsSelector::None);
-    let retransmitted: Vec<_> = stats
-        .outbound_rtp_streams()
-        .map(|stream| stream.retransmitted_packets_sent.unwrap_or_default())
-        .collect();
-    assert_eq!(retransmitted, [0, 0]);
+        let now = Instant::now();
+        let stats = pair.answerer.pc.get_stats(now, StatsSelector::None);
+        let retransmitted: Vec<_> = stats
+            .inbound_rtp_streams()
+            .map(|stream| stream.retransmitted_packets_received.unwrap_or_default())
+            .collect();
+        assert_eq!(retransmitted, [0, 0], "received, removed: {is_removed}");
+        let stats = pair.offerer.pc.get_stats(now, StatsSelector::None);
+        let retransmitted: Vec<_> = stats
+            .outbound_rtp_streams()
+            .map(|stream| stream.retransmitted_packets_sent.unwrap_or_default())
+            .collect();
+        assert_eq!(retransmitted, [0, 0], "sent, removed: {is_removed}");
+    }
     Ok(())
 }

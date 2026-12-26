@@ -1602,4 +1602,14 @@ fn test_replaced_repair_ssrc_is_not_counted() {
     assert!(!stats.on_rtx_packet_received_if_rtx(4, 10));
     assert!(!stats.on_fec_packet_received_if_fec(5, 10));
     assert!(stats.on_rtx_packet_received_if_rtx(6, 10));
+
+    // The first streams keep their repair SSRCs, which are streams of their own now.
+    receive(&mut stats, 6, 7);
+    for ssrc in [6, 7] {
+        stats.get_or_create_inbound_rtp_streams(ssrc, video, "other", "1", None, None, id);
+    }
+    stats.get_or_create_outbound_rtp_streams(14, video, "1", None, 0, None, id);
+    assert!(!stats.on_rtx_packet_received_if_rtx(6, 10));
+    assert!(!stats.on_fec_packet_received_if_fec(7, 10));
+    assert!(!stats.on_rtx_packet_sent_if_rtx(14, 10));
 }

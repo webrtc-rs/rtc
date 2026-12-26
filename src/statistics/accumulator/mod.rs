@@ -901,12 +901,19 @@ impl RTCStatsAccumulator {
             })
     }
 
+    /// Tracks an RTX packet sent for an outbound stream.
+    ///
+    /// Not if the SSRC is by now that of a stream of its own, in place of the RTX stream of one that
+    /// is no longer sent but still has stats. The same goes for the received ones below.
+    ///
+    /// Returns `true` if the RTX packet was tracked, `false` if no matching stream found.
     pub(crate) fn on_rtx_packet_sent_if_rtx(
         &mut self,
         rtx_ssrc: SSRC,
         payload_bytes: usize,
     ) -> bool {
-        if let Some(primary_ssrc) = self.rtx_ssrc_to_primary.get(&rtx_ssrc)
+        if !self.outbound_rtp_streams.contains_key(&rtx_ssrc)
+            && let Some(primary_ssrc) = self.rtx_ssrc_to_primary.get(&rtx_ssrc)
             && let Some(stream) = self.outbound_rtp_streams.get_mut(primary_ssrc)
             && stream.rtx_ssrc == Some(rtx_ssrc)
         {
@@ -927,7 +934,8 @@ impl RTCStatsAccumulator {
         rtx_ssrc: SSRC,
         payload_bytes: usize,
     ) -> bool {
-        if let Some(primary_ssrc) = self.rtx_ssrc_to_primary.get(&rtx_ssrc)
+        if !self.inbound_rtp_streams.contains_key(&rtx_ssrc)
+            && let Some(primary_ssrc) = self.rtx_ssrc_to_primary.get(&rtx_ssrc)
             && let Some(stream) = self.inbound_rtp_streams.get_mut(primary_ssrc)
             && stream.rtx_ssrc == Some(rtx_ssrc)
         {
@@ -948,7 +956,8 @@ impl RTCStatsAccumulator {
         fec_ssrc: SSRC,
         payload_bytes: usize,
     ) -> bool {
-        if let Some(primary_ssrc) = self.fec_ssrc_to_primary.get(&fec_ssrc)
+        if !self.inbound_rtp_streams.contains_key(&fec_ssrc)
+            && let Some(primary_ssrc) = self.fec_ssrc_to_primary.get(&fec_ssrc)
             && let Some(stream) = self.inbound_rtp_streams.get_mut(primary_ssrc)
             && stream.fec_ssrc == Some(fec_ssrc)
         {
