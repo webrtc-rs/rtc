@@ -998,3 +998,40 @@ fn test_h265_payload_skips_a_truncated_nal() -> Result<()> {
     assert_eq!(payloads, [Bytes::copy_from_slice(&whole)]);
     Ok(())
 }
+
+#[test]
+fn test_h265_finish_sample() -> Result<()> {
+    const START: &[u8] = &[0x62, 0x01, FU_HDR_IDR_S, 1];
+    const MIDDLE: &[u8] = &[0x62, 0x01, FU_HDR_IDR_M, 1];
+    const END: &[u8] = &[0x62, 0x01, FU_HDR_IDR_E, 1];
+    const WHOLE: &[u8] = &[0x02, 0x01, 1];
+    // The same fragments in a PACI packet without extension: cType is 49.
+    const PACI_START: &[u8] = &[0x64, 0x01, 0x62, 0x00, FU_HDR_IDR_S, 1];
+    const PACI_END: &[u8] = &[0x64, 0x01, 0x62, 0x00, FU_HDR_IDR_E, 1];
+
+    let tests: [(&[&[u8]], bool); 9] = [
+        (&[], true),
+        (&[WHOLE], true),
+        (&[START, MIDDLE, END], true),
+        (&[START, PACI_END], true),
+        (&[MIDDLE], true),
+        (&[START], false),
+        (&[START, MIDDLE], false),
+        (&[START, WHOLE], false),
+        (&[PACI_START], false),
+    ];
+    let mut pck = H265Packet::default();
+    for (payloads, finished) in tests {
+        for payload in payloads {
+            pck.depacketize(&Bytes::from_static(payload))?;
+        }
+        let expected = if finished {
+            Ok(())
+        } else {
+            Err(Error::ErrUnfinishedFragment)
+        };
+        assert_eq!(pck.finish_sample(), expected, "{payloads:x?}");
+        assert_eq!(pck.finish_sample(), Ok(()), "{payloads:x?}");
+    }
+    Ok(())
+}
