@@ -12,8 +12,12 @@
 
 use anyhow::{Result, bail, ensure};
 use bytes::BytesMut;
+use rtc::interceptor::{
+    Interceptor, Packet, Registry, Slot, StreamInfo, TaggedInterceptorEvent, TaggedPacket,
+};
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
+use rtc::peer_connection::configuration::interceptor_registry::register_default_interceptors;
 use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_VP8, MediaEngine};
 use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::{RTCPeerConnectionEvent, RTCTrackEvent};
@@ -23,6 +27,7 @@ use rtc::peer_connection::transport::{
 };
 use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
 use rtc::rtcp::goodbye::Goodbye;
+use rtc::rtcp::receiver_report::ReceiverReport;
 use rtc::rtp;
 use rtc::rtp_transceiver::rtp_sender::{
     RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
@@ -30,8 +35,12 @@ use rtc::rtp_transceiver::rtp_sender::{
 };
 use rtc::rtp_transceiver::{RTCRtpSenderId, RTCRtpTransceiverDirection, RTCRtpTransceiverId};
 use rtc::sansio::Protocol;
+use rtc::shared::error::Error;
 use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
+use rtc::statistics::StatsSelector;
+use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 
@@ -51,8 +60,56 @@ fn vp8() -> RTCRtpCodec {
         .with_channels(0)
 }
 
+/// Notes the SSRCs that outgoing receiver reports are about.
+#[derive(Default)]
+struct ReportRecorder {
+    reported: Arc<Mutex<Vec<u32>>>,
+    read_queue: VecDeque<TaggedPacket>,
+    write_queue: VecDeque<TaggedPacket>,
+}
+
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for ReportRecorder {
+    type Rout = TaggedPacket;
+    type Wout = TaggedPacket;
+    type Eout = TaggedInterceptorEvent;
+    type Error = Error;
+    type Time = Instant;
+
+    fn handle_read(&mut self, msg: TaggedPacket) -> rtc::shared::error::Result<()> {
+        self.read_queue.push_back(msg);
+        Ok(())
+    }
+    fn poll_read(&mut self) -> Option<TaggedPacket> {
+        self.read_queue.pop_front()
+    }
+    fn handle_write(&mut self, msg: TaggedPacket) -> rtc::shared::error::Result<()> {
+        if let Packet::Rtcp(packets) = &msg.message.packet {
+            for packet in packets {
+                if let Some(report) = packet.as_any().downcast_ref::<ReceiverReport>() {
+                    let ssrcs = report.reports.iter().map(|report| report.ssrc);
+                    self.reported.lock().unwrap().extend(ssrcs);
+                }
+            }
+        }
+        self.write_queue.push_back(msg);
+        Ok(())
+    }
+    fn poll_write(&mut self) -> Option<TaggedPacket> {
+        self.write_queue.pop_front()
+    }
+}
+
+impl Interceptor for ReportRecorder {
+    fn bind_local_stream(&mut self, _info: &StreamInfo) {}
+    fn unbind_local_stream(&mut self, _info: &StreamInfo) {}
+    fn bind_remote_stream(&mut self, _info: &StreamInfo) {}
+    fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
+}
+
 struct Side {
     pc: RTCPeerConnection,
+    /// The SSRCs its receiver reports were about.
+    reported: Arc<Mutex<Vec<u32>>>,
     socket: UdpSocket,
     addr: SocketAddr,
     connected: bool,
@@ -67,6 +124,10 @@ impl Side {
                 .with_payload_type(96),
             RtpCodecKind::Video,
         )?;
+        let recorder = ReportRecorder::default();
+        let reported = recorder.reported.clone();
+        let registry = register_default_interceptors(Registry::new(), &mut media_engine)?
+            .with(Slot::Wire.app_side(1), recorder);
         let mut pc = RTCPeerConnectionBuilder::new()
             .with_configuration(RTCConfigurationBuilder::new().build())
             .with_setting_engine(
@@ -75,6 +136,7 @@ impl Side {
                     .build(),
             )
             .with_media_engine(media_engine)
+            .with_interceptor_registry(registry)
             .build(Instant::now())?;
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
         let addr = socket.local_addr()?;
@@ -90,6 +152,7 @@ impl Side {
         pc.add_local_candidate(RTCIceCandidate::from(&candidate).to_json()?)?;
         Ok(Self {
             pc,
+            reported,
             socket,
             addr,
             connected: false,
@@ -128,22 +191,26 @@ struct Pair {
     received: usize,
 }
 
+fn track(id: &str, ssrc: u32) -> MediaStreamTrack {
+    MediaStreamTrack::new(
+        "stream".to_owned(),
+        id.to_owned(),
+        id.to_owned(),
+        RtpCodecKind::Video,
+        vec![
+            RTCRtpEncodingParameters::default()
+                .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc))
+                .with_codec(vp8()),
+        ],
+    )
+}
+
 impl Pair {
     async fn connected() -> Result<Self> {
         let mut offerer = Side::new(RTCDtlsRole::Server).await?;
         let answerer = Side::new(RTCDtlsRole::Client).await?;
         let ssrc = rand::random::<u32>();
-        let sender = offerer.pc.add_track(MediaStreamTrack::new(
-            "stream".to_owned(),
-            "video".to_owned(),
-            "video".to_owned(),
-            RtpCodecKind::Video,
-            vec![
-                RTCRtpEncodingParameters::default()
-                    .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc))
-                    .with_codec(vp8()),
-            ],
-        ))?;
+        let sender = offerer.pc.add_track(track("video", ssrc))?;
         let mut pair = Self {
             offerer,
             answerer,
@@ -487,5 +554,39 @@ async fn a_track_that_never_opened_ends_without_an_event() -> Result<()> {
             bail!("unexpected {track:?} for a track that never opened");
         }
     }
+    Ok(())
+}
+
+/// A section that is used again for another track leaves nothing of the first one behind: no
+/// receiver reports and no stats.
+#[tokio::test]
+async fn a_replaced_track_is_released() -> Result<()> {
+    let mut pair = Pair::connected().await?;
+    let (old, new) = (pair.ssrc, pair.ssrc.wrapping_add(1));
+
+    pair.offerer.pc.remove_track(pair.sender)?;
+    pair.sender = pair.offerer.pc.add_track(track("second", new))?;
+    pair.ssrc = new;
+    pair.negotiate()?;
+
+    pair.answerer.reported.lock().unwrap().clear();
+    pair.run(true, |p| p.answerer.reported.lock().unwrap().contains(&new))
+        .await?;
+    let reported = pair.answerer.reported.lock().unwrap().clone();
+    ensure!(!reported.contains(&old), "reports on {reported:?}");
+
+    let now = Instant::now();
+    let sent = pair.offerer.pc.get_stats(now, StatsSelector::None);
+    let sent: Vec<u32> = sent
+        .outbound_rtp_streams()
+        .map(|stream| stream.sent_rtp_stream_stats.rtp_stream_stats.ssrc)
+        .collect();
+    ensure!(sent == [new], "outbound stats of {sent:?}");
+    let received = pair.answerer.pc.get_stats(now, StatsSelector::None);
+    let received: Vec<u32> = received
+        .inbound_rtp_streams()
+        .map(|stream| stream.received_rtp_stream_stats.rtp_stream_stats.ssrc)
+        .collect();
+    ensure!(received == [new], "inbound stats of {received:?}");
     Ok(())
 }
