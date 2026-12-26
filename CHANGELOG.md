@@ -516,6 +516,9 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- A transceiver made for a `recvonly` section of a remote offer is `recvonly`, as RFC 9429 section
+  5.10 says, and no longer `sendonly`. Media that the offerer added to the section later was never
+  received. Without a track to send, such an offer is now answered `inactive` instead of `sendonly`.
 - A TCP candidate with an mDNS name is no longer signaled as `udp`, which made Chrome reject the whole
   description ([webrtc#1038](https://github.com/webrtc-rs/webrtc/issues/1038)).
 - With `MulticastDnsMode::QueryAndGather`, an active TCP candidate no longer reveals the address

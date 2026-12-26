@@ -3,8 +3,7 @@
 //! `check_negotiation_needed` implements the W3C "check if negotiation is needed" steps. Its
 //! step 5.3.1 compares the msid of each send-direction transceiver against the one in the
 //! current local description. A transceiver can hold a send direction without holding a
-//! sender — answering a `recvonly` offer creates one implicitly with direction `sendonly`,
-//! and `remove_track` leaves one behind — and such a transceiver has no track, hence no msid
+//! sender, as after `set_direction`, and such a transceiver has no track, hence no msid
 //! for that step to compare and nothing a renegotiation could settle.
 //!
 //! Reporting "negotiation needed" for it fires `OnNegotiationNeededEvent` every time the
@@ -69,14 +68,10 @@ fn test_recvonly_answer_without_track_settles() -> Result<(), Box<dyn std::error
         .get_transceivers()
         .next()
         .expect("answering a recvonly offer creates a transceiver");
-    let transceiver = answerer
+    let mut transceiver = answerer
         .rtp_transceiver(transceiver_id)
         .expect("transceiver should exist");
-    assert_eq!(
-        transceiver.direction(),
-        RTCRtpTransceiverDirection::Sendonly,
-        "answering a recvonly offer yields a sendonly transceiver",
-    );
+    transceiver.set_direction(RTCRtpTransceiverDirection::Sendonly);
     assert!(
         transceiver.sender().is_none(),
         "no local track was added, so the transceiver has no sender",

@@ -1117,16 +1117,13 @@ impl RTCPeerConnection {
                 continue;
             }
 
-            let direction = if direction == RTCRtpTransceiverDirection::Recvonly {
-                RTCRtpTransceiverDirection::Sendonly
-            } else {
-                RTCRtpTransceiverDirection::Recvonly
-            };
+            // Recvonly whatever is offered (RFC 9429 section 5.10): the offerer may start to send in
+            // this section later, and add_track makes it sendrecv.
             let mut transceiver = RTCRtpTransceiverInternal::new(
                 kind,
                 None,
                 RTCRtpTransceiverInit {
-                    direction,
+                    direction: RTCRtpTransceiverDirection::Recvonly,
                     streams: vec![],
                     send_encodings: vec![],
                 },
@@ -1741,9 +1738,8 @@ impl RTCPeerConnection {
 
                 if let Some(m) = m {
                     // Step 5.3.1
-                    // A transceiver can carry a send direction without a sender: answering a
-                    // `recvonly` offer creates one implicitly, and `remove_track` leaves one
-                    // behind. There is then no track, so no msid for this step to compare, and
+                    // A transceiver can carry a send direction without a sender: `set_direction`
+                    // makes one. There is then no track, so no msid for this step to compare, and
                     // nothing a renegotiation could settle - claiming otherwise re-offers on
                     // every return to a stable signaling state, forever.
                     if transceiver.direction().has_send()
