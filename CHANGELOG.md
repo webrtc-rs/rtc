@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Depacketizer::finish_sample` fails if the last fragment of a unit is missing, and clears what is left of
+  it ([#371](https://github.com/webrtc-rs/rtc/issues/371)). `H264Packet`, `H265Packet` and
+  `Av1Depacketizer` implement it, and `SampleBuilder` calls it after each sample. By default it does
+  nothing, so existing implementations need no change.
 - `SettingEngine::network_types` and `SettingEngine::lite` tell the owner of the sockets what
   `with_network_types` and `with_lite` were set to
   ([webrtc#1038](https://github.com/webrtc-rs/webrtc/issues/1038)).
@@ -522,6 +526,11 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 - A transceiver made for a `recvonly` section of a remote offer is `recvonly`, as RFC 9429 section
   5.10 says, and no longer `sendonly`. Media that the offerer added to the section later was never
   received. Without a track to send, such an offer is now answered `inactive` instead of `sendonly`.
+- `SampleBuilder` no longer puts the start of an H.264 NAL unit whose end is missing into the next sample
+  ([#371](https://github.com/webrtc-rs/rtc/issues/371)). With `with_complete_samples`, a sample of H.264,
+  H.265 or AV1 with such a unit is dropped.
+- `SampleBuilder::pop` goes on to the next sample if it drops one that can't be depacketized. It returned `None`
+  although later samples were complete.
 - A TCP candidate with an mDNS name is no longer signaled as `udp`, which made Chrome reject the whole
   description ([webrtc#1038](https://github.com/webrtc-rs/webrtc/issues/1038)).
 - With `MulticastDnsMode::QueryAndGather`, an active TCP candidate no longer reveals the address

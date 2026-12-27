@@ -27,6 +27,10 @@ const AV1_N_MASK: u8 = 0b0000_1000;
 pub struct Av1Depacketizer {
     /// Buffer for fragmented OBU from previous packet
     buffer: BytesMut,
+    /// Whether the OBU in `buffer` continues in the next packet. What there is of it may be empty.
+    fragment_open: bool,
+    /// Whether an OBU of this sample was given up without its last fragment.
+    fragment_lost: bool,
     /// Z flag from aggregation header - first OBU is continuation
     pub z: bool,
     /// Y flag from aggregation header - last OBU will continue
@@ -62,21 +66,23 @@ impl Depacketizer for Av1Depacketizer {
         self.y = obu_y;
         self.n = obu_n;
 
-        // Clear buffer on new coded video sequence
-        if obu_n {
+        // A fragment that has to continue in this packet (Y flag of the one before) does not if a new
+        // coded video sequence starts, or if the Z flag is not set.
+        if (obu_n || !obu_z) && self.fragment_open {
             self.buffer.clear();
-        }
-
-        // Clear buffer if Z is not set but we have buffered data
-        if !obu_z && !self.buffer.is_empty() {
-            self.buffer.clear();
+            self.fragment_open = false;
+            self.fragment_lost = true;
         }
 
         let mut result = BytesMut::new();
         let mut offset = 1; // Skip aggregation header
         let mut obu_offset = 0;
 
-        while offset < payload.len() {
+        // The last element has no length field if W is set, so an empty one takes no space. That still
+        // matters if it continues in the next packet.
+        while offset < payload.len()
+            || (obu_y && obu_count != 0 && obu_offset + 1 == obu_count as usize)
+        {
             let is_first = obu_offset == 0;
             let is_last = obu_count != 0 && obu_offset == (obu_count - 1) as usize;
 
@@ -108,7 +114,7 @@ impl Depacketizer for Av1Depacketizer {
             // Whether this is a continuation of previous packet's OBU. Only then is anything
             // buffered.
             let is_continuation = is_first && obu_z;
-            if is_continuation && self.buffer.is_empty() {
+            if is_continuation && !self.fragment_open {
                 // Lost first fragment, skip this OBU
                 if is_last {
                     break;
@@ -119,6 +125,7 @@ impl Depacketizer for Av1Depacketizer {
 
             if self.buffer.len() + element.len() > MAX_REASSEMBLED_UNIT_SIZE {
                 self.buffer = BytesMut::new();
+                self.fragment_open = false;
                 return Err(Error::ErrReassembledUnitTooLarge);
             }
 
@@ -126,12 +133,14 @@ impl Depacketizer for Av1Depacketizer {
             // place keeps reassembly linear in the number of fragments.
             if is_last && obu_y {
                 self.buffer.extend_from_slice(&element);
+                self.fragment_open = true;
                 break;
             }
 
             // Build OBU buffer
             let obu_buffer = if is_continuation {
                 // Combine buffered data with current fragment
+                self.fragment_open = false;
                 let mut combined = std::mem::take(&mut self.buffer);
                 combined.extend_from_slice(&element);
                 combined.freeze()
@@ -214,6 +223,17 @@ impl Depacketizer for Av1Depacketizer {
         }
 
         Ok(result.freeze())
+    }
+
+    fn finish_sample(&mut self) -> Result<()> {
+        self.buffer = BytesMut::new();
+        let open = std::mem::take(&mut self.fragment_open);
+        let lost = std::mem::take(&mut self.fragment_lost);
+        if open || lost {
+            Err(Error::ErrUnfinishedFragment)
+        } else {
+            Ok(())
+        }
     }
 
     /// Returns true if Z flag is not set (first OBU is not a continuation)
@@ -438,6 +458,74 @@ mod tests {
             moves += usize::from(depacketizer.buffer.as_ptr() != before);
         }
         assert!(moves <= 16, "the buffer was reallocated {moves} times");
+    }
+
+    #[test]
+    fn finish_sample_needs_the_last_fragment() {
+        let mut depacketizer = Av1Depacketizer::new();
+        let start = Bytes::from_static(&[0x50, 0x30, 1]);
+        let end = Bytes::from_static(&[0x90, 2]);
+        assert_eq!(depacketizer.finish_sample(), Ok(()));
+
+        depacketizer.depacketize(&start).unwrap();
+        assert!(!depacketizer.depacketize(&end).unwrap().is_empty());
+        assert_eq!(depacketizer.finish_sample(), Ok(()));
+
+        depacketizer.depacketize(&start).unwrap();
+        assert_eq!(
+            depacketizer.finish_sample(),
+            Err(Error::ErrUnfinishedFragment)
+        );
+        assert!(depacketizer.depacketize(&end).unwrap().is_empty());
+        assert_eq!(depacketizer.finish_sample(), Ok(()));
+    }
+
+    /// The next packet has to continue a fragment. One that does not is no end for it.
+    #[test]
+    fn finish_sample_reports_a_fragment_that_does_not_continue() {
+        const START: &[u8] = &[0x50, 0x30, 1];
+        const END: &[u8] = &[0x90, 2];
+        const WHOLE: &[u8] = &[0x10, 0x30, 1];
+        const NEW_SEQUENCE: &[u8] = &[0x18, 0x08, 1];
+        // The start of the fragmented OBU is empty, with a length field and without one.
+        const EMPTY_START: &[u8] = &[0x40, 2, 0x30, 1, 0];
+        const EMPTY_START_NO_LENGTH: &[u8] = &[0x60, 2, 0x30, 1];
+        const ALL_IN_END: &[u8] = &[0x90, 0x30, 2];
+
+        let tests: [(&[&[u8]], bool); 9] = [
+            (&[START, END, WHOLE], true),
+            (&[START, WHOLE], false),
+            (&[START, NEW_SEQUENCE], false),
+            (&[START, START, END], false),
+            (&[START, WHOLE, START, END], false),
+            (&[EMPTY_START], false),
+            (&[EMPTY_START_NO_LENGTH], false),
+            (&[EMPTY_START, ALL_IN_END], true),
+            (&[EMPTY_START_NO_LENGTH, ALL_IN_END], true),
+        ];
+        let mut depacketizer = Av1Depacketizer::new();
+        for (payloads, finished) in tests {
+            let mut last = Bytes::new();
+            for payload in payloads {
+                last = depacketizer
+                    .depacketize(&Bytes::from_static(payload))
+                    .unwrap();
+            }
+            if payloads.last() == Some(&ALL_IN_END) {
+                assert_eq!(last, Bytes::from_static(&[0x32, 1, 2]));
+            }
+            if payloads.contains(&NEW_SEQUENCE) {
+                let end = depacketizer.depacketize(&Bytes::from_static(END));
+                assert_eq!(end, Ok(Bytes::new()), "nothing is left to continue");
+            }
+            let expected = if finished {
+                Ok(())
+            } else {
+                Err(Error::ErrUnfinishedFragment)
+            };
+            assert_eq!(depacketizer.finish_sample(), expected, "{payloads:x?}");
+            assert_eq!(depacketizer.finish_sample(), Ok(()), "{payloads:x?}");
+        }
     }
 
     /// Fragmenting in the middle of every kind of element gives back what was sent.

@@ -1068,6 +1068,10 @@ impl Default for H265Payload {
 pub struct H265Packet {
     payload: H265Payload,
     might_need_donl: bool,
+    /// Whether a NAL unit has started whose last fragment is still to come.
+    fragment_open: bool,
+    /// Whether another NAL unit started before the last fragment of one in this sample.
+    fragment_lost: bool,
 }
 
 impl H265Packet {
@@ -1128,7 +1132,31 @@ impl Depacketizer for H265Packet {
             self.payload = H265Payload::H265SingleNALUnitPacket(decoded);
         }
 
+        let fu_header = match &self.payload {
+            H265Payload::H265FragmentationUnitPacket(p) => Some(p.fu_header()),
+            // A PACI packet can hold a fragment too (RFC 7798 section 4.4.4).
+            H265Payload::H265PACIPacket(p) if p.ctype() == H265NALU_FRAGMENTATION_UNIT_TYPE => {
+                p.payload.first().copied().map(H265FragmentationUnitHeader)
+            }
+            _ => None,
+        };
+        if let Some(fu_header) = fu_header {
+            // Fragments of a NAL unit are consecutive (RFC 7798 section 4.4.3).
+            self.fragment_lost |= self.fragment_open && fu_header.s();
+            self.fragment_open = (self.fragment_open || fu_header.s()) && !fu_header.e();
+        }
+
         Ok(payload.clone())
+    }
+
+    fn finish_sample(&mut self) -> Result<()> {
+        let open = std::mem::take(&mut self.fragment_open);
+        let lost = std::mem::take(&mut self.fragment_lost);
+        if open || lost {
+            Err(Error::ErrUnfinishedFragment)
+        } else {
+            Ok(())
+        }
     }
 
     /// is_partition_head checks if this is the head of a packetized nalu stream.
