@@ -5,6 +5,7 @@ use crate::peer_connection::message::internal::{
 };
 use crate::peer_connection::transport::ice::IceTransport;
 use crate::peer_connection::transport::ice::candidate::RTCIceCandidate;
+use crate::peer_connection::transport::ice::candidate_pair::RTCIceCandidatePair;
 use crate::peer_connection::transport::ice::sped;
 use crate::statistics::accumulator::RTCStatsAccumulator;
 use crate::statistics::stats::ice_candidate_pair::RTCStatsIceCandidatePairState;
@@ -126,6 +127,18 @@ impl<'a> IceHandler<'a> {
                     self.ctx.selected_pair_key = Some(key.clone());
                     // Update transport stats for selected candidate pair change
                     self.stats.transport.on_selected_candidate_pair_changed(key);
+
+                    self.ctx.event_outs.push_back(TaggedRTCEventInternal {
+                        now,
+                        event: RTCEventInternal::RTCPeerConnectionEvent(
+                            RTCPeerConnectionEvent::OnSelectedCandidatePairChangeEvent(
+                                RTCIceCandidatePair::new(
+                                    RTCIceCandidate::from(&*local),
+                                    RTCIceCandidate::from(&*remote),
+                                ),
+                            ),
+                        ),
+                    });
                 }
                 ::ice::Event::RoleChange(role) => {
                     self.stats.transport.on_ice_role_changed(role.into());

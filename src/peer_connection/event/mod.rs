@@ -148,6 +148,7 @@ use crate::peer_connection::state::ice_connection_state::RTCIceConnectionState;
 use crate::peer_connection::state::ice_gathering_state::RTCIceGatheringState;
 use crate::peer_connection::state::peer_connection_state::RTCPeerConnectionState;
 use crate::peer_connection::state::signaling_state::RTCSignalingState;
+use crate::peer_connection::transport::ice::candidate_pair::RTCIceCandidatePair;
 use srtp::context::Context;
 use std::time::Instant;
 
@@ -378,6 +379,32 @@ pub enum RTCPeerConnectionEvent {
     ///
     /// See [iceconnectionstatechange](https://www.w3.org/TR/webrtc/#event-iceconnectionstatechange)
     OnIceConnectionStateChangeEvent(RTCIceConnectionState),
+
+    /// Fired when ICE selects a candidate pair, or moves to another one.
+    ///
+    /// The event carries the pair that is now in use: the one that RTP, DTLS and SCTP are sent
+    /// on, and that [`RTCIceTransport::get_selected_candidate_pair`] returns. It fires once when
+    /// the first pair is selected, and again whenever the selection changes: when an ICE restart
+    /// selects a pair anew, or when a full controlled agent follows a nomination of a pair with a
+    /// higher priority (RFC 8445, Section 8.1.1).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use rtc::peer_connection::event::RTCPeerConnectionEvent;
+    /// # fn handle_event(event: RTCPeerConnectionEvent) {
+    /// if let RTCPeerConnectionEvent::OnSelectedCandidatePairChangeEvent(pair) = event {
+    ///     println!("ICE now uses {pair}");
+    /// }
+    /// # }
+    /// ```
+    ///
+    /// # Specification
+    ///
+    /// See [selectedcandidatepairchange](https://www.w3.org/TR/webrtc/#dom-rtcicetransport-onselectedcandidatepairchange)
+    ///
+    /// [`RTCIceTransport::get_selected_candidate_pair`]: crate::peer_connection::transport::RTCIceTransport::get_selected_candidate_pair
+    OnSelectedCandidatePairChangeEvent(RTCIceCandidatePair),
 
     /// Fired when the ICE gathering state changes.
     ///
