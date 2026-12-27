@@ -516,6 +516,9 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- `restart_ice` leads to `OnNegotiationNeededEvent`, as W3C webrtc-pc specifies, so an application that makes its
+  offers on that event restarts ICE. A restart whose offer is rolled back or not used is still due: the event
+  comes again, and `create_offer` no longer forgets the restart.
 - A transceiver made for a `recvonly` section of a remote offer is `recvonly`, as RFC 9429 section
   5.10 says, and no longer `sendonly`. Media that the offerer added to the section later was never
   received. Without a track to send, such an offer is now answered `inactive` instead of `sendonly`.

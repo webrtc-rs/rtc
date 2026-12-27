@@ -9,7 +9,7 @@ use crate::peer_connection::handler::interceptor::InterceptorHandlerContext;
 use crate::peer_connection::handler::srtp::SrtpHandlerContext;
 use crate::peer_connection::sdp::{
     DescriptionRole, MediaSection, PopulateSdpParams, add_candidates_to_media_descriptions,
-    get_bundle_group, get_by_mid, get_peer_direction, get_rids, have_data_channel,
+    get_bundle_group, get_by_mid, get_peer_direction, get_rids, have_data_channel, ice_ufrags,
     is_ext_map_allow_mixed_set, rtp_extensions_from_media_description, track_details_from_sdp,
     with_one_transport,
 };
@@ -236,7 +236,7 @@ impl RTCPeerConnection {
             sdp_origin: Origin::default(),
             last_offer: String::new(),
             last_answer: String::new(),
-            ice_restart_requested: None,
+            local_ufrags_to_replace: Vec::new(),
             negotiation_needed_state: NegotiationNeededState::Empty,
             is_negotiation_ongoing: false,
         })
@@ -772,6 +772,12 @@ impl RTCPeerConnection {
                 }
                 self.signaling_state = next_state;
                 let reached_stable = self.signaling_state == RTCSignalingState::Stable;
+                if sd.sdp_type == RTCSdpType::Answer
+                    && let Some(local) = &self.current_local_description
+                    && !ice_ufrags(local).any(|u| self.local_ufrags_to_replace.contains(&u))
+                {
+                    self.local_ufrags_to_replace.clear();
+                }
                 if reached_stable {
                     self.is_negotiation_ongoing = false;
                     // Negotiation has committed: any transceiver that was created while applying
@@ -1759,9 +1765,13 @@ impl RTCPeerConnection {
         }
 
         // To check if negotiation is needed for connection, perform the following checks:
-        // Skip 1, 2 steps
-        // Step 3
+        // Skip step 1
+        // Step 2
+        if !self.local_ufrags_to_replace.is_empty() {
+            return true;
+        }
 
+        // Step 3
         if let Some(local_desc) = &self.current_local_description {
             let len_data_channel = self.data_channels.len();
 
