@@ -1114,10 +1114,13 @@ impl Agent {
         let pair = &mut self.candidate_pairs[pair_index];
         pair.nomination_pending = false;
         pair.nominated = true;
-        let better = self.get_selected_pair().is_none_or(|selected| {
+        let should_select = self.get_selected_pair().is_none_or(|selected| {
+            // The selected pair may have recovered since the last timeout updated the state.
             self.candidate_pairs[pair_index].priority() > self.candidate_pairs[selected].priority()
+                || (self.connection_state == ConnectionState::Disconnected
+                    && self.pair_silence(now, selected) > self.disconnected_timeout)
         });
-        if better || self.connection_state == ConnectionState::Disconnected {
+        if should_select {
             self.set_selected_pair(now, Some(pair_index));
         }
     }
@@ -1267,6 +1270,15 @@ impl Agent {
         None
     }
 
+    /// Only authenticated STUN traffic from the remote candidate establishes liveness.
+    fn pair_silence(&self, now: Instant, pair_index: usize) -> Duration {
+        let remote_index = self.candidate_pairs[pair_index].remote_index;
+        let last_authenticated = self.remote_candidates[remote_index]
+            .last_authenticated
+            .unwrap_or(self.start_time);
+        now.saturating_duration_since(last_authenticated)
+    }
+
     /// Checks if the selected pair is (still) valid.
     /// Note: the caller should hold the agent lock.
     /// Re-evaluates the selected pair's liveness as of `now`.
@@ -1277,17 +1289,7 @@ impl Agent {
         let (valid, disconnected_time) = {
             self.selected_pair.as_ref().map_or_else(
                 || (false, Duration::from_secs(0)),
-                |&pair_index| {
-                    let remote_index = self.candidate_pairs[pair_index].remote_index;
-
-                    // Only authenticated STUN shows that the peer is still there (RFC 7675):
-                    // anything else can be sent by whoever is able to spoof its address.
-                    let last_authenticated = self.remote_candidates[remote_index]
-                        .last_authenticated
-                        .unwrap_or(self.start_time);
-                    let disconnected_time = now.saturating_duration_since(last_authenticated);
-                    (true, disconnected_time)
-                },
+                |&pair_index| (true, self.pair_silence(now, pair_index)),
             )
         };
 

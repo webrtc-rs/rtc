@@ -4446,6 +4446,36 @@ fn test_full_controlled_agent_leaves_a_silent_pair_for_a_nominated_one() -> Resu
     Ok(())
 }
 
+/// The connection state can lag behind the authenticated traffic on the selected pair.
+#[test]
+fn test_lower_nomination_does_not_replace_a_recovered_pair() -> Result<()> {
+    let start = Instant::now();
+    let mut agent = controlled_agent(start, false)?;
+    let (old, new) = ("172.17.0.3:9999", "172.17.0.3:10000");
+    check_from(&mut agent, start, old, true)?;
+    answer_check(&mut agent, start, old)?;
+    set_remote_priority(&mut agent, old, 200);
+
+    let now = start + agent.disconnected_timeout + Duration::from_millis(1);
+    agent.validate_selected_pair(now);
+    assert_eq!(ConnectionState::Disconnected, agent.connection_state);
+    check_from(&mut agent, now, old, false)?;
+    answer_check(&mut agent, now, old)?;
+    // No timeout has run since the original path recovered.
+    assert_eq!(ConnectionState::Disconnected, agent.connection_state);
+    check_from(&mut agent, now, new, true)?;
+    set_remote_priority(&mut agent, new, 100);
+    answer_check(&mut agent, now, new)?;
+
+    assert_eq!(Some(old.parse()?), selected_remote(&agent));
+    assert_eq!(
+        vec![old.parse::<SocketAddr>()?],
+        selection_changes(&mut agent)
+    );
+    agent.close(now)?;
+    Ok(())
+}
+
 /// Sets the remote priority of the pair to `from`, and so the pair's priority.
 fn set_remote_priority(agent: &mut Agent, from: &str, priority: u32) {
     let addr: SocketAddr = from.parse().unwrap();
