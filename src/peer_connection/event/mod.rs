@@ -135,6 +135,7 @@
 //! - **Negotiation**: [`OnNegotiationNeededEvent`](RTCPeerConnectionEvent::OnNegotiationNeededEvent) - Signals need for renegotiation
 //! - **ICE**: [`OnIceCandidateEvent`](RTCPeerConnectionEvent::OnIceCandidateEvent) - New ICE candidate available
 //! - **ICE Error**: [`OnIceCandidateErrorEvent`](RTCPeerConnectionEvent::OnIceCandidateErrorEvent) - ICE gathering error
+//! - **ICE Pair**: [`OnSelectedCandidatePairChangeEvent`](RTCPeerConnectionEvent::OnSelectedCandidatePairChangeEvent) - ICE selected a candidate pair
 //! - **State Changes**: Various state change events for signaling, ICE, and connection
 //! - **Media**: [`OnTrack`](RTCPeerConnectionEvent::OnTrack) - Incoming media track
 //! - **Data**: [`OnDataChannel`](RTCPeerConnectionEvent::OnDataChannel) - Incoming data channel
@@ -180,6 +181,7 @@ pub use track_event::{RTCTrackEvent, RTCTrackEventInit};
 /// - [`OnIceCandidateEvent`](Self::OnIceCandidateEvent) - New ICE candidate discovered
 /// - [`OnIceCandidateErrorEvent`](Self::OnIceCandidateErrorEvent) - Error during ICE gathering
 /// - [`OnIceConnectionStateChangeEvent`](Self::OnIceConnectionStateChangeEvent) - ICE connection state changed
+/// - [`OnSelectedCandidatePairChangeEvent`](Self::OnSelectedCandidatePairChangeEvent) - ICE selected a candidate pair
 /// - [`OnIceGatheringStateChangeEvent`](Self::OnIceGatheringStateChangeEvent) - ICE gathering state changed
 ///
 /// ## State Change Events
@@ -387,6 +389,13 @@ pub enum RTCPeerConnectionEvent {
     /// the first pair is selected, and again whenever the selection changes: when an ICE restart
     /// selects a pair anew, or when a full controlled agent follows a nomination of a pair with a
     /// higher priority (RFC 8445, Section 8.1.1).
+    ///
+    /// It comes before the ICE and peer connection state changes that the selection causes, so the
+    /// pair is known when those report `Connected`.
+    ///
+    /// Losing the pair does not fire it: when ICE fails, restarts or closes,
+    /// [`RTCIceTransport::get_selected_candidate_pair`] returns `None` until a pair is selected
+    /// again, and the state changes tell about that.
     ///
     /// # Examples
     ///

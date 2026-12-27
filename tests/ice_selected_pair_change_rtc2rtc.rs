@@ -10,6 +10,7 @@ use bytes::BytesMut;
 use rtc::data_channel::RTCDataChannelInit;
 use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
+use rtc::peer_connection::state::{RTCIceConnectionState, RTCPeerConnectionState};
 use rtc::peer_connection::transport::{
     CandidateConfig, CandidateHostConfig, RTCIceCandidate, RTCIceCandidateInit, RTCIceCandidatePair,
 };
@@ -60,6 +61,29 @@ fn deliver(to: &mut RTCPeerConnection, now: Instant, local: &str, peer: &str, by
 struct Seen {
     open: usize,
     pairs: Vec<RTCIceCandidatePair>,
+    /// The selections and the changes to a connected state, in the order they were reported.
+    order: Vec<&'static str>,
+}
+
+impl Seen {
+    fn record(&mut self, event: RTCPeerConnectionEvent) {
+        match event {
+            RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(_)) => {
+                self.open += 1;
+            }
+            RTCPeerConnectionEvent::OnSelectedCandidatePairChangeEvent(pair) => {
+                self.pairs.push(pair);
+                self.order.push("pair");
+            }
+            RTCPeerConnectionEvent::OnIceConnectionStateChangeEvent(
+                RTCIceConnectionState::Connected,
+            ) => self.order.push("ice connected"),
+            RTCPeerConnectionEvent::OnConnectionStateChangeEvent(
+                RTCPeerConnectionState::Connected,
+            ) => self.order.push("connected"),
+            _ => {}
+        }
+    }
 }
 
 /// Runs the virtual network until both data channel ends are open (or `end` passes), then keeps
@@ -86,15 +110,7 @@ fn run(
                 let _ = pc.handle_timeout(*now);
             }
             while let Some(event) = pc.poll_event() {
-                match event {
-                    RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(_)) => {
-                        seen[i].open += 1;
-                    }
-                    RTCPeerConnectionEvent::OnSelectedCandidatePairChangeEvent(pair) => {
-                        seen[i].pairs.push(pair);
-                    }
-                    _ => {}
-                }
+                seen[i].record(event);
             }
             while pc.poll_read().is_some() {}
         }
@@ -189,6 +205,33 @@ fn an_ice_restart_reports_the_new_selection() -> Result<()> {
     Ok(())
 }
 
+/// W3C webrtc-pc, "change the selected candidate pair and state": the pair change fires ahead of the
+/// state changes, so an application knows the pair once it is told that it is connected.
+#[test]
+fn the_pair_is_reported_before_the_state_changes() -> Result<()> {
+    let mut now = Instant::now();
+    let (mut offer, mut answer) = connected(now)?;
+    let first = run(&mut offer, &mut answer, &mut now, Duration::from_secs(1));
+    offer.restart_ice();
+    negotiate(&mut offer, &mut answer, now)?;
+    let second = run_until_pairs(&mut offer, &mut answer, &mut now);
+
+    for (when, seen) in [("first selection", first), ("ICE restart", second)] {
+        for (i, s) in seen.iter().enumerate() {
+            assert_eq!(
+                s.order.first(),
+                Some(&"pair"),
+                "{when}, peer {i}: {:?}",
+                s.order
+            );
+            for state in ["ice connected", "connected"] {
+                assert!(s.order.contains(&state), "{when}, peer {i}: {:?}", s.order);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Like `run`, but waits for a pair event rather than for an open data channel (the channel
 /// stays open across the restart).
 fn run_until_pairs(
@@ -211,9 +254,7 @@ fn run_until_pairs(
                 let _ = pc.handle_timeout(*now);
             }
             while let Some(event) = pc.poll_event() {
-                if let RTCPeerConnectionEvent::OnSelectedCandidatePairChangeEvent(pair) = event {
-                    seen[i].pairs.push(pair);
-                }
+                seen[i].record(event);
             }
             while pc.poll_read().is_some() {}
         }
