@@ -1143,9 +1143,8 @@ impl Agent {
             self.candidate_pairs[pair_index].nominated = true;
             self.selected_pair = Some(pair_index);
 
-            self.update_connection_state(now, ConnectionState::Connected);
-
-            // Notify when the selected pair changes
+            // Notify when the selected pair changes, before the state: W3C webrtc-pc fires
+            // `selectedcandidatepairchange` ahead of the state changes that come with it.
             let candidate_pair = &self.candidate_pairs[pair_index];
             self.event_outs.push_back(TaggedEvent {
                 now,
@@ -1154,6 +1153,7 @@ impl Agent {
                     Box::new(self.remote_candidates[candidate_pair.remote_index].clone()),
                 ),
             });
+            self.update_connection_state(now, ConnectionState::Connected);
             self.sped_pair_selected(now);
         } else {
             self.selected_pair = None;

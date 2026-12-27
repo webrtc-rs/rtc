@@ -135,6 +135,7 @@
 //! - **Negotiation**: [`OnNegotiationNeededEvent`](RTCPeerConnectionEvent::OnNegotiationNeededEvent) - Signals need for renegotiation
 //! - **ICE**: [`OnIceCandidateEvent`](RTCPeerConnectionEvent::OnIceCandidateEvent) - New ICE candidate available
 //! - **ICE Error**: [`OnIceCandidateErrorEvent`](RTCPeerConnectionEvent::OnIceCandidateErrorEvent) - ICE gathering error
+//! - **ICE Pair**: [`OnSelectedCandidatePairChangeEvent`](RTCPeerConnectionEvent::OnSelectedCandidatePairChangeEvent) - ICE selected a candidate pair
 //! - **State Changes**: Various state change events for signaling, ICE, and connection
 //! - **Media**: [`OnTrack`](RTCPeerConnectionEvent::OnTrack) - Incoming media track
 //! - **Data**: [`OnDataChannel`](RTCPeerConnectionEvent::OnDataChannel) - Incoming data channel
@@ -148,6 +149,7 @@ use crate::peer_connection::state::ice_connection_state::RTCIceConnectionState;
 use crate::peer_connection::state::ice_gathering_state::RTCIceGatheringState;
 use crate::peer_connection::state::peer_connection_state::RTCPeerConnectionState;
 use crate::peer_connection::state::signaling_state::RTCSignalingState;
+use crate::peer_connection::transport::ice::candidate_pair::RTCIceCandidatePair;
 use srtp::context::Context;
 use std::time::Instant;
 
@@ -179,6 +181,7 @@ pub use track_event::{RTCTrackEvent, RTCTrackEventInit};
 /// - [`OnIceCandidateEvent`](Self::OnIceCandidateEvent) - New ICE candidate discovered
 /// - [`OnIceCandidateErrorEvent`](Self::OnIceCandidateErrorEvent) - Error during ICE gathering
 /// - [`OnIceConnectionStateChangeEvent`](Self::OnIceConnectionStateChangeEvent) - ICE connection state changed
+/// - [`OnSelectedCandidatePairChangeEvent`](Self::OnSelectedCandidatePairChangeEvent) - ICE selected a candidate pair
 /// - [`OnIceGatheringStateChangeEvent`](Self::OnIceGatheringStateChangeEvent) - ICE gathering state changed
 ///
 /// ## State Change Events
@@ -378,6 +381,39 @@ pub enum RTCPeerConnectionEvent {
     ///
     /// See [iceconnectionstatechange](https://www.w3.org/TR/webrtc/#event-iceconnectionstatechange)
     OnIceConnectionStateChangeEvent(RTCIceConnectionState),
+
+    /// Fired when ICE selects a candidate pair, or moves to another one.
+    ///
+    /// The event carries the pair that is now in use: the one that RTP, DTLS and SCTP are sent
+    /// on, and that [`RTCIceTransport::get_selected_candidate_pair`] returns. It fires once when
+    /// the first pair is selected, and again whenever the selection changes: when an ICE restart
+    /// selects a pair anew, or when a full controlled agent follows a nomination of a pair with a
+    /// higher priority (RFC 8445, Section 8.1.1).
+    ///
+    /// It comes before the ICE and peer connection state changes that the selection causes, so the
+    /// pair is known when those report `Connected`.
+    ///
+    /// Losing the pair does not fire it: when ICE fails, restarts or closes,
+    /// [`RTCIceTransport::get_selected_candidate_pair`] returns `None` until a pair is selected
+    /// again, and the state changes tell about that.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use rtc::peer_connection::event::RTCPeerConnectionEvent;
+    /// # fn handle_event(event: RTCPeerConnectionEvent) {
+    /// if let RTCPeerConnectionEvent::OnSelectedCandidatePairChangeEvent(pair) = event {
+    ///     println!("ICE now uses {pair}");
+    /// }
+    /// # }
+    /// ```
+    ///
+    /// # Specification
+    ///
+    /// See [selectedcandidatepairchange](https://www.w3.org/TR/webrtc/#dom-rtcicetransport-onselectedcandidatepairchange)
+    ///
+    /// [`RTCIceTransport::get_selected_candidate_pair`]: crate::peer_connection::transport::RTCIceTransport::get_selected_candidate_pair
+    OnSelectedCandidatePairChangeEvent(RTCIceCandidatePair),
 
     /// Fired when the ICE gathering state changes.
     ///

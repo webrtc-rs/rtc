@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `RTCPeerConnectionEvent::OnSelectedCandidatePairChangeEvent` carries the candidate pair that ICE selected,
+  and fires again when the selection moves, as `selectedcandidatepairchange` does
+  ([#494](https://github.com/webrtc-rs/rtc/issues/494)).
 - `Depacketizer::finish_sample` fails if the last fragment of a unit is missing, and clears what is left of
   it ([#371](https://github.com/webrtc-rs/rtc/issues/371)). `H264Packet`, `H265Packet` and
   `Av1Depacketizer` implement it, and `SampleBuilder` calls it after each sample. By default it does
