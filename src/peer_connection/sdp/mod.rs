@@ -1499,6 +1499,17 @@ fn parse_fingerprints(attributes: &[Attribute]) -> Result<Vec<RTCDtlsFingerprint
     Ok(fingerprints)
 }
 
+/// The username fragments of all ICE credentials in a description.
+pub(crate) fn ice_ufrags(desc: &RTCSessionDescription) -> impl Iterator<Item = String> + '_ {
+    desc.parsed.iter().flat_map(|parsed| {
+        let of_session = parsed.attribute("ice-ufrag").cloned();
+        let of_sections = (parsed.media_descriptions.iter())
+            .filter_map(|media| media.attribute("ice-ufrag").flatten())
+            .map(str::to_owned);
+        of_session.into_iter().chain(of_sections)
+    })
+}
+
 /// The ICE credentials and candidates of the transport.
 ///
 /// Those at session level are only for the sections without their own (RFC 8839 section 5.4), and in

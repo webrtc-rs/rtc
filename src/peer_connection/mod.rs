@@ -268,8 +268,8 @@ use crate::peer_connection::sdp::session_description::RTCSessionDescription;
 use crate::peer_connection::sdp::{
     DescriptionRole, extract_fingerprints, extract_ice_details, get_application_media,
     get_application_media_section_max_message_size, get_application_media_section_sctp_port,
-    get_mid_value, get_peer_direction, has_ice_trickle_option, is_lite_set, sdp_type::RTCSdpType,
-    update_sdp_origin,
+    get_mid_value, get_peer_direction, has_ice_trickle_option, ice_ufrags, is_lite_set,
+    sdp_type::RTCSdpType, update_sdp_origin,
 };
 use crate::peer_connection::state::RTCIceGatheringState;
 use crate::peer_connection::state::ice_connection_state::RTCIceConnectionState;
@@ -748,7 +748,9 @@ pub struct RTCPeerConnection {
     last_offer: String,
     last_answer: String,
 
-    ice_restart_requested: Option<RTCOfferOptions>,
+    /// The `[[LocalIceCredentialsToReplace]]` of W3C webrtc-pc, by their username fragments: those
+    /// that were in use at `restart_ice`, until an answer completes a description without them.
+    local_ufrags_to_replace: Vec<String>,
     negotiation_needed_state: NegotiationNeededState,
     is_negotiation_ongoing: bool,
 }
@@ -788,10 +790,12 @@ impl RTCPeerConnection {
         // Staging, not restarting: the offer must advertise fresh ICE credentials, but JSEP
         // requires `createOffer` to be free of side effects, and inbound STUN is still being
         // validated against the current ufrag/pwd. `set_local_description` applies the restart.
-        let is_ice_restart_requested = self
-            .ice_restart_requested
-            .as_ref()
-            .is_some_and(|options| options.ice_restart)
+        // One that `restart_ice` asked for is made once, and later offers go on with it.
+        let local_ufrag = self
+            .ice_transport()
+            .get_local_parameters()?
+            .username_fragment;
+        let is_ice_restart_requested = self.local_ufrags_to_replace.contains(&local_ufrag)
             || options.take().is_some_and(|options| options.ice_restart);
 
         // On an initial offer it has no effect (RFC 9429 section 5.2.3.1).
@@ -799,7 +803,6 @@ impl RTCPeerConnection {
             let credentials = self.ice_restart_credentials()?;
             self.stage_ice_restart(credentials)?;
         }
-        self.ice_restart_requested = None;
 
         // include unmatched local transceivers
         // update the greater mid if the remote description provides a greater one
@@ -1784,11 +1787,23 @@ impl RTCPeerConnection {
     /// will restart ICE. This is useful when network conditions change or the connection
     /// fails.
     ///
+    /// [`RTCPeerConnectionEvent::OnNegotiationNeededEvent`] asks for that offer, once the signaling
+    /// state is stable, unless a negotiation is due already. It comes again if a negotiation ends
+    /// without the restart.
+    ///
     /// # Specification
     ///
     /// See [restartIce](https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-restartice)
     pub fn restart_ice(&mut self) {
-        self.ice_restart_requested = Some(RTCOfferOptions { ice_restart: true });
+        self.local_ufrags_to_replace = [
+            &self.current_local_description,
+            &self.pending_local_description,
+        ]
+        .into_iter()
+        .flatten()
+        .flat_map(ice_ufrags)
+        .collect();
+        self.trigger_negotiation_needed();
     }
 
     /// Returns the current configuration of this peer connection.
