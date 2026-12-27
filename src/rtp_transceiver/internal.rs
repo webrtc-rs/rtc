@@ -56,6 +56,10 @@ pub(crate) struct RTCRtpTransceiverInternal {
     /// The codecs of the local offers of this section, the last of each payload type: those must not
     /// stand for another codec later (RFC 3264 section 8.3.2).
     offered_codecs: Vec<RTCRtpCodecParameters>,
+    /// What this side's last local description of the section said each payload type means, as it
+    /// is written there: a re-offer keeps those meanings, also where the remote side has since
+    /// described the same payload types with fmtp lines of its own.
+    said_codecs: Vec<RTCRtpCodecParameters>,
     /// The codecs the sender and the receiver use: as negotiated, or as preferred before that.
     current_codecs: Vec<RTCRtpCodecParameters>,
 
@@ -126,6 +130,7 @@ impl RTCRtpTransceiverInternal {
             preferred_by_application: false,
             remote_codecs: None,
             offered_codecs: vec![],
+            said_codecs: vec![],
             current_codecs: vec![],
             codecs_from_remote: false,
             codecs_before_offer: None,
@@ -404,13 +409,14 @@ impl RTCRtpTransceiverInternal {
         let section = self.supported_remote_codecs(media_engine);
         match (role, section) {
             (DescriptionRole::Answer, Some(offered)) => {
-                codec_preferences::answer(&wanted, &offered)
+                codec_preferences::answer(&wanted, &offered, &self.said_codecs)
             }
             (_, section) => codec_preferences::offer(
                 &wanted,
                 &OfferContext {
                     section: &section.unwrap_or_default(),
                     offered: &self.earlier_offered_codecs(),
+                    said: &self.said_codecs,
                     negotiated: media_engine.negotiated_codecs_by_kind(self.kind()),
                     other_sections,
                     other_kinds: &media_engine.payload_types_of_other_kinds(self.kind()),
@@ -448,12 +454,13 @@ impl RTCRtpTransceiverInternal {
         if !self.chooses_codecs() {
             return wanted;
         }
-        let mut fixed = codec_preferences::unchanged(&wanted, &self.offered_codecs);
+        let mut fixed =
+            codec_preferences::unchanged(&wanted, &self.offered_codecs, &self.said_codecs);
         if fixed.is_empty() {
             let section = self
                 .supported_remote_codecs(media_engine)
                 .unwrap_or_default();
-            fixed = codec_preferences::unchanged(&wanted, &section);
+            fixed = codec_preferences::unchanged(&wanted, &section, &self.said_codecs);
         }
         fixed
     }
@@ -461,7 +468,11 @@ impl RTCRtpTransceiverInternal {
     /// Remembers the codecs of a local offer of this section. One the application edited so that it
     /// cannot be read is left alone.
     pub(crate) fn add_offered_codecs(&mut self, media: &MediaDescription) {
-        for codec in codecs_from_media_description(media).unwrap_or_default() {
+        let Ok(codecs) = codecs_from_media_description(media) else {
+            return;
+        };
+        self.said_codecs = codecs.clone();
+        for codec in codecs {
             let payload_type = codec.payload_type;
             self.offered_codecs
                 .retain(|offered| offered.payload_type != payload_type);
@@ -472,7 +483,11 @@ impl RTCRtpTransceiverInternal {
     /// Takes over how a local answer describes the codecs in use, on which the sections of a BUNDLE
     /// group had to agree.
     pub(crate) fn apply_answered_codecs(&mut self, media: &MediaDescription) {
-        let answered = codecs_from_media_description(media).unwrap_or_default();
+        let parsed = codecs_from_media_description(media);
+        if let Ok(answered) = &parsed {
+            self.said_codecs = answered.clone();
+        }
+        let answered = parsed.unwrap_or_default();
         let mut current = self.current_codecs.clone();
         for codec in &mut current {
             if let Some(answered) = answered.iter().find(|answered| {
@@ -550,6 +565,7 @@ impl RTCRtpTransceiverInternal {
         self.preferred_by_application = false;
         self.remote_codecs = None;
         self.offered_codecs.clear();
+        self.said_codecs.clear();
         self.current_codecs.clear();
         self.codecs_from_remote = false;
         self.codecs_before_offer = None;
@@ -588,6 +604,7 @@ impl RTCRtpTransceiverInternal {
         self.may_send = None;
         self.remote_codecs = None;
         self.offered_codecs.clear();
+        self.said_codecs.clear();
         self.codecs_before_offer = None;
         if self.preferred_by_application || self.codecs_from_remote {
             self.codecs_from_remote = false;
@@ -669,7 +686,7 @@ impl RTCRtpTransceiverInternal {
         // An answer already is what remains of the preferences that were offered.
         let current = match role {
             DescriptionRole::Offer => {
-                codec_preferences::answer(&self.preferred_codecs, &remote_codecs)
+                codec_preferences::answer(&self.preferred_codecs, &remote_codecs, &self.said_codecs)
             }
             DescriptionRole::Answer => remote_codecs,
         };

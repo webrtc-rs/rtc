@@ -531,9 +531,12 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
   stopped at the first compatible entry, so the answer described a payload type with format
   parameters the offer did not associate with it, and a codec preference took the payload type of
   a registered entry that describes a different format. Within each matching tier, a codec whose
-  fmtp line is identical to the preference's is now preferred. An answer's fmtp may still
-  legitimately differ from the offer's — for opus it describes the answerer's own receive
-  capabilities — so the identical line is only preferred when there is one.
+  fmtp line is identical to the preference's is now preferred, and answering and offering keep
+  each payload type meaning what this side's last local description of the section said it does
+  — the remote's section describes payload types with the remote's own fmtp lines, which need
+  not be what this side used. An answer's fmtp may still legitimately differ from the offer's —
+  for opus it describes the answerer's own receive capabilities — so the identical line is only
+  preferred when there is one.
 - `restart_ice` leads to `OnNegotiationNeededEvent`, as W3C webrtc-pc specifies, so an application that makes its
   offers on that event restarts ICE. A restart whose offer is rolled back or not used is still due: the event
   comes again, and `create_offer` no longer forgets the restart.

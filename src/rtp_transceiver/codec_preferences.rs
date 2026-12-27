@@ -55,6 +55,7 @@ pub(crate) fn resolve(
         registered,
         &[Closeness::Exact, Closeness::Format, Closeness::Family],
         false,
+        &[],
     );
     // The payload types RTX and RED name the codecs by.
     let names: Vec<Option<PayloadType>> = codecs
@@ -137,6 +138,10 @@ pub(crate) struct OfferContext<'a> {
     /// The codecs of earlier offers of the same section, without payload types that the remote side
     /// has for others.
     pub(crate) offered: &'a [RTCRtpCodecParameters],
+    /// What this side's last local description of the section said each payload type means,
+    /// unfiltered: `offered` leaves out what the remote side has since described, which is
+    /// exactly what a re-offer has to keep to.
+    pub(crate) said: &'a [RTCRtpCodecParameters],
     /// The negotiated codecs of all sections of this kind.
     pub(crate) negotiated: &'a [RTCRtpCodecParameters],
     /// The codecs of the other sections that have their payload types already.
@@ -229,24 +234,27 @@ pub(crate) fn offer(
                             && !has_payload_type(&known[..k], codec.payload_type)
                             && fits(&payload_types, i, codec.payload_type)
                     };
-                    let candidates: Vec<&RTCRtpCodecParameters> =
-                        codecs.iter().filter(|codec| is_candidate(codec)).collect();
-                    // Within the tier, a codec whose fmtp line is equal to the preference's beats
-                    // one that merely matches: the preference lands on its own variant, not on
-                    // the first compatible one, which may be another preference's. A tier stays a
-                    // tier: a lower preference can only take what no higher one took at this
-                    // tier, so a payload type does not change what it means for a more preferred
-                    // codec (RFC 3264 section 8.3.2). RTX and RED are identified by the payload
-                    // types they name, not by their fmtp line.
+                    // Within the tier, prefer what this side last said the payload type means,
+                    // then an equal fmtp line, then a mere match, each first of its kind: the
+                    // remote side spells the same formats with fmtp lines of its own, so what
+                    // this side's last local description said decides first. A tier stays a tier:
+                    // a lower preference can only take what no higher one took at this tier, so a
+                    // payload type does not change what it means for a more preferred codec (RFC
+                    // 3264 section 8.3.2). RTX and RED are identified by the payload types they
+                    // name, not by their fmtp line.
                     let found =
                         if is_rtx(&preferences[i]) || is_audio_red(&preferences[i].rtp_codec) {
-                            candidates.first().copied()
+                            codecs.iter().find(|codec| is_candidate(codec))
                         } else {
-                            candidates
-                                .iter()
-                                .find(|codec| equal_fmtp(&preferences[i], codec))
-                                .or_else(|| candidates.first())
-                                .copied()
+                            pick_within_tier(
+                                &preferences[i],
+                                codecs
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, codec)| is_candidate(codec)),
+                                context.said,
+                            )
+                            .map(|(_, codec)| codec)
                         };
                     payload_types[i] = found.map(|codec| codec.payload_type);
                 }
@@ -290,13 +298,16 @@ pub(crate) fn offer(
 
 /// The preferred codecs that `described` ones, earlier offered or last described by the remote side
 /// in this section, have the payload types of without any difference. An offer does not have to
-/// change these.
+/// change these. `said` is what this side's last local description of the section said each
+/// payload type means, so that what is kept agrees with what a re-offer keeps.
 pub(crate) fn unchanged(
     preferences: &[RTCRtpCodecParameters],
     described: &[RTCRtpCodecParameters],
+    said: &[RTCRtpCodecParameters],
 ) -> Vec<RTCRtpCodecParameters> {
     let context = OfferContext {
         section: described,
+        said,
         ..Default::default()
     };
     let mut codecs = offer(preferences, &context);
@@ -415,16 +426,20 @@ pub(crate) fn supported(
 /// parameters the preferences have, with the offer's payload types and the RTCP feedback both
 /// have. Nothing is added to them: an application that leaves RTX, RED or FEC out does not get it.
 /// An RTX codec whose primary codec is not in the result is left out, and without any media codec
-/// the result is empty.
+/// the result is empty. `said` is what this side's last local description of the section said each
+/// payload type means, so that answering a re-offer keeps what it said where the remote side
+/// spells the same formats differently.
 pub(crate) fn answer(
     preferences: &[RTCRtpCodecParameters],
     offered: &[RTCRtpCodecParameters],
+    said: &[RTCRtpCodecParameters],
 ) -> Vec<RTCRtpCodecParameters> {
     let matches = find_matches(
         preferences,
         offered,
         &[Closeness::Exact, Closeness::Format],
         true,
+        said,
     );
 
     let mut codecs: Vec<RTCRtpCodecParameters> = vec![];
@@ -497,12 +512,14 @@ pub(crate) fn answer(
 
 /// The index of the codec in `available` that each preference matches, the closest first. RTX
 /// codecs match none: they go with their primary codec. If `once`, one codec is matched by only
-/// one preference.
+/// one preference. `said` is what this side's last local description said each payload type
+/// means, which beats even an equal fmtp line, as it does in an offer.
 fn find_matches(
     preferences: &[RTCRtpCodecParameters],
     available: &[RTCRtpCodecParameters],
     closenesses: &[Closeness],
     once: bool,
+    said: &[RTCRtpCodecParameters],
 ) -> Vec<Option<usize>> {
     let mut matches: Vec<Option<usize>> = vec![None; preferences.len()];
     for closeness in closenesses {
@@ -522,13 +539,12 @@ fn find_matches(
                     && !is_audio_red(&codec.rtp_codec)
                     && is_match(&preferences[i], codec, *closeness)
             };
-            // Within the tier, a candidate whose fmtp line is equal to the preference's beats one
-            // that merely matches: when several codecs of one family match, the preference lands
-            // on its own variant, not on the first compatible one, which may be another
-            // preference's.
-            matches[i] = (0..available.len())
-                .find(|&j| matches_tier(j) && equal_fmtp(&preferences[i], &available[j]))
-                .or_else(|| (0..available.len()).find(|&j| matches_tier(j)));
+            matches[i] = pick_within_tier(
+                &preferences[i],
+                (0..available.len()).filter_map(|j| matches_tier(j).then_some((j, &available[j]))),
+                said,
+            )
+            .map(|(index, _)| index);
         }
     }
     matches
@@ -627,6 +643,50 @@ fn is_match(
 fn equal_fmtp(a: &RTCRtpCodecParameters, b: &RTCRtpCodecParameters) -> bool {
     let (a, b) = (&a.rtp_codec, &b.rtp_codec);
     fmtp::parse(&a.mime_type, &a.sdp_fmtp_line).equal(&*fmtp::parse(&b.mime_type, &b.sdp_fmtp_line))
+}
+
+/// Whether this side's last local description described the candidate's payload type with the
+/// preference's fmtp line.
+fn said_equal(
+    preference: &RTCRtpCodecParameters,
+    candidate: &RTCRtpCodecParameters,
+    said: &[RTCRtpCodecParameters],
+) -> bool {
+    said.iter()
+        .find(|codec| codec.payload_type == candidate.payload_type)
+        .is_some_and(|said| equal_fmtp(preference, said))
+}
+
+/// Within a matching tier, the first candidate that this side last said the payload type means —
+/// the last local description described it with the preference's fmtp line — then the first whose
+/// fmtp line is equal to the preference's, then the first that merely matches. The pairs carry
+/// each candidate's index in the caller's slice; the best one's comes back.
+fn pick_within_tier<'a>(
+    preference: &RTCRtpCodecParameters,
+    candidates: impl Iterator<Item = (usize, &'a RTCRtpCodecParameters)>,
+    said: &[RTCRtpCodecParameters],
+) -> Option<(usize, &'a RTCRtpCodecParameters)> {
+    let mut best: Option<(u8, usize, &'a RTCRtpCodecParameters)> = None;
+    for (index, candidate) in candidates {
+        let score = if said_equal(preference, candidate, said) {
+            0
+        } else if equal_fmtp(preference, candidate) {
+            1
+        } else {
+            2
+        };
+        if best
+            .as_ref()
+            .map_or(true, |(best_score, _, _)| score < *best_score)
+        {
+            best = Some((score, index, candidate));
+            if score == 0 {
+                // No candidate beats one this side said the payload type means.
+                break;
+            }
+        }
+    }
+    best.map(|(_, index, candidate)| (index, candidate))
 }
 
 /// Whether two codecs are the same media format: the parameters that identify its configuration,
@@ -978,7 +1038,7 @@ mod codec_preferences_test {
         let expected = [("video/VP8", 96, "")];
         let codecs = resolve(&preferences, &registered(), &[]).unwrap();
         assert_eq!(summary(&codecs), expected);
-        assert_eq!(summary(&answer(&preferences, &registered())), expected);
+        assert_eq!(summary(&answer(&preferences, &registered(), &[])), expected);
     }
 
     #[test]
@@ -995,7 +1055,7 @@ mod codec_preferences_test {
             codec("video/flexfec-03", 118, "repair-window=10000000", &[]),
         ];
         assert_eq!(
-            summary(&answer(&preferences, &offered)),
+            summary(&answer(&preferences, &offered, &[])),
             [
                 ("video/VP8", 120, "x-custom=1"),
                 ("video/rtx", 121, "apt=120"),
@@ -1015,11 +1075,11 @@ mod codec_preferences_test {
             codec("video/rtx", 121, "apt=120", &[]),
         ];
         let expected = [("video/VP8", 120, ""), ("video/rtx", 121, "apt=120")];
-        assert_eq!(summary(&answer(&preferences, &offered)), expected);
+        assert_eq!(summary(&answer(&preferences, &offered, &[])), expected);
         // With two in the offer, both are.
         offered.push(codec("video/rtx", 122, "apt=120", &[]));
         assert_eq!(
-            summary(&answer(&preferences, &offered)),
+            summary(&answer(&preferences, &offered, &[])),
             [expected[0], expected[1], ("video/rtx", 122, "apt=120")]
         );
     }
@@ -1067,7 +1127,7 @@ mod codec_preferences_test {
             opus(111, "minptime=10;useinbandfec=1"),
         ];
         assert_eq!(
-            summary(&answer(&preferences, &offered)),
+            summary(&answer(&preferences, &offered, &[])),
             [
                 ("audio/opus", 111, "minptime=10;useinbandfec=1"),
                 ("audio/opus", 100, "minptime=10"),
@@ -1082,7 +1142,7 @@ mod codec_preferences_test {
         let preferences = [events(110, "0-15"), events(113, "0-16")];
         let offered = [events(101, "0-16"), events(100, "0-15")];
         assert_eq!(
-            summary(&answer(&preferences, &offered)),
+            summary(&answer(&preferences, &offered, &[])),
             [
                 ("audio/telephone-event", 100, "0-15"),
                 ("audio/telephone-event", 101, "0-16"),
@@ -1122,7 +1182,7 @@ mod codec_preferences_test {
             opus_with_case(111, "minptime=10;useinbandfec=1"),
         ];
         assert_eq!(
-            summary(&answer(&preferences, &offered)),
+            summary(&answer(&preferences, &offered, &[])),
             [
                 ("audio/opus", 111, "minptime=10;useinbandfec=1"),
                 ("audio/opus", 100, "minptime=10"),
@@ -1138,7 +1198,7 @@ mod codec_preferences_test {
         let preferences = [generic(111, "mode=Wideband")];
         let offered = [generic(109, "mode=wideband")];
         assert_eq!(
-            summary(&answer(&preferences, &offered)),
+            summary(&answer(&preferences, &offered, &[])),
             [("audio/foo", 109, "mode=Wideband")]
         );
     }
@@ -1167,6 +1227,111 @@ mod codec_preferences_test {
     }
 
     #[test]
+    fn a_reoffer_keeps_each_preferences_payload_type() {
+        // Two preferences whose fmtp lines are mutually compatible. The remote section describes
+        // both their payload types with one of the two fmtp lines — the remote writes its own
+        // fmtp lines into its answer, and a Chrome-style one puts the fec line on every opus
+        // payload type — in either order. A payload type must keep its meaning within a session
+        // (RFC 3264 section 8.3.2): each preference keeps the payload type that this side's last
+        // local description of the section described it with, the fec one 111 and the plain one
+        // 100.
+        let preferences = [
+            opus(111, "minptime=10;useinbandfec=1"),
+            opus(100, "minptime=10"),
+        ];
+        let said = [
+            opus(111, "minptime=10;useinbandfec=1"),
+            opus(100, "minptime=10"),
+        ];
+        for section in [
+            [opus(111, "minptime=10"), opus(100, "minptime=10")],
+            [opus(100, "minptime=10"), opus(111, "minptime=10")],
+            [
+                opus(111, "minptime=10;useinbandfec=1"),
+                opus(100, "minptime=10;useinbandfec=1"),
+            ],
+            [
+                opus(100, "minptime=10;useinbandfec=1"),
+                opus(111, "minptime=10;useinbandfec=1"),
+            ],
+        ] {
+            let context = OfferContext {
+                section: &section,
+                said: &said,
+                ..Default::default()
+            };
+            assert_eq!(
+                summary(&offer(&preferences, &context)),
+                [
+                    ("audio/opus", 111, "minptime=10;useinbandfec=1"),
+                    ("audio/opus", 100, "minptime=10"),
+                ]
+            );
+        }
+        // The negotiated codecs of the section come from remote descriptions too, so what this
+        // side said decides for them as well, where the remote section is silent.
+        let context = OfferContext {
+            said: &said,
+            negotiated: &[
+                opus(100, "minptime=10;useinbandfec=1"),
+                opus(111, "minptime=10;useinbandfec=1"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            summary(&offer(&preferences, &context)),
+            [
+                ("audio/opus", 111, "minptime=10;useinbandfec=1"),
+                ("audio/opus", 100, "minptime=10"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_answer_keeps_the_fmtp_of_the_highest_preference_for_one_offered_variant() {
+        // The fec preference is the more preferred one, but only the plain variant is offered, to
+        // which both match. An answer's fmtp describes the answerer's own receive capabilities, so
+        // the preference's parameters are legitimate on the offered payload type: the highest
+        // preference takes it, not the lower one that spells the offered fmtp line identically.
+        let preferences = [
+            opus(111, "minptime=10;useinbandfec=1"),
+            opus(100, "minptime=10"),
+        ];
+        let offered = [opus(109, "minptime=10")];
+        assert_eq!(
+            summary(&answer(&preferences, &offered, &[])),
+            [("audio/opus", 109, "minptime=10;useinbandfec=1")]
+        );
+    }
+
+    #[test]
+    fn an_answer_keeps_what_the_last_answer_said() {
+        // The remote re-offers the two fmtp-compatible variants Chrome-style: the fec line on
+        // every opus payload type, 100 listed ahead of 111. The answer keeps what this side's
+        // last answer said each payload type means — 111 fec and 100 plain — although the remote
+        // section spells fec on both, 100 first.
+        let preferences = [
+            opus(111, "minptime=10;useinbandfec=1"),
+            opus(100, "minptime=10"),
+        ];
+        let said = [
+            opus(111, "minptime=10;useinbandfec=1"),
+            opus(100, "minptime=10"),
+        ];
+        let offered = [
+            opus(100, "minptime=10;useinbandfec=1"),
+            opus(111, "minptime=10;useinbandfec=1"),
+        ];
+        assert_eq!(
+            summary(&answer(&preferences, &offered, &said)),
+            [
+                ("audio/opus", 111, "minptime=10;useinbandfec=1"),
+                ("audio/opus", 100, "minptime=10"),
+            ]
+        );
+    }
+
+    #[test]
     fn an_answer_does_not_claim_a_profile_that_was_not_offered() {
         let baseline = "packetization-mode=1;profile-level-id=42e01f";
         let high = "packetization-mode=1;profile-level-id=640032";
@@ -1179,11 +1344,11 @@ mod codec_preferences_test {
             codec("video/VP8", 120, "", &[]),
         ];
         assert_eq!(
-            summary(&answer(&preferences, &offered)),
+            summary(&answer(&preferences, &offered, &[])),
             [("video/VP8", 120, "")]
         );
         // Nor if there is nothing else in common: the section is then rejected.
-        assert!(answer(&preferences[..1], &offered).is_empty());
+        assert!(answer(&preferences[..1], &offered, &[]).is_empty());
     }
 
     #[test]
@@ -1247,7 +1412,7 @@ mod codec_preferences_test {
         let answered = |mime_type, preferred: &str, offered: &str| {
             let preferences = [codec(mime_type, 1, preferred, &[])];
             let offered = [codec(mime_type, 2, offered, &[])];
-            let codecs = answer(&preferences, &offered);
+            let codecs = answer(&preferences, &offered, &[]);
             assert_eq!(codecs.len(), 1);
             codecs[0].rtp_codec.sdp_fmtp_line.clone()
         };
@@ -1312,7 +1477,7 @@ mod codec_preferences_test {
             codec("audio/red", 64, "109/109", &[]),
         ];
         assert_eq!(
-            summary(&answer(&preferences, &offered)),
+            summary(&answer(&preferences, &offered, &[])),
             [
                 ("audio/opus", 109, "minptime=20;sprop-stereo=1"),
                 ("audio/red", 64, "109/109"),
@@ -1551,8 +1716,8 @@ mod codec_preferences_test {
         assert_eq!(offered(&section, &moved, &section), [98, 99]);
 
         // Only what is described just like that is unchanged.
-        assert!(unchanged(&preferences[..1], &section).is_empty());
-        assert_eq!(unchanged(&section, &section), section);
+        assert!(unchanged(&preferences[..1], &section, &[]).is_empty());
+        assert_eq!(unchanged(&section, &section, &[]), section);
     }
 
     #[test]
@@ -1719,7 +1884,7 @@ mod codec_preferences_test {
             "repair-window=10000000",
             &[],
         )];
-        assert!(answer(&preferences, &registered()).is_empty());
+        assert!(answer(&preferences, &registered(), &[]).is_empty());
     }
 
     #[test]

@@ -266,3 +266,114 @@ fn answer_keeps_each_offered_variants_fmtp_for_dtmf_fmtp_ranges() {
         "each offered variant keeps the fmtp it had in the offer, on its own payload type"
     );
 }
+
+/// Rewrites a description the way Chrome writes its own: it lists the plain variant's payload type
+/// ahead of the fec one's and spells its own fmtp line — the fec line — on every opus payload
+/// type.
+fn chrome_style(sdp: &str) -> String {
+    let reordered = sdp.replace("UDP/TLS/RTP/SAVPF 111 100", "UDP/TLS/RTP/SAVPF 100 111");
+    assert_ne!(
+        reordered, sdp,
+        "the description should list payload type 111 ahead of 100"
+    );
+    let with_fec = reordered.replace(
+        "a=fmtp:100 minptime=10\r\n",
+        "a=fmtp:100 minptime=10;useinbandfec=1\r\n",
+    );
+    assert_ne!(
+        with_fec, reordered,
+        "the answer should carry a plain fmtp line for payload type 100"
+    );
+    with_fec
+}
+
+#[test]
+fn a_reoffer_keeps_what_the_last_local_description_said_payload_types_mean() {
+    // Two peers that register and prefer the same two fmtp-compatible opus variants. The answerer
+    // writes its own fmtp lines into its answer — Chrome-style, the fec line on every opus
+    // payload type, 100 listed ahead of 111 — so the remote section describes both payload types
+    // with a fmtp line the offerer never used for 100. A payload type must keep its meaning
+    // within a session (RFC 3264 section 8.3.2): what is answered and re-offered keeps 111 fec
+    // and 100 plain, as each side's own last description said.
+    let registered = [
+        audio_codec(MIME_TYPE_OPUS, 111, 48000, "minptime=10;useinbandfec=1"),
+        audio_codec(MIME_TYPE_OPUS, 100, 48000, "minptime=10"),
+    ];
+    let mut offerer = answerer_with(&registered);
+    answerer_preferring(&mut offerer, &registered);
+    let mut answerer = answerer_with(&registered);
+    answerer_preferring(&mut answerer, &registered);
+
+    let offer = offerer.create_offer(None).expect("offer").sdp;
+    offerer
+        .set_local_description(
+            Instant::now(),
+            RTCSessionDescription::offer(offer.clone()).expect("offer"),
+        )
+        .expect("apply offer");
+    answerer
+        .set_remote_description(
+            Instant::now(),
+            RTCSessionDescription::offer(offer).expect("offer"),
+        )
+        .expect("apply offer");
+    let answer = answerer.create_answer(None).expect("answer").sdp;
+    answerer
+        .set_local_description(
+            Instant::now(),
+            RTCSessionDescription::answer(answer.clone()).expect("answer"),
+        )
+        .expect("apply answer");
+    offerer
+        .set_remote_description(
+            Instant::now(),
+            RTCSessionDescription::answer(chrome_style(&answer)).expect("answer"),
+        )
+        .expect("apply answer");
+
+    // The offerer's re-offer keeps what its offer said, although the remote section spells the
+    // fec line on both payload types, 100 ahead of 111.
+    let reoffer = offerer.create_offer(None).expect("re-offer").sdp;
+    assert_eq!(
+        fmtp_of(&reoffer, "111"),
+        "minptime=10;useinbandfec=1",
+        "payload type 111 keeps meaning fec"
+    );
+    assert_eq!(
+        fmtp_of(&reoffer, "100"),
+        "minptime=10",
+        "payload type 100 keeps meaning plain"
+    );
+
+    // The offerer re-offers. Chrome-style, its offer lists 100 ahead of 111 and spells the fec
+    // line on both payload types. The answerer answers it: the answer keeps what its first
+    // answer said each payload type means — 111 fec and 100 plain — although the remote section
+    // spells fec on both, 100 first.
+    let second_answer = {
+        let next_offer = offerer.create_offer(None).expect("re-offer").sdp;
+        answerer
+            .set_remote_description(
+                Instant::now(),
+                RTCSessionDescription::offer(chrome_style(&next_offer)).expect("offer"),
+            )
+            .expect("apply re-offer");
+        let answer = answerer.create_answer(None).expect("answer").sdp;
+        answerer
+            .set_local_description(
+                Instant::now(),
+                RTCSessionDescription::answer(answer.clone()).expect("answer"),
+            )
+            .expect("apply answer");
+        answer
+    };
+    assert_eq!(
+        fmtp_of(&second_answer, "111"),
+        "minptime=10;useinbandfec=1",
+        "payload type 111 keeps meaning what the first answer said"
+    );
+    assert_eq!(
+        fmtp_of(&second_answer, "100"),
+        "minptime=10",
+        "payload type 100 keeps meaning what the first answer said"
+    );
+}
