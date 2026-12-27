@@ -4578,6 +4578,43 @@ fn test_role_switch_ends_a_pending_nomination() -> Result<()> {
     Ok(())
 }
 
+/// The priority of a peer-reflexive candidate is the one in the check (RFC 8445 Section 7.3.1.3). A
+/// relayed address that was not signaled yet does not win over a better pair.
+#[test]
+fn test_peer_reflexive_candidate_has_the_priority_of_the_check() -> Result<()> {
+    const SRFLX: u32 = 1_694_498_815;
+    const RELAY: u32 = 16_777_215;
+    let now = Instant::now();
+    let mut agent = controlled_agent(now, false)?;
+    let (srflx, relay) = ("172.17.0.3:9999", "172.17.0.4:9999");
+
+    for (from, priority) in [(srflx, SRFLX), (relay, RELAY)] {
+        let mut request = Message::new();
+        let username = agent.ufrag_pwd.local_credentials.ufrag.clone() + ":remote_ufrag";
+        request.build(&[
+            Box::new(BINDING_REQUEST),
+            Box::new(TransactionId::new()),
+            Box::new(Username::new(ATTR_USERNAME, username)),
+            Box::new(UseCandidateAttr::new()),
+            Box::new(PriorityAttr(priority)),
+            Box::new(signed(&agent.ufrag_pwd.local_credentials.pwd)),
+            Box::new(FINGERPRINT),
+        ])?;
+        agent.handle_inbound(now, &mut request, 0, from.parse()?)?;
+        answer_check(&mut agent, now, from)?;
+        let pair = agent.candidate_pairs.last().unwrap();
+        assert_eq!(priority, pair.remote_priority);
+        assert_eq!(
+            priority,
+            agent.remote_candidates[pair.remote_index].priority()
+        );
+        assert_eq!(Some(srflx.parse()?), selected_remote(&agent));
+    }
+
+    agent.close(now)?;
+    Ok(())
+}
+
 /// Every accepted nomination of a valid pair sets its nominated flag (RFC 8445 Section 7.3.1.5),
 /// also if a better pair stays selected.
 #[test]

@@ -38,6 +38,7 @@ use stun::message::*;
 use stun::textattrs::*;
 use stun::xoraddr::*;
 
+use crate::attributes::priority::PriorityAttr;
 use crate::candidate::candidate_peer_reflexive::CandidatePeerReflexiveConfig;
 use crate::candidate::candidate_server_reflexive::CandidateServerReflexiveConfig;
 use crate::candidate::{candidate_pair::*, *};
@@ -1829,6 +1830,12 @@ impl Agent {
                 // Use the local candidate's network type for the peer-reflexive candidate
                 let network_type = self.local_candidates[local_index].network_type();
                 let (ip, port) = (remote_addr.ip(), remote_addr.port());
+                // RFC 8445 Section 7.3.1.3: the peer says which priority the candidate has. Only
+                // then both agents agree on which pair is the best one.
+                let mut priority = PriorityAttr::default();
+                if let Err(err) = priority.get_from(m) {
+                    debug!("[{}]: check without priority: {}", self.get_name(), err);
+                }
 
                 let prflx_candidate_config = CandidatePeerReflexiveConfig {
                     base_config: CandidateConfig {
@@ -1836,6 +1843,7 @@ impl Agent {
                         address: ip.to_string(),
                         port,
                         component: self.local_candidates[local_index].component(),
+                        priority: priority.0,
                         ..CandidateConfig::default()
                     },
                     rel_addr: "".to_owned(),
