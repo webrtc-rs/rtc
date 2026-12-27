@@ -1114,6 +1114,13 @@ impl Agent {
         let pair = &mut self.candidate_pairs[pair_index];
         pair.nomination_pending = false;
         pair.nominated = true;
+        if self.get_selected_pair() == Some(pair_index) {
+            // A renewed nomination confirms connectivity without changing the selected pair.
+            if self.connection_state == ConnectionState::Disconnected {
+                self.update_connection_state(now, ConnectionState::Connected);
+            }
+            return;
+        }
         let should_select = self.get_selected_pair().is_none_or(|selected| {
             // The selected pair may have recovered since the last timeout updated the state.
             self.candidate_pairs[pair_index].priority() > self.candidate_pairs[selected].priority()

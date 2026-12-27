@@ -4446,6 +4446,30 @@ fn test_full_controlled_agent_leaves_a_silent_pair_for_a_nominated_one() -> Resu
     Ok(())
 }
 
+#[test]
+fn test_renominating_a_disconnected_pair_does_not_report_a_pair_change() -> Result<()> {
+    let start = Instant::now();
+    let mut agent = controlled_agent(start, false)?;
+    let peer = "172.17.0.3:9999";
+    check_from(&mut agent, start, peer, true)?;
+    answer_check(&mut agent, start, peer)?;
+    assert_eq!(
+        vec![peer.parse::<SocketAddr>()?],
+        selection_changes(&mut agent)
+    );
+
+    let now = start + agent.disconnected_timeout + Duration::from_millis(1);
+    agent.validate_selected_pair(now);
+    assert_eq!(ConnectionState::Disconnected, agent.connection_state);
+    check_from(&mut agent, now, peer, true)?;
+
+    assert_eq!(ConnectionState::Connected, agent.connection_state);
+    assert_eq!(Some(peer.parse()?), selected_remote(&agent));
+    assert!(selection_changes(&mut agent).is_empty());
+    agent.close(now)?;
+    Ok(())
+}
+
 /// The connection state can lag behind the authenticated traffic on the selected pair.
 #[test]
 fn test_lower_nomination_does_not_replace_a_recovered_pair() -> Result<()> {
