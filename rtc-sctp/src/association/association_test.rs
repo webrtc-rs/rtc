@@ -972,6 +972,73 @@ fn a_zero_window_probe_does_not_count_unsent_retries_as_flight() -> Result<()> {
     Ok(())
 }
 
+/// A small window still permits ordinary DATA. A window update can cross those
+/// packets in flight, before the receiver has had a chance to acknowledge them.
+#[test]
+fn window_update_leaves_fresh_data_in_flight() -> Result<()> {
+    for reliable in [true, false] {
+        let now = Instant::now();
+        let mut sender = timed_test_association();
+        let mut sack = ChunkSelectiveAck {
+            cumulative_tsn_ack: sender.cumulative_tsn_ack_point,
+            advertised_receiver_window_credit: 1800,
+            ..Default::default()
+        };
+        sender.handle_sack(&sack, now)?;
+        let protocol = PayloadProtocolIdentifier::Binary;
+        let mut stream = sender.open_stream(1, protocol)?;
+        if !reliable {
+            stream.set_reliability_params(false, ReliabilityType::Rexmit, 0)?;
+        }
+        for _ in 0..2 {
+            stream.write_sctp(now, &Bytes::from_static(&[1; 800]), protocol)?;
+        }
+        let sent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(sent.len(), 2);
+        let deadline = sender.timers.get(Timer::T3RTX);
+
+        let later = now + Duration::from_millis(1);
+        sack.advertised_receiver_window_credit = 65536;
+        sender.handle_sack(&sack, later)?;
+        assert_eq!(data_chunks(&sender.gather_outbound(later).0), 0);
+        for chunk in sent {
+            let pending = sender.inflight_queue.get(chunk.tsn).unwrap();
+            assert!(pending.is_outstanding());
+            assert_eq!(pending.nsent, 1);
+        }
+        assert_eq!(sender.timers.get(Timer::T3RTX), deadline);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_window_update_retries_the_probe_once_when_it_fits() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    let mut sack = ChunkSelectiveAck {
+        cumulative_tsn_ack: sender.cumulative_tsn_ack_point,
+        advertised_receiver_window_credit: 0,
+        ..Default::default()
+    };
+    sender.handle_sack(&sack, now)?;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    sender
+        .open_stream(1, protocol)?
+        .write_sctp(now, &Bytes::from_static(&[1; 1100]), protocol)?;
+    let original = transmitted_data(&sender.gather_outbound(now).0);
+    assert_eq!(original.len(), 1);
+    for (credit, expected) in [(1099, 0), (1100, 1), (1100, 0), (1500, 0)] {
+        sack.advertised_receiver_window_credit = credit;
+        sender.handle_sack(&sack, now)?;
+        let sent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(sent.len(), expected, "credit {credit}");
+        if let Some(retry) = sent.first() {
+            assert_eq!(retry.tsn, original[0].tsn);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_sack_does_not_rescan_the_window_after_a_zero_window_probe() -> Result<()> {
     let now = Instant::now();

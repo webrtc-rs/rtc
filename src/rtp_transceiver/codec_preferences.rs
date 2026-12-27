@@ -693,6 +693,10 @@ fn pick_within_tier<'a>(
 /// which an answer has to keep or else leave the format out, are equal or inferred to be. Others,
 /// such as the level of H.264 or Opus' `sprop-stereo`, may differ.
 pub(crate) fn is_same_format(a: &RTCRtpCodec, b: &RTCRtpCodec) -> bool {
+    // The usual case between the sections of a description, without parsing the parameters.
+    if a == b {
+        return true;
+    }
     if !same_format_family(a, b) {
         return false;
     }

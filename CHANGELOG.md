@@ -537,6 +537,10 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
   not be what this side used. An answer's fmtp may still legitimately differ from the offer's —
   for opus it describes the answerer's own receive capabilities — so the identical line is only
   preferred when there is one.
+- A full controlled ICE agent follows the nomination of any pair while its selected pair is silent. When the
+  address of a browser changed, it stayed on the dead pair until the connection failed.
+- A data channel goes on at once when a slow reader catches up. The receive window was full and the peer was not
+  told that it had opened again, so nothing arrived for up to a minute, until the next probe of the peer.
 - `restart_ice` leads to `OnNegotiationNeededEvent`, as W3C webrtc-pc specifies, so an application that makes its
   offers on that event restarts ICE. A restart whose offer is rolled back or not used is still due: the event
   comes again, and `create_offer` no longer forgets the restart.

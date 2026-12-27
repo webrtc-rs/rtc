@@ -286,6 +286,12 @@ pub struct Association {
     /// What all streams' reassembly queues hold, by `chunk_charge`: their sum, kept as they
     /// change, so that admitting a DATA chunk need not add up every stream.
     pub(crate) reassembly_charge: usize,
+    /// The receive window of the last SACK sent.
+    advertised_window: Option<u32>,
+    /// The receive window of the last SACK of the peer.
+    peer_window: Option<u32>,
+    /// TSN sent despite insufficient receive credit (RFC 9260 section 6.1).
+    zero_window_probe: Option<u32>,
     /// Streams whose reassembly queue may hold unordered fragments. A FORWARD TSN does not name
     /// the streams it skips unordered chunks on (RFC 3758 section 3.6), and only these can have
     /// any. Held fragments are bounded by the receive buffer, so this is too.
@@ -407,6 +413,9 @@ impl Default for Association {
             stored_init: None,
             pending_init: None,
             reassembly_charge: 0,
+            advertised_window: None,
+            peer_window: None,
+            zero_window_probe: None,
             unordered_fragment_streams: FxHashSet::default(),
             stored_cookie_echo: None,
             next_stream_generation: 0,
@@ -1859,6 +1868,35 @@ impl Association {
             self.awake_write_loop();
         }
 
+        // A window update is not a loss report. Only retry DATA sent as a zero-window
+        // probe, leaving ordinary in-flight DATA and its retransmission budget intact.
+        if let Some(tsn) = self.zero_window_probe
+            && !self
+                .inflight_queue
+                .get(tsn)
+                .is_some_and(ChunkPayloadData::is_outstanding)
+        {
+            self.zero_window_probe = None;
+        }
+        let window = d.advertised_receiver_window_credit;
+        let previous = self.peer_window.replace(window);
+        // The advertised credit includes space for the probe itself. Our rwnd
+        // already subtracts outstanding DATA, so using it would count the probe twice.
+        if total_bytes_acked == 0
+            && !cum_tsn_ack_point_advanced
+            && let Some(tsn) = self.zero_window_probe
+            && let Some(probe) = self.inflight_queue.get_mut(tsn)
+            && previous.is_some_and(|credit| credit < probe.user_data.len() as u32)
+            && window >= probe.user_data.len() as u32
+        {
+            self.zero_window_probe = None;
+            probe.retransmit = true;
+            self.inflight_queue.mark_t3_retry(tsn);
+            self.t3_retransmit_pending = true;
+            self.timers.stop(Timer::T3RTX);
+            self.awake_write_loop();
+        }
+
         self.postprocess_sack(state, cum_tsn_ack_point_advanced, now);
         self.schedule_probe(now, cum_tsn_ack_point_advanced);
 
@@ -3009,6 +3047,25 @@ impl Association {
         self.max_receive_buffer_size.saturating_sub(bytes_queued)
     }
 
+    /// Whether a receive window is too small to keep a sender going.
+    fn is_closed_window(&self, window: u32) -> bool {
+        window < 2 * self.mtu
+    }
+
+    /// Sends a SACK if reading has opened a window that was closed in the last one. The peer sends
+    /// nothing that would be acknowledged, except probes that are up to RTO.Max apart.
+    pub(crate) fn announce_open_window(&mut self) {
+        let credit = self.get_my_receiver_window_credit();
+        if self
+            .advertised_window
+            .is_some_and(|last| self.is_closed_window(last) && credit > last)
+            && credit >= self.max_receive_buffer_size / 4
+        {
+            self.ack_state = AckState::Immediate;
+            self.timers.stop(Timer::Ack);
+        }
+    }
+
     /// gather_outbound gathers outgoing packets. The returned bool value set to
     /// false means the association should be closed down after the final send.
     fn gather_outbound(&mut self, now: Instant) -> (Vec<Bytes>, bool) {
@@ -3507,7 +3564,8 @@ impl Association {
                 };
 
                 if i == 0 && self.rwnd < c.user_data.len() as u32 {
-                    // Send it as a zero window probe
+                    // Send it as a zero window probe.
+                    self.zero_window_probe = Some(tsn);
                     done = true;
                     chunks_remaining = true;
                 } else if payload_bytes + c.user_data.len() > self.rwnd as usize
@@ -3983,7 +4041,12 @@ impl Association {
                         unordered,
                         now,
                     ) {
-                        Ok(chunk) => chunks.push(chunk),
+                        Ok(chunk) => {
+                            if self.rwnd < chunk.user_data.len() as u32 {
+                                self.zero_window_probe = Some(chunk.tsn);
+                            }
+                            chunks.push(chunk);
+                        }
                         Err(err) => {
                             self.fail_message_queue(err);
                             return (vec![], vec![]);
@@ -4099,9 +4162,11 @@ impl Association {
             .get_gap_ack_blocks(self.peer_last_tsn, room);
         let mut duplicate_tsn = self.payload_queue.pop_duplicates();
         duplicate_tsn.truncate(room - gap_ack_blocks.len());
+        let window = self.get_my_receiver_window_credit();
+        self.advertised_window = Some(window);
         ChunkSelectiveAck {
             cumulative_tsn_ack: self.peer_last_tsn,
-            advertised_receiver_window_credit: self.get_my_receiver_window_credit(),
+            advertised_receiver_window_credit: window,
             gap_ack_blocks,
             duplicate_tsn,
         }
