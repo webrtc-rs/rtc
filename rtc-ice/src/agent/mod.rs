@@ -38,6 +38,7 @@ use stun::message::*;
 use stun::textattrs::*;
 use stun::xoraddr::*;
 
+use crate::attributes::priority::PriorityAttr;
 use crate::candidate::candidate_peer_reflexive::CandidatePeerReflexiveConfig;
 use crate::candidate::candidate_server_reflexive::CandidateServerReflexiveConfig;
 use crate::candidate::{candidate_pair::*, *};
@@ -62,6 +63,9 @@ pub(crate) struct BindingRequest {
     pub(crate) transaction_id: TransactionId,
     pub(crate) destination: SocketAddr,
     pub(crate) is_use_candidate: bool,
+    /// Whether the peer had nominated the pair that this checks: the nomination applies if the check
+    /// succeeds (RFC 8445 Section 7.2.5.3.4).
+    pub(crate) for_nomination: bool,
 }
 
 #[derive(Default, Clone)]
@@ -856,6 +860,9 @@ impl Agent {
                 // While connecting, check candidates more frequently
                 update_interval(check_interval);
             }
+            _ if self.candidate_pairs.iter().any(|p| p.nomination_pending) => {
+                update_interval(check_interval);
+            }
             ConnectionState::Connected | ConnectionState::Disconnected => {
                 update_interval(keepalive_interval);
             }
@@ -1095,6 +1102,25 @@ impl Agent {
         }
     }
 
+    /// Applies an accepted nomination of `pair_index` on a full controlled agent.
+    ///
+    /// https://tools.ietf.org/html/rfc8445#section-8.1.1: a controlling agent should nominate
+    /// once, but if it nominates several pairs and the controlled agent accepts them, the agents
+    /// MUST use the one with the highest priority. So a later nomination moves the selection only
+    /// to a strictly better pair; a worse or equal one is answered but ignored, whatever the
+    /// arrival order.
+    pub(crate) fn select_nominated_pair(&mut self, now: Instant, pair_index: usize) {
+        let pair = &mut self.candidate_pairs[pair_index];
+        pair.nomination_pending = false;
+        pair.nominated = true;
+        let better = self.get_selected_pair().is_none_or(|selected| {
+            self.candidate_pairs[pair_index].priority() > self.candidate_pairs[selected].priority()
+        });
+        if better {
+            self.set_selected_pair(now, Some(pair_index));
+        }
+    }
+
     pub(crate) fn set_selected_pair(&mut self, now: Instant, selected_pair: Option<usize>) {
         if let Some(pair_index) = selected_pair {
             trace!(
@@ -1124,16 +1150,27 @@ impl Agent {
     }
 
     pub(crate) fn ping_all_candidates(&mut self, now: Instant) {
-        let mut pairs: Vec<(usize, usize)> = vec![];
-
-        let name = self.get_name().to_string();
         if self.candidate_pairs.is_empty() {
             warn!(
                 "[{}]: pingAllCandidates called with no candidate pairs. Connection is not possible yet.",
-                name,
+                self.get_name(),
             );
         }
-        for p in &mut self.candidate_pairs {
+        self.ping_candidates(now, |_| true);
+    }
+
+    /// Checks the pairs that the peer has nominated and that are not valid yet. Its nomination was
+    /// answered, so it does not come again if a check of this agent is lost.
+    pub(crate) fn ping_nominated_candidates(&mut self, now: Instant) {
+        self.ping_candidates(now, |p| p.nomination_pending);
+    }
+
+    /// Checks the pairs that `filter` accepts, or marks them as failed after too many checks.
+    fn ping_candidates(&mut self, now: Instant, filter: impl Fn(&CandidatePair) -> bool) {
+        let mut pairs: Vec<(usize, usize)> = vec![];
+
+        let name = self.get_name().to_string();
+        for p in self.candidate_pairs.iter_mut().filter(|p| filter(p)) {
             if p.state == CandidatePairState::Waiting {
                 p.state = CandidatePairState::InProgress;
             } else if p.state != CandidatePairState::InProgress {
@@ -1149,6 +1186,9 @@ impl Agent {
                     self.remote_candidates[p.remote_index].addr()
                 );
                 p.state = CandidatePairState::Failed;
+                // RFC 8445 Section 7.3.1.5: a nomination needs a check that succeeds. A check that
+                // is still under way knows that it is for one.
+                p.nomination_pending = false;
             } else {
                 p.binding_request_count += 1;
                 let local = p.local_index;
@@ -1386,16 +1426,18 @@ impl Agent {
 
         self.invalidate_pending_binding_requests(now);
 
+        let pair_index = self.find_pair(local_index, remote_index);
         self.pending_binding_requests.push(BindingRequest {
             timestamp: now,
             wire_len: m.raw.len(),
             transaction_id: m.transaction_id,
             destination: self.remote_candidates[remote_index].addr(),
             is_use_candidate: m.contains(ATTR_USE_CANDIDATE),
+            for_nomination: pair_index.is_some_and(|i| self.candidate_pairs[i].nomination_pending),
         });
 
         // Track request sent on the candidate pair
-        if let Some(pair_index) = self.find_pair(local_index, remote_index) {
+        if let Some(pair_index) = pair_index {
             self.candidate_pairs[pair_index].on_request_sent();
         }
 
@@ -1522,6 +1564,10 @@ impl Agent {
         // The priority calculation depends on ice_role_controlling
         for pair in &mut self.candidate_pairs {
             pair.ice_role_controlling = self.is_controlling;
+            pair.nomination_pending = false;
+        }
+        for request in &mut self.pending_binding_requests {
+            request.for_nomination = false;
         }
 
         // Clear nominated pair when switching roles
@@ -1784,6 +1830,12 @@ impl Agent {
                 // Use the local candidate's network type for the peer-reflexive candidate
                 let network_type = self.local_candidates[local_index].network_type();
                 let (ip, port) = (remote_addr.ip(), remote_addr.port());
+                // RFC 8445 Section 7.3.1.3: the peer says which priority the candidate has. Only
+                // then both agents agree on which pair is the best one.
+                let mut priority = PriorityAttr::default();
+                if let Err(err) = priority.get_from(m) {
+                    debug!("[{}]: check without priority: {}", self.get_name(), err);
+                }
 
                 let prflx_candidate_config = CandidatePeerReflexiveConfig {
                     base_config: CandidateConfig {
@@ -1791,6 +1843,7 @@ impl Agent {
                         address: ip.to_string(),
                         port,
                         component: self.local_candidates[local_index].component(),
+                        priority: priority.0,
                         ..CandidateConfig::default()
                     },
                     rel_addr: "".to_owned(),

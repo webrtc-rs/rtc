@@ -526,6 +526,13 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 - A transceiver made for a `recvonly` section of a remote offer is `recvonly`, as RFC 9429 section
   5.10 says, and no longer `sendonly`. Media that the offerer added to the section later was never
   received. Without a track to send, such an offer is now answered `inactive` instead of `sendonly`.
+- A full controlled ICE agent follows a nomination of a pair with a higher priority than its selected one, as RFC 8445
+  section 8.1.1 says ([#494](https://github.com/webrtc-rs/rtc/issues/494)). It answered the nomination but stayed on its
+  pair. A nomination that arrives before its own check of the pair has succeeded is answered at once, and applies when
+  that check succeeds. It was forgotten. `nominated` in the stats is true for every pair with an accepted nomination.
+- A peer-reflexive remote candidate has the priority that the check of the peer says, as RFC 8445 section 7.3.1.3
+  specifies, and no longer one of its own. A relayed address that was not signaled yet looked better than a
+  server-reflexive one.
 - `SampleBuilder` no longer puts the start of an H.264 NAL unit whose end is missing into the next sample
   ([#371](https://github.com/webrtc-rs/rtc/issues/371)). With `with_complete_samples`, a sample of H.264,
   H.265 or AV1 with such a unit is dropped.

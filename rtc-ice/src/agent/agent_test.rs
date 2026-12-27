@@ -342,6 +342,7 @@ fn test_handle_peer_reflexive_unknown_remote() -> Result<()> {
             transaction_id: tid,
             destination: SocketAddr::from_str("0.0.0.0:0")?,
             is_use_candidate: false,
+            for_nomination: false,
         }];
         a.ufrag_pwd.remote_credentials = Some(Credentials {
             ufrag: "".to_string(),
@@ -4329,6 +4330,308 @@ fn test_full_controlled_agent_keeps_the_first_nomination() -> Result<()> {
     }
 
     agent.close(Instant::now())?;
+    Ok(())
+}
+
+/// RFC 8445 Section 8.1.1: when a controlling agent nominates several pairs anyway, the controlled
+/// agent MUST use the one with the highest priority. A full controlled agent that selected a pair
+/// follows a later nomination of a strictly better pair, and ignores a worse or equal one
+/// (the success response is still sent: the check itself is valid).
+/// rtc#494.
+#[test]
+fn test_full_controlled_agent_follows_a_nomination_of_a_higher_priority_pair() -> Result<()> {
+    let now = Instant::now();
+    let mut agent = controlled_agent(now, false)?;
+    let (low, mid, high) = ("172.17.0.3:9999", "172.17.0.4:9999", "172.17.0.5:9999");
+
+    for from in [low, mid, high] {
+        check_from(&mut agent, now, from, false)?;
+    }
+    // Remote priorities decide the pair priority; the checks all carried the same one.
+    for (pair, remote_priority) in agent.candidate_pairs.iter_mut().zip([100, 200, 300]) {
+        pair.remote_priority = remote_priority;
+        pair.state = CandidatePairState::Succeeded;
+    }
+    assert!(agent.candidate_pairs[0].priority() < agent.candidate_pairs[1].priority());
+    assert!(agent.candidate_pairs[1].priority() < agent.candidate_pairs[2].priority());
+    assert!(selection_changes(&mut agent).is_empty());
+
+    // (nominated from, expected selection, expected selection-change events)
+    for (from, selected, changes) in [
+        (low, low, 1),   // the first nomination selects
+        (low, low, 0),   // repeated: nothing changes
+        (high, high, 1), // better: follow
+        (mid, high, 0),  // worse: keep, whatever the arrival order
+        (low, high, 0),
+        (high, high, 0),
+    ] {
+        let sent = check_from(&mut agent, now, from, true)?;
+        assert!(sent.contains(&CLASS_SUCCESS_RESPONSE), "{sent:?}");
+        assert_eq!(
+            Some(selected.parse()?),
+            selected_remote(&agent),
+            "nominated from {from}"
+        );
+        assert_eq!(
+            changes,
+            selection_changes(&mut agent).len(),
+            "nominated from {from}"
+        );
+    }
+
+    agent.close(Instant::now())?;
+    Ok(())
+}
+
+/// Answers the agent's outstanding check to `from` with a success response.
+fn answer_check(agent: &mut Agent, now: Instant, from: &str) -> Result<()> {
+    let addr: SocketAddr = from.parse()?;
+    let id = agent
+        .pending_binding_requests
+        .iter()
+        .find(|r| r.destination == addr)
+        .map(|r| r.transaction_id)
+        .expect("a check to the nominated address is outstanding");
+    let mut response = Message::new();
+    response.build(&[
+        Box::new(BINDING_SUCCESS),
+        Box::new(id),
+        Box::new(signed("remote_pwd")),
+        Box::new(FINGERPRINT),
+    ])?;
+    agent.handle_inbound(now, &mut response, 0, addr)?;
+    Ok(())
+}
+
+/// Sets the remote priority of the pair to `from`, and so the pair's priority.
+fn set_remote_priority(agent: &mut Agent, from: &str, priority: u32) {
+    let addr: SocketAddr = from.parse().unwrap();
+    let remote = &agent.remote_candidates;
+    let pair = agent
+        .candidate_pairs
+        .iter_mut()
+        .find(|p| remote[p.remote_index].addr() == addr)
+        .unwrap();
+    pair.remote_priority = priority;
+}
+
+/// RFC 8445 Section 7.3.1.5: a nomination that arrives before the controlled agent's own check on
+/// the pair has succeeded is not dropped: the agent checks the pair, and selects it when the
+/// check succeeds. Without that, a peer that nominates a pair once leaves the controlled side
+/// unselected until its next USE-CANDIDATE check. Section 8.1.1 still applies to the pair then:
+/// it takes over only if it is better than the selected one.
+/// rtc#494.
+#[test]
+fn test_full_controlled_agent_applies_a_nomination_when_its_check_succeeds() -> Result<()> {
+    let now = Instant::now();
+    let mut agent = controlled_agent(now, false)?;
+    let (a, b, c) = ("172.17.0.3:9999", "172.17.0.4:9999", "172.17.0.5:9999");
+
+    // The nomination of a pair that is not valid yet is answered and triggers a check; nothing
+    // is selected before the check succeeds.
+    let sent = check_from(&mut agent, now, a, true)?;
+    assert!(sent.contains(&CLASS_SUCCESS_RESPONSE), "{sent:?}");
+    assert!(sent.contains(&CLASS_REQUEST), "{sent:?}");
+    assert_eq!(None, selected_remote(&agent));
+    assert!(selection_changes(&mut agent).is_empty());
+
+    answer_check(&mut agent, now, a)?;
+    assert_eq!(Some(a.parse()?), selected_remote(&agent));
+    assert_eq!(
+        vec![a.parse::<SocketAddr>()?],
+        selection_changes(&mut agent)
+    );
+    set_remote_priority(&mut agent, a, 200);
+
+    // A worse pair that is nominated and then validated does not take the selection over...
+    check_from(&mut agent, now, b, true)?;
+    set_remote_priority(&mut agent, b, 100);
+    answer_check(&mut agent, now, b)?;
+    assert_eq!(Some(a.parse()?), selected_remote(&agent));
+    assert!(selection_changes(&mut agent).is_empty());
+
+    // ... and a better one does.
+    check_from(&mut agent, now, c, true)?;
+    set_remote_priority(&mut agent, c, 300);
+    answer_check(&mut agent, now, c)?;
+    assert_eq!(Some(c.parse()?), selected_remote(&agent));
+    assert_eq!(
+        vec![c.parse::<SocketAddr>()?],
+        selection_changes(&mut agent)
+    );
+
+    agent.close(Instant::now())?;
+    Ok(())
+}
+
+/// The number of checks to `to` among what the agent sends.
+fn checks_to(agent: &mut Agent, to: &str) -> usize {
+    let to: SocketAddr = to.parse().unwrap();
+    std::iter::from_fn(|| agent.poll_write())
+        .filter(|transmit| {
+            let mut m = Message::new();
+            m.unmarshal_binary(&transmit.message).unwrap();
+            transmit.transport.peer_addr == to && m.typ.class == CLASS_REQUEST
+        })
+        .count()
+}
+
+/// The answer to an early nomination ends the retransmissions of the peer, so the agent itself
+/// repeats its check of the pair, with all attempts even if the pair had failed before (RFC 8445
+/// Section 7.3.1.4). Once they are used up, the nomination is over (Section 7.3.1.5).
+#[test]
+fn test_full_controlled_agent_repeats_the_check_of_a_nominated_pair() -> Result<()> {
+    let (a, b) = ("172.17.0.3:9999", "172.17.0.4:9999");
+    for (a_is_selected, b_has_failed) in
+        [(true, false), (true, true), (false, false), (false, true)]
+    {
+        let case = format!("selected: {a_is_selected}, failed before: {b_has_failed}");
+        let mut now = Instant::now();
+        let mut agent = controlled_agent(now, false)?;
+        agent.update_connection_state(now, ConnectionState::Checking);
+        if a_is_selected {
+            check_from(&mut agent, now, a, true)?;
+            answer_check(&mut agent, now, a)?;
+            set_remote_priority(&mut agent, a, 100);
+            assert_eq!(Some(a.parse()?), selected_remote(&agent));
+        }
+        check_from(&mut agent, now, b, false)?;
+        set_remote_priority(&mut agent, b, 200);
+        let pair_b = agent.candidate_pairs.len() - 1;
+        if b_has_failed {
+            agent.candidate_pairs[pair_b].state = CandidatePairState::Failed;
+            agent.candidate_pairs[pair_b].binding_request_count = u16::MAX;
+        }
+        agent.pending_binding_requests.clear();
+        let before = selected_remote(&agent);
+
+        // The agent asks to be called for each check.
+        let run = |agent: &mut Agent, now: &mut Instant, duration| -> Result<usize> {
+            let end = *now + duration;
+            let mut checks = 0;
+            while let Some(next) = agent.poll_timeout().filter(|next| *next <= end) {
+                *now = next.max(*now);
+                agent.handle_timeout(*now)?;
+                checks += checks_to(agent, b);
+            }
+            *now = end;
+            Ok(checks)
+        };
+
+        // Only a later check is answered.
+        check_from(&mut agent, now, b, true)?;
+        let checks = run(&mut agent, &mut now, Duration::from_millis(500))?;
+        assert!(checks >= 2, "{case}: {checks}");
+        assert_eq!(before, selected_remote(&agent), "{case}");
+        answer_check(&mut agent, now, b)?;
+        assert_eq!(Some(b.parse()?), selected_remote(&agent), "{case}");
+        assert_eq!(0, run(&mut agent, &mut now, Duration::from_millis(500))?);
+        agent.close(now)?;
+
+        // None is answered in time. Then a check that the peer did not nominate selects nothing.
+        if a_is_selected {
+            let mut agent = controlled_agent(now, false)?;
+            check_from(&mut agent, now, a, true)?;
+            answer_check(&mut agent, now, a)?;
+            set_remote_priority(&mut agent, a, 100);
+            check_from(&mut agent, now, b, true)?;
+            set_remote_priority(&mut agent, b, 200);
+            let checks = run(&mut agent, &mut now, Duration::from_secs(3))?;
+            assert_eq!(usize::from(agent.max_binding_requests) + 1, checks);
+            assert_eq!(CandidatePairState::Failed, agent.candidate_pairs[1].state);
+            // An answer to one of them, on a slow path, still counts.
+            let mut late = agent.pending_binding_requests.clone();
+            agent.pending_binding_requests.clear();
+            check_from(&mut agent, now, b, false)?;
+            answer_check(&mut agent, now, b)?;
+            assert_eq!(
+                CandidatePairState::Succeeded,
+                agent.candidate_pairs[1].state
+            );
+            assert_eq!(Some(a.parse()?), selected_remote(&agent));
+            late.retain(|request| request.destination == b.parse().unwrap());
+            agent.pending_binding_requests = late;
+            answer_check(&mut agent, now, b)?;
+            assert_eq!(Some(b.parse()?), selected_remote(&agent));
+            agent.close(now)?;
+        }
+    }
+    Ok(())
+}
+
+/// A nomination that the agent received as controlled agent is over when it takes the other role.
+#[test]
+fn test_role_switch_ends_a_pending_nomination() -> Result<()> {
+    let now = Instant::now();
+    let mut agent = controlled_agent(now, false)?;
+    let a = "172.17.0.3:9999";
+    check_from(&mut agent, now, a, true)?;
+    agent.switch_role(now);
+    agent.switch_role(now);
+    answer_check(&mut agent, now, a)?;
+    assert_eq!(
+        CandidatePairState::Succeeded,
+        agent.candidate_pairs[0].state
+    );
+    assert_eq!(None, selected_remote(&agent));
+    agent.close(now)?;
+    Ok(())
+}
+
+/// The priority of a peer-reflexive candidate is the one in the check (RFC 8445 Section 7.3.1.3). A
+/// relayed address that was not signaled yet does not win over a better pair.
+#[test]
+fn test_peer_reflexive_candidate_has_the_priority_of_the_check() -> Result<()> {
+    const SRFLX: u32 = 1_694_498_815;
+    const RELAY: u32 = 16_777_215;
+    let now = Instant::now();
+    let mut agent = controlled_agent(now, false)?;
+    let (srflx, relay) = ("172.17.0.3:9999", "172.17.0.4:9999");
+
+    for (from, priority) in [(srflx, SRFLX), (relay, RELAY)] {
+        let mut request = Message::new();
+        let username = agent.ufrag_pwd.local_credentials.ufrag.clone() + ":remote_ufrag";
+        request.build(&[
+            Box::new(BINDING_REQUEST),
+            Box::new(TransactionId::new()),
+            Box::new(Username::new(ATTR_USERNAME, username)),
+            Box::new(UseCandidateAttr::new()),
+            Box::new(PriorityAttr(priority)),
+            Box::new(signed(&agent.ufrag_pwd.local_credentials.pwd)),
+            Box::new(FINGERPRINT),
+        ])?;
+        agent.handle_inbound(now, &mut request, 0, from.parse()?)?;
+        answer_check(&mut agent, now, from)?;
+        let pair = agent.candidate_pairs.last().unwrap();
+        assert_eq!(priority, pair.remote_priority);
+        assert_eq!(
+            priority,
+            agent.remote_candidates[pair.remote_index].priority()
+        );
+        assert_eq!(Some(srflx.parse()?), selected_remote(&agent));
+    }
+
+    agent.close(now)?;
+    Ok(())
+}
+
+/// Every accepted nomination of a valid pair sets its nominated flag (RFC 8445 Section 7.3.1.5),
+/// also if a better pair stays selected.
+#[test]
+fn test_nominated_flag_of_a_pair_that_is_not_selected() -> Result<()> {
+    let now = Instant::now();
+    let mut agent = controlled_agent(now, false)?;
+    let (a, b) = ("172.17.0.3:9999", "172.17.0.4:9999");
+    for (from, priority) in [(a, 200), (b, 100)] {
+        check_from(&mut agent, now, from, false)?;
+        set_remote_priority(&mut agent, from, priority);
+        answer_check(&mut agent, now, from)?;
+        assert!(!agent.candidate_pairs.last().unwrap().nominated);
+        check_from(&mut agent, now, from, true)?;
+        assert!(agent.candidate_pairs.last().unwrap().nominated);
+    }
+    assert_eq!(Some(a.parse()?), selected_remote(&agent));
+    agent.close(now)?;
     Ok(())
 }
 
