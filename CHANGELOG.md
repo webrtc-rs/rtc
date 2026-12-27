@@ -520,6 +520,8 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- A full controlled ICE agent follows the nomination of any pair while its selected pair is silent. When the
+  address of a browser changed, it stayed on the dead pair until the connection failed.
 - `restart_ice` leads to `OnNegotiationNeededEvent`, as W3C webrtc-pc specifies, so an application that makes its
   offers on that event restarts ICE. A restart whose offer is rolled back or not used is still due: the event
   comes again, and `create_offer` no longer forgets the restart.
