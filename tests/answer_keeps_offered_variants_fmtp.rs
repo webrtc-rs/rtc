@@ -377,3 +377,68 @@ fn a_reoffer_keeps_what_the_last_local_description_said_payload_types_mean() {
         "payload type 100 keeps meaning what the first answer said"
     );
 }
+
+#[test]
+fn a_rolled_back_offer_does_not_change_what_payload_types_mean() {
+    // The peer answers Chrome-style, so only what the offerer itself said tells its payload types
+    // apart. An offer of just the plain variant says nothing about 111, and once rolled back it must
+    // not count (RFC 9429 section 4.1.10.2): the next offer keeps 111 fec and 100 plain.
+    let registered = [
+        audio_codec(MIME_TYPE_OPUS, 111, 48000, "minptime=10;useinbandfec=1"),
+        audio_codec(MIME_TYPE_OPUS, 100, 48000, "minptime=10"),
+    ];
+    let mut offerer = answerer_with(&registered);
+    let transceiver_id = answerer_preferring(&mut offerer, &registered);
+    let mut answerer = answerer_with(&registered);
+    answerer_preferring(&mut answerer, &registered);
+
+    let offer = offerer.create_offer(None).expect("offer");
+    offerer
+        .set_local_description(Instant::now(), offer.clone())
+        .expect("apply offer");
+    answerer
+        .set_remote_description(Instant::now(), offer)
+        .expect("apply offer");
+    let answer = answerer.create_answer(None).expect("answer").sdp;
+    offerer
+        .set_remote_description(
+            Instant::now(),
+            RTCSessionDescription::answer(chrome_style(&answer)).expect("answer"),
+        )
+        .expect("apply answer");
+
+    let prefer = |offerer: &mut RTCPeerConnection, codecs: &[RTCRtpCodecParameters]| {
+        offerer
+            .rtp_transceiver(transceiver_id)
+            .expect("transceiver")
+            .set_codec_preferences(codecs.to_vec())
+            .expect("codec preferences");
+    };
+    prefer(&mut offerer, &registered[1..]);
+    // The second offer replaces the first one while that is pending.
+    for _ in 0..2 {
+        let plain_only = offerer.create_offer(None).expect("re-offer");
+        offerer
+            .set_local_description(Instant::now(), plain_only)
+            .expect("apply re-offer");
+    }
+    offerer
+        .set_local_description(
+            Instant::now(),
+            RTCSessionDescription::rollback(None).expect("rollback"),
+        )
+        .expect("roll back");
+    prefer(&mut offerer, &registered);
+
+    let reoffer = offerer.create_offer(None).expect("re-offer").sdp;
+    assert_eq!(
+        fmtp_of(&reoffer, "111"),
+        "minptime=10;useinbandfec=1",
+        "payload type 111 keeps meaning fec"
+    );
+    assert_eq!(
+        fmtp_of(&reoffer, "100"),
+        "minptime=10",
+        "payload type 100 keeps meaning plain"
+    );
+}

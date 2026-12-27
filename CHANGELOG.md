@@ -534,7 +534,8 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
   fmtp line is identical to the preference's is now preferred, and answering and offering keep
   each payload type meaning what this side's last local description of the section said it does
   — the remote's section describes payload types with the remote's own fmtp lines, which need
-  not be what this side used. An answer's fmtp may still legitimately differ from the offer's —
+  not be what this side used. A local offer that is rolled back does not count. An answer's fmtp
+  may still legitimately differ from the offer's —
   for opus it describes the answerer's own receive capabilities — so the identical line is only
   preferred when there is one.
 - A full controlled ICE agent follows the nomination of any pair while its selected pair is silent. When the

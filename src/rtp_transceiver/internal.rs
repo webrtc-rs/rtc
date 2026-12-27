@@ -60,6 +60,9 @@ pub(crate) struct RTCRtpTransceiverInternal {
     /// is written there: a re-offer keeps those meanings, also where the remote side has since
     /// described the same payload types with fmtp lines of its own.
     said_codecs: Vec<RTCRtpCodecParameters>,
+    /// [`said_codecs`](Self::said_codecs) from before the pending local offer, which a rollback
+    /// brings back.
+    said_before_offer: Option<Vec<RTCRtpCodecParameters>>,
     /// The codecs the sender and the receiver use: as negotiated, or as preferred before that.
     current_codecs: Vec<RTCRtpCodecParameters>,
 
@@ -131,6 +134,7 @@ impl RTCRtpTransceiverInternal {
             remote_codecs: None,
             offered_codecs: vec![],
             said_codecs: vec![],
+            said_before_offer: None,
             current_codecs: vec![],
             codecs_from_remote: false,
             codecs_before_offer: None,
@@ -471,7 +475,9 @@ impl RTCRtpTransceiverInternal {
         let Ok(codecs) = codecs_from_media_description(media) else {
             return;
         };
-        self.said_codecs = codecs.clone();
+        let before = std::mem::replace(&mut self.said_codecs, codecs.clone());
+        // Another offer can replace a pending one: what counts is what was said before the first.
+        self.said_before_offer.get_or_insert(before);
         for codec in codecs {
             let payload_type = codec.payload_type;
             self.offered_codecs
@@ -566,6 +572,7 @@ impl RTCRtpTransceiverInternal {
         self.remote_codecs = None;
         self.offered_codecs.clear();
         self.said_codecs.clear();
+        self.said_before_offer = None;
         self.current_codecs.clear();
         self.codecs_from_remote = false;
         self.codecs_before_offer = None;
@@ -605,6 +612,7 @@ impl RTCRtpTransceiverInternal {
         self.remote_codecs = None;
         self.offered_codecs.clear();
         self.said_codecs.clear();
+        self.said_before_offer = None;
         self.codecs_before_offer = None;
         if self.preferred_by_application || self.codecs_from_remote {
             self.codecs_from_remote = false;
@@ -649,9 +657,12 @@ impl RTCRtpTransceiverInternal {
         self.apply_remote_codecs(media_engine, role)
     }
 
-    /// Ends a remote offer: once answered its codecs stay, and a rollback brings those before it
-    /// back (RFC 9429 section 4.1.10.2), except for preferences set since.
-    pub(crate) fn finish_remote_offer(&mut self, is_rollback: bool) {
+    /// Ends a local or remote offer: once answered its codecs stay, and a rollback brings those
+    /// before it back (RFC 9429 section 4.1.10.2), except for preferences set since.
+    pub(crate) fn finish_offer(&mut self, is_rollback: bool) {
+        if let Some(before) = self.said_before_offer.take().filter(|_| is_rollback) {
+            self.said_codecs = before;
+        }
         let Some(before) = self.codecs_before_offer.take().filter(|_| is_rollback) else {
             return;
         };
@@ -695,7 +706,7 @@ impl RTCRtpTransceiverInternal {
     }
 }
 
-/// See [`RTCRtpTransceiverInternal::finish_remote_offer`].
+/// See [`RTCRtpTransceiverInternal::finish_offer`].
 #[derive(Clone)]
 struct CodecsBeforeOffer {
     remote: Option<Vec<RTCRtpCodecParameters>>,

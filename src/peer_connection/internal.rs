@@ -786,7 +786,7 @@ impl RTCPeerConnection {
                     // current pending (uncommitted) offer", which is what rollback relies on.
                     for t in &mut self.rtp_transceivers {
                         t.set_created_by_remote_description(false);
-                        t.finish_remote_offer(false);
+                        t.finish_offer(false);
                     }
                 }
                 self.do_signaling_state_change(next_state);
@@ -1211,7 +1211,7 @@ impl RTCPeerConnection {
             if associated_by_rolled_back_desc {
                 t.disassociate();
             } else {
-                t.finish_remote_offer(true);
+                t.finish_offer(true);
             }
         }
 
