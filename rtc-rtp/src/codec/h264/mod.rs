@@ -253,6 +253,8 @@ pub struct H264Packet {
     /// Whether to emit AVCC length-prefixed output instead of Annex B start codes.
     pub is_avc: bool,
     fua_buffer: Option<BytesMut>,
+    /// Whether another NAL unit started before the last fragment of one in this sample.
+    fragment_lost: bool,
 }
 
 impl Depacketizer for H264Packet {
@@ -318,7 +320,11 @@ impl Depacketizer for H264Packet {
                 }
 
                 if packet[1] & FU_START_BITMASK != 0 {
-                    self.fua_buffer = Some(BytesMut::new());
+                    // Fragments of a NAL unit are consecutive (RFC 6184 section 5.8), so the end of
+                    // one that is still open is missing.
+                    if self.fua_buffer.replace(BytesMut::new()).is_some() {
+                        self.fragment_lost = true;
+                    }
                 }
 
                 // Without its start, the NAL unit can't be reassembled, and the rest of it is
@@ -357,9 +363,12 @@ impl Depacketizer for H264Packet {
     }
 
     fn finish_sample(&mut self) -> Result<()> {
-        match self.fua_buffer.take() {
-            Some(_) => Err(Error::ErrUnfinishedFragment),
-            None => Ok(()),
+        let open = self.fua_buffer.take().is_some();
+        let lost = std::mem::take(&mut self.fragment_lost);
+        if open || lost {
+            Err(Error::ErrUnfinishedFragment)
+        } else {
+            Ok(())
         }
     }
 

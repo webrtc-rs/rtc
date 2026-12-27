@@ -442,5 +442,12 @@ fn test_h264_finish_sample() -> Result<()> {
 
     assert!(pkt.depacketize(&fua(FU_END_BITMASK, &[2]))?.is_empty());
     assert_eq!(pkt.finish_sample(), Ok(()));
+
+    // Nor does the end of another one.
+    pkt.depacketize(&fua(FU_START_BITMASK, &[1]))?;
+    pkt.depacketize(&fua(FU_START_BITMASK, &[1]))?;
+    assert!(!pkt.depacketize(&fua(FU_END_BITMASK, &[2]))?.is_empty());
+    assert_eq!(pkt.finish_sample(), Err(Error::ErrUnfinishedFragment));
+    assert_eq!(pkt.finish_sample(), Ok(()));
     Ok(())
 }

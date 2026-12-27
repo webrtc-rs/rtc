@@ -1009,7 +1009,7 @@ fn test_h265_finish_sample() -> Result<()> {
     const PACI_START: &[u8] = &[0x64, 0x01, 0x62, 0x00, FU_HDR_IDR_S, 1];
     const PACI_END: &[u8] = &[0x64, 0x01, 0x62, 0x00, FU_HDR_IDR_E, 1];
 
-    let tests: [(&[&[u8]], bool); 9] = [
+    let tests: [(&[&[u8]], bool); 11] = [
         (&[], true),
         (&[WHOLE], true),
         (&[START, MIDDLE, END], true),
@@ -1019,6 +1019,8 @@ fn test_h265_finish_sample() -> Result<()> {
         (&[START, MIDDLE], false),
         (&[START, WHOLE], false),
         (&[PACI_START], false),
+        (&[START, START, END], false),
+        (&[START, PACI_START, END], false),
     ];
     let mut pck = H265Packet::default();
     for (payloads, finished) in tests {
