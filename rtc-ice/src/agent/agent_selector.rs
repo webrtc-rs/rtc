@@ -461,6 +461,7 @@ impl ControlledSelector for Agent {
         } else if self.get_selected_pair().is_some() {
             if self.validate_selected_pair(now) {
                 self.check_keepalive(now);
+                self.ping_nominated_candidates(now);
             }
         } else {
             self.ping_all_candidates(now);
@@ -553,7 +554,9 @@ impl ControlledSelector for Agent {
                     self.remote_candidates[p.remote_index].addr(),
                     rtt.as_millis()
                 );
-                if self.candidate_pairs[pair_index].nomination_pending {
+                if self.candidate_pairs[pair_index].nomination_pending
+                    || pending_request.for_nomination
+                {
                     self.select_nominated_pair(now, pair_index);
                 }
             } else {
@@ -630,7 +633,13 @@ impl ControlledSelector for Agent {
                     // The nomination is remembered, and applied when that check succeeds.
                     // The request itself is valid, so it is answered now (Section 7.3.1):
                     // otherwise the peer retransmits it until the pair is valid.
-                    self.candidate_pairs[pair_index].nomination_pending = true;
+                    // That also ends its retransmissions, so the pair is checked until it is valid
+                    // or has failed, with all attempts even if it had failed before
+                    // (Section 7.3.1.4).
+                    let p = &mut self.candidate_pairs[pair_index];
+                    p.nomination_pending = true;
+                    p.state = CandidatePairState::InProgress;
+                    p.binding_request_count = 0;
                     self.send_binding_success(now, m, local_index, remote_index);
                     self.ping_candidate(now, local_index, remote_index);
                 }
