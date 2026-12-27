@@ -1012,6 +1012,34 @@ fn window_update_leaves_fresh_data_in_flight() -> Result<()> {
 }
 
 #[test]
+fn a_window_update_retries_the_probe_once_when_it_fits() -> Result<()> {
+    let now = Instant::now();
+    let mut sender = timed_test_association();
+    let mut sack = ChunkSelectiveAck {
+        cumulative_tsn_ack: sender.cumulative_tsn_ack_point,
+        advertised_receiver_window_credit: 0,
+        ..Default::default()
+    };
+    sender.handle_sack(&sack, now)?;
+    let protocol = PayloadProtocolIdentifier::Binary;
+    sender
+        .open_stream(1, protocol)?
+        .write_sctp(now, &Bytes::from_static(&[1; 1100]), protocol)?;
+    let original = transmitted_data(&sender.gather_outbound(now).0);
+    assert_eq!(original.len(), 1);
+    for (credit, expected) in [(1099, 0), (1100, 1), (1100, 0), (1500, 0)] {
+        sack.advertised_receiver_window_credit = credit;
+        sender.handle_sack(&sack, now)?;
+        let sent = transmitted_data(&sender.gather_outbound(now).0);
+        assert_eq!(sent.len(), expected, "credit {credit}");
+        if let Some(retry) = sent.first() {
+            assert_eq!(retry.tsn, original[0].tsn);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_sack_does_not_rescan_the_window_after_a_zero_window_probe() -> Result<()> {
     let now = Instant::now();
     let mut sender = timed_test_association();

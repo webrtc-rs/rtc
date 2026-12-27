@@ -5,6 +5,7 @@
 use anyhow::Result;
 use bytes::BytesMut;
 use rtc::data_channel::{RTCDataChannelId, RTCDataChannelInit};
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
 use rtc::peer_connection::transport::{CandidateConfig, CandidateHostConfig, RTCIceCandidate};
 use rtc::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
@@ -26,12 +27,14 @@ struct Pair {
 }
 
 impl Pair {
-    fn connect() -> Result<Self> {
+    fn connect(receiver: SettingEngineBuilder) -> Result<Self> {
         let now = Instant::now();
         let addrs: [SocketAddr; 2] = ["10.0.0.1:5000".parse()?, "10.0.0.2:5000".parse()?];
         let mut pcs = [
             RTCPeerConnectionBuilder::new().build(now)?,
-            RTCPeerConnectionBuilder::new().build(now)?,
+            RTCPeerConnectionBuilder::new()
+                .with_setting_engine(receiver.build())
+                .build(now)?,
         ];
         let mut channel = None;
         for (pc, addr) in pcs.iter_mut().zip(addrs) {
@@ -123,33 +126,54 @@ impl Pair {
 #[test]
 fn a_slow_reader_gets_more_as_soon_as_it_has_caught_up() -> Result<()> {
     for pause in [5, 20, 70].map(Duration::from_secs) {
-        let mut pair = Pair::connect()?;
-        let (now, channel) = (pair.now, pair.channel);
-        for _ in 0..1500 {
-            pair.pcs[0]
-                .data_channel(channel)
-                .expect("the channel is open")
-                .send(now, BytesMut::from(&[7u8; 16_000][..]))?;
-        }
+        check_resume(SettingEngineBuilder::new(), pause, 1500, 16_000)?;
+    }
+    Ok(())
+}
 
-        pair.run(pause)?;
-        let mut read = 0;
-        while pair.pcs[1].poll_read().is_some() {
-            read += 1;
-        }
+#[test]
+fn a_reopened_window_smaller_than_two_mtus_can_fit_a_probe() -> Result<()> {
+    for (size, message_size) in [(1500, 1100), (2048, 1100), (2048, 512)] {
+        let receiver = SettingEngineBuilder::new().with_sctp_max_receive_buffer_size(size);
+        // Fill the peer connection's 256-message backlog as well as the SCTP buffer.
+        check_resume(receiver, Duration::from_secs(20), 700, message_size)?;
+    }
+    Ok(())
+}
+
+fn check_resume(
+    receiver: SettingEngineBuilder,
+    pause: Duration,
+    count: usize,
+    message_size: usize,
+) -> Result<()> {
+    let payload = vec![7u8; message_size];
+    let mut pair = Pair::connect(receiver)?;
+    let (now, channel) = (pair.now, pair.channel);
+    for _ in 0..count {
+        pair.pcs[0]
+            .data_channel(channel)
+            .expect("the channel is open")
+            .send(now, BytesMut::from(&payload[..]))?;
+    }
+
+    pair.run(pause)?;
+    let mut read = 0;
+    while pair.pcs[1].poll_read().is_some() {
+        read += 1;
+    }
+    assert!(
+        (1..count).contains(&read),
+        "the window should be full: {read}"
+    );
+
+    let caught_up = pair.now;
+    while pair.pcs[1].poll_read().is_none() {
         assert!(
-            (1..1500).contains(&read),
-            "the window should be full: {read}"
+            pair.now - caught_up < Duration::from_secs(1),
+            "nothing after a pause of {pause:?}"
         );
-
-        let caught_up = pair.now;
-        while pair.pcs[1].poll_read().is_none() {
-            assert!(
-                pair.now - caught_up < Duration::from_secs(1),
-                "nothing after a pause of {pause:?}"
-            );
-            pair.run(Duration::from_millis(10))?;
-        }
+        pair.run(Duration::from_millis(10))?;
     }
     Ok(())
 }

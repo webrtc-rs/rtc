@@ -1879,17 +1879,17 @@ impl Association {
             self.zero_window_probe = None;
         }
         let window = d.advertised_receiver_window_credit;
-        let was_closed = self
-            .peer_window
-            .replace(window)
-            .is_some_and(|window| self.is_closed_window(window));
-        if was_closed
-            && !self.is_closed_window(window)
-            && total_bytes_acked == 0
+        let previous = self.peer_window.replace(window);
+        // The advertised credit includes space for the probe itself. Our rwnd
+        // already subtracts outstanding DATA, so using it would count the probe twice.
+        if total_bytes_acked == 0
             && !cum_tsn_ack_point_advanced
-            && let Some(tsn) = self.zero_window_probe.take()
+            && let Some(tsn) = self.zero_window_probe
             && let Some(probe) = self.inflight_queue.get_mut(tsn)
+            && previous.is_some_and(|credit| credit < probe.user_data.len() as u32)
+            && window >= probe.user_data.len() as u32
         {
+            self.zero_window_probe = None;
             probe.retransmit = true;
             self.inflight_queue.mark_t3_retry(tsn);
             self.t3_retransmit_pending = true;
@@ -3055,10 +3055,11 @@ impl Association {
     /// Sends a SACK if reading has opened a window that was closed in the last one. The peer sends
     /// nothing that would be acknowledged, except probes that are up to RTO.Max apart.
     pub(crate) fn announce_open_window(&mut self) {
+        let credit = self.get_my_receiver_window_credit();
         if self
             .advertised_window
-            .is_some_and(|window| self.is_closed_window(window))
-            && self.get_my_receiver_window_credit() >= self.max_receive_buffer_size / 4
+            .is_some_and(|last| self.is_closed_window(last) && credit > last)
+            && credit >= self.max_receive_buffer_size / 4
         {
             self.ack_state = AckState::Immediate;
             self.timers.stop(Timer::Ack);
