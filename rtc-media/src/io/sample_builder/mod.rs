@@ -681,8 +681,14 @@ where
     ///
     /// One packet can give several samples, so call this until it returns `None`.
     pub fn pop_with_metadata(&mut self, now: Instant) -> Option<(Sample, Option<M>)> {
-        // A packet can also have no frame, and then the next one may have some.
-        while self.prepared.empty() && self.build_sample(now, self.require_tail).is_ok() {}
+        // A packet can also have no frame, and then the next one may have some. The same goes for a
+        // sample that was dropped, whose packets are gone.
+        while self.prepared.empty()
+            && matches!(
+                self.build_sample(now, self.require_tail),
+                Ok(_) | Err(BuildError::DepacketizerFailed)
+            )
+        {}
 
         if self.prepared.empty() {
             return None;

@@ -1734,6 +1734,49 @@ fn test_unfinished_fragment_stays_out_of_the_next_sample() {
     );
 }
 
+/// A late packet can complete several samples at once. One that is dropped does not hide the ones
+/// behind it from a loop that ends at `None`.
+#[test]
+fn test_pop_goes_on_after_a_dropped_sample() {
+    use rtp::codec::h264::H264Packet;
+    const WHOLE: &[u8] = &[0x41, 1, 2];
+    const START: &[u8] = &[0x7c, 0x85, 0xaa];
+    const UNKNOWN_TYPE: &[u8] = &[0x1e, 1, 2];
+    let now = Instant::now();
+
+    for (complete, dropped, expected) in [
+        (true, START, &[0, 2, 3][..]),
+        (true, UNKNOWN_TYPE, &[0, 2, 3]),
+        // Without a packet after it, the last one waits.
+        (false, UNKNOWN_TYPE, &[0, 2]),
+    ] {
+        let mut builder = SampleBuilder::new(50, H264Packet::default(), 90_000);
+        if complete {
+            builder = builder.with_complete_samples();
+        }
+        let packets = [
+            (0, true, WHOLE),
+            (1, false, WHOLE),
+            (1, true, dropped),
+            (2, true, WHOLE),
+            (3, true, WHOLE),
+        ];
+        let mut timestamps = vec![];
+        for i in [0, 2, 3, 4, 1] {
+            let (timestamp, marker, payload) = packets[i];
+            let header = Header::default()
+                .with_marker(marker)
+                .with_sequence_number(i as u16)
+                .with_timestamp(timestamp);
+            builder.push(now, Packet::new(header, Bytes::from_static(payload)));
+            while let Some(sample) = builder.pop(now) {
+                timestamps.push(sample.packet_timestamp);
+            }
+        }
+        assert_eq!(timestamps, expected, "{complete} {dropped:x?}");
+    }
+}
+
 #[test]
 fn test_complete_samples_have_no_unfinished_fragment() {
     use rtp::codec::{av1::Av1Depacketizer, h265::H265Packet};
@@ -1754,5 +1797,19 @@ fn test_complete_samples_have_no_unfinished_fragment() {
             &[(0, true, &[0x50, 0x30, 1]), (1, true, &[0x10, 0x30, 1])]
         ),
         [(1, bytes!(0x32, 1, 1), 1)]
+    );
+
+    // The unit that comes instead of the last fragment is whole, but the sample is not.
+    let av1 = SampleBuilder::new(50, Av1Depacketizer::default(), 90_000).with_complete_samples();
+    assert_eq!(
+        samples_of(
+            av1,
+            &[
+                (0, false, &[0x50, 0x30, 1]),
+                (0, true, &[0x10, 0x30, 1]),
+                (1, true, &[0x10, 0x30, 1])
+            ]
+        ),
+        [(1, bytes!(0x32, 1, 1), 2)]
     );
 }
