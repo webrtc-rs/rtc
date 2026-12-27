@@ -526,6 +526,14 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
   a DTMF range) — it lands on the registered entry whose fmtp line is identical, not on the first
   compatible one. Previously all variants of one family collapsed onto that first entry, so a
   receiver's negotiated codecs could describe one payload type twice.
+- An answer no longer gives each offered variant the payload type of a fmtp-compatible sibling:
+  with two variants of one codec family listed in another order than the local ones, matching
+  stopped at the first compatible entry, so the answer described a payload type with format
+  parameters the offer did not associate with it, and a codec preference took the payload type of
+  a registered entry that describes a different format. Within each matching tier, a codec whose
+  fmtp line is identical to the preference's is now preferred. An answer's fmtp may still
+  legitimately differ from the offer's — for opus it describes the answerer's own receive
+  capabilities — so the identical line is only preferred when there is one.
 - `restart_ice` leads to `OnNegotiationNeededEvent`, as W3C webrtc-pc specifies, so an application that makes its
   offers on that event restarts ICE. A restart whose offer is rolled back or not used is still due: the event
   comes again, and `create_offer` no longer forgets the restart.

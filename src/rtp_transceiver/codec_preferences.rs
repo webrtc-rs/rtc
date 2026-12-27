@@ -206,7 +206,7 @@ pub(crate) fn offer(
                             })
                         })
                         .flatten();
-                    let found = codecs.iter().find(|codec| {
+                    let is_candidate = |codec: &RTCRtpCodecParameters| {
                         let is_match = if is_rtx(&preferences[i]) {
                             is_rtx(codec)
                                 && primary.is_some()
@@ -228,7 +228,26 @@ pub(crate) fn offer(
                             && !payload_types.contains(&Some(codec.payload_type))
                             && !has_payload_type(&known[..k], codec.payload_type)
                             && fits(&payload_types, i, codec.payload_type)
-                    });
+                    };
+                    let candidates: Vec<&RTCRtpCodecParameters> =
+                        codecs.iter().filter(|codec| is_candidate(codec)).collect();
+                    // Within the tier, a codec whose fmtp line is equal to the preference's beats
+                    // one that merely matches: the preference lands on its own variant, not on
+                    // the first compatible one, which may be another preference's. A tier stays a
+                    // tier: a lower preference can only take what no higher one took at this
+                    // tier, so a payload type does not change what it means for a more preferred
+                    // codec (RFC 3264 section 8.3.2). RTX and RED are identified by the payload
+                    // types they name, not by their fmtp line.
+                    let found =
+                        if is_rtx(&preferences[i]) || is_audio_red(&preferences[i].rtp_codec) {
+                            candidates.first().copied()
+                        } else {
+                            candidates
+                                .iter()
+                                .find(|codec| equal_fmtp(&preferences[i], codec))
+                                .or_else(|| candidates.first())
+                                .copied()
+                        };
                     payload_types[i] = found.map(|codec| codec.payload_type);
                 }
             }
@@ -494,12 +513,22 @@ fn find_matches(
             {
                 continue;
             }
-            matches[i] = available.iter().enumerate().position(|(j, codec)| {
-                !(once && matches.contains(&Some(j)))
-                    && !is_rtx(codec)
+            let matches_tier = |j: usize| {
+                if once && matches.contains(&Some(j)) {
+                    return false;
+                }
+                let codec = &available[j];
+                !is_rtx(codec)
                     && !is_audio_red(&codec.rtp_codec)
                     && is_match(&preferences[i], codec, *closeness)
-            });
+            };
+            // Within the tier, a candidate whose fmtp line is equal to the preference's beats one
+            // that merely matches: when several codecs of one family match, the preference lands
+            // on its own variant, not on the first compatible one, which may be another
+            // preference's.
+            matches[i] = (0..available.len())
+                .find(|&j| matches_tier(j) && equal_fmtp(&preferences[i], &available[j]))
+                .or_else(|| (0..available.len()).find(|&j| matches_tier(j)));
         }
     }
     matches
@@ -589,6 +618,15 @@ fn is_match(
         Closeness::Format => is_same_format(preference, available),
         Closeness::Family => same_format_family(preference, available),
     }
+}
+
+/// Whether two codecs spell the same format parameters. `Fmtp::equal` compares the parsed
+/// parameter maps, with case-sensitive values, so it is stricter than the tiers of [`is_match`],
+/// and H.264 parameters that [`is_same_format`] infers make two codecs the same format without
+/// being equal. Used as a tie-breaker within a tier, never instead of one.
+fn equal_fmtp(a: &RTCRtpCodecParameters, b: &RTCRtpCodecParameters) -> bool {
+    let (a, b) = (&a.rtp_codec, &b.rtp_codec);
+    fmtp::parse(&a.mime_type, &a.sdp_fmtp_line).equal(&*fmtp::parse(&b.mime_type, &b.sdp_fmtp_line))
 }
 
 /// Whether two codecs are the same media format: the parameters that identify its configuration,
@@ -983,6 +1021,148 @@ mod codec_preferences_test {
         assert_eq!(
             summary(&answer(&preferences, &offered)),
             [expected[0], expected[1], ("video/rtx", 122, "apt=120")]
+        );
+    }
+
+    /// An opus codec at 48000 Hz, stereo, with `payload_type` and the fmtp line `fmtp`.
+    fn opus(payload_type: u8, fmtp: &str) -> RTCRtpCodecParameters {
+        RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: "audio/opus".to_owned(),
+                clock_rate: 48000,
+                channels: 2,
+                sdp_fmtp_line: fmtp.to_owned(),
+                rtcp_feedback: vec![],
+            },
+            payload_type,
+        }
+    }
+
+    /// A `telephone-event` codec at 8000 Hz, mono, with `payload_type` and the fmtp line `fmtp`.
+    /// An fmtp range is a parameter, so an empty line and `0-15` are compatible variants of one
+    /// family.
+    fn events(payload_type: u8, fmtp: &str) -> RTCRtpCodecParameters {
+        RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: "audio/telephone-event".to_owned(),
+                clock_rate: 8000,
+                channels: 0,
+                sdp_fmtp_line: fmtp.to_owned(),
+                rtcp_feedback: vec![],
+            },
+            payload_type,
+        }
+    }
+
+    #[test]
+    fn an_answer_gives_each_compatible_variant_the_payload_type_of_its_equal_format() {
+        // Two preferences whose fmtp lines are mutually compatible, offered in the opposite
+        // order.
+        let preferences = [
+            opus(111, "minptime=10;useinbandfec=1"),
+            opus(100, "minptime=10"),
+        ];
+        let offered = [
+            opus(100, "minptime=10"),
+            opus(111, "minptime=10;useinbandfec=1"),
+        ];
+        assert_eq!(
+            summary(&answer(&preferences, &offered)),
+            [
+                ("audio/opus", 111, "minptime=10;useinbandfec=1"),
+                ("audio/opus", 100, "minptime=10"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_answer_gives_each_dtmf_range_the_payload_type_of_its_equal_format() {
+        // One DTMF entry restricted to `0-15` and one to `0-16`, offered in the opposite order to
+        // the preferences.
+        let preferences = [events(110, "0-15"), events(113, "0-16")];
+        let offered = [events(101, "0-16"), events(100, "0-15")];
+        assert_eq!(
+            summary(&answer(&preferences, &offered)),
+            [
+                ("audio/telephone-event", 100, "0-15"),
+                ("audio/telephone-event", 101, "0-16"),
+            ]
+        );
+    }
+
+    /// A generic codec with a parameter whose value has a case to fold.
+    fn generic(payload_type: u8, fmtp: &str) -> RTCRtpCodecParameters {
+        RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: "audio/foo".to_owned(),
+                clock_rate: 48000,
+                channels: 2,
+                sdp_fmtp_line: fmtp.to_owned(),
+                rtcp_feedback: vec![],
+            },
+            payload_type,
+        }
+    }
+
+    #[test]
+    fn the_mime_type_case_does_not_block_an_equal_match() {
+        // MIME type names are case-insensitive, so an offer that spells the type differently
+        // still equal-matches the entry with the same parameters.
+        let opus_with_case = |payload_type, fmtp| {
+            let mut codec = opus(payload_type, fmtp);
+            codec.rtp_codec.mime_type = "audio/OPUS".to_owned();
+            codec
+        };
+        let preferences = [
+            opus(111, "minptime=10;useinbandfec=1"),
+            opus(100, "minptime=10"),
+        ];
+        let offered = [
+            opus_with_case(100, "minptime=10"),
+            opus_with_case(111, "minptime=10;useinbandfec=1"),
+        ];
+        assert_eq!(
+            summary(&answer(&preferences, &offered)),
+            [
+                ("audio/opus", 111, "minptime=10;useinbandfec=1"),
+                ("audio/opus", 100, "minptime=10"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_case_only_value_difference_is_compatible_not_equal() {
+        // `Fmtp::equal` compares parameter values as they are spelled, so a case-only difference
+        // in a value falls back to the compatible tier: the codec is still answered, with the
+        // preference's parameters, on the offered payload type.
+        let preferences = [generic(111, "mode=Wideband")];
+        let offered = [generic(109, "mode=wideband")];
+        assert_eq!(
+            summary(&answer(&preferences, &offered)),
+            [("audio/foo", 109, "mode=Wideband")]
+        );
+    }
+
+    #[test]
+    fn a_preference_takes_the_payload_type_of_the_entry_with_equal_fmtp() {
+        // Two registered opus variants whose fmtp lines are mutually compatible. Each preference
+        // must take the payload type of the registered entry that describes the same format —
+        // not both the first compatible one's, which would give the second a made-up payload
+        // type and the first a meaning it was not registered with.
+        let registered = [
+            opus(111, "minptime=10;useinbandfec=1"),
+            opus(100, "minptime=10"),
+        ];
+        let preferences = [
+            opus(0, "minptime=10"),
+            opus(0, "minptime=10;useinbandfec=1"),
+        ];
+        assert_eq!(
+            summary(&resolve(&preferences, &registered, &[]).unwrap()),
+            [
+                ("audio/opus", 100, "minptime=10"),
+                ("audio/opus", 111, "minptime=10;useinbandfec=1"),
+            ]
         );
     }
 
