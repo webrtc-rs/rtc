@@ -520,6 +520,24 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- When a codec matches several locally registered ones of the same format family — whose fmtp
+  lines are mutually compatible, as parameters missing on either side count as matching (e.g.
+  opus `minptime=10` and `minptime=10;useinbandfec=1`, or `telephone-event/8000` with and without
+  a DTMF range) — it lands on the registered entry whose fmtp line is identical, not on the first
+  compatible one. Previously all variants of one family collapsed onto that first entry, so a
+  receiver's negotiated codecs could describe one payload type twice.
+- An answer no longer gives each offered variant the payload type of a fmtp-compatible sibling:
+  with two variants of one codec family listed in another order than the local ones, matching
+  stopped at the first compatible entry, so the answer described a payload type with format
+  parameters the offer did not associate with it, and a codec preference took the payload type of
+  a registered entry that describes a different format. Within each matching tier, a codec whose
+  fmtp line is identical to the preference's is now preferred, and answering and offering keep
+  each payload type meaning what this side's last local description of the section said it does
+  — the remote's section describes payload types with the remote's own fmtp lines, which need
+  not be what this side used. A local offer that is rolled back does not count. An answer's fmtp
+  may still legitimately differ from the offer's —
+  for opus it describes the answerer's own receive capabilities — so the identical line is only
+  preferred when there is one.
 - A full controlled ICE agent follows the nomination of any pair while its selected pair is silent. When the
   address of a browser changed, it stayed on the dead pair until the connection failed.
 - A data channel goes on at once when a slow reader catches up. The receive window was full and the peer was not

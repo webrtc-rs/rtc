@@ -36,8 +36,13 @@ impl PartialEq for dyn Fmtp {
 /// parse parses an fmtp string based on the MimeType
 pub(crate) fn parse(mime_type: &str, line: &str) -> Box<dyn Fmtp> {
     let mut parameters = HashMap::new();
-    for p in line.split(';').collect::<Vec<&str>>() {
-        let pp: Vec<&str> = p.trim().splitn(2, '=').collect();
+    for p in line.split(';') {
+        let p = p.trim();
+        if p.is_empty() {
+            // A stray separator, as in the trailing `;` of `a=1;`, describes no parameter.
+            continue;
+        }
+        let pp: Vec<&str> = p.splitn(2, '=').collect();
         let key = pp[0].to_lowercase();
         let value = if pp.len() > 1 {
             pp[1].to_owned()

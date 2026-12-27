@@ -1116,3 +1116,51 @@ mod learned_ssrc_tests {
         assert!(receiver.may_replace_learned_ssrc(Instant::now(), 3000, 1, true));
     }
 }
+
+#[cfg(test)]
+mod get_codecs_test {
+    use super::*;
+
+    fn opus(payload_type: u8, fmtp: &str) -> RTCRtpCodecParameters {
+        RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: "audio/opus".to_owned(),
+                clock_rate: 48000,
+                channels: 2,
+                sdp_fmtp_line: fmtp.to_owned(),
+                rtcp_feedback: vec![],
+            },
+            payload_type,
+        }
+    }
+
+    #[test]
+    fn compatible_variants_resolve_to_their_own_entries() {
+        // Two registered opus variants whose fmtp lines are mutually compatible (parameters
+        // missing on either side count as matching). Codecs derived from a remote description
+        // resolve against the media engine: each must land on the entry that describes the same
+        // format, not both on the first compatible one, which would describe payload type 111
+        // twice.
+        let mut media_engine = MediaEngine::default();
+        media_engine
+            .register_codec(opus(111, "minptime=10;useinbandfec=1"), RtpCodecKind::Audio)
+            .expect("register opus with fec");
+        media_engine
+            .register_codec(opus(100, "minptime=10"), RtpCodecKind::Audio)
+            .expect("register plain opus");
+
+        let offered = vec![
+            opus(111, "minptime=10;useinbandfec=1"),
+            opus(100, "minptime=10"),
+        ];
+        let resolved =
+            RTCRtpReceiverInternal::get_codecs(&offered, RtpCodecKind::Audio, &media_engine);
+        assert_eq!(
+            resolved
+                .iter()
+                .map(|codec| (codec.payload_type, codec.rtp_codec.sdp_fmtp_line.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(111, "minptime=10;useinbandfec=1"), (100, "minptime=10")],
+        );
+    }
+}

@@ -54,7 +54,13 @@ impl Fmtp for GenericFmtp {
     }
 
     fn equal(&self, other: &dyn Fmtp) -> bool {
-        other.as_any().downcast_ref::<GenericFmtp>() == Some(self)
+        match other.as_any().downcast_ref::<GenericFmtp>() {
+            Some(other) => {
+                self.mime_type.eq_ignore_ascii_case(&other.mime_type)
+                    && self.parameters == other.parameters
+            }
+            None => false,
+        }
     }
 
     fn as_any(&self) -> &dyn Any {

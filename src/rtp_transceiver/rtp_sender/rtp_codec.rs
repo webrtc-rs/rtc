@@ -215,9 +215,14 @@ pub(crate) fn same_format_family(a: &RTCRtpCodec, b: &RTCRtpCodec) -> bool {
 /// Performs fuzzy search for a codec in a list of available codecs.
 ///
 /// Only codecs with the same MIME type, clock rate and channel count are candidates (see
-/// [`same_format_family`]). Among them, first attempts an exact match that also agrees on format
-/// parameters (per the W3C "codec dictionary match algorithm"), then falls back to the first
-/// candidate whose format parameters differ.
+/// [`same_format_family`]). Among them, the first candidate whose format parameters are *equal*
+/// wins, then the first whose format parameters are merely compatible, then the first candidate
+/// at all. Equal is a tie-breaker between the compatible variants of one family — the W3C "codec
+/// dictionary match algorithm" compares media formats (here, `is_same_format`), not fmtp lines:
+/// by it, opus `useinbandfec=0` and `useinbandfec=1` are one format and DTMF `0-15` and `0-16`
+/// are two, while the compatible tier's fmtp_consist judges both the other way. An equal match is
+/// reported as [`CodecMatch::Exact`]: callers bucket results into exact versus partial, and what
+/// matters to them is which entry matched, not the tier.
 ///
 /// # Parameters
 ///
@@ -256,27 +261,43 @@ pub(crate) fn codec_parameters_fuzzy_search(
 
     let needle_fmtp = fmtp::parse(&needle_rtp_codec.mime_type, &needle_rtp_codec.sdp_fmtp_line);
 
-    //TODO: add unicode case-folding equal support
-
-    // First attempt to match on mime_type + clock_rate + channels + sdpfmtp_line
-    for c in haystack {
+    // The tiers are nested: an equal match is also a compatible one, and a compatible one is
+    // also of the same format family. One pass over the haystack records the first entry of
+    // each tier, so every candidate's fmtp is parsed once, and the strongest tier that found an
+    // entry wins: a codec lands on the entry that spells the format parameters the way the
+    // offered codec does, even when a merely compatible one comes first. Note that `Fmtp::equal`
+    // compares parameter values case-sensitively, so a case-only difference in a value falls back
+    // to the compatible tier.
+    let mut equal = None;
+    let mut compatible = None;
+    let mut same_family = None;
+    for (index, c) in haystack.iter().enumerate() {
         if !same_format_family(needle_rtp_codec, &c.rtp_codec) {
             continue;
         }
+        if same_family.is_none() {
+            same_family = Some(index);
+        }
         let cfmpt = fmtp::parse(&c.rtp_codec.mime_type, &c.rtp_codec.sdp_fmtp_line);
-        if needle_fmtp.match_fmtp(&*cfmpt) {
-            return (c.clone(), CodecMatch::Exact);
+        if needle_fmtp.equal(&*cfmpt) {
+            equal = Some(index);
+        } else if compatible.is_none() && needle_fmtp.match_fmtp(&*cfmpt) {
+            compatible = Some(index);
+        }
+        // No entry can beat an equal one, so there is nothing left to look for.
+        if equal.is_some() {
+            break;
         }
     }
 
-    // Fall back to mime_type + clock_rate + channels, ignoring format parameters
-    for c in haystack {
-        if same_format_family(needle_rtp_codec, &c.rtp_codec) {
-            return (c.clone(), CodecMatch::Partial);
-        }
+    match equal
+        .map(|index| (index, CodecMatch::Exact))
+        .or(compatible.map(|index| (index, CodecMatch::Exact)))
+        .or(same_family.map(|index| (index, CodecMatch::Partial)))
+    {
+        Some((index, match_type)) => (haystack[index].clone(), match_type),
+        None => (RTCRtpCodecParameters::default(), CodecMatch::None),
     }
-
-    (RTCRtpCodecParameters::default(), CodecMatch::None)
 }
 
 /// Finds the RTX payload type associated with a given payload type.
@@ -807,6 +828,125 @@ mod codec_match_test {
         let (matched, match_type) = codec_parameters_fuzzy_search(&needle.rtp_codec, &haystack);
         assert_eq!(match_type, CodecMatch::Partial);
         assert_eq!(matched.rtp_codec.clock_rate, 16000);
+    }
+
+    #[test]
+    fn equal_fmtp_is_preferred_over_merely_compatible_fmtp() {
+        // Two mutually compatible opus variants: a codec must land on the entry whose fmtp line
+        // is *equal* to its own.
+        let haystack = [
+            codec("audio/opus", 48000, 2, "minptime=10;useinbandfec=1"),
+            codec("audio/opus", 48000, 2, "minptime=10"),
+        ];
+
+        let (matched, match_type) = codec_parameters_fuzzy_search(
+            &codec("audio/opus", 48000, 2, "minptime=10").rtp_codec,
+            &haystack,
+        );
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(matched.rtp_codec.sdp_fmtp_line, "minptime=10");
+
+        let (matched, match_type) = codec_parameters_fuzzy_search(
+            &codec("audio/opus", 48000, 2, "minptime=10;useinbandfec=1").rtp_codec,
+            &haystack,
+        );
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(
+            matched.rtp_codec.sdp_fmtp_line,
+            "minptime=10;useinbandfec=1"
+        );
+    }
+
+    #[test]
+    fn equal_fmtp_is_preferred_for_dtmf_ranges() {
+        // An empty fmtp line and a DTMF range are mutually compatible: either matches either.
+        // The restricted variant must still resolve to its own entry, which the compatible tier
+        // alone does not give it: that one stops at the first entry, the unrestricted one.
+        let haystack = [
+            codec("audio/telephone-event", 8000, 0, ""),
+            codec("audio/telephone-event", 8000, 0, "0-15"),
+        ];
+
+        let (matched, match_type) = codec_parameters_fuzzy_search(
+            &codec("audio/telephone-event", 8000, 0, "0-15").rtp_codec,
+            &haystack,
+        );
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(matched.rtp_codec.sdp_fmtp_line, "0-15");
+
+        let (matched, match_type) = codec_parameters_fuzzy_search(
+            &codec("audio/telephone-event", 8000, 0, "").rtp_codec,
+            &haystack,
+        );
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(matched.rtp_codec.sdp_fmtp_line, "");
+    }
+
+    #[test]
+    fn fmtp_equal_to_no_entry_takes_the_first_compatible_one() {
+        let haystack = [
+            codec("audio/opus", 48000, 2, "minptime=10;useinbandfec=1"),
+            codec("audio/opus", 48000, 2, "minptime=10"),
+        ];
+        let (matched, match_type) = codec_parameters_fuzzy_search(
+            &codec("audio/opus", 48000, 2, "minptime=10;sprop-stereo=1").rtp_codec,
+            &haystack,
+        );
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(
+            matched.rtp_codec.sdp_fmtp_line,
+            "minptime=10;useinbandfec=1"
+        );
+    }
+
+    #[test]
+    fn a_case_only_parameter_difference_matches_one_tier_down() {
+        // `Fmtp::equal` compares case-sensitively, so a case-only difference is not an equal
+        // match. No codec is lost: the compatible tier compares case-insensitively and returns
+        // the matched entry.
+        let (matched, match_type) = codec_parameters_fuzzy_search(
+            &codec(
+                "video/h264",
+                90000,
+                0,
+                "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42E01F",
+            )
+            .rtp_codec,
+            &[codec(
+                "video/h264",
+                90000,
+                0,
+                "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+            )],
+        );
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(
+            matched.rtp_codec.sdp_fmtp_line,
+            "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+        );
+
+        let (matched, match_type) = codec_parameters_fuzzy_search(
+            &codec("audio/foo", 48000, 2, "mode=Wideband").rtp_codec,
+            &[codec("audio/foo", 48000, 2, "mode=wideband")],
+        );
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(matched.rtp_codec.sdp_fmtp_line, "mode=wideband");
+    }
+
+    #[test]
+    fn equal_fmtp_takes_the_case_into_account() {
+        // An equal match is strictly equal: the same parameters in another case are only a
+        // compatible match, so an entry that spells them like the offer does is preferred.
+        let haystack = [
+            codec("audio/foo", 48000, 2, "mode=Wideband"),
+            codec("audio/foo", 48000, 2, "mode=wideband"),
+        ];
+        let (matched, match_type) = codec_parameters_fuzzy_search(
+            &codec("audio/foo", 48000, 2, "mode=wideband").rtp_codec,
+            &haystack,
+        );
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(matched.rtp_codec.sdp_fmtp_line, "mode=wideband");
     }
 
     #[test]
