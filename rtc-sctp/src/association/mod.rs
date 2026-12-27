@@ -290,6 +290,8 @@ pub struct Association {
     advertised_window: Option<u32>,
     /// The receive window of the last SACK of the peer.
     peer_window: Option<u32>,
+    /// TSN sent despite insufficient receive credit (RFC 9260 section 6.1).
+    zero_window_probe: Option<u32>,
     /// Streams whose reassembly queue may hold unordered fragments. A FORWARD TSN does not name
     /// the streams it skips unordered chunks on (RFC 3758 section 3.6), and only these can have
     /// any. Held fragments are bounded by the receive buffer, so this is too.
@@ -413,6 +415,7 @@ impl Default for Association {
             reassembly_charge: 0,
             advertised_window: None,
             peer_window: None,
+            zero_window_probe: None,
             unordered_fragment_streams: FxHashSet::default(),
             stored_cookie_echo: None,
             next_stream_generation: 0,
@@ -1865,8 +1868,16 @@ impl Association {
             self.awake_write_loop();
         }
 
-        // A closed window dropped what is outstanding. Resend it now that there is room, and not
-        // after the T3-rtx timeout, which was backed off with every probe.
+        // A window update is not a loss report. Only retry DATA sent as a zero-window
+        // probe, leaving ordinary in-flight DATA and its retransmission budget intact.
+        if let Some(tsn) = self.zero_window_probe
+            && !self
+                .inflight_queue
+                .get(tsn)
+                .is_some_and(ChunkPayloadData::is_outstanding)
+        {
+            self.zero_window_probe = None;
+        }
         let window = d.advertised_receiver_window_credit;
         let was_closed = self
             .peer_window
@@ -1876,9 +1887,11 @@ impl Association {
             && !self.is_closed_window(window)
             && total_bytes_acked == 0
             && !cum_tsn_ack_point_advanced
-            && !self.inflight_queue.is_empty()
+            && let Some(tsn) = self.zero_window_probe.take()
+            && let Some(probe) = self.inflight_queue.get_mut(tsn)
         {
-            self.inflight_queue.mark_all_to_retrasmit();
+            probe.retransmit = true;
+            self.inflight_queue.mark_t3_retry(tsn);
             self.t3_retransmit_pending = true;
             self.timers.stop(Timer::T3RTX);
             self.awake_write_loop();
@@ -3550,7 +3563,8 @@ impl Association {
                 };
 
                 if i == 0 && self.rwnd < c.user_data.len() as u32 {
-                    // Send it as a zero window probe
+                    // Send it as a zero window probe.
+                    self.zero_window_probe = Some(tsn);
                     done = true;
                     chunks_remaining = true;
                 } else if payload_bytes + c.user_data.len() > self.rwnd as usize
@@ -4026,7 +4040,12 @@ impl Association {
                         unordered,
                         now,
                     ) {
-                        Ok(chunk) => chunks.push(chunk),
+                        Ok(chunk) => {
+                            if self.rwnd < chunk.user_data.len() as u32 {
+                                self.zero_window_probe = Some(chunk.tsn);
+                            }
+                            chunks.push(chunk);
+                        }
                         Err(err) => {
                             self.fail_message_queue(err);
                             return (vec![], vec![]);
