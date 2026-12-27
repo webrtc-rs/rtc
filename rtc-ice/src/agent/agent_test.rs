@@ -4403,6 +4403,49 @@ fn answer_check(agent: &mut Agent, now: Instant, from: &str) -> Result<()> {
     Ok(())
 }
 
+/// A browser whose address changes keeps nominating, from the new address and with the same
+/// priority. A full controlled agent must follow once its selected pair is silent, or it stays on
+/// the dead pair until it fails.
+#[test]
+fn test_full_controlled_agent_leaves_a_silent_pair_for_a_nominated_one() -> Result<()> {
+    let mut now = Instant::now();
+    let mut agent = controlled_agent(now, false)?;
+    let (old, new) = ("172.17.0.3:9999", "172.17.0.3:10000");
+    check_from(&mut agent, now, old, true)?;
+    answer_check(&mut agent, now, old)?;
+    assert_eq!(Some(old.parse()?), selected_remote(&agent));
+
+    let new_addr: SocketAddr = new.parse()?;
+    for second in 1..=40 {
+        now += Duration::from_secs(1);
+        while let Some(at) = agent.poll_timeout().filter(|at| *at <= now) {
+            agent.handle_timeout(at)?;
+        }
+        check_from(&mut agent, now, new, true)?;
+        if agent
+            .pending_binding_requests
+            .iter()
+            .any(|r| r.destination == new_addr)
+        {
+            answer_check(&mut agent, now, new)?;
+        }
+
+        // While the old pair may still be alive, an equal one does not replace it.
+        let expected = if second < 5 { old } else { new };
+        if second < 5 || second > 7 {
+            assert_eq!(
+                Some(expected.parse()?),
+                selected_remote(&agent),
+                "after {second} s"
+            );
+        }
+    }
+    assert_eq!(ConnectionState::Connected, agent.connection_state);
+
+    agent.close(now)?;
+    Ok(())
+}
+
 /// Sets the remote priority of the pair to `from`, and so the pair's priority.
 fn set_remote_priority(agent: &mut Agent, from: &str, priority: u32) {
     let addr: SocketAddr = from.parse().unwrap();

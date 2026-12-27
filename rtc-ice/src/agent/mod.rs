@@ -1108,7 +1108,8 @@ impl Agent {
     /// once, but if it nominates several pairs and the controlled agent accepts them, the agents
     /// MUST use the one with the highest priority. So a later nomination moves the selection only
     /// to a strictly better pair; a worse or equal one is answered but ignored, whatever the
-    /// arrival order.
+    /// arrival order. While the selected pair is silent any nomination moves it, as the address of
+    /// the peer has probably changed.
     pub(crate) fn select_nominated_pair(&mut self, now: Instant, pair_index: usize) {
         let pair = &mut self.candidate_pairs[pair_index];
         pair.nomination_pending = false;
@@ -1116,7 +1117,7 @@ impl Agent {
         let better = self.get_selected_pair().is_none_or(|selected| {
             self.candidate_pairs[pair_index].priority() > self.candidate_pairs[selected].priority()
         });
-        if better {
+        if better || self.connection_state == ConnectionState::Disconnected {
             self.set_selected_pair(now, Some(pair_index));
         }
     }
