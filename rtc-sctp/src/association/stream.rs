@@ -149,6 +149,7 @@ impl Stream<'_> {
                 self.association
                     .retry_deferred_resets(self.stream_identifier);
             }
+            self.association.announce_open_window();
             Ok(chunks)
         } else {
             Err(Error::ErrStreamClosed)
@@ -328,6 +329,7 @@ impl Stream<'_> {
                 .saturating_sub(s.reassembly_queue.get_charge());
             s.reassembly_queue = ReassemblyQueue::new(self.stream_identifier);
         }
+        self.association.announce_open_window();
         // A peer reset already deferred for those messages can complete now.
         self.association
             .retry_deferred_resets(self.stream_identifier);
