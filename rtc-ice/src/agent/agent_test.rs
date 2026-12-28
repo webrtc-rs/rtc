@@ -5099,3 +5099,151 @@ fn srflx_only_mapping_uses_the_host_without_advertising_it() -> Result<()> {
     assert_eq!(a.pending_binding_requests.len(), 1);
     Ok(())
 }
+
+// --- Early nomination of a relayed pair (rtc#494) ---
+
+fn relay_candidate(address: &str, port: u16) -> Result<Candidate> {
+    CandidateRelayConfig {
+        base_config: CandidateConfig {
+            network: "udp".to_owned(),
+            address: address.to_owned(),
+            port,
+            component: 1,
+            ..Default::default()
+        },
+        rel_addr: "4.3.2.1".to_owned(),
+        rel_port: 43210,
+        ..Default::default()
+    }
+    .new_candidate_relay()
+}
+
+/// A controlling agent with a host candidate and two remote ones: a host (pair 0) and a relay
+/// (pair 1). Only the relayed pair works. Returns the agent and the time of its start.
+fn agent_where_only_the_relay_works(
+    early_relay_nomination: bool,
+    end_of_candidates: bool,
+) -> Result<(Agent, Instant)> {
+    let start = Instant::now();
+    let mut agent = Agent::new(
+        start,
+        Arc::new(AgentConfig {
+            role: Role::Controlling,
+            early_relay_nomination,
+            multicast_dns_mode: crate::mdns::MulticastDnsMode::Disabled,
+            ..Default::default()
+        }),
+        test_crypto_provider(),
+    )?;
+    agent.add_local_candidate(host_candidate("192.168.0.2", 7777)?)?;
+    agent.add_remote_candidate(host_candidate("172.17.0.3", 9999)?)?;
+    agent.add_remote_candidate(relay_candidate("1.2.3.4", 12340)?)?;
+    agent.set_remote_end_of_candidates(end_of_candidates);
+    agent.ufrag_pwd.remote_credentials = Some(Credentials {
+        ufrag: "remote_ufrag".to_string(),
+        pwd: "remote_pwd".to_string(),
+    });
+    assert_eq!(2, agent.candidate_pairs.len());
+    assert_eq!(
+        CandidateType::Relay,
+        agent.remote_candidates[1].candidate_type()
+    );
+    agent.candidate_pairs[1].state = CandidatePairState::Succeeded;
+    Ok((agent, start))
+}
+
+fn is_nominated(agent: &Agent) -> bool {
+    agent.nominated_pair.is_some()
+}
+
+/// Today's behaviour, kept by default: a relayed pair waits for the acceptance time, even when
+/// the peer has said that it has no more candidates and the direct pair has failed.
+#[test]
+fn test_relayed_pair_waits_for_the_acceptance_time_by_default() -> Result<()> {
+    let (mut agent, start) = agent_where_only_the_relay_works(false, true)?;
+    agent.candidate_pairs[0].state = CandidatePairState::Failed;
+    let early = start + DEFAULT_RELAY_ACCEPTANCE_MIN_WAIT / 2;
+    agent.contact_candidates(early);
+    assert!(!is_nominated(&agent));
+    agent.contact_candidates(start + DEFAULT_RELAY_ACCEPTANCE_MIN_WAIT + Duration::from_millis(1));
+    assert!(is_nominated(&agent));
+    Ok(())
+}
+
+/// The setting nominates the relayed pair as soon as the direct pair has failed.
+#[test]
+fn test_early_relay_nomination_skips_the_wait_when_no_direct_pair_is_left() -> Result<()> {
+    let (mut agent, start) = agent_where_only_the_relay_works(true, true)?;
+    agent.candidate_pairs[0].state = CandidatePairState::Failed;
+    agent.contact_candidates(start + Duration::from_millis(100));
+    assert_eq!(Some(1), agent.nominated_pair);
+    assert!(agent.candidate_pairs[1].nominated);
+    Ok(())
+}
+
+/// A direct pair that is waiting or being checked may still work, and is better.
+#[test]
+fn test_early_relay_nomination_waits_for_a_direct_pair_that_is_being_checked() -> Result<()> {
+    for state in [CandidatePairState::Waiting, CandidatePairState::InProgress] {
+        let (mut agent, start) = agent_where_only_the_relay_works(true, true)?;
+        agent.candidate_pairs[0].state = state;
+        agent.contact_candidates(start + Duration::from_millis(100));
+        assert!(!is_nominated(&agent), "{state}");
+
+        // Once its checks are over, nothing is left to wait for.
+        agent.candidate_pairs[0].state = CandidatePairState::Failed;
+        agent.contact_candidates(start + Duration::from_millis(200));
+        assert!(is_nominated(&agent), "{state}");
+    }
+    Ok(())
+}
+
+/// Without the end-of-candidates of the peer, a direct candidate can still arrive: trickle ICE.
+#[test]
+fn test_early_relay_nomination_needs_the_end_of_candidates_of_the_peer() -> Result<()> {
+    let (mut agent, start) = agent_where_only_the_relay_works(true, false)?;
+    agent.candidate_pairs[0].state = CandidatePairState::Failed;
+    agent.contact_candidates(start + Duration::from_millis(100));
+    assert!(!is_nominated(&agent));
+
+    agent.set_remote_end_of_candidates(true);
+    agent.contact_candidates(start + Duration::from_millis(200));
+    assert!(is_nominated(&agent));
+    Ok(())
+}
+
+/// A candidate that the peer sends after its end-of-candidates voids it, and so does an ICE restart.
+#[test]
+fn test_early_relay_nomination_forgets_the_end_of_candidates() -> Result<()> {
+    let (mut agent, _) = agent_where_only_the_relay_works(true, true)?;
+    // A repeated candidate, as every renegotiation has, is no news.
+    agent.add_remote_candidate(host_candidate("172.17.0.3", 9999)?)?;
+    assert!(agent.remote_end_of_candidates());
+    agent.add_remote_candidate(host_candidate("172.17.0.4", 9999)?)?;
+    assert!(!agent.remote_end_of_candidates());
+
+    agent.set_remote_end_of_candidates(true);
+    agent.restart(
+        Instant::now(),
+        "ufrag".to_owned(),
+        "pwd-pwd-pwd-pwd-pwd-pwd".to_owned(),
+        false,
+    )?;
+    assert!(!agent.remote_end_of_candidates());
+    Ok(())
+}
+
+/// The setting is for a relayed pair: the acceptance time of a pair without a relay is unchanged.
+#[test]
+fn test_early_relay_nomination_leaves_a_direct_pair_to_its_wait() -> Result<()> {
+    let (mut agent, start) = agent_where_only_the_relay_works(true, true)?;
+    agent.candidate_pairs[0].state = CandidatePairState::Succeeded;
+    agent.candidate_pairs[1].state = CandidatePairState::Failed;
+    let host_wait = Duration::from_millis(500);
+    agent.host_acceptance_min_wait = host_wait;
+    agent.contact_candidates(start + host_wait / 2);
+    assert!(!is_nominated(&agent));
+    agent.contact_candidates(start + host_wait + Duration::from_millis(1));
+    assert_eq!(Some(0), agent.nominated_pair);
+    Ok(())
+}

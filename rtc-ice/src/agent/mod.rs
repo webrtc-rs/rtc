@@ -222,6 +222,9 @@ pub struct Agent {
     pub(crate) lite: bool,
     /// Whether the remote agent is an ICE-lite implementation. See [`Agent::set_remote_lite`].
     pub(crate) remote_lite: bool,
+    /// Whether the remote agent has said that it has no more candidates. See
+    /// [`Agent::set_remote_end_of_candidates`].
+    pub(crate) remote_end_of_candidates: bool,
 
     pub(crate) start_time: Instant,
 
@@ -247,6 +250,7 @@ pub struct Agent {
     pub(crate) srflx_acceptance_min_wait: Duration,
     pub(crate) prflx_acceptance_min_wait: Duration,
     pub(crate) relay_acceptance_min_wait: Duration,
+    pub(crate) early_relay_nomination: bool,
     // How long connectivity checks can fail before the ICE Agent
     // goes to disconnected
     pub(crate) disconnected_timeout: Duration,
@@ -388,6 +392,7 @@ impl Agent {
             is_controlling: config.role == Role::Controlling,
             lite: config.lite,
             remote_lite: false,
+            remote_end_of_candidates: false,
 
             start_time: now,
 
@@ -435,6 +440,7 @@ impl Agent {
             } else {
                 DEFAULT_RELAY_ACCEPTANCE_MIN_WAIT
             },
+            early_relay_nomination: config.early_relay_nomination,
 
             // How long connectivity checks can fail before the ICE Agent
             // goes to disconnected
@@ -653,8 +659,38 @@ impl Agent {
         true
     }
 
+    /// Tells the agent whether the remote agent has said that it has no more candidates
+    /// (RFC 8838 Section 14: `a=end-of-candidates`, or an empty candidate).
+    ///
+    /// It only matters with [`AgentConfig::early_relay_nomination`]. A remote candidate that the
+    /// agent then takes, and an ICE restart, clear it again.
+    pub fn set_remote_end_of_candidates(&mut self, end_of_candidates: bool) {
+        self.remote_end_of_candidates = end_of_candidates;
+    }
+
+    /// Whether [`AgentConfig::early_relay_nomination`] is on.
+    pub fn early_relay_nomination(&self) -> bool {
+        self.early_relay_nomination
+    }
+
+    /// Whether the remote agent has said that it has no more candidates. See
+    /// [`Agent::set_remote_end_of_candidates`].
+    pub fn remote_end_of_candidates(&self) -> bool {
+        self.remote_end_of_candidates
+    }
+
     /// Adds a new remote candidate.
     pub fn add_remote_candidate(&mut self, c: Candidate) -> Result<bool> {
+        let known = self.remote_candidates.len() + self.mdns_queries.len();
+        let result = self.add_remote_candidate_inner(c);
+        if self.remote_candidates.len() + self.mdns_queries.len() > known {
+            // The remote agent had more candidates after all.
+            self.remote_end_of_candidates = false;
+        }
+        result
+    }
+
+    fn add_remote_candidate_inner(&mut self, c: Candidate) -> Result<bool> {
         // Filter by network type if network_types is configured
         if !self.network_types.is_empty() {
             let candidate_network_type = c.network_type();
@@ -998,6 +1034,8 @@ impl Agent {
             self.ufrag_pwd.local_credentials = credentials;
         }
         self.ufrag_pwd.remote_credentials = None;
+        // The new session has candidates of its own to come.
+        self.remote_end_of_candidates = false;
 
         self.pending_binding_requests = vec![];
         self.sped_restart();

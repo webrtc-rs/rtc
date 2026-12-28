@@ -1424,6 +1424,14 @@ fn get_transport_section(desc: &SessionDescription) -> Option<&MediaDescription>
         .or_else(|| sections().next())
 }
 
+/// Whether the remote description says that the transport has no more candidates: it has
+/// `a=end-of-candidates` in the section of the transport, or at the session level (RFC 8840).
+pub(crate) fn has_end_of_candidates(desc: &SessionDescription) -> bool {
+    desc.attribute(ATTR_KEY_END_OF_CANDIDATES).is_some()
+        || get_transport_section(desc)
+            .is_some_and(|media| media.attribute(ATTR_KEY_END_OF_CANDIDATES).is_some())
+}
+
 fn is_inactive(desc: &SessionDescription, media: &MediaDescription) -> bool {
     get_peer_direction(desc, media) == RTCRtpTransceiverDirection::Inactive
 }

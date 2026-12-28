@@ -120,6 +120,20 @@ pub struct AgentConfig {
     /// Specify a minimum wait time before selecting relay candidates.
     pub relay_acceptance_min_wait: Option<Duration>,
 
+    /// Nominate a relayed pair without waiting for [`relay_acceptance_min_wait`](Self::relay_acceptance_min_wait)
+    /// once no direct pair can still come.
+    ///
+    /// The acceptance wait gives better pairs the time to be checked. It is spent in vain when the
+    /// pair that works uses a relay and nothing better is on the way: no pair without a relayed
+    /// candidate is waiting or being checked, no remote candidate is being resolved, and the peer
+    /// has said that it has no more candidates (end-of-candidates, RFC 8838 Section 14, see
+    /// [`Agent::set_remote_end_of_candidates`](crate::agent::Agent::set_remote_end_of_candidates)).
+    ///
+    /// Off by default. This works with any peer, but the controlling agent only: RFC 8445 allows
+    /// one nomination per session, so a direct pair that shows up later, from a peer-reflexive
+    /// candidate for instance, is not used.
+    pub early_relay_nomination: bool,
+
     /// Controls if self-signed certificates are accepted when connecting to TURN servers via TLS or
     /// DTLS.
     pub insecure_skip_verify: bool,
@@ -246,6 +260,12 @@ impl AgentConfig {
     /// Sets [`relay_acceptance_min_wait`](Self::relay_acceptance_min_wait).
     pub fn with_relay_acceptance_min_wait(mut self, relay_acceptance_min_wait: Duration) -> Self {
         self.relay_acceptance_min_wait = Some(relay_acceptance_min_wait);
+        self
+    }
+
+    /// Sets [`early_relay_nomination`](Self::early_relay_nomination).
+    pub fn with_early_relay_nomination(mut self, early_relay_nomination: bool) -> Self {
+        self.early_relay_nomination = early_relay_nomination;
         self
     }
 

@@ -121,6 +121,7 @@ impl RTCPeerConnection {
             setting_engine.timeout.ice_prflx_acceptance_min_wait;
         agent_config.relay_acceptance_min_wait =
             setting_engine.timeout.ice_relay_acceptance_min_wait;
+        agent_config.early_relay_nomination = setting_engine.timeout.ice_early_relay_nomination;
         agent_config.multicast_dns_local_ip = setting_engine.multicast_dns.local_ip;
         agent_config.multicast_dns_query_timeout = setting_engine.multicast_dns.timeout;
 
