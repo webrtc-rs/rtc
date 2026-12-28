@@ -268,8 +268,8 @@ use crate::peer_connection::sdp::session_description::RTCSessionDescription;
 use crate::peer_connection::sdp::{
     DescriptionRole, extract_fingerprints, extract_ice_details, get_application_media,
     get_application_media_section_max_message_size, get_application_media_section_sctp_port,
-    get_mid_value, get_peer_direction, has_ice_trickle_option, ice_ufrags, is_lite_set,
-    sdp_type::RTCSdpType, update_sdp_origin,
+    get_mid_value, get_peer_direction, has_end_of_candidates, has_ice_trickle_option, ice_ufrags,
+    is_lite_set, sdp_type::RTCSdpType, update_sdp_origin,
 };
 use crate::peer_connection::state::RTCIceGatheringState;
 use crate::peer_connection::state::ice_connection_state::RTCIceConnectionState;
@@ -1550,6 +1550,9 @@ impl RTCPeerConnection {
             for candidate in candidates {
                 self.add_remote_candidate_to_agent(candidate, &remote_ufrag)?;
             }
+            if has_end_of_candidates(parsed_remote_description) {
+                self.ice_transport_mut().set_remote_end_of_candidates();
+            }
 
             if !is_renegotiation {
                 let fingerprints = extract_fingerprints(parsed_remote_description)?;
@@ -1710,7 +1713,10 @@ impl RTCPeerConnection {
             None => remote_candidate.candidate.as_str(),
         };
 
-        if !candidate_value.is_empty() {
+        if candidate_value.is_empty() {
+            // The end-of-candidates indication (RFC 8838 Section 14).
+            self.ice_transport_mut().set_remote_end_of_candidates();
+        } else {
             self.add_ice_remote_candidate(candidate_value)?;
         }
 
@@ -2657,6 +2663,67 @@ mod tests {
         };
         assert_eq!(local.ice_transport().role(), expected);
         assert_eq!(local.pipeline_context.stats.transport.ice_role, expected);
+    }
+
+    /// An answerer with a data channel offer in hand, set up with or without early relay
+    /// nomination, that has not yet been told anything about end-of-candidates.
+    fn answerer_of(early_relay_nomination: bool, sdp_suffix: &str) -> RTCPeerConnection {
+        let mut offerer = RTCPeerConnectionBuilder::new()
+            .build(Instant::now())
+            .unwrap();
+        offerer.create_data_channel("test", None).unwrap();
+        let mut offer = offerer.create_offer(None).unwrap();
+        offer.sdp.push_str(sdp_suffix);
+        let mut answerer = RTCPeerConnectionBuilder::new()
+            .with_setting_engine(
+                SettingEngineBuilder::new()
+                    .with_early_relay_nomination(early_relay_nomination)
+                    .build(),
+            )
+            .build(Instant::now())
+            .unwrap();
+        answerer
+            .set_remote_description(Instant::now(), offer)
+            .unwrap();
+        answerer
+    }
+
+    #[test]
+    fn early_relay_nomination_is_off_unless_asked_for() {
+        let on = answerer_of(true, "");
+        let off = RTCPeerConnectionBuilder::new()
+            .build(Instant::now())
+            .unwrap();
+        assert!(on.ice_transport().agent.early_relay_nomination());
+        assert!(!off.ice_transport().agent.early_relay_nomination());
+    }
+
+    /// RFC 8840: `a=end-of-candidates` of the remote description is the end of its candidates.
+    #[test]
+    fn remote_end_of_candidates_comes_from_the_description() {
+        let without = answerer_of(true, "");
+        assert!(!without.ice_transport().agent.remote_end_of_candidates());
+        let with = answerer_of(true, "a=end-of-candidates\r\n");
+        assert!(with.ice_transport().agent.remote_end_of_candidates());
+    }
+
+    /// RFC 8838 Section 14: so is an empty candidate, which needs the remote description first.
+    #[test]
+    fn remote_end_of_candidates_comes_from_an_empty_candidate() {
+        let mut pc = answerer_of(true, "");
+        assert!(!pc.ice_transport().agent.remote_end_of_candidates());
+        pc.add_remote_candidate(RTCIceCandidateInit::default())
+            .unwrap();
+        assert!(pc.ice_transport().agent.remote_end_of_candidates());
+
+        let mut fresh = RTCPeerConnectionBuilder::new()
+            .build(Instant::now())
+            .unwrap();
+        assert!(matches!(
+            fresh.add_remote_candidate(RTCIceCandidateInit::default()),
+            Err(Error::ErrNoRemoteDescription)
+        ));
+        assert!(!fresh.ice_transport().agent.remote_end_of_candidates());
     }
 
     #[test]

@@ -164,6 +164,9 @@ pub(crate) struct Timeout {
 
     /// Minimum wait time before accepting relay candidates.
     pub ice_relay_acceptance_min_wait: Option<Duration>,
+
+    /// Whether to nominate a relayed pair without its acceptance wait once nothing better can come.
+    pub ice_early_relay_nomination: bool,
 }
 
 /// Data-channel configuration for in-band channels.
@@ -961,6 +964,26 @@ impl SettingEngineBuilder {
     ///   wait.
     pub fn with_relay_acceptance_min_wait(mut self, t: Option<Duration>) -> Self {
         self.0.timeout.ice_relay_acceptance_min_wait = t;
+        self
+    }
+
+    /// Nominates a relayed candidate pair without waiting for the relay acceptance time
+    /// ([`with_relay_acceptance_min_wait`](Self::with_relay_acceptance_min_wait)) once no better
+    /// pair can come, which saves up to that time on a network where only the relay works.
+    ///
+    /// That is the case when a pair that uses a relay has succeeded, no pair without a relay is
+    /// waiting or being checked, no mDNS candidate of the peer is being resolved, and the peer has
+    /// said that it has no more candidates: `a=end-of-candidates` in its description, or an empty
+    /// candidate given to [`RTCPeerConnection::add_remote_candidate`]. A candidate that the peer
+    /// sends afterwards, and an ICE restart, void that.
+    ///
+    /// It works with any peer and only has an effect on the controlling side. RFC 8445 allows one
+    /// nomination, so a direct pair that would have worked after the relayed one is not used until
+    /// the next ICE restart. Off by default.
+    ///
+    /// [`RTCPeerConnection::add_remote_candidate`]: crate::peer_connection::RTCPeerConnection::add_remote_candidate
+    pub fn with_early_relay_nomination(mut self, enable: bool) -> Self {
+        self.0.timeout.ice_early_relay_nomination = enable;
         self
     }
 

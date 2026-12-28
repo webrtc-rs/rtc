@@ -80,6 +80,31 @@ impl Agent {
         now.saturating_duration_since(self.start_time) > min_wait
     }
 
+    /// Whether the pair that works, `pair_index`, can be nominated without its acceptance wait:
+    /// [`AgentConfig::early_relay_nomination`] is on, the pair is relayed, and nothing better can
+    /// still come. The wait only gives other pairs the time to be checked, and none is left: no
+    /// pair without a relayed candidate is waiting or being checked, no remote candidate is being
+    /// resolved, and the peer has no more candidates to send.
+    fn skips_acceptance_wait(&self, pair_index: usize) -> bool {
+        if !self.early_relay_nomination
+            || !self.remote_end_of_candidates
+            || !self.mdns_queries.is_empty()
+        {
+            return false;
+        }
+        let is_relayed = |p: &CandidatePair| {
+            self.local_candidates[p.local_index].candidate_type() == CandidateType::Relay
+                || self.remote_candidates[p.remote_index].candidate_type() == CandidateType::Relay
+        };
+        is_relayed(&self.candidate_pairs[pair_index])
+            && !self.candidate_pairs.iter().any(|p| {
+                matches!(
+                    p.state,
+                    CandidatePairState::Waiting | CandidatePairState::InProgress
+                ) && !is_relayed(p)
+            })
+    }
+
     fn nominate_pair(&mut self, now: Instant) {
         let result = {
             let Some(remote_credentials) = &self.ufrag_pwd.remote_credentials else {
@@ -239,8 +264,9 @@ impl ControllingSelector for Agent {
             let has_nominated_pair = if let Some(pair_index) = self.get_best_valid_candidate_pair()
             {
                 let p = self.candidate_pairs[pair_index];
-                self.is_nominatable(now, p.local_index, true)
-                    && self.is_nominatable(now, p.remote_index, false)
+                self.skips_acceptance_wait(pair_index)
+                    || (self.is_nominatable(now, p.local_index, true)
+                        && self.is_nominatable(now, p.remote_index, false))
             } else {
                 false
             };

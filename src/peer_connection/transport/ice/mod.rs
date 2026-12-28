@@ -187,6 +187,11 @@ impl IceTransport {
         Ok(self.agent.remote_candidate_count() > count)
     }
 
+    /// Records that the remote agent has no more candidates to send (RFC 8838 Section 14).
+    pub(crate) fn set_remote_end_of_candidates(&mut self) {
+        self.agent.set_remote_end_of_candidates(true);
+    }
+
     pub(crate) fn add_local_candidate(&mut self, c: Candidate) -> Result<bool> {
         self.agent.add_local_candidate(c)
     }
