@@ -4,10 +4,12 @@ use crate::peer_connection::transport::dtls::role::RTCDtlsRole;
 use crate::peer_connection::transport::sctp::capabilities::SCTPTransportCapabilities;
 use crate::peer_connection::transport::sctp::snap::{SctpStart, SnapNegotiation};
 use crate::peer_connection::transport::sctp::state::RTCSctpTransportState;
+use log::debug;
 use sctp::{Association, AssociationHandle, ClientConfig};
-use shared::error::Result;
+use shared::error::{Error, Result};
 use shared::{TransportContext, TransportProtocol};
 use std::collections::HashMap;
+use std::time::Instant;
 
 pub(crate) mod capabilities;
 pub(crate) mod snap;
@@ -253,6 +255,28 @@ impl SctpTransport {
                  remote address has a nonzero port",
             );
         self.sctp_associations.insert(handle, association);
+    }
+
+    /// Starts the association of the DTLS client, which initiates SCTP, if the transport was
+    /// started in that role and has not started it yet.
+    pub(crate) fn start_client_association(&mut self, now: Instant) -> Result<()> {
+        let Some(config) = self.sctp_transport_config.take() else {
+            return Ok(());
+        };
+        let endpoint = self
+            .sctp_endpoint
+            .as_mut()
+            .ok_or(Error::ErrSCTPNotEstablished)?;
+        let (handle, association) = endpoint
+            .connect(
+                now,
+                ClientConfig::new(config),
+                TransportContext::default().peer_addr,
+            )
+            .map_err(|e| Error::Other(e.to_string()))?;
+        debug!("sctp endpoint initiates connection for dtls client role");
+        self.sctp_associations.insert(handle, association);
+        Ok(())
     }
 
     /// Start the SCTPTransport. Since both local and remote parties must mutually
