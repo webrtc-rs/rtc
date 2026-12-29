@@ -569,3 +569,42 @@ fn damaged_datagrams_never_panic() {
         }
     }
 }
+
+fn expect_srtp_refusal(mut pair: Pair) {
+    while pair.errors.len() < 2 && pair.step() {}
+    assert_eq!(
+        pair.errors,
+        [
+            (false, Error::ErrServerNoMatchingSrtpProfile),
+            (true, Error::ErrAlertFatalOrClose),
+        ]
+    );
+    let (from_client, alert) = pair.datagrams.last().unwrap();
+    assert!(!from_client);
+    assert_eq!(alert[13..], [2, 71], "fatal insufficient_security");
+}
+
+#[test]
+fn a_server_requiring_srtp_refuses_a_client_without_use_srtp() {
+    for (client, server, _) in PAIRS {
+        for cookies in [CookieExchange::Always, CookieExchange::Never] {
+            let client = config(client).with_srtp_protection_profiles(vec![]);
+            let server = config(server).with_cookie_exchange(cookies);
+            expect_srtp_refusal(Pair::new(client, server));
+        }
+    }
+}
+
+#[test]
+fn a_client_cannot_drop_use_srtp_after_hello_verify_request() {
+    let mut pair = Pair::new(config(ONLY_12), config(BOTH));
+    pair.fate = Box::new(|client, index, data| {
+        if client && index == 1 {
+            let offer = [0, 14, 0, 5, 0, 2, 0, 1, 0];
+            let start = data.windows(offer.len()).position(|w| w == offer).unwrap();
+            data[start] = 0xff;
+        }
+        1
+    });
+    expect_srtp_refusal(pair);
+}

@@ -33,7 +33,6 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(crate) struct InterceptorHandlerContext {
-    is_dtls_handshake_complete: bool,
     pub(crate) ssrc_owners: SsrcOwners,
 
     pub(crate) read_outs: VecDeque<TaggedRTCMessageInternal>,
@@ -96,6 +95,7 @@ const LEARNED_STREAM_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// InterceptorHandler implements RTCP feedback handling
 pub(crate) struct InterceptorHandler<'a> {
+    has_srtp: bool,
     ctx: &'a mut InterceptorHandlerContext,
     rtp_transceivers: &'a mut Vec<RTCRtpTransceiverInternal>,
     media_engine: &'a MediaEngine,
@@ -105,6 +105,7 @@ pub(crate) struct InterceptorHandler<'a> {
 
 impl<'a> InterceptorHandler<'a> {
     pub(crate) fn new(
+        has_srtp: bool,
         ctx: &'a mut InterceptorHandlerContext,
         rtp_transceivers: &'a mut Vec<RTCRtpTransceiverInternal>,
         media_engine: &'a MediaEngine,
@@ -112,6 +113,7 @@ impl<'a> InterceptorHandler<'a> {
         stats: &'a mut RTCStatsAccumulator,
     ) -> Self {
         InterceptorHandler {
+            has_srtp,
             ctx,
             rtp_transceivers,
             media_engine,
@@ -951,7 +953,7 @@ impl<'a>
     type Time = Instant;
 
     fn handle_read(&mut self, msg: TaggedRTCMessageInternal) -> Result<()> {
-        if self.ctx.is_dtls_handshake_complete
+        if self.has_srtp
             && let RTCMessageInternal::Rtp(RTPMessage::Packet(packet)) = msg.message
         {
             match &packet {
@@ -1000,7 +1002,7 @@ impl<'a>
     }
 
     fn poll_read(&mut self) -> Option<Self::Rout> {
-        if self.ctx.is_dtls_handshake_complete {
+        if self.has_srtp {
             while let Some(packet) = self.interceptor.poll_read() {
                 // Attributes are how information crosses interceptors, and this is where the ones
                 // that mean something beyond the chain are recorded. The estimate reaches the
@@ -1041,7 +1043,7 @@ impl<'a>
     }
 
     fn handle_write(&mut self, msg: TaggedRTCMessageInternal) -> Result<()> {
-        if self.ctx.is_dtls_handshake_complete
+        if self.has_srtp
             && let RTCMessageInternal::Rtp(RTPMessage::Packet(packet)) = msg.message
         {
             self.interceptor.handle_write(TaggedPacket::new(
@@ -1057,7 +1059,7 @@ impl<'a>
     }
 
     fn poll_write(&mut self) -> Option<Self::Wout> {
-        if self.ctx.is_dtls_handshake_complete {
+        if self.has_srtp {
             while let Some(packet) = self.interceptor.poll_write() {
                 // As in `poll_read`: it carried attributes between interceptors, and is not to be
                 // sent.
@@ -1109,11 +1111,6 @@ impl<'a>
     }
 
     fn handle_event(&mut self, evt: TaggedRTCEventInternal) -> Result<()> {
-        if let RTCEventInternal::DTLSHandshakeComplete(_, _) = &evt.event {
-            debug!("interceptor recv dtls handshake complete");
-            self.ctx.is_dtls_handshake_complete = true;
-        }
-
         self.ctx.event_outs.push_back(evt);
         Ok(())
     }
@@ -1125,7 +1122,7 @@ impl<'a>
     }
 
     fn handle_timeout(&mut self, now: Instant) -> Result<()> {
-        if self.ctx.is_dtls_handshake_complete {
+        if self.has_srtp {
             self.interceptor.handle_timeout(now)
         } else {
             Ok(())
@@ -1133,7 +1130,7 @@ impl<'a>
     }
 
     fn poll_timeout(&mut self) -> Option<Instant> {
-        if self.ctx.is_dtls_handshake_complete {
+        if self.has_srtp {
             self.interceptor.poll_timeout()
         } else {
             None
@@ -1228,18 +1225,10 @@ mod boundary_tests {
         )
     }
 
-    /// A context past the handshake — before it, the handler bypasses the chain entirely.
-    fn connected() -> InterceptorHandlerContext {
-        InterceptorHandlerContext {
-            is_dtls_handshake_complete: true,
-            ..Default::default()
-        }
-    }
-
     /// The estimate lands in the stats, which is the whole of how it reaches an application.
     #[test]
     fn an_estimate_becomes_a_stat() {
-        let mut ctx = connected();
+        let mut ctx = InterceptorHandlerContext::default();
         let mut chain = FakeChain::default();
         let mut stats = RTCStatsAccumulator::default();
         stats.outbound_rtp_streams.insert(
@@ -1259,6 +1248,7 @@ mod boundary_tests {
         let mut transceivers = vec![];
         let media_engine = MediaEngine::default();
         let mut handler = InterceptorHandler::new(
+            true,
             &mut ctx,
             &mut transceivers,
             &media_engine,
@@ -1282,7 +1272,7 @@ mod boundary_tests {
     /// here: SRTP returns an error for an RTCP packet without content.
     #[test]
     fn a_carrier_is_not_sent() {
-        let mut ctx = connected();
+        let mut ctx = InterceptorHandlerContext::default();
         let mut chain = FakeChain::default();
         let mut stats = RTCStatsAccumulator::default();
         chain
@@ -1295,6 +1285,7 @@ mod boundary_tests {
         let mut transceivers = vec![];
         let media_engine = MediaEngine::default();
         let mut handler = InterceptorHandler::new(
+            true,
             &mut ctx,
             &mut transceivers,
             &media_engine,
@@ -1313,7 +1304,7 @@ mod boundary_tests {
     /// ask for a packet again; an application has nothing to do with it, so it stops here.
     #[test]
     fn a_per_packet_attribute_changes_no_stats() {
-        let mut ctx = connected();
+        let mut ctx = InterceptorHandlerContext::default();
         let mut chain = FakeChain::default();
         let mut stats = RTCStatsAccumulator::default();
         stats.outbound_rtp_streams.insert(
@@ -1331,6 +1322,7 @@ mod boundary_tests {
         let mut transceivers = vec![];
         let media_engine = MediaEngine::default();
         let mut handler = InterceptorHandler::new(
+            true,
             &mut ctx,
             &mut transceivers,
             &media_engine,
@@ -1349,7 +1341,7 @@ mod boundary_tests {
     /// keys on emptiness, not on RTCP.
     #[test]
     fn a_real_report_still_reaches_the_application() {
-        let mut ctx = connected();
+        let mut ctx = InterceptorHandlerContext::default();
         let mut chain = FakeChain::default();
         let mut stats = RTCStatsAccumulator::default();
 
@@ -1364,6 +1356,7 @@ mod boundary_tests {
         let mut transceivers = vec![];
         let media_engine = MediaEngine::default();
         let mut handler = InterceptorHandler::new(
+            true,
             &mut ctx,
             &mut transceivers,
             &media_engine,
@@ -1384,11 +1377,12 @@ mod boundary_tests {
         now: Instant,
         packets: Vec<Box<dyn rtcp::Packet>>,
     ) -> VecDeque<TaggedPacket> {
-        let mut ctx = connected();
+        let mut ctx = InterceptorHandlerContext::default();
         let mut chain = FakeChain::default();
         let mut transceivers = vec![];
         let media_engine = MediaEngine::default();
         let mut handler = InterceptorHandler::new(
+            true,
             &mut ctx,
             &mut transceivers,
             &media_engine,
@@ -1411,7 +1405,7 @@ mod boundary_tests {
         now: Instant,
         packets: Vec<Box<dyn rtcp::Packet>>,
     ) {
-        let mut ctx = connected();
+        let mut ctx = InterceptorHandlerContext::default();
         let mut chain = FakeChain::default();
         chain
             .handle_write(TaggedPacket::new(
@@ -1423,6 +1417,7 @@ mod boundary_tests {
         let mut transceivers = vec![];
         let media_engine = MediaEngine::default();
         let mut handler = InterceptorHandler::new(
+            true,
             &mut ctx,
             &mut transceivers,
             &media_engine,
@@ -1550,7 +1545,7 @@ mod boundary_tests {
     /// The first sequence number is what the packets at the remote peer are counted from.
     #[test]
     fn the_first_packet_sent_is_remembered() {
-        let mut ctx = connected();
+        let mut ctx = InterceptorHandlerContext::default();
         let mut chain = FakeChain::default();
         let mut stats = RTCStatsAccumulator::default();
         stats.outbound_rtp_streams.insert(7, outbound(7));
@@ -1570,6 +1565,7 @@ mod boundary_tests {
         let mut transceivers = vec![];
         let media_engine = MediaEngine::default();
         let mut handler = InterceptorHandler::new(
+            true,
             &mut ctx,
             &mut transceivers,
             &media_engine,
@@ -1821,13 +1817,9 @@ mod stream_binding_tests {
     ) {
         let media_engine = media_engine_with_rtx();
         let mut stats = RTCStatsAccumulator::new();
-        let mut ctx = InterceptorHandlerContext {
-            // Media is bypassed entirely until the handshake finishes, so without this the handler
-            // would forward every packet untouched and each test would pass vacuously.
-            is_dtls_handshake_complete: true,
-            ..Default::default()
-        };
+        let mut ctx = InterceptorHandlerContext::default();
         let mut handler = InterceptorHandler::new(
+            true,
             &mut ctx,
             transceivers,
             &media_engine,
@@ -2048,10 +2040,7 @@ mod stream_binding_tests {
         let recorder = Recorder::default();
         let mut interceptor = recorder.clone();
         let mut stats = RTCStatsAccumulator::new();
-        let mut ctx = InterceptorHandlerContext {
-            is_dtls_handshake_complete: true,
-            ..Default::default()
-        };
+        let mut ctx = InterceptorHandlerContext::default();
 
         let mut header = rtp::Header::default()
             .with_extension(true)
@@ -2071,6 +2060,7 @@ mod stream_binding_tests {
 
         {
             let mut handler = InterceptorHandler::new(
+                true,
                 &mut ctx,
                 &mut transceivers,
                 &media_engine,
@@ -2157,12 +2147,10 @@ mod stream_binding_tests {
             .id;
 
         let mut stats = RTCStatsAccumulator::new();
-        let mut ctx = InterceptorHandlerContext {
-            is_dtls_handshake_complete: true,
-            ..Default::default()
-        };
+        let mut ctx = InterceptorHandlerContext::default();
         {
             let mut handler = InterceptorHandler::new(
+                true,
                 &mut ctx,
                 transceivers,
                 &media_engine,

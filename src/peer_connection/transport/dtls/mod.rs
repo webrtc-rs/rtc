@@ -9,7 +9,8 @@ use crate::peer_connection::transport::ice::role::RTCIceRole;
 use crypto::{HashAlgorithm, RTCCryptoProvider};
 use dtls::cipher_suite::CipherSuiteId;
 use dtls::config::{
-    ClientAuthType, CookieExchange, DtlsVersion, SrtpProfileSelection, VerifyPeerCertificateFn,
+    ClientAuthType, CookieExchange, DtlsVersion, SrtpPolicy, SrtpProfileSelection,
+    VerifyPeerCertificateFn,
 };
 use dtls::crypto::{CertificateDer, CertificateParams};
 use dtls::curve::named_curve::NamedCurve;
@@ -105,7 +106,7 @@ impl DtlsTransport {
             ice_transport_id,
             mut certificates,
             answering_dtls_role,
-            srtp_protection_profiles,
+            mut srtp_protection_profiles,
             srtp_profile_selection,
             dtls_cipher_suites,
             dtls_version_range,
@@ -133,6 +134,17 @@ impl DtlsTransport {
             )?;
             certificates = vec![cert];
         };
+
+        if srtp_protection_profiles.is_empty() {
+            srtp_protection_profiles = default_srtp_protection_profiles();
+        }
+        srtp_protection_profiles.retain(|profile| {
+            srtp_profile(*profile).is_some_and(|profile| {
+                profile
+                    .ensure_crypto_supported(crypto_provider.crypto())
+                    .is_ok()
+            })
+        });
 
         Ok(Self {
             id,
@@ -213,6 +225,7 @@ impl DtlsTransport {
         ice_role: RTCIceRole,
         remote_dtls_parameters: RTCDtlsParameters,
         client_start: DtlsClientStart,
+        srtp_policy: SrtpPolicy,
     ) -> Result<Arc<::dtls::config::HandshakeConfig>> {
         if self.state != RTCDtlsTransportState::New {
             return Err(Error::ErrInvalidDTLSStart);
@@ -271,8 +284,6 @@ impl DtlsTransport {
             return Err(Error::ErrNonCertificate);
         };
 
-        let profiles = self.supported_srtp_protection_profiles()?;
-
         let builder = ::dtls::config::ConfigBuilder::default();
         let builder = match client_start.handshake_mtu() {
             Some(mtu) => builder.with_mtu(mtu),
@@ -293,7 +304,8 @@ impl DtlsTransport {
             // ICE has verified the peer's address (RFC 9147 §5.1).
             .with_cookie_exchange(CookieExchange::Never)
             .with_certificates(vec![certificate])
-            .with_srtp_protection_profiles(profiles)
+            .with_srtp_protection_profiles(self.srtp_protection_profiles.clone())
+            .with_srtp_policy(srtp_policy)
             .with_srtp_profile_selection(self.srtp_profile_selection)
             // Empty leaves `dtls`'s default set in place; a non-empty list replaces it.
             .with_cipher_suites(self.dtls_cipher_suites.clone())
@@ -329,29 +341,14 @@ impl DtlsTransport {
             .version()
     }
 
-    fn supported_srtp_protection_profiles(&self) -> Result<Vec<SrtpProtectionProfile>> {
-        let configured = if self.srtp_protection_profiles.is_empty() {
-            default_srtp_protection_profiles()
-        } else {
-            self.srtp_protection_profiles.clone()
-        };
-        let supported: Vec<_> = configured
-            .into_iter()
-            .filter(|profile| {
-                srtp_profile(*profile).is_some_and(|profile| {
-                    profile
-                        .ensure_crypto_supported(self.crypto_provider.crypto())
-                        .is_ok()
-                })
-            })
-            .collect();
-        if supported.is_empty() {
+    pub(crate) fn ensure_srtp_supported(&self) -> Result<()> {
+        if self.srtp_protection_profiles.is_empty() {
             return Err(Error::Crypto(format!(
                 "crypto provider {} supports none of the configured SRTP protection profiles",
                 self.crypto_provider.name()
             )));
         }
-        Ok(supported)
+        Ok(())
     }
 
     pub(crate) fn role(&self) -> RTCDtlsRole {
@@ -363,9 +360,14 @@ impl DtlsTransport {
         local_ice_role: RTCIceRole,
         remote_dtls_parameters: RTCDtlsParameters,
         client_start: DtlsClientStart,
+        srtp_policy: SrtpPolicy,
     ) -> Result<()> {
-        let dtls_handshake_config =
-            self.prepare_transport(local_ice_role, remote_dtls_parameters, client_start)?;
+        let dtls_handshake_config = self.prepare_transport(
+            local_ice_role,
+            remote_dtls_parameters,
+            client_start,
+            srtp_policy,
+        )?;
 
         if self.dtls_role == RTCDtlsRole::Client {
             self.dtls_endpoint = Some(::dtls::endpoint::Endpoint::new(
@@ -523,6 +525,7 @@ mod tests {
                     RTCIceRole::Controlling,
                     remote_params(),
                     DtlsClientStart::OnSelectedPair,
+                    SrtpPolicy::Required,
                 )
                 .is_ok()
         );
@@ -542,6 +545,7 @@ mod tests {
                 RTCIceRole::Controlling,
                 remote_params(),
                 DtlsClientStart::OnSelectedPair,
+                SrtpPolicy::Required,
             )
             .is_ok()
         );
@@ -557,6 +561,7 @@ mod tests {
                 RTCIceRole::Controlling,
                 remote_params(),
                 DtlsClientStart::OnSelectedPair,
+                SrtpPolicy::Required,
             )
             .expect_err("a PSK-only list with no PSK leaves no usable suite");
         assert!(
@@ -594,6 +599,7 @@ mod tests {
             RTCIceRole::Controlling,
             remote_params(),
             DtlsClientStart::OnSelectedPair,
+            SrtpPolicy::Required,
         );
         assert!(result.is_err());
     }
@@ -631,27 +637,24 @@ mod tests {
             })
         };
 
-        let error = build(vec![SrtpProtectionProfile::Srtp_Aead_Aes_128_Gcm])?
-            .prepare_transport(
-                RTCIceRole::Controlling,
-                remote_params(),
-                DtlsClientStart::OnSelectedPair,
-            )
+        let mut transport = build(vec![SrtpProtectionProfile::Srtp_Aead_Aes_128_Gcm])?;
+        let error = transport
+            .ensure_srtp_supported()
             .expect_err("the provider's unsupported profile must not be advertised");
         assert!(error.to_string().contains("supports none"));
+        transport.prepare_transport(
+            RTCIceRole::Controlling,
+            remote_params(),
+            DtlsClientStart::OnSelectedPair,
+            SrtpPolicy::Optional,
+        )?;
 
-        assert!(
-            build(vec![
-                SrtpProtectionProfile::Srtp_Aead_Aes_128_Gcm,
-                SrtpProtectionProfile::Srtp_Aes128_Cm_Hmac_Sha1_80,
-            ])?
-            .prepare_transport(
-                RTCIceRole::Controlling,
-                remote_params(),
-                DtlsClientStart::OnSelectedPair,
-            )
-            .is_ok()
-        );
+        let supported = SrtpProtectionProfile::Srtp_Aes128_Cm_Hmac_Sha1_80;
+        let transport = build(vec![
+            SrtpProtectionProfile::Srtp_Aead_Aes_128_Gcm,
+            supported,
+        ])?;
+        assert_eq!(transport.srtp_protection_profiles, [supported]);
         Ok(())
     }
 
@@ -661,6 +664,7 @@ mod tests {
             RTCIceRole::Controlling,
             remote_params(),
             DtlsClientStart::OnSelectedPair,
+            SrtpPolicy::Required,
         )?;
         assert_eq!(default_cfg.retransmit_interval(), DTLS13_FLIGHT_INTERVAL);
         assert_eq!(default_cfg.maximum_retransmit_number(), 7);
@@ -672,6 +676,7 @@ mod tests {
             RTCIceRole::Controlling,
             remote_params(),
             DtlsClientStart::OnSelectedPair,
+            SrtpPolicy::Required,
         )?;
         assert_eq!(
             custom_cfg.retransmit_interval(),
@@ -689,7 +694,8 @@ mod tests {
             dtls.prepare_transport(
                 RTCIceRole::Controlling,
                 remote_params(),
-                DtlsClientStart::OnSelectedPair
+                DtlsClientStart::OnSelectedPair,
+                SrtpPolicy::Required,
             )
             .is_err()
         );
@@ -699,6 +705,7 @@ mod tests {
             RTCIceRole::Controlling,
             remote_params(),
             DtlsClientStart::OnSelectedPair,
+            SrtpPolicy::Required,
         )?;
         assert_eq!(cfg.retransmit_interval(), DTLS13_FLIGHT_INTERVAL);
         Ok(())

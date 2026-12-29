@@ -340,11 +340,11 @@ impl ClientHandshake {
     }
 
     /// Takes the SRTP profile of the server. As for DTLS 1.2, there has to be one if we offered
-    /// any.
+    /// any, unless SRTP is optional.
     fn select_srtp_profile(&self, state: &mut State, extensions: &Extensions) -> StepResult<()> {
         let offered = &self.common.config.local_srtp_protection_profiles;
         let Some(answer) = &extensions.use_srtp else {
-            if offered.is_empty() {
+            if !self.common.config.requires_srtp() {
                 return Ok(());
             }
             return Err(Failure::new(

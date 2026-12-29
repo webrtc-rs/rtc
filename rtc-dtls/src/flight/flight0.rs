@@ -20,6 +20,26 @@ impl fmt::Display for Flight0 {
     }
 }
 
+pub(super) fn negotiate_srtp(
+    cfg: &HandshakeConfig,
+    extensions: &[Extension],
+) -> Result<SrtpProtectionProfile, (Option<Alert>, Option<Error>)> {
+    let offer = extensions.iter().find_map(|extension| match extension {
+        Extension::UseSrtp(offer) => Some(offer.protection_profiles.as_slice()),
+        _ => None,
+    });
+    cfg.negotiate_srtp(offer.unwrap_or_default())
+        .map_err(|err| {
+            (
+                Some(Alert {
+                    alert_level: AlertLevel::Fatal,
+                    alert_description: AlertDescription::InsufficientSecurity,
+                }),
+                Some(err),
+            )
+        })
+}
+
 impl Flight for Flight0 {
     fn parse(
         &self,
@@ -110,23 +130,6 @@ impl Flight for Flight0 {
                             }
                         }
                     }
-                    Extension::UseSrtp(e) => {
-                        if let Ok(profile) = select_srtp_profile(
-                            cfg.srtp_profile_selection,
-                            &e.protection_profiles,
-                            &cfg.local_srtp_protection_profiles,
-                        ) {
-                            state.srtp_protection_profile = profile;
-                        } else {
-                            return Err((
-                                Some(Alert {
-                                    alert_level: AlertLevel::Fatal,
-                                    alert_description: AlertDescription::InsufficientSecurity,
-                                }),
-                                Some(Error::ErrServerNoMatchingSrtpProfile),
-                            ));
-                        }
-                    }
                     Extension::UseExtendedMasterSecret(_)
                         if cfg.extended_master_secret != ExtendedMasterSecretType::Disable =>
                     {
@@ -138,6 +141,8 @@ impl Flight for Flight0 {
                     _ => {}
                 }
             }
+
+            state.srtp_protection_profile = negotiate_srtp(cfg, &client_hello.extensions)?;
 
             if cfg.extended_master_secret == ExtendedMasterSecretType::Require
                 && !state.extended_master_secret

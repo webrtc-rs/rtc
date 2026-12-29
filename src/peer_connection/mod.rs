@@ -305,6 +305,7 @@ use crate::rtp_transceiver::{
 use crate::statistics::StatsSelector;
 use crate::statistics::accumulator::RTCStatsAccumulator;
 use crate::statistics::report::RTCStatsReport;
+use ::dtls::config::SrtpPolicy;
 use ::sdp::description::session::Origin;
 use ::sdp::util::ConnectionRole;
 use ice::AgentConfig;
@@ -1571,6 +1572,11 @@ impl RTCPeerConnection {
                     "start_transports: local_ice_role={local_ice_role}, remote_dtls_role={remote_dtls_role}"
                 );
 
+                let srtp_policy = if get_application_media(parsed_remote_description).is_some() {
+                    SrtpPolicy::Optional
+                } else {
+                    SrtpPolicy::Required
+                };
                 self.start_transports(
                     now,
                     local_ice_role,
@@ -1583,6 +1589,7 @@ impl RTCPeerConnection {
                         role: remote_dtls_role,
                         fingerprints,
                     },
+                    srtp_policy,
                 )?;
             }
 

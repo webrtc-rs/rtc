@@ -165,8 +165,9 @@ fn an_srtp_profile_is_negotiated() {
         assert_eq!(net.client.state.srtp_protection_profile(), expected);
     }
 
-    // As with DTLS 1.2, an offer that the server cannot accept is an error.
-    let mut net = Net::new(client(), config());
+    let server =
+        config().with_srtp_protection_profiles(vec![SrtpProtectionProfile::Srtp_Aead_Aes_256_Gcm]);
+    let mut net = Net::new(client(), server);
     net.start();
     net.run_for(Duration::from_secs(1));
     assert_eq!(

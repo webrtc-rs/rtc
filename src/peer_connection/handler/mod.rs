@@ -240,7 +240,9 @@ impl RTCPeerConnection {
     }
 
     pub(crate) fn get_interceptor_handler(&mut self) -> InterceptorHandler<'_> {
+        let srtp = &self.pipeline_context.srtp_handler_context;
         InterceptorHandler::new(
+            srtp.local_srtp_context.is_some() && srtp.remote_srtp_context.is_some(),
             &mut self.pipeline_context.interceptor_handler_context,
             &mut self.rtp_transceivers,
             &self.media_engine,
@@ -712,6 +714,55 @@ mod handler_test {
     use shared::{TransportContext, TransportProtocol};
     use std::net::Ipv4Addr;
     use std::time::Duration;
+
+    #[test]
+    fn default_interceptors_send_no_reports_without_srtp() -> Result<(), Error> {
+        use crate::peer_connection::configuration::interceptor_registry::register_default_interceptors;
+        use crate::peer_connection::configuration::media_engine::MediaEngine;
+        use crate::peer_connection::event::TaggedRTCEventInternal;
+        use ::interceptor::{Registry, StreamInfo, TaggedPacket};
+
+        let now = Instant::now();
+        let mut media = MediaEngine::default();
+        media.register_default_codecs()?;
+        let registry = register_default_interceptors(Registry::new(), &mut media)?;
+        let mut pc = RTCPeerConnectionBuilder::new()
+            .with_media_engine(media)
+            .with_interceptor_registry(registry)
+            .build(now)?;
+
+        // Only the first RTP packet arms the receiver report timer.
+        pc.interceptor
+            .bind_remote_stream(&StreamInfo::default().with_ssrc(7).with_clock_rate(48000));
+        let mut packet = rtp::Packet::default();
+        packet.header.ssrc = 7;
+        pc.interceptor.handle_read(TaggedPacket::new(
+            now,
+            TransportContext::default(),
+            Packet::Rtp(packet).into(),
+        ))?;
+        assert!(pc.interceptor.poll_timeout().is_some());
+
+        pc.pipeline_context
+            .dtls_handler_context
+            .event_outs
+            .push_back(TaggedRTCEventInternal {
+                now,
+                event: RTCEventInternal::DTLSHandshakeComplete(None, None),
+            });
+        pc.pump_events();
+        let mut handler = pc.get_interceptor_handler();
+        let mut reports = 0;
+        for seconds in 1..=4 {
+            handler.handle_timeout(now + Duration::from_secs(seconds))?;
+            while handler.poll_write().is_some() {
+                reports += 1;
+            }
+        }
+        assert_eq!(reports, 0);
+        assert_eq!(handler.poll_timeout(), None);
+        Ok(())
+    }
 
     /// Media must be drainable while data-channel output is held back.
     ///
