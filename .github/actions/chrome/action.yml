@@ -10,7 +10,8 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: dtolnay/rust-toolchain@stable
+    - shell: bash
+      run: rustup toolchain install
     - uses: Swatinem/rust-cache@v2
       with:
         key: chrome-${{ inputs.lane }}
