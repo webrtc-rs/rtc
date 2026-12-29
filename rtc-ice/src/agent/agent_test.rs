@@ -4754,6 +4754,8 @@ mod nomination_toward_a_lite_agent {
         /// For each request the controlling agent sent: whether it carried USE-CANDIDATE, and
         /// whether the agent had selected a pair when it sent it.
         controlling_requests: Vec<(bool, bool)>,
+        /// The requests the lite agent sent.
+        lite_requests: usize,
     }
 
     impl Link {
@@ -4791,6 +4793,7 @@ mod nomination_toward_a_lite_agent {
                 lite,
                 mapped: A.parse()?,
                 controlling_requests: vec![],
+                lite_requests: 0,
             })
         }
 
@@ -4811,6 +4814,11 @@ mod nomination_toward_a_lite_agent {
                 ));
             }
             while let Some(out) = self.lite.poll_write() {
+                let mut m = Message::new();
+                m.unmarshal_binary(&out.message)?;
+                if m.typ.class == CLASS_REQUEST {
+                    self.lite_requests += 1;
+                }
                 // The NAT forwards only to the current mapping.
                 if out.transport.peer_addr != self.mapped {
                     continue;
@@ -4900,6 +4908,43 @@ mod nomination_toward_a_lite_agent {
         );
         // The controlling agent itself stays on its pair.
         assert_eq!(Some(LITE.parse()?), selected_remote(&link.controlling));
+
+        link.controlling.close(Instant::now())?;
+        link.lite.close(Instant::now())?;
+        Ok(())
+    }
+
+    /// A lite agent answers a check without USE-CANDIDATE and sends no triggered check of its own:
+    /// it does not generate connectivity checks (RFC 8445 Section 2.5). The controlling agent
+    /// still connects to it.
+    #[test]
+    fn a_check_without_use_candidate_is_only_answered() -> Result<()> {
+        let mut link = Link::new(true)?;
+        let now = link.controlling.poll_timeout().expect("a check is due");
+        link.controlling.handle_timeout(now)?;
+        link.lite.handle_timeout(now)?;
+        link.now = now;
+        let check = link.controlling.poll_write().expect("the first check");
+        let mut m = Message::new();
+        m.unmarshal_binary(&check.message)?;
+        assert_eq!(CLASS_REQUEST, m.typ.class);
+        assert!(!m.contains(ATTR_USE_CANDIDATE));
+
+        link.lite.handle_read(TaggedBytesMut::new(
+            now,
+            TransportContext::new(LITE.parse()?, link.mapped, TransportProtocol::UDP),
+            check.message,
+        ))?;
+        let mut sent = vec![];
+        while let Some(out) = link.lite.poll_write() {
+            let mut m = Message::new();
+            m.unmarshal_binary(&out.message)?;
+            sent.push(m.typ.class);
+        }
+        assert_eq!(vec![CLASS_SUCCESS_RESPONSE], sent);
+
+        link.connect()?;
+        assert_eq!(0, link.lite_requests);
 
         link.controlling.close(Instant::now())?;
         link.lite.close(Instant::now())?;
