@@ -529,6 +529,10 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
   second association. An INIT for an established or closing association is discarded, as restart is not
   supported; in SHUTDOWN-ACK-SENT the SHUTDOWN ACK is sent again (section 9.2). An INIT that fails its checks is
   not routed to an existing association.
+- The DTLS client starts its SCTP association before it handles the first SCTP packet, not only on
+  `DTLSHandshakeComplete`. With DTLS 1.2, in a full handshake, a peer's INIT right behind its last handshake
+  flight (libwebrtc sends one from either role) was refused when the driver read both before polling events,
+  so setup rested on the client's own INIT alone.
 - When a codec matches several locally registered ones of the same format family — whose fmtp
   lines are mutually compatible, as parameters missing on either side count as matching (e.g.
   opus `minptime=10` and `minptime=10;useinbandfec=1`, or `telephone-event/8000` with and without

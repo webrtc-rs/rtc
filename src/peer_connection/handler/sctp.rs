@@ -8,8 +8,8 @@ use datachannel::data_channel::{BufferedAmountThreshold, DataChannelMessage, Dat
 use datachannel::message::Message;
 use log::{debug, warn};
 use sctp::{
-    Association, AssociationError, AssociationEvent, AssociationHandle, ClientConfig,
-    DatagramEvent, EndpointEvent, Event, PayloadProtocolIdentifier, Stream, StreamEvent, StreamId,
+    Association, AssociationError, AssociationEvent, AssociationHandle, DatagramEvent,
+    EndpointEvent, Event, PayloadProtocolIdentifier, Stream, StreamEvent, StreamId,
 };
 use shared::error::{Error, Result};
 use shared::marshal::Unmarshal;
@@ -513,8 +513,9 @@ impl<'a>
 
             // A packet that DTLS decrypted proves DTLS is up as well as the event does, and a
             // driver that reads every datagram before it polls events delivers the peer's
-            // first DATA here ahead of `DTLSHandshakeComplete`.
+            // first DATA, or its INIT, here ahead of `DTLSHandshakeComplete`.
             self.ctx.sctp_transport.establish_snap_association();
+            self.ctx.sctp_transport.start_client_association(now)?;
 
             // Both are read before `sctp_transport` is split up below, which would otherwise
             // conflict with the borrow of `sctp_associations`.
@@ -858,34 +859,11 @@ impl<'a>
 
             self.ctx.sctp_transport.establish_snap_association();
 
-            if let Some(sctp_transport_config) =
-                self.ctx.sctp_transport.sctp_transport_config.clone()
-            {
-                let (sctp_endpoint, sctp_associations) = (
-                    self.ctx
-                        .sctp_transport
-                        .sctp_endpoint
-                        .as_mut()
-                        .ok_or(Error::ErrSCTPNotEstablished)?,
-                    &mut self.ctx.sctp_transport.sctp_associations,
-                );
-
-                debug!("sctp endpoint initiates connection for dtls client role");
-                let (ch, conn) = sctp_endpoint
-                    .connect(
-                        now,
-                        ClientConfig::new(sctp_transport_config),
-                        TransportContext::default().peer_addr,
-                    )
-                    .map_err(|e| Error::Other(e.to_string()))?;
-
-                sctp_associations.insert(ch, conn);
-
-                // `connect` queued the client INIT. Mark dirty so poll_write emits
-                // it at the next flush instead of waiting for a later handle_* (the
-                // deferred flush is now the only transmit path).
-                self.ctx.flush_dirty = true;
-            }
+            self.ctx.sctp_transport.start_client_association(now)?;
+            // `connect` may have queued the client INIT. Mark dirty so poll_write emits
+            // it at the next flush instead of waiting for a later handle_* (the
+            // deferred flush is the only transmit path).
+            self.ctx.flush_dirty = true;
         }
 
         // The DTLS transport the associations run over has ended, so they are over too.
@@ -1087,7 +1065,8 @@ mod tests {
     };
     use sansio::Protocol;
     use sctp::{
-        Association, Endpoint, EndpointConfig, ReliabilityType, ServerConfig, TransportConfig,
+        Association, ClientConfig, Endpoint, EndpointConfig, ReliabilityType, ServerConfig,
+        TransportConfig,
     };
     use shared::{TransportProtocol, marshal::Marshal};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -2266,6 +2245,82 @@ mod tests {
                 "the INIT carries the instant of the event that caused it, not the wall clock"
             );
         }
+    }
+
+    /// A peer can send its own INIT right behind its last DTLS flight (libwebrtc does, from either
+    /// DTLS role). With DTLS 1.2, in a full handshake, the client completes on the server's final
+    /// flight, so a driver that reads every datagram before it polls events hands the INIT to the
+    /// DTLS client ahead of `DTLSHandshakeComplete`. Its endpoint accepts no association, so the
+    /// client must have started its own to answer the INIT, and the event must not start another.
+    #[test]
+    fn a_dtls_client_answers_an_init_read_before_the_handshake_event() {
+        const CT_INIT: u8 = 1;
+        const CT_INIT_ACK: u8 = 2;
+        let now = Instant::now();
+        let mut transport = SctpTransport::new(
+            SctpMaxMessageSize::default(),
+            None,
+            None,
+            test_transport_id(TransportKind::Sctp),
+            test_transport_id(TransportKind::Dtls),
+        );
+        transport
+            .internal_buffer
+            .resize(SctpMaxMessageSize::DEFAULT_MESSAGE_SIZE as usize, 0);
+        transport.sctp_endpoint = Some(Endpoint::new(
+            client_addr(),
+            TransportProtocol::UDP,
+            EndpointConfig::default().into(),
+            None,
+        ));
+        transport.sctp_transport_config = Some(TransportConfig::default());
+        let mut ctx = SctpHandlerContext::new(now, transport);
+
+        let mut peer_ep = Endpoint::new(
+            server_addr(),
+            TransportProtocol::UDP,
+            EndpointConfig::default().into(),
+            None,
+        );
+        let (_, mut peer_conn) = peer_ep
+            .connect(
+                now,
+                ClientConfig::new(TransportConfig::default()),
+                client_addr(),
+            )
+            .expect("peer connect");
+
+        let mut chunk_types = vec![];
+        {
+            let mut handler = SctpHandler::new(&mut ctx, 0);
+            for d in drain_transmits(&mut peer_conn, now) {
+                handler
+                    .handle_read(TaggedRTCMessageInternal {
+                        now,
+                        // ICE hands every packet up with this placeholder address.
+                        transport: TransportContext::default(),
+                        message: RTCMessageInternal::Dtls(DTLSMessage::Raw(BytesMut::from(&d[..]))),
+                    })
+                    .expect("handle_read");
+            }
+            handler
+                .handle_event(TaggedRTCEventInternal {
+                    now,
+                    event: RTCEventInternal::DTLSHandshakeComplete(None, None),
+                })
+                .expect("handle_event");
+            while let Some(msg) = handler.poll_write() {
+                if let RTCMessageInternal::Dtls(DTLSMessage::Raw(raw)) = &msg.message {
+                    chunk_types.push(raw[12]);
+                }
+            }
+        }
+        chunk_types.sort_unstable();
+        assert_eq!(
+            (vec![CT_INIT, CT_INIT_ACK], 1),
+            (chunk_types, ctx.sctp_transport.sctp_associations.len()),
+            "(chunk types sent, associations): one INIT of its own and the INIT ACK"
+        );
     }
 
     // C4-04 replaced `last_now: Option<Instant>` + `unwrap_or_else(Instant::now)` with a
