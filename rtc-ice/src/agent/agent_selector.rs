@@ -645,7 +645,11 @@ impl ControlledSelector for Agent {
                 }
             } else {
                 self.send_binding_success(now, m, local_index, remote_index);
-                self.ping_candidate(now, local_index, remote_index);
+                // A lite agent does not generate connectivity checks (RFC 8445 Section 2.5), and
+                // triggered checks are a procedure of full implementations (Section 7.3.1.4).
+                if !self.lite {
+                    self.ping_candidate(now, local_index, remote_index);
+                }
             }
         }
     }

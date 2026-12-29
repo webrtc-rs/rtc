@@ -523,6 +523,9 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- An ICE-lite agent no longer sends a check of its own when it answers a Binding request without
+  USE-CANDIDATE, such as a full peer's first check or keepalive: a lite agent does not generate connectivity
+  checks (RFC 8445 section 2.5).
 - When a codec matches several locally registered ones of the same format family — whose fmtp
   lines are mutually compatible, as parameters missing on either side count as matching (e.g.
   opus `minptime=10` and `minptime=10;useinbandfec=1`, or `telephone-event/8000` with and without
