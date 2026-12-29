@@ -45,6 +45,11 @@ pub struct Endpoint {
     ///
     /// Uses a cheaper hash function since keys are locally created
     association_ids: FxHashMap<AssociationId, AssociationHandle>,
+    /// Identifies the associations `connect` started, by the remote address, for the peer's INIT
+    ///
+    /// Keyed by the remote address given to `connect`; a later `connect` to the same address
+    /// replaces the entry.
+    associations_initiated: HashMap<SocketAddr, AssociationHandle>,
 
     associations: Slab<AssociationMeta>,
     local_cid_generator: Box<dyn AssociationIdGenerator>,
@@ -61,6 +66,7 @@ impl fmt::Debug for Endpoint {
         fmt.debug_struct("Endpoint<T>")
             .field("association_ids_initial", &self.association_ids_init)
             .field("association_ids", &self.association_ids)
+            .field("associations_initiated", &self.associations_initiated)
             .field("associations", &self.associations)
             .field("config", &self.endpoint_config)
             .field("server_config", &self.server_config)
@@ -84,6 +90,7 @@ impl Endpoint {
             transport_protocol,
             association_ids_init: HashMap::default(),
             association_ids: FxHashMap::default(),
+            associations_initiated: HashMap::default(),
             associations: Slab::new(),
             local_cid_generator: (endpoint_config.aid_generator_factory.as_ref())(),
             reject_new_associations: false,
@@ -105,6 +112,9 @@ impl Endpoint {
                 self.association_ids_init.remove(&conn.init_cid);
                 for cid in conn.loc_cids.values() {
                     self.association_ids.remove(cid);
+                }
+                if self.associations_initiated.get(&conn.initial_remote) == Some(&ch) {
+                    self.associations_initiated.remove(&conn.initial_remote);
                 }
             }
         }
@@ -135,11 +145,15 @@ impl Endpoint {
         } else {
             //TODO: improve INIT handling for DoS attack
             if partial_decode.first_chunk_type == CT_INIT {
-                if let Some(dst_cid) = partial_decode.initiate_tag {
-                    self.association_ids.get(&dst_cid).cloned()
-                } else {
-                    None
-                }
+                // RFC 9260 section 5.2.1: the peer we are starting an association with may
+                // start one with us at the same time. Its INIT goes to our association, which
+                // answers it, instead of making a second one. An INIT that fails its checks is
+                // discarded without changing any association (section 3.3.2), so it is not
+                // routed to one.
+                self.associations_initiated
+                    .get(&remote)
+                    .filter(|_| partial_decode.has_valid_init())
+                    .cloned()
             } else {
                 None
             }
@@ -178,6 +192,7 @@ impl Endpoint {
 
         let (ch, conn) =
             self.add_association(remote_aid, local_aid, remote, now, None, config.transport);
+        self.associations_initiated.insert(remote, ch);
         Ok((ch, conn))
     }
 

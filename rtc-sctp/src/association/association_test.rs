@@ -338,7 +338,7 @@ fn test_assoc_create_new_stream() -> Result<()> {
     Ok(())
 }
 
-fn handle_init_test(name: &str, initial_state: AssociationState, expect_err: bool) {
+fn handle_init_test(name: &str, initial_state: AssociationState, expect_discarded: bool) {
     let mut a = create_association(TransportConfig::default());
     a.set_state(initial_state);
     let pkt = Packet {
@@ -360,11 +360,20 @@ fn handle_init_test(name: &str, initial_state: AssociationState, expect_err: boo
     init.set_supported_extensions();
 
     let result = a.handle_init(&pkt, &init);
-    if expect_err {
-        assert!(result.is_err(), "{} should fail", name);
+    assert!(result.is_ok(), "{} should be ok", name);
+    if expect_discarded {
+        assert!(
+            result.unwrap().is_empty(),
+            "{} should not be answered",
+            name
+        );
+        assert_ne!(
+            5678, a.peer_verification_tag,
+            "{} should change nothing",
+            name
+        );
+        assert_eq!(initial_state, a.state(), "{} should change nothing", name);
         return;
-    } else {
-        assert!(result.is_ok(), "{} should be ok", name);
     }
     assert_eq!(
         if init.initial_tsn == 0 {

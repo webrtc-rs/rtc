@@ -729,6 +729,16 @@ impl Association {
     pub fn handle_event(&mut self, event: AssociationEvent) {
         match event.0 {
             AssociationEventInner::Datagram(transmit) => {
+                if self.closed_by_close() {
+                    // The endpoint may still route packets here until it handles `Drained`. One
+                    // of them, such as a COOKIE ECHO for an INIT answered before the close, could
+                    // otherwise bring back an association its owner was told to remove.
+                    trace!(
+                        "[{}] discarding a packet for a closed association",
+                        self.side
+                    );
+                    return;
+                }
                 // If this packet could initiate a migration and we're a client or a server that
                 // forbids migration, drop the datagram. This could be relaxed to heuristically
                 // permit NAT-rebinding-like migration.
@@ -1099,7 +1109,8 @@ impl Association {
                 common_header: CommonHeader {
                     source_port: self.source_port,
                     destination_port: self.destination_port,
-                    verification_tag: self.peer_verification_tag,
+                    // RFC 9260 section 8.5.1 A; the peer's tag may already be known from its INIT.
+                    verification_tag: 0,
                 },
                 chunks: vec![Box::new(stored_init.clone())],
             };
@@ -1315,13 +1326,25 @@ impl Association {
         // responding, the endpoint MUST send the INIT ACK back to the same
         // address that the original INIT (sent by this endpoint) was sent.
 
+        if state == AssociationState::ShutdownAckSent {
+            // RFC 9260 section 9.2: discard the INIT and retransmit the SHUTDOWN ACK.
+            debug!("[{}] discarding INIT in state '{}'", self.side, state);
+            self.will_send_shutdown_ack = true;
+            self.awake_write_loop();
+            return Ok(vec![]);
+        }
+
         if state != AssociationState::Closed
             && state != AssociationState::CookieWait
             && state != AssociationState::CookieEchoed
         {
             // 5.2.2.  Unexpected INIT in States Other than CLOSED, COOKIE-ECHOED,
             //        COOKIE-WAIT, and SHUTDOWN-ACK-SENT
-            return Err(Error::ErrHandleInitState);
+            // Section 5.2.2 answers with an INIT ACK carrying Tie-Tags and changes nothing; a
+            // restart follows only if the peer echoes that cookie (Section 5.2.4, action A).
+            // Restart is not supported, so the INIT is discarded, a deviation from 5.2.2.
+            debug!("[{}] discarding INIT in state '{}'", self.side, state);
+            return Ok(vec![]);
         }
 
         if state == AssociationState::CookieEchoed {
@@ -1342,9 +1365,11 @@ impl Association {
             self.destination_port = p.common_header.source_port;
         }
 
+        // The INIT ACK carries the Initiate Tag of the INIT it answers (section 3.3.2), which in
+        // COOKIE-ECHOED need not be the tag of the INIT ACK this side received.
         let mut outbound = Packet {
             common_header: CommonHeader {
-                verification_tag: self.peer_verification_tag,
+                verification_tag: i.initiate_tag,
                 source_port: self.source_port,
                 destination_port: self.destination_port,
             },
@@ -3858,6 +3883,14 @@ impl Association {
         }
         self.control_queue.clear();
         self.drain();
+    }
+
+    /// Whether `close()` ended the association: it is CLOSED and `Drained` has been emitted.
+    ///
+    /// A new server association is CLOSED too, waiting for its first INIT, but not drained. A
+    /// `shutdown()` emits `Drained` before the SHUTDOWN exchange that still needs inbound packets.
+    fn closed_by_close(&self) -> bool {
+        self.drained && self.state() == AssociationState::Closed
     }
 
     /// Tells the owner to remove the association. Only the first call does: a second `Drained`

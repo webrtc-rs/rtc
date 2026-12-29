@@ -124,6 +124,15 @@ impl PartialDecode {
         })
     }
 
+    /// Whether the first chunk is an INIT that passes the checks of RFC 9260 section 3.3.2.
+    pub(crate) fn has_valid_init(&self) -> bool {
+        self.first_chunk_type == CT_INIT
+            && slice_chunk(&self.remaining, 0)
+                .and_then(|chunk| ChunkInit::unmarshal(&chunk))
+                .and_then(|init| init.check())
+                .is_ok()
+    }
+
     pub(crate) fn finish(self) -> Result<Packet> {
         let mut chunks = vec![];
         let mut offset = 0;

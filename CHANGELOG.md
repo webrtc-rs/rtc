@@ -523,6 +523,12 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- An SCTP endpoint that started an association answers an INIT the peer sends at the same time (RFC 9260
+  section 5.2.1), as libwebrtc does from both DTLS roles. Without a `ServerConfig`, as for the DTLS client of a
+  WebRTC connection, that INIT was dropped, so losing our own INIT cost a T1-init (1 s); with one, it started a
+  second association. An INIT for an established or closing association is discarded, as restart is not
+  supported; in SHUTDOWN-ACK-SENT the SHUTDOWN ACK is sent again (section 9.2). An INIT that fails its checks is
+  not routed to an existing association.
 - When a codec matches several locally registered ones of the same format family — whose fmtp
   lines are mutually compatible, as parameters missing on either side count as matching (e.g.
   opus `minptime=10` and `minptime=10;useinbandfec=1`, or `telephone-event/8000` with and without

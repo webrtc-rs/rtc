@@ -17,6 +17,7 @@ use crate::chunk::chunk_selective_ack::{ChunkSelectiveAck, GapAckBlock};
 use crate::chunk::chunk_shutdown::ChunkShutdown;
 use crate::chunk::chunk_shutdown_ack::ChunkShutdownAck;
 use crate::chunk::chunk_shutdown_complete::ChunkShutdownComplete;
+use crate::chunk::chunk_type::{CT_COOKIE_ECHO, CT_INIT_ACK, CT_SHUTDOWN_ACK};
 use crate::chunk::{
     Chunk, ErrorCause, ErrorCauseCode, ErrorCauseProtocolViolation, INVALID_STREAM_IDENTIFIER,
     PROTOCOL_VIOLATION, UNRECOGNIZED_CHUNK_TYPE,
@@ -3982,5 +3983,411 @@ fn test_abort_closes_both_sides() -> Result<()> {
 
     // Idempotent: the association is already closed.
     pair.client_conn_mut(client_ch).abort()?;
+    Ok(())
+}
+
+/// Two endpoints that each `connect()` to the other, as WebRTC peers do when both send an INIT.
+/// `with_server_config` also lets each endpoint accept associations.
+fn simultaneous_open_pair(
+    with_server_config: bool,
+) -> (Pair, AssociationHandle, AssociationHandle) {
+    let endpoint_config = Arc::new(EndpointConfig::default());
+    let server_config = with_server_config.then(|| Arc::new(server_config()));
+    let addr = |ports: &Mutex<RangeFrom<u16>>| {
+        SocketAddr::new(
+            Ipv6Addr::LOCALHOST.into(),
+            ports.lock().unwrap().next().unwrap(),
+        )
+    };
+    let (a_addr, b_addr) = (addr(&CLIENT_PORTS), addr(&SERVER_PORTS));
+    let a = Endpoint::new(
+        a_addr,
+        TransportProtocol::UDP,
+        Arc::clone(&endpoint_config),
+        server_config.clone(),
+    );
+    let b = Endpoint::new(
+        b_addr,
+        TransportProtocol::UDP,
+        endpoint_config,
+        server_config,
+    );
+    let mut pair = Pair::new_from_endpoint(a, b, a_addr, b_addr);
+    pair.latency = Duration::from_millis(10);
+
+    let a_ch = pair.begin_connect(client_config());
+    let (b_ch, b_conn) = pair
+        .server
+        .connect(pair.time, client_config(), pair.client.addr)
+        .unwrap();
+    pair.server.associations.insert(b_ch, b_conn);
+    (pair, a_ch, b_ch)
+}
+
+/// Steps until both associations are up, or until well past the first T1-init expiry.
+fn drive_until_established(
+    pair: &mut Pair,
+    a_ch: AssociationHandle,
+    b_ch: AssociationHandle,
+) -> Duration {
+    let start = pair.time;
+    for _ in 0..1000 {
+        if !(pair.client_conn_mut(a_ch).is_handshaking()
+            || pair.server_conn_mut(b_ch).is_handshaking())
+            || pair.time >= start + Duration::from_secs(3)
+            || !pair.step()
+        {
+            break;
+        }
+    }
+    pair.time - start
+}
+
+/// RFC 9260 section 5.2.1: an endpoint in COOKIE-WAIT answers the peer's INIT. When one of the
+/// two INITs is lost, the other one establishes the association, without waiting for T1-init.
+#[test]
+fn simultaneous_open_establishes_from_the_surviving_init() {
+    let (mut pair, a_ch, b_ch) = simultaneous_open_pair(false);
+    // The INIT of `a` is lost.
+    pair.client.drive(pair.time, pair.server.addr);
+    pair.client.outbound.clear();
+
+    let elapsed = drive_until_established(&mut pair, a_ch, b_ch);
+    assert!(
+        !pair.client_conn_mut(a_ch).is_handshaking()
+            && !pair.server_conn_mut(b_ch).is_handshaking(),
+        "not up after {elapsed:?}"
+    );
+    // Two round trips of 20 ms; T1-init expires after RTO.Initial, 1 s.
+    assert!(
+        elapsed < Duration::from_millis(100),
+        "established after {elapsed:?}, so only by a retransmitted INIT"
+    );
+}
+
+/// When both INITs arrive, each endpoint completes the handshake with its own association, and
+/// neither creates a second one for the peer's INIT.
+#[test]
+fn simultaneous_open_makes_one_association_per_side() {
+    for with_server_config in [false, true] {
+        let (mut pair, a_ch, b_ch) = simultaneous_open_pair(with_server_config);
+
+        let elapsed = drive_until_established(&mut pair, a_ch, b_ch);
+        for (name, side) in [("a", &pair.client), ("b", &pair.server)] {
+            assert_eq!(
+                (None, 1, 1),
+                (
+                    side.accepted,
+                    side.associations.len(),
+                    side.endpoint.associations.len()
+                ),
+                "server_config: {with_server_config}, {name}"
+            );
+        }
+        assert!(
+            !pair.client_conn_mut(a_ch).is_handshaking()
+                && !pair.server_conn_mut(b_ch).is_handshaking(),
+            "server_config: {with_server_config}, not up after {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "server_config: {with_server_config}, established after {elapsed:?}"
+        );
+        // Both crossing handshakes reach ESTABLISHED; the application hears of it once.
+        let connected = |conn: &mut Association| {
+            std::iter::from_fn(|| conn.poll())
+                .filter(|event| matches!(event, Event::Connected))
+                .count()
+        };
+        assert_eq!(
+            (1, 1),
+            (
+                connected(pair.client_conn_mut(a_ch)),
+                connected(pair.server_conn_mut(b_ch))
+            ),
+            "server_config: {with_server_config}"
+        );
+    }
+}
+
+/// An INIT can still arrive once the association is up, now that it is routed to the association:
+/// a late retransmission of the peer's INIT, or, as here with a new Initiate Tag, a restart, which
+/// is not supported. Neither is a reason to tear the association down, nor to answer it.
+#[test]
+fn an_init_for_an_established_association_leaves_it_up() -> Result<()> {
+    let (mut pair, a_ch, b_ch) = simultaneous_open_pair(false);
+    drive_until_established(&mut pair, a_ch, b_ch);
+    assert!(!pair.client_conn_mut(a_ch).is_handshaking());
+
+    let init = init_packet(valid_init())?;
+    pair.client.inbound.push_front((pair.time, None, init));
+    pair.client.drive(pair.time, pair.server.addr);
+    assert!(pair.client.outbound.is_empty(), "the INIT was answered");
+
+    let a = pair.client_conn_mut(a_ch);
+    assert!(!a.is_closed(), "the association is still up");
+    assert!(!a.is_handshaking());
+    Ok(())
+}
+
+fn valid_init() -> ChunkInit {
+    ChunkInit {
+        initiate_tag: 0x1234_5678,
+        initial_tsn: 1,
+        num_outbound_streams: 1024,
+        num_inbound_streams: 1024,
+        advertised_receiver_window_credit: 65536,
+        ..Default::default()
+    }
+}
+
+fn init_packet(init: ChunkInit) -> Result<Bytes> {
+    Packet {
+        common_header: CommonHeader {
+            source_port: 5000,
+            destination_port: 5000,
+            verification_tag: 0,
+        },
+        chunks: vec![Box::new(init)],
+    }
+    .marshal()
+}
+
+/// RFC 9260 section 3.3.2: an INIT that fails its checks is discarded, so the peer's address alone
+/// is no reason for it to end the association it is routed to, in any state.
+#[test]
+fn an_invalid_init_leaves_the_association_alone() -> Result<()> {
+    let invalid_inits = [
+        ChunkInit {
+            initiate_tag: 0,
+            ..valid_init()
+        },
+        ChunkInit {
+            num_outbound_streams: 0,
+            ..valid_init()
+        },
+        ChunkInit {
+            num_inbound_streams: 0,
+            ..valid_init()
+        },
+        ChunkInit {
+            advertised_receiver_window_credit: 1499,
+            ..valid_init()
+        },
+    ];
+    for established in [false, true] {
+        for (n, init) in invalid_inits.iter().enumerate() {
+            let (mut pair, a_ch, b_ch) = simultaneous_open_pair(false);
+            if established {
+                drive_until_established(&mut pair, a_ch, b_ch);
+            } else {
+                // The INIT of `a` is lost, leaving it in COOKIE-WAIT.
+                pair.client.drive(pair.time, pair.server.addr);
+                pair.client.outbound.clear();
+            }
+            let state = pair.client_conn_mut(a_ch).state();
+            std::iter::from_fn(|| pair.client_conn_mut(a_ch).poll()).for_each(drop);
+
+            let init = init_packet(init.clone())?;
+            pair.client.inbound.push_front((pair.time, None, init));
+            pair.client.drive(pair.time, pair.server.addr);
+
+            let case = format!("established: {established}, INIT {n}");
+            assert!(pair.client.outbound.is_empty(), "{case}: sent a packet");
+            assert!(pair.client.associations_contains(a_ch), "{case}: drained");
+            let a = pair.client_conn_mut(a_ch);
+            assert_eq!(state, a.state(), "{case}");
+            let lost = std::iter::from_fn(|| a.poll())
+                .filter(|event| matches!(event, Event::AssociationLost { .. }))
+                .count();
+            assert_eq!(0, lost, "{case}: closed");
+        }
+    }
+    Ok(())
+}
+
+/// RFC 9260 section 9.2: an INIT in SHUTDOWN-ACK-SENT is discarded and the SHUTDOWN ACK sent again.
+/// The peer that lost the SHUTDOWN ACK then answers it with a SHUTDOWN COMPLETE instead of waiting
+/// for T2-shutdown.
+#[test]
+fn an_init_in_shutdown_ack_sent_resends_the_shutdown_ack() -> Result<()> {
+    let (mut pair, a_ch, b_ch) = simultaneous_open_pair(false);
+    drive_until_established(&mut pair, a_ch, b_ch);
+    pair.server_conn_mut(b_ch).shutdown()?;
+    pair.drive_server();
+    pair.time += pair.latency;
+    pair.client.drive(pair.time, pair.server.addr);
+    assert_eq!(
+        AssociationState::ShutdownAckSent,
+        pair.client_conn_mut(a_ch).state()
+    );
+    // The SHUTDOWN ACK is lost.
+    pair.client.outbound.clear();
+
+    pair.client
+        .inbound
+        .push_front((pair.time, None, init_packet(valid_init())?));
+    pair.client.drive(pair.time, pair.server.addr);
+
+    let sent: Vec<u8> = pair
+        .client
+        .outbound
+        .iter()
+        .flat_map(|x| x.message.iter().map(|p| p[12]))
+        .collect();
+    assert_eq!(vec![CT_SHUTDOWN_ACK.0], sent, "chunk types sent");
+    assert_eq!(
+        AssociationState::ShutdownAckSent,
+        pair.client_conn_mut(a_ch).state()
+    );
+    Ok(())
+}
+
+/// RFC 9260 section 5.2.1: in COOKIE-ECHOED the INIT ACK goes to the sender of the INIT it answers,
+/// whose Initiate Tag it carries as its Verification Tag (section 3.3.2), even when that is not
+/// the tag of the INIT ACK this side received.
+#[test]
+fn an_init_ack_from_cookie_echoed_carries_the_inits_tag() -> Result<()> {
+    let mut pair = Pair::default();
+    let a_ch = pair.begin_connect(client_config());
+    // INIT, INIT ACK, then COOKIE ECHO, which is lost.
+    pair.drive_client();
+    pair.drive_server();
+    pair.client.drive(pair.time, pair.server.addr);
+    pair.client.outbound.clear();
+    assert_eq!(
+        AssociationState::CookieEchoed,
+        pair.client_conn_mut(a_ch).state()
+    );
+    let init_ack_tag = pair.client_conn_mut(a_ch).peer_verification_tag;
+
+    let init = ChunkInit {
+        initiate_tag: init_ack_tag.wrapping_add(1),
+        ..valid_init()
+    };
+    pair.client
+        .inbound
+        .push_front((pair.time, None, init_packet(init.clone())?));
+    pair.client.drive(pair.time, pair.server.addr);
+
+    let sent: Vec<(u32, u8)> = pair
+        .client
+        .outbound
+        .iter()
+        .flat_map(|x| x.message.iter())
+        .map(|p| (u32::from_be_bytes([p[4], p[5], p[6], p[7]]), p[12]))
+        .collect();
+    assert_eq!(
+        vec![(init.initiate_tag, CT_INIT_ACK.0)],
+        sent,
+        "(verification tag, chunk type) sent"
+    );
+    Ok(())
+}
+
+/// RFC 9260 section 8.5.1 A: an INIT goes out with verification tag 0. Answering the peer's INIT
+/// in COOKIE-WAIT records the peer's tag, and the T1-init retransmission used to carry it.
+#[test]
+fn an_init_retransmitted_after_answering_an_init_has_tag_zero() -> Result<()> {
+    let mut pair = Pair::default();
+    let a_ch = pair.begin_connect(client_config());
+    // The first INIT is lost.
+    pair.client.drive(pair.time, pair.server.addr);
+    pair.client.outbound.clear();
+    pair.client
+        .inbound
+        .push_back((pair.time, None, init_packet(valid_init())?));
+    pair.client.drive(pair.time, pair.server.addr);
+    pair.client.outbound.clear();
+    assert_eq!(
+        AssociationState::CookieWait,
+        pair.client_conn_mut(a_ch).state()
+    );
+
+    pair.time = pair.client.next_wakeup().expect("T1-init scheduled");
+    pair.client.drive(pair.time, pair.server.addr);
+
+    let sent: Vec<(u32, u8)> = pair
+        .client
+        .outbound
+        .iter()
+        .flat_map(|x| x.message.iter())
+        .map(|p| (u32::from_be_bytes([p[4], p[5], p[6], p[7]]), p[12]))
+        .collect();
+    assert_eq!(
+        vec![(0, CT_INIT.0)],
+        sent,
+        "(verification tag, chunk type) sent"
+    );
+    Ok(())
+}
+
+/// An endpoint that also takes associations accepts the INIT of a peer it had connected to once
+/// that association is drained, instead of routing it to the association that is gone.
+#[test]
+fn an_init_after_a_drained_connect_makes_a_new_association() {
+    let mut pair = Pair::default();
+    let (b_ch, mut b_conn) = pair
+        .server
+        .connect(pair.time, client_config(), pair.client.addr)
+        .unwrap();
+    b_conn.abort().unwrap();
+    pair.server.associations.insert(b_ch, b_conn);
+    pair.drive_server();
+    assert!(!pair.server.associations_contains(b_ch), "not drained");
+
+    pair.begin_connect(client_config());
+    pair.drive_client();
+    pair.drive_server();
+    assert!(
+        pair.server.accepted.is_some(),
+        "the INIT made no association"
+    );
+}
+
+/// The endpoint routes packets to an association until it handles its `Drained`. One that
+/// `close()` ended, here after it answered the peer's INIT, must neither answer the INIT again nor
+/// come up on the COOKIE ECHO for it: it would report `Connected` after it reported being closed.
+#[test]
+fn a_closed_association_ignores_the_peers_handshake() -> Result<()> {
+    let (mut pair, a_ch, _) = simultaneous_open_pair(false);
+    // The INIT of `a` is lost; `a` answers the INIT of `b`, and `b` replies with a COOKIE ECHO.
+    pair.client.drive(pair.time, pair.server.addr);
+    pair.client.outbound.clear();
+    pair.drive_server();
+    pair.time += pair.latency;
+    pair.drive_client();
+    pair.time += pair.latency;
+    pair.server.drive(pair.time, pair.client.addr);
+    let cookie_echo: Vec<Bytes> = pair
+        .server
+        .outbound
+        .drain(..)
+        .flat_map(|x| x.message)
+        .collect();
+    assert_eq!(
+        vec![CT_COOKIE_ECHO.0],
+        cookie_echo.iter().map(|p| p[12]).collect::<Vec<_>>()
+    );
+
+    let a = pair.client.associations.get_mut(&a_ch).unwrap();
+    a.close(AssociationError::HandshakeFailed("T1-init expired".into()))?;
+    std::iter::from_fn(|| a.poll()).for_each(drop);
+    // `Drained` is not handed to the endpoint yet, so it still routes both packets to `a`.
+    for packet in [init_packet(valid_init())?].into_iter().chain(cookie_echo) {
+        let routed = pair
+            .client
+            .endpoint
+            .handle(pair.time, pair.server.addr, None, packet);
+        let Some((ch, DatagramEvent::AssociationEvent(event))) = routed else {
+            panic!("not routed to the association");
+        };
+        assert_eq!(a_ch, ch);
+        a.handle_event(event);
+    }
+
+    assert!(a.poll_transmit(pair.time).is_none(), "answered");
+    assert!(a.poll().is_none(), "reported an event");
+    assert_eq!(AssociationState::Closed, a.state());
     Ok(())
 }
