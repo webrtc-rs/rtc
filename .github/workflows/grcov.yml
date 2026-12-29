@@ -23,7 +23,7 @@ jobs:
         os:
           - ubuntu-latest
         toolchain:
-          - nightly
+          - "1.101"
         crypto:
           - name: ring
             features: crypto-ring
