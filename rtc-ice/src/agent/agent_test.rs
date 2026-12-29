@@ -5099,3 +5099,202 @@ fn srflx_only_mapping_uses_the_host_without_advertising_it() -> Result<()> {
     assert_eq!(a.pending_binding_requests.len(), 1);
     Ok(())
 }
+
+/// When a full controlling agent nominates (RFC 8445 Section 8.1.1) toward a lite controlled one,
+/// which sends no checks of its own, over an in-memory link with a one-way delay. The controlling
+/// agent also has a remote candidate that never answers, with a lower priority than the lite one.
+mod nomination_after_the_first_success {
+    use super::*;
+    use stun::attributes::ATTR_USE_CANDIDATE;
+
+    const CONTROLLING: &str = "10.0.0.1:1000";
+    const LITE: &str = "10.0.0.2:2000";
+    const SILENT: &str = "10.0.0.3:3000";
+    const ONE_WAY: Duration = Duration::from_millis(20);
+    const CHECK_INTERVAL: Duration = Duration::from_millis(200);
+
+    /// What the controlling agent did, by the time since checks started.
+    #[derive(Debug, Default)]
+    struct Record {
+        /// Checks without USE-CANDIDATE to the silent candidate.
+        checks_of_silent: Vec<Duration>,
+        /// The first check with USE-CANDIDATE.
+        nomination: Option<Duration>,
+        /// The change to `Connected`.
+        connected: Option<Duration>,
+    }
+
+    /// A host candidate at `addr`, with the priority its type gives it when `priority` is 0.
+    fn host(addr: &str, priority: u32) -> Result<Candidate> {
+        let addr: SocketAddr = addr.parse()?;
+        CandidateHostConfig {
+            base_config: CandidateConfig {
+                network: "udp".to_owned(),
+                address: addr.ip().to_string(),
+                port: addr.port(),
+                component: 1,
+                priority,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .new_candidate_host()
+    }
+
+    fn agent(
+        now: Instant,
+        config: AgentConfig,
+        local: Candidate,
+        remotes: Vec<Candidate>,
+    ) -> Result<Agent> {
+        let config = AgentConfig {
+            candidate_types: vec![CandidateType::Host],
+            multicast_dns_mode: crate::mdns::MulticastDnsMode::Disabled,
+            check_interval: CHECK_INTERVAL,
+            ..config
+        };
+        let mut agent = Agent::new(now, Arc::new(config), test_crypto_provider())?;
+        agent.add_local_candidate(local)?;
+        for remote in remotes {
+            agent.add_remote_candidate(remote)?;
+        }
+        Ok(agent)
+    }
+
+    /// Starts both agents and runs them for `duration` of virtual time.
+    fn run(controlling_config: AgentConfig, duration: Duration) -> Result<Record> {
+        use sansio::Protocol;
+
+        let start = Instant::now();
+        let lite_candidate = host(LITE, 0)?;
+        // Lower, so that the lite pair is the best one without a tie to break.
+        let silent_candidate = host(SILENT, lite_candidate.priority() - 1)?;
+        let mut controlling = agent(
+            start,
+            controlling_config,
+            host(CONTROLLING, 0)?,
+            vec![lite_candidate, silent_candidate],
+        )?;
+        let lite_config = AgentConfig {
+            lite: true,
+            ..Default::default()
+        };
+        let mut lite = agent(start, lite_config, host(LITE, 0)?, vec![])?;
+        let (c, d) = (
+            controlling.get_local_credentials().clone(),
+            lite.get_local_credentials().clone(),
+        );
+        controlling.set_remote_lite(true);
+        controlling.start_connectivity_checks(start, Role::Controlling, d.ufrag, d.pwd)?;
+        lite.start_connectivity_checks(start, Role::Controlled, c.ufrag, c.pwd)?;
+
+        let (controlling_addr, lite_addr, silent_addr): (SocketAddr, SocketAddr, SocketAddr) =
+            (CONTROLLING.parse()?, LITE.parse()?, SILENT.parse()?);
+        let mut in_flight: Vec<(Instant, TaggedBytesMut)> = vec![];
+        let mut record = Record::default();
+        let mut now = start;
+        while now <= start + duration {
+            for agent in [&mut controlling, &mut lite] {
+                if agent.poll_timeout().is_some_and(|t| t <= now) {
+                    agent.handle_timeout(now)?;
+                }
+            }
+            let (arrived, later) = in_flight.into_iter().partition(|(at, _)| *at <= now);
+            in_flight = later;
+            for (_, msg) in arrived {
+                let to = msg.transport.local_addr;
+                if to == controlling_addr {
+                    controlling.handle_read(msg)?;
+                } else {
+                    lite.handle_read(msg)?;
+                }
+            }
+
+            while let Some(out) = controlling.poll_write() {
+                let mut m = Message::new();
+                m.unmarshal_binary(&out.message)?;
+                if m.typ.class == CLASS_REQUEST {
+                    if m.contains(ATTR_USE_CANDIDATE) {
+                        record.nomination.get_or_insert(now - start);
+                    } else if out.transport.peer_addr == silent_addr {
+                        record.checks_of_silent.push(now - start);
+                    }
+                }
+                if out.transport.peer_addr == lite_addr {
+                    in_flight.push((
+                        now + ONE_WAY,
+                        datagram(now, LITE, CONTROLLING, &out.message),
+                    ));
+                }
+            }
+            while let Some(out) = lite.poll_write() {
+                // A lite agent only answers checks (RFC 8445 Section 2.5), as ICE-lite servers
+                // do. This one also sends a triggered check, which would let the controlling
+                // agent nominate on receiving it, so the link drops it.
+                let mut m = Message::new();
+                m.unmarshal_binary(&out.message)?;
+                if m.typ.class == CLASS_REQUEST {
+                    continue;
+                }
+                in_flight.push((
+                    now + ONE_WAY,
+                    datagram(now, CONTROLLING, LITE, &out.message),
+                ));
+            }
+            while let Some(event) = controlling.poll_event() {
+                if let Event::ConnectionStateChange(ConnectionState::Connected) = event.event {
+                    record.connected.get_or_insert(now - start);
+                }
+            }
+            while lite.poll_event().is_some() {}
+
+            let next = [controlling.poll_timeout(), lite.poll_timeout()]
+                .into_iter()
+                .flatten()
+                .chain(in_flight.iter().map(|(at, _)| *at))
+                .min();
+            match next {
+                Some(next) if next > now => now = next,
+                // Whatever was due has been handled.
+                Some(_) => now += Duration::from_millis(1),
+                None => break,
+            }
+        }
+        Ok(record)
+    }
+
+    /// The pair can be nominated as soon as its first check succeeds, so the check that nominates
+    /// it goes out then, and not on the next tick of the check interval: the agent is connected
+    /// after two round trips.
+    #[test]
+    fn the_nomination_follows_the_first_success() -> Result<()> {
+        let record = run(AgentConfig::default(), CHECK_INTERVAL)?;
+
+        let rtt = 2 * ONE_WAY;
+        assert_eq!(Some(rtt), record.nomination, "{record:?}");
+        assert_eq!(Some(2 * rtt), record.connected, "{record:?}");
+        assert_eq!(vec![Duration::ZERO], record.checks_of_silent, "{record:?}");
+        Ok(())
+    }
+
+    /// While the best valid pair has to wait before it can be nominated, its success brings no
+    /// check forward: the other pairs are still checked on the check interval.
+    #[test]
+    fn a_success_before_the_acceptance_wait_keeps_the_check_interval() -> Result<()> {
+        let record = run(
+            AgentConfig {
+                host_acceptance_min_wait: Some(Duration::from_millis(300)),
+                ..Default::default()
+            },
+            Duration::from_millis(500),
+        )?;
+
+        assert_eq!(
+            vec![Duration::ZERO, CHECK_INTERVAL],
+            record.checks_of_silent,
+            "{record:?}"
+        );
+        assert_eq!(Some(2 * CHECK_INTERVAL), record.nomination, "{record:?}");
+        Ok(())
+    }
+}
