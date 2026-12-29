@@ -80,6 +80,45 @@ impl Agent {
         now.saturating_duration_since(self.start_time) > min_wait
     }
 
+    /// Nominates `pair_index` now if it has succeeded, nothing is nominated or selected yet, and
+    /// no pair that could still succeed has a higher priority, rather than on the next check.
+    fn nominate_if_best_available(&mut self, now: Instant, pair_index: usize) {
+        let p = &self.candidate_pairs[pair_index];
+        let nominated_pair_is_none = self.nominated_pair.is_none();
+
+        trace!(
+            "controllingSelector: after findPair {}, p.state: {}, {}",
+            p,
+            p.state,
+            nominated_pair_is_none,
+            //self.get_selected_pair().await.is_none() //, {}
+        );
+        if p.state == CandidatePairState::Succeeded
+            && nominated_pair_is_none
+            && self.get_selected_pair().is_none()
+        {
+            if let Some(best_pair_index) = self.get_best_available_pair() {
+                trace!(
+                    "controllingSelector: getBestAvailableCandidatePair {}",
+                    best_pair_index
+                );
+                if best_pair_index == pair_index
+                    && self.is_nominatable(now, p.local_index, true)
+                    && self.is_nominatable(now, p.remote_index, false)
+                {
+                    trace!(
+                        "The candidate ({}, {}) is the best candidate available, marking it as nominated",
+                        p.local_index, p.remote_index
+                    );
+                    self.nominated_pair = Some(pair_index);
+                    self.nominate_pair(now);
+                }
+            } else {
+                trace!("No best pair available");
+            }
+        }
+    }
+
     fn nominate_pair(&mut self, now: Instant) {
         let result = {
             let Some(remote_credentials) = &self.ufrag_pwd.remote_credentials else {
@@ -364,6 +403,10 @@ impl ControllingSelector for Agent {
                 );
                 if pending_request.is_use_candidate && selected_pair_is_none {
                     self.set_selected_pair(now, Some(pair_index));
+                } else {
+                    // A peer that sends no checks (an ICE-lite one) gives no other chance to
+                    // nominate before the next tick.
+                    self.nominate_if_best_available(now, pair_index);
                 }
             } else {
                 // This shouldn't happen
@@ -406,40 +449,7 @@ impl ControllingSelector for Agent {
                 self.ping_candidate(now, local_index, remote_index);
             }
 
-            let p = &self.candidate_pairs[pair_index];
-            let nominated_pair_is_none = self.nominated_pair.is_none();
-
-            trace!(
-                "controllingSelector: after findPair {}, p.state: {}, {}",
-                p,
-                p.state,
-                nominated_pair_is_none,
-                //self.get_selected_pair().await.is_none() //, {}
-            );
-            if p.state == CandidatePairState::Succeeded
-                && nominated_pair_is_none
-                && self.get_selected_pair().is_none()
-            {
-                if let Some(best_pair_index) = self.get_best_available_pair() {
-                    trace!(
-                        "controllingSelector: getBestAvailableCandidatePair {}",
-                        best_pair_index
-                    );
-                    if best_pair_index == pair_index
-                        && self.is_nominatable(now, p.local_index, true)
-                        && self.is_nominatable(now, p.remote_index, false)
-                    {
-                        trace!(
-                            "The candidate ({}, {}) is the best candidate available, marking it as nominated",
-                            p.local_index, p.remote_index
-                        );
-                        self.nominated_pair = Some(pair_index);
-                        self.nominate_pair(now);
-                    }
-                } else {
-                    trace!("No best pair available");
-                }
-            }
+            self.nominate_if_best_available(now, pair_index);
         } else {
             trace!("controllingSelector: addPair");
             self.add_pair(local_index, remote_index);

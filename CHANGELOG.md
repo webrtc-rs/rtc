@@ -523,6 +523,9 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- A controlling ICE agent nominates a pair when the success response to its check shows it is the best pair that
+  can still succeed, instead of on the next `check_interval` tick (200 ms by default). Against a peer that sends
+  no checks, such as an ICE-lite server, connecting took up to that much longer. Acceptance waits still apply.
 - When a codec matches several locally registered ones of the same format family — whose fmtp
   lines are mutually compatible, as parameters missing on either side count as matching (e.g.
   opus `minptime=10` and `minptime=10;useinbandfec=1`, or `telephone-event/8000` with and without
