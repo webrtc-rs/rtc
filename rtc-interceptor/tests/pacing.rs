@@ -816,3 +816,30 @@ fn an_older_packet_is_in_time_though_a_newer_one_has_time_left() {
     let last_of_frame = schedule.iter().find(|(n, _)| *n == 49).unwrap();
     assert!(last_of_frame.1 <= ms(200), "{last_of_frame:?}");
 }
+
+#[test]
+fn retransmission_is_prioritized_over_queued_media() {
+    let mut harness = Harness::with(
+        PacerBuilder::new()
+            .with_target_bitrate(BITRATE)
+            .with_burst_bits(PACKET_BITS),
+    );
+    for sequence_number in 0..5 {
+        harness.send(ms(0), sequence_number);
+    }
+    let mut pkt = rtp::Packet::default();
+    pkt.header.ssrc = 1;
+    pkt.header.sequence_number = 99;
+    pkt.payload = vec![0u8; PAYLOAD_BYTES].into();
+    harness
+        .chain
+        .handle_write(TaggedPacket::new(
+            harness.epoch,
+            TransportContext::default(),
+            AttributedPacket::new(Packet::Rtp(pkt)).with(Attribute::Retransmission),
+        ))
+        .unwrap();
+    harness.advance_to(ms(100));
+    let seqs: Vec<u16> = harness.schedule().iter().map(|(seq, _)| *seq).collect();
+    assert_eq!(seqs, vec![99, 0, 1, 2, 3, 4]);
+}
