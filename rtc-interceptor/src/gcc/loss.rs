@@ -130,7 +130,9 @@ impl LossController {
                 self.target = (self.target * (1.0 - 0.5 * average)).clamp(self.min, self.max);
             } else if self.target < self.initial && average <= self.high {
                 // Recovered out of heavy loss into normal/moderate loss: climb back toward `initial`.
-                self.target = (self.target * 1.05).min(self.initial).clamp(self.min, self.max);
+                self.target = (self.target * 1.05)
+                    .min(self.initial)
+                    .clamp(self.min, self.max);
             }
         }
         // Between the thresholds: hold. A few per cent loss is normal, and reacting to it would
