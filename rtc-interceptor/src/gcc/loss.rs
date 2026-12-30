@@ -47,6 +47,7 @@ const MIN_LOSS_WINDOW_PACKETS: usize = 20;
 pub struct LossController {
     /// Current loss-based target, in bits per second.
     target: f64,
+    initial: f64,
     min: f64,
     max: f64,
     low: f64,
@@ -66,8 +67,10 @@ pub struct LossController {
 impl LossController {
     /// A controller starting at `initial`, clamped to `min..=max`.
     pub fn new(initial: f64, min: f64, max: f64) -> Self {
+        let initial = initial.clamp(min, max);
         Self {
-            target: initial.clamp(min, max),
+            target: initial,
+            initial,
             min,
             max,
             low: DEFAULT_LOW_LOSS,
@@ -125,6 +128,9 @@ impl LossController {
             if average.min(sample) > self.high {
                 // Losing badly: back off in proportion to how badly.
                 self.target = (self.target * (1.0 - 0.5 * average)).clamp(self.min, self.max);
+            } else if self.target < self.initial && average <= self.high {
+                // Recovered out of heavy loss into normal/moderate loss: climb back toward `initial`.
+                self.target = (self.target * 1.05).min(self.initial).clamp(self.min, self.max);
             }
         }
         // Between the thresholds: hold. A few per cent loss is normal, and reacting to it would

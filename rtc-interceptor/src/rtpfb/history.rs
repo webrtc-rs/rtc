@@ -2,7 +2,7 @@
 
 use super::acknowledgement::{Acknowledgement, PacketReport};
 use rtcp::transport_feedbacks::cc_feedback_report::Ecn;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// Records outgoing packets and matches incoming feedback against them.
@@ -23,6 +23,8 @@ pub struct History {
     highest_twcc_acknowledged: Option<u64>,
     /// Highest id acknowledged per SSRC in this batch of RFC 8888 feedback.
     highest_ccfb_acknowledged: HashMap<u32, u64>,
+    /// Packet ids that were explicitly mentioned in feedback (arrived or explicitly lost).
+    feedback_received: HashSet<u64>,
 }
 
 impl History {
@@ -125,6 +127,7 @@ impl History {
     ) -> Option<Duration> {
         let packet = self.packets.get_mut(&id)?;
 
+        self.feedback_received.insert(id);
         packet.arrived = acknowledgement.arrived;
         packet.arrival = acknowledgement.arrival;
         packet.ecn = acknowledgement.ecn;
@@ -165,11 +168,20 @@ impl History {
         self.highest_twcc_acknowledged = None;
         ready
             .into_iter()
-            .filter_map(|id| self.remove_packet(id))
+            .filter_map(|id| {
+                let reported = self.feedback_received.remove(&id);
+                let pkt = self.remove_packet(id)?;
+                if pkt.arrived || reported {
+                    Some(pkt)
+                } else {
+                    None
+                }
+            })
             .collect()
     }
 
     fn remove_packet(&mut self, id: u64) -> Option<PacketReport> {
+        self.feedback_received.remove(&id);
         let packet = self.packets.remove(&id)?;
         // A newer departure may already own a reused RTP or TWCC sequence.
         if let Some(twcc) = packet.twcc_sequence_number
@@ -250,6 +262,7 @@ mod tests {
         let now = Instant::now();
         let mut history = history_with_three_packets(now);
 
+        history.on_twcc_feedback(now + Duration::from_millis(80), Acknowledgement::lost(0));
         let rtt = history.on_twcc_feedback(
             now + Duration::from_millis(80),
             Acknowledgement::received(1, Some(Duration::from_millis(5)), Ecn::NotEct),
@@ -260,7 +273,7 @@ mod tests {
         assert_eq!(2, reports.len(), "everything up to the acknowledgement");
         assert_eq!(101, reports[1].rtp_sequence_number);
         assert!(reports[1].arrived);
-        assert!(!reports[0].arrived, "never acknowledged, so a loss");
+        assert!(!reports[0].arrived, "explicitly reported lost");
     }
 
     /// RFC 8888 names packets by the stream's own sequence number, so two streams can use the
@@ -334,6 +347,8 @@ mod tests {
         let now = Instant::now();
         let mut history = history_with_three_packets(now);
 
+        history.on_twcc_feedback(now, Acknowledgement::lost(0));
+        history.on_twcc_feedback(now, Acknowledgement::lost(1));
         history.on_twcc_feedback(now, Acknowledgement::received(2, None, Ecn::NotEct));
         assert_eq!(3, history.take_reports().len());
         assert!(history.take_reports().is_empty());
@@ -529,12 +544,13 @@ mod tests {
         assert!(reports.iter().all(|r| r.ssrc == VIDEO && r.arrived));
     }
 
-    /// A packet that feedback in its own domain has passed without acknowledging is still lost.
+    /// A packet explicitly reported lost in feedback is emitted as lost, while an unmentioned
+    /// gap (e.g. a lost TWCC RTCP report) is cleared without fabricating forward loss.
     #[test]
     fn a_packet_its_own_feedback_skipped_is_still_lost() {
         let now = Instant::now();
         let mut history = video_and_audio(now);
-        // Video 3 and audio 3 never arrive; everything else does.
+        // Video 3 and audio 3 are explicitly reported lost; everything else arrived.
         for i in (0..10u16).filter(|i| *i != 3) {
             history.on_twcc_feedback(now, Acknowledgement::received(i, None, Ecn::NotEct));
             history.on_ccfb_feedback(
@@ -543,6 +559,8 @@ mod tests {
                 Acknowledgement::received(500 + i, None, Ecn::NotEct),
             );
         }
+        history.on_twcc_feedback(now, Acknowledgement::lost(3));
+        history.on_ccfb_feedback(now, AUDIO, Acknowledgement::lost(503));
 
         let reports = history.take_reports();
         let lost: Vec<(u32, u16)> = reports
