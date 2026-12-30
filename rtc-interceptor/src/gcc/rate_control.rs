@@ -87,13 +87,16 @@ impl RateController {
     /// `received` is `None` when the window holds too little to say; the controller then holds
     /// rather than guessing, because every action it could take needs a rate to compute from.
     pub fn update(&mut self, now: Instant, usage: Usage, received: Option<f64>) -> f64 {
+        let prev_state = self.state;
         self.state = self.state.next(usage);
 
         // Each change is given time to take effect before the next. Without this the controller
-        // acts several times on the same round trip's worth of evidence.
+        // acts several times on the same round trip's worth of evidence. Allow an immediate
+        // backoff on the initial transition into Decrease, then rate-limit repeated decreases.
         if let Some(last) = self.last_change
             && now.saturating_duration_since(last) < self.interval
-            && self.state != RateControlState::Decrease
+            && (self.state != RateControlState::Decrease
+                || prev_state == RateControlState::Decrease)
         {
             return self.target;
         }

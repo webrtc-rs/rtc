@@ -60,7 +60,11 @@ impl Pacer {
     /// the rate must not quietly widen that.
     pub fn with_burst_bits(mut self, burst_bits: f64) -> Self {
         self.configured_burst_bits = Some(burst_bits.max(MIN_BURST_BITS));
-        self.budget_bits = self.budget_bits.min(self.burst_bits());
+        self.budget_bits = if self.last_refill.is_none() {
+            self.burst_bits()
+        } else {
+            self.budget_bits.min(self.burst_bits())
+        };
         self
     }
 
@@ -87,9 +91,9 @@ impl Pacer {
         (self.bitrate * self.headroom).max(self.min_rate)
     }
 
-    /// The burst that goes with a rate: a tenth of a second's worth, floored at one packet.
+    /// The burst that goes with a rate: 10 ms worth, floored at one packet.
     fn burst_for(bits_per_second: f64) -> f64 {
-        (bits_per_second / 10.0).max(MIN_BURST_BITS)
+        (bits_per_second / 100.0).max(MIN_BURST_BITS)
     }
 
     /// The rate currently being paced at, in bits per second.
@@ -373,12 +377,12 @@ mod tests {
     /// The derived default still tracks the rate — pinning is opt-in, not the new default.
     #[test]
     fn a_derived_burst_follows_the_rate() {
-        let mut pacer = Pacer::new(1_000_000.0);
-        assert_eq!(100_000.0, pacer.burst_bits());
+        let mut pacer = Pacer::new(2_000_000.0);
+        assert_eq!(20_000.0, pacer.burst_bits());
 
-        pacer.set_target_bitrate(2_000_000.0);
+        pacer.set_target_bitrate(4_000_000.0);
 
-        assert_eq!(200_000.0, pacer.burst_bits());
+        assert_eq!(40_000.0, pacer.burst_bits());
     }
 
     /// A packet larger than the burst waits for a full budget rather than going unconditionally,

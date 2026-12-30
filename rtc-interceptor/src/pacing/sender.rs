@@ -132,6 +132,8 @@ impl PacerBuilder {
 ///   webrtc#862 busy-loop.
 pub struct PacerInterceptor {
     pacer: LeakyBucket,
+    /// Retransmissions prioritized ahead of normal media packets.
+    rtx_queue: VecDeque<TaggedPacket>,
     queue: VecDeque<TaggedPacket>,
     /// The size of the packets in `queue`.
     queued_bits: f64,
@@ -157,6 +159,7 @@ impl PacerInterceptor {
             write_queue: VecDeque::new(),
             released: VecDeque::new(),
             pacer,
+            rtx_queue: VecDeque::new(),
             queue: VecDeque::new(),
             queued_bits: 0.0,
             queue_limit: queue_limit.max(1),
@@ -168,7 +171,7 @@ impl PacerInterceptor {
 
     /// How many packets are waiting to be released.
     pub fn queued(&self) -> usize {
-        self.queue.len()
+        self.rtx_queue.len() + self.queue.len()
     }
 
     /// How many packets have been refused because the queue was full.
@@ -186,7 +189,7 @@ impl PacerInterceptor {
 
     /// The instant the head of the queue can next be released.
     fn next_release(&self) -> Option<Instant> {
-        let head = self.queue.front()?;
+        let head = self.rtx_queue.front().or_else(|| self.queue.front())?;
         let affordable = self.pacer.releasable_at(Self::bits_of(head));
         affordable.into_iter().chain(self.deadline(head)).min()
     }
@@ -194,7 +197,12 @@ impl PacerInterceptor {
     /// Raise the rate if the queue would otherwise not be empty by the deadline of its last packet.
     /// It stays that high until the queue is empty, for the packets before it, too.
     fn keep_queue_time(&mut self, now: Instant) {
-        let Some(deadline) = self.queue.back().and_then(|last| self.deadline(last)) else {
+        let Some(deadline) = self
+            .queue
+            .back()
+            .or_else(|| self.rtx_queue.back())
+            .and_then(|last| self.deadline(last))
+        else {
             return;
         };
         let remaining = deadline.saturating_duration_since(now);
@@ -270,7 +278,7 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for PacerInter
             return Ok(());
         }
 
-        if self.queue.len() >= self.queue_limit {
+        if self.rtx_queue.len() + self.queue.len() >= self.queue_limit {
             // Refuse the arrival rather than evicting something already queued: the queued
             // packets are older, and dropping one of those would put a hole in the middle of a
             // stream that the receiver would have to recover from.
@@ -279,8 +287,13 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for PacerInter
             return Ok(());
         }
 
-        // Held: it leaves later, from `poll_write`, when the budget allows.
-        self.queue.push_back(msg);
+        // Prioritize retransmissions ahead of new media packets so NACK recovery is not
+        // delayed behind queued keyframes or bitrate drops.
+        if msg.message.has(&Attribute::Retransmission) {
+            self.rtx_queue.push_back(msg);
+        } else {
+            self.queue.push_back(msg);
+        }
         self.queued_bits += bits;
         self.keep_queue_time(now);
         Ok(())
@@ -297,14 +310,19 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for PacerInter
     fn handle_timeout(&mut self, now: Instant) -> Result<(), Error> {
         self.pacer.refill(now);
 
-        while let Some(head) = self.queue.front() {
+        while let Some(head) = self.rtx_queue.front().or_else(|| self.queue.front()) {
+            let from_rtx = !self.rtx_queue.is_empty();
             let bits = Self::bits_of(head);
             let is_due = self.deadline(head).is_some_and(|deadline| deadline <= now);
             if !is_due && !self.pacer.can_release(bits) {
                 break;
             }
 
-            let mut packet = self.queue.pop_front().expect("front just checked");
+            let mut packet = if from_rtx {
+                self.rtx_queue.pop_front().expect("front just checked")
+            } else {
+                self.queue.pop_front().expect("front just checked")
+            };
             self.queued_bits -= bits;
             self.pacer.consume(bits);
             // The packet departs now. Anything on the wire side that records departure — the send
@@ -315,7 +333,7 @@ impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for PacerInter
             // interceptor ahead — numbering, and the send history reading the release instant just set.
             self.released.push_back(packet);
         }
-        if self.queue.is_empty() {
+        if self.rtx_queue.is_empty() && self.queue.is_empty() {
             self.queued_bits = 0.0;
             self.pacer.reset_min_rate();
         }

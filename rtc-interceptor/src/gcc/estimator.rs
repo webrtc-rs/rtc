@@ -103,12 +103,14 @@ impl BandwidthEstimator for Gcc {
 
         // Delay: group, filter, detect, control.
         let mut usage = self.detector.usage();
+        let mut delay_updated = false;
         for report in reports {
             if report.arrived {
                 self.rate.add(now, report.size);
             }
             if let Some(trend) = self.slope.accumulate(report) {
                 usage = self.detector.update(trend.at, trend.estimate_ms);
+                delay_updated = true;
             }
         }
 
@@ -119,8 +121,11 @@ impl BandwidthEstimator for Gcc {
         let lost = reports.iter().filter(|report| !report.arrived).count();
         let loss_target = self.loss_control.update(now, lost, reports.len());
 
-        // Whichever half is more pessimistic wins, clamped once (D3).
-        self.target = delay_target.min(loss_target).clamp(self.min, self.max);
+        // Match Pion's `send_side_bwe.go` (`onDelayUpdate`): only update the combined target
+        // when a delay-group reading occurred.
+        if delay_updated {
+            self.target = delay_target.min(loss_target).clamp(self.min, self.max);
+        }
     }
 
     fn target_bitrate(&self) -> f64 {
