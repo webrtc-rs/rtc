@@ -451,3 +451,270 @@ fn test_h264_finish_sample() -> Result<()> {
     assert_eq!(pkt.finish_sample(), Ok(()));
     Ok(())
 }
+
+#[test]
+fn test_h264_access_unit_budget_charges_single_stapa_and_fua_in_annexb_and_avc() -> Result<()> {
+    for is_avc in [false, true] {
+        // AUD (4 + 2 = 6) + STAP-A of SPS(4) & PPS(3) ((4+4) + (4+3) = 15) + FU-A IDR(5 + 3 + 2 = 10)
+        // Total reconstructed access unit size = 6 + 15 + 10 = 31 bytes.
+        let aud = Bytes::from_static(&[0x09, 0xf0]);
+        let stapa = Bytes::from_static(&[
+            0x78, 0x00, 0x04, 0x67, 0x42, 0x00, 0x1f, 0x00, 0x03, 0x68, 0xce, 0x3c,
+        ]);
+        let fua_start = Bytes::from_static(&[0x7c, 0x85, 0x11, 0x22, 0x33]);
+        let fua_mid = Bytes::from_static(&[0x7c, 0x05, 0x44]);
+        let fua_end = Bytes::from_static(&[0x7c, 0x45, 0x55]);
+
+        let mut pkt = H264Packet {
+            is_avc,
+            ..H264Packet::default()
+        }
+        .with_max_access_unit_size(31);
+
+        let mut au = Vec::new();
+        for p in [&aud, &stapa, &fua_start, &fua_mid, &fua_end] {
+            au.extend_from_slice(&pkt.depacketize(p)?);
+        }
+        assert_eq!(au.len(), 31);
+        assert_eq!(pkt.access_unit_bytes, 31);
+        assert!(pkt.fua_buffer.is_none());
+
+        // One more byte in the same access unit exceeds the 31-byte budget.
+        assert_eq!(
+            pkt.depacketize(&aud),
+            Err(Error::ErrAccessUnitTooLarge),
+            "exceeding access unit budget must fail"
+        );
+        // Error resets the per-access-unit counter and releases fragment state.
+        assert_eq!(pkt.access_unit_bytes, 0);
+        assert!(pkt.fua_buffer.is_none());
+
+        // Exact 31-byte budget succeeds again, and `finish_sample` resets the counter for the next AU.
+        for p in [&aud, &stapa, &fua_start, &fua_mid, &fua_end] {
+            pkt.depacketize(p)?;
+        }
+        assert_eq!(pkt.access_unit_bytes, 31);
+        assert_eq!(pkt.finish_sample(), Ok(()));
+        assert_eq!(pkt.access_unit_bytes, 0);
+        for p in [&aud, &stapa, &fua_start, &fua_mid, &fua_end] {
+            pkt.depacketize(p)?;
+        }
+        assert_eq!(pkt.finish_sample(), Ok(()));
+    }
+    Ok(())
+}
+
+#[test]
+fn test_h264_access_unit_budget_rejects_oversized_single_stapa_and_fua_before_extending() {
+    let aud = Bytes::from_static(&[0x09, 0xf0]); // 4 + 2 = 6 bytes
+    let single = Bytes::from_static(&[0x41, 1, 2, 3]); // 4 + 4 = 8 bytes
+    let stapa = Bytes::from_static(&[0x78, 0x00, 0x03, 0x67, 1, 2, 0x00, 0x03, 0x68, 3, 4]); // 7 + 7 = 14 bytes
+
+    // Single NAL 1 byte over budget (8 > 7).
+    let mut pkt = H264Packet::default().with_max_access_unit_size(7);
+    assert_eq!(pkt.depacketize(&single), Err(Error::ErrAccessUnitTooLarge));
+    assert_eq!(pkt.access_unit_bytes, 0);
+
+    // STAP-A 1 byte over budget (14 > 13), even though its first NAL (7 <= 13) would fit alone.
+    let mut pkt = H264Packet::default().with_max_access_unit_size(13);
+    assert_eq!(pkt.depacketize(&stapa), Err(Error::ErrAccessUnitTooLarge));
+    assert_eq!(pkt.access_unit_bytes, 0);
+
+    // FU-A rejected on the start fragment when 5 + frag_len exceeds remaining budget (6 + 8 = 14 > 13).
+    let mut pkt = H264Packet::default().with_max_access_unit_size(13);
+    assert_eq!(pkt.depacketize(&aud).unwrap().len(), 6);
+    assert_eq!(
+        pkt.depacketize(&fua(FU_START_BITMASK, &[1, 2, 3])),
+        Err(Error::ErrAccessUnitTooLarge)
+    );
+    assert!(pkt.fua_buffer.is_none());
+    assert_eq!(pkt.access_unit_bytes, 0);
+
+    // FU-A rejected on a middle fragment before extending `fua_buffer` (8 + 6 = 14 > 13).
+    let mut pkt = H264Packet::default().with_max_access_unit_size(13);
+    assert!(
+        pkt.depacketize(&fua(FU_START_BITMASK, &[1, 2, 3]))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(pkt.access_unit_bytes, 8);
+    assert_eq!(
+        pkt.depacketize(&fua(0, &[4, 5, 6, 7, 8, 9])),
+        Err(Error::ErrAccessUnitTooLarge)
+    );
+    assert!(pkt.fua_buffer.is_none());
+    assert_eq!(pkt.access_unit_bytes, 0);
+
+    // In non-strict mode, discarding an unfinished FU-A on a new FU-A start refunds the discarded bytes.
+    let mut pkt = H264Packet::default().with_max_access_unit_size(10);
+    assert!(
+        pkt.depacketize(&fua(FU_START_BITMASK, &[1, 2, 3]))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(pkt.access_unit_bytes, 8);
+    assert!(
+        pkt.depacketize(&fua(FU_START_BITMASK, &[4, 5, 6]))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(pkt.access_unit_bytes, 8);
+    let out = pkt.depacketize(&fua(FU_END_BITMASK, &[7, 8])).unwrap();
+    assert_eq!(out.len(), 10);
+    assert_eq!(pkt.finish_sample(), Err(Error::ErrUnfinishedFragment));
+    assert_eq!(pkt.access_unit_bytes, 0);
+}
+
+#[test]
+fn test_h264_strict_fua_rejects_every_rfc6184_violation_and_clears_state() -> Result<()> {
+    let mut pkt = H264Packet::default()
+        .with_strict_fua(true)
+        .with_max_access_unit_size(64);
+
+    // Valid round-trip in strict mode.
+    assert!(
+        pkt.depacketize(&Bytes::from_static(&[0x7c, 0x85, 0xaa]))?
+            .is_empty()
+    );
+    assert!(
+        pkt.depacketize(&Bytes::from_static(&[0x7c, 0x05, 0xbb]))?
+            .is_empty()
+    );
+    let out = pkt.depacketize(&Bytes::from_static(&[0x7c, 0x45, 0xcc]))?;
+    assert_eq!(
+        out,
+        Bytes::from_static(&[0, 0, 0, 1, 0x65, 0xaa, 0xbb, 0xcc])
+    );
+    assert_eq!(pkt.finish_sample(), Ok(()));
+
+    // 1. Both S and E set in the same FU header.
+    assert_eq!(
+        pkt.depacketize(&Bytes::from_static(&[
+            0x7c,
+            FU_START_BITMASK | FU_END_BITMASK | 5,
+            1
+        ])),
+        Err(Error::ErrH264CorruptedPacket)
+    );
+    assert!(pkt.fua_buffer.is_none());
+
+    // 2. Reserved bit (0x20) set on start, middle or end fragment.
+    assert_eq!(
+        pkt.depacketize(&Bytes::from_static(&[
+            0x7c,
+            FU_START_BITMASK | FU_RESERVED_BITMASK | 5,
+            1
+        ])),
+        Err(Error::ErrH264CorruptedPacket)
+    );
+    pkt.depacketize(&Bytes::from_static(&[0x7c, 0x85, 1]))?;
+    assert_eq!(
+        pkt.depacketize(&Bytes::from_static(&[0x7c, FU_RESERVED_BITMASK | 5, 2])),
+        Err(Error::ErrH264CorruptedPacket)
+    );
+    assert!(pkt.fua_buffer.is_none());
+    assert_eq!(pkt.access_unit_bytes, 0);
+
+    // 3. Fragmented NAL type outside 1..=23 (type 0 and type 24 / 28).
+    for bad_type in [0u8, 24, 28, 31] {
+        assert_eq!(
+            pkt.depacketize(&Bytes::copy_from_slice(&[
+                0x7c,
+                FU_START_BITMASK | bad_type,
+                1,
+            ])),
+            Err(Error::ErrH264CorruptedPacket)
+        );
+    }
+
+    // 4. FU-A payload length <= 2 (no fragment payload bytes after the 2-byte FU-A header).
+    pkt.depacketize(&Bytes::from_static(&[0x7c, 0x85, 1]))?;
+    assert_eq!(
+        pkt.depacketize(&Bytes::from_static(&[0x7c, 0x45])),
+        Err(Error::ErrShortPacket)
+    );
+    assert!(pkt.fua_buffer.is_none());
+    assert_eq!(pkt.access_unit_bytes, 0);
+
+    // 5. Second S=1 while an FU-A fragment is already open.
+    pkt.depacketize(&Bytes::from_static(&[0x7c, 0x85, 1]))?;
+    assert_eq!(
+        pkt.depacketize(&Bytes::from_static(&[0x7c, 0x85, 2])),
+        Err(Error::ErrUnfinishedFragment)
+    );
+    assert!(pkt.fua_buffer.is_none());
+    assert_eq!(pkt.access_unit_bytes, 0);
+
+    // 6. Continuation or end fragment without an open start fragment.
+    assert_eq!(
+        pkt.depacketize(&Bytes::from_static(&[0x7c, 0x05, 1])),
+        Err(Error::ErrH264CorruptedPacket)
+    );
+    assert_eq!(
+        pkt.depacketize(&Bytes::from_static(&[0x7c, 0x45, 1])),
+        Err(Error::ErrH264CorruptedPacket)
+    );
+
+    // 7. Continuation or end fragment with mismatched NRI or mismatched NAL type.
+    pkt.depacketize(&Bytes::from_static(&[0x7c, 0x85, 1]))?; // NRI=0x60, type=5
+    assert_eq!(
+        pkt.depacketize(&Bytes::from_static(&[0x5c, 0x45, 2])), // NRI=0x40 != 0x60
+        Err(Error::ErrH264CorruptedPacket)
+    );
+    assert!(pkt.fua_buffer.is_none());
+
+    pkt.depacketize(&Bytes::from_static(&[0x7c, 0x85, 1]))?; // NRI=0x60, type=5
+    assert_eq!(
+        pkt.depacketize(&Bytes::from_static(&[0x7c, 0x41, 2])), // type=1 != 5
+        Err(Error::ErrH264CorruptedPacket)
+    );
+    assert!(pkt.fua_buffer.is_none());
+
+    // 8. Single-NAL (1..=23) or STAP-A (24) arriving while an FU-A fragment is still open.
+    pkt.depacketize(&Bytes::from_static(&[0x7c, 0x85, 1]))?;
+    assert_eq!(
+        pkt.depacketize(&Bytes::from_static(&[0x41, 1, 2])),
+        Err(Error::ErrUnfinishedFragment)
+    );
+    assert!(pkt.fua_buffer.is_none());
+
+    pkt.depacketize(&Bytes::from_static(&[0x7c, 0x85, 1]))?;
+    assert_eq!(
+        pkt.depacketize(&Bytes::from_static(&[0x78, 0x00, 0x02, 0x09, 0xf0])),
+        Err(Error::ErrUnfinishedFragment)
+    );
+    assert!(pkt.fua_buffer.is_none());
+    assert_eq!(pkt.access_unit_bytes, 0);
+
+    // After every cleared error, a valid FU-A sequence still depacketizes cleanly.
+    pkt.depacketize(&Bytes::from_static(&[0x7c, 0x85, 0x10]))?;
+    let valid = pkt.depacketize(&Bytes::from_static(&[0x7c, 0x45, 0x20]))?;
+    assert_eq!(valid, Bytes::from_static(&[0, 0, 0, 1, 0x65, 0x10, 0x20]));
+    assert_eq!(pkt.finish_sample(), Ok(()));
+
+    // Negative control: default `H264Packet` keeps lenient RFC 6184 behavior unchanged.
+    let mut default_pkt = H264Packet::default();
+    assert_eq!(
+        default_pkt.depacketize(&Bytes::from_static(&[
+            0x7c,
+            FU_START_BITMASK | FU_END_BITMASK | 5,
+            0x99
+        ]))?,
+        Bytes::from_static(&[0, 0, 0, 1, 0x65, 0x99])
+    );
+    assert!(
+        default_pkt
+            .depacketize(&Bytes::from_static(&[0x7c, 0x05, 0x99]))?
+            .is_empty()
+    );
+    assert_eq!(
+        default_pkt.depacketize(&fua(
+            FU_START_BITMASK,
+            &vec![0u8; MAX_REASSEMBLED_UNIT_SIZE + 1]
+        )),
+        Err(Error::ErrReassembledUnitTooLarge)
+    );
+    assert_eq!(default_pkt.finish_sample(), Ok(()));
+
+    Ok(())
+}

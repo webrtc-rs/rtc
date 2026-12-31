@@ -178,6 +178,9 @@ pub enum Error {
     /// A unit fragmented across packets is larger than what is reassembled.
     #[error("reassembled unit is too large")]
     ErrReassembledUnitTooLarge,
+    /// An access unit is larger than the configured maximum.
+    #[error("access unit is too large")]
+    ErrAccessUnitTooLarge,
     /// The last fragment of a unit that is fragmented across packets is missing.
     #[error("fragmented unit is not finished")]
     ErrUnfinishedFragment,
@@ -188,6 +191,9 @@ pub enum Error {
     #[error("NALU Type is unhandled")]
     ErrUnhandledNaluType,
 
+    /// Corrupted H264 packet.
+    #[error("corrupted h264 packet")]
+    ErrH264CorruptedPacket,
     /// Corrupted H265 packet.
     #[error("corrupted h265 packet")]
     ErrH265CorruptedPacket,
