@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod limits_test;
+#[cfg(test)]
 mod metadata_test;
 #[cfg(test)]
 mod sample_builder_test;
@@ -10,6 +12,7 @@ pub mod sample_sequence_location;
 
 use self::sample_sequence_location::{Comparison, SampleSequenceLocation};
 use crate::Sample;
+use bytes::Bytes;
 use rtp::Packet;
 use rtp::packetizer::{Depacketizer, Frame};
 use std::time::{Duration, Instant};
@@ -18,19 +21,50 @@ fn is_padding(packet: &Packet) -> bool {
     packet.header.padding && packet.payload.is_empty()
 }
 
+#[derive(Debug, Clone, Copy)]
+struct InFlightTimestamp {
+    timestamp: u32,
+    packets: usize,
+    first_seen: Instant,
+    expired: bool,
+}
+
 /// SampleBuilder buffers packets until media frames are complete.
 pub struct SampleBuilder<T: Depacketizer, M = (), F = fn(&T, &Packet) -> M> {
     /// how many packets to wait until we get a valid Sample
     max_late: u16,
     /// max timestamp between old and new timestamps before dropping packets
     max_late_timestamp: u32,
+    /// Optional single SSRC accepted by this builder.
+    ssrc: Option<u32>,
+    /// Optional cap on packets held in `buffer` at once.
+    max_buffered_packets: Option<usize>,
+    /// Optional cap on total payload bytes held in `buffer` at once.
+    max_buffered_bytes: Option<usize>,
+    /// Optional cap on total RTP payload bytes of one sample, checked before depacketizing.
+    max_sample_payload_bytes: Option<usize>,
+    /// Optional cap on distinct media timestamps buffered in flight at once.
+    max_timestamps: Option<usize>,
+    /// Optional cap on assembled samples waiting in `prepared_samples`.
+    max_prepared_samples: Option<usize>,
+    /// Optional maximum age of an in-flight sample from its first admitted packet.
+    max_sample_age: Option<Duration>,
     /// Require the depacketizer's partition tail on every assembly path.
     require_tail: bool,
-    /// In complete mode, filled.head becomes a lower bound after retirement.
+    /// In complete mode (or after age expiry), filled.head becomes a lower bound after retirement.
     /// Before that, the first observed packet may be a reordered tail.
     committed_head: bool,
-    /// Complete mode must not restart assembly mid-picture after expiry.
+    /// Whether `max_sample_age` has retired at least one head slot, making `filled.head` a lower bound.
+    aged_out_head: bool,
+    /// Complete mode (and age expiry) must not restart assembly mid-picture after expiry.
     expired_timestamp: Option<u32>,
+    /// Timestamp most recently expired by `max_sample_age` whose partition tail has not passed yet.
+    aged_expired_timestamp: Option<u32>,
+    /// When the current leading sequence gap at `filled.head` was first observed.
+    head_gap_since: Option<Instant>,
+    buffered_packets: usize,
+    buffered_payload_bytes: usize,
+    in_flight: Vec<InFlightTimestamp>,
     buffer: Vec<Option<Packet>>,
     prepared_samples: Vec<Option<(Sample, Option<M>)>>,
     last_sample_timestamp: Option<u32>,
@@ -109,9 +143,22 @@ where
         Self {
             max_late,
             max_late_timestamp: 0,
+            ssrc: None,
+            max_buffered_packets: None,
+            max_buffered_bytes: None,
+            max_sample_payload_bytes: None,
+            max_timestamps: None,
+            max_prepared_samples: None,
+            max_sample_age: None,
             require_tail: false,
             committed_head: false,
+            aged_out_head: false,
             expired_timestamp: None,
+            aged_expired_timestamp: None,
+            head_gap_since: None,
+            buffered_packets: 0,
+            buffered_payload_bytes: 0,
+            in_flight: Vec::new(),
             buffer: vec![None; u16::MAX as usize + 1],
             prepared_samples: (0..=u16::MAX as usize).map(|_| None).collect(),
             last_sample_timestamp: None,
@@ -149,6 +196,83 @@ where
     /// tells, or zero.
     pub fn with_complete_samples(mut self) -> Self {
         self.require_tail = true;
+        self
+    }
+
+    /// Accepts only packets with `ssrc`, ignoring packets from any other SSRC.
+    ///
+    /// Ignored packets allocate nothing and do not move sequence numbers, timestamps or drop
+    /// counters.
+    ///
+    /// ```
+    /// use rtc_media::io::sample_builder::SampleBuilder;
+    /// use rtp::codec::h264::H264Packet;
+    ///
+    /// let builder = SampleBuilder::new(32, H264Packet::default(), 90_000).with_ssrc(0x1234_5678);
+    /// ```
+    pub fn with_ssrc(mut self, ssrc: u32) -> Self {
+        self.ssrc = Some(ssrc);
+        self
+    }
+
+    /// Sets the maximum number of packets held in the reorder buffer at once.
+    ///
+    /// Unlike `max_late`, which bounds the sequence-number span including missing gaps, this caps
+    /// how many occupied packet slots may be buffered simultaneously. When exceeded, the oldest
+    /// buffered packets are retired.
+    pub fn with_max_buffered_packets(mut self, max_packets: usize) -> Self {
+        self.max_buffered_packets = Some(max_packets);
+        self
+    }
+
+    /// Sets the maximum total RTP payload bytes held across all buffered packets at once.
+    ///
+    /// When enabled, admitted packet payloads and header extension values are copied into compact
+    /// [`Bytes`] allocations so buffered packets cannot keep larger transport receive buffers
+    /// alive. A packet whose own payload exceeds `max_bytes` is dropped on arrival without
+    /// copying; otherwise the oldest buffered packets are retired until total buffered payload
+    /// bytes stay within `max_bytes`.
+    pub fn with_max_buffered_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_buffered_bytes = Some(max_bytes);
+        self
+    }
+
+    /// Sets the maximum total RTP payload bytes of one sample, checked before depacketizing.
+    ///
+    /// Every codec benefits from this check because packets belonging to an oversized sample are
+    /// dropped and counted in [`Sample::prev_dropped_packets`] before [`Depacketizer`] allocates
+    /// or reassembles anything for them.
+    pub fn with_max_sample_payload_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_sample_payload_bytes = Some(max_bytes);
+        self
+    }
+
+    /// Sets the maximum number of distinct media RTP timestamps buffered in flight at once.
+    ///
+    /// Padding-only packets are excluded. When a newer packet pushes the count past
+    /// `max_timestamps`, the oldest buffered packets are retired.
+    pub fn with_max_timestamps(mut self, max_timestamps: usize) -> Self {
+        self.max_timestamps = Some(max_timestamps);
+        self
+    }
+
+    /// Sets the maximum number of assembled samples kept in the prepared queue before [`Self::pop`].
+    ///
+    /// When full, the oldest prepared sample is dropped to make room for the newest one, carrying
+    /// its drop counters forward to the next sample.
+    pub fn with_max_prepared_samples(mut self, max_samples: usize) -> Self {
+        self.max_prepared_samples = Some(max_samples);
+        self
+    }
+
+    /// Sets how long an in-flight sample may stay buffered after its first packet arrives.
+    ///
+    /// Age is measured strictly from the `now: Instant` passed to [`Self::push`] and
+    /// [`Self::pop`], without reading a system clock. Duplicate packets and later fragments of the
+    /// same RTP timestamp do not extend its deadline. Once elapsed (`>= max_age`), buffered
+    /// packets of the expired sample are dropped without emitting a partial sample.
+    pub fn with_max_sample_age(mut self, max_age: Duration) -> Self {
+        self.max_sample_age = Some(max_age);
         self
     }
 
@@ -210,15 +334,119 @@ where
         }
     }
 
+    fn store_packet(&mut self, now: Instant, i: u16, p: Packet) {
+        if !is_padding(&p) {
+            let expired = self.aged_expired_timestamp == Some(p.header.timestamp);
+            if let Some(entry) = self
+                .in_flight
+                .iter_mut()
+                .find(|entry| entry.timestamp == p.header.timestamp)
+            {
+                entry.packets += 1;
+                entry.expired |= expired;
+            } else {
+                self.in_flight.push(InFlightTimestamp {
+                    timestamp: p.header.timestamp,
+                    packets: 1,
+                    first_seen: now,
+                    expired,
+                });
+            }
+        }
+        self.release_packet(i);
+        self.buffered_packets += 1;
+        self.buffered_payload_bytes += p.payload.len();
+        self.buffer[i as usize] = Some(p);
+    }
+
     fn release_packet(&mut self, i: u16) {
-        self.buffer[i as usize] = None;
+        if let Some(packet) = self.buffer[i as usize].take() {
+            self.buffered_packets -= 1;
+            self.buffered_payload_bytes -= packet.payload.len();
+            if !is_padding(&packet)
+                && let Some(pos) = self
+                    .in_flight
+                    .iter()
+                    .position(|entry| entry.timestamp == packet.header.timestamp)
+            {
+                self.in_flight[pos].packets -= 1;
+                if self.in_flight[pos].packets == 0 {
+                    self.in_flight.remove(pos);
+                }
+            }
+        }
+    }
+
+    fn update_head_gap(&mut self, now: Instant) {
+        if self.max_sample_age.is_none() {
+            return;
+        }
+        if self.filled.has_data() && self.buffer[self.filled.head as usize].is_none() {
+            self.head_gap_since.get_or_insert(now);
+        } else {
+            self.head_gap_since = None;
+        }
+    }
+
+    fn expire_aged_samples(&mut self, now: Instant) {
+        let Some(max_age) = self.max_sample_age else {
+            return;
+        };
+        self.purge_consumed_buffers();
+        let mut retired_expired_packet = false;
+        loop {
+            self.discard_expired_remainder();
+            self.update_head_gap(now);
+            if self.filled.empty() {
+                break;
+            }
+            let has_expired_packet = self.in_flight.iter().any(|entry| {
+                entry.expired || now.saturating_duration_since(entry.first_seen) >= max_age
+            });
+            let head = self.filled.head;
+            if let Some(packet) = &self.buffer[head as usize] {
+                if !has_expired_packet {
+                    break;
+                }
+                retired_expired_packet = true;
+                if !is_padding(packet) {
+                    if !self
+                        .depacketizer
+                        .is_partition_tail(packet.header.marker, &packet.payload)
+                    {
+                        self.expired_timestamp = Some(packet.header.timestamp);
+                        self.aged_expired_timestamp = Some(packet.header.timestamp);
+                    } else if self.aged_expired_timestamp == Some(packet.header.timestamp) {
+                        self.aged_expired_timestamp = None;
+                    }
+                    self.dropped_packets = self.dropped_packets.saturating_add(1);
+                }
+                self.release_packet(head);
+            } else {
+                let expired_gap = self
+                    .head_gap_since
+                    .is_some_and(|since| now.saturating_duration_since(since) >= max_age);
+                if !has_expired_packet && !expired_gap && !retired_expired_packet {
+                    break;
+                }
+                self.dropped_packets = self.dropped_packets.saturating_add(1);
+            }
+            self.filled.head = head.wrapping_add(1);
+            self.committed_head = true;
+            self.aged_out_head = true;
+            self.active = self.filled;
+        }
+        self.update_head_gap(now);
     }
 
     /// Clears all buffers that have already been consumed by
     /// popping.
     fn purge_consumed_buffers(&mut self) {
-        let active = self.active;
-        self.purge_consumed_location(&active, false);
+        while self.filled.has_data() && self.active.compare(self.filled.head) == Comparison::Before
+        {
+            self.release_packet(self.filled.head);
+            self.filled.head = self.filled.head.wrapping_add(1);
+        }
     }
 
     /// Clears all buffers that have already been consumed
@@ -255,6 +483,9 @@ where
             if !is_padding(packet) {
                 if packet.header.timestamp != timestamp {
                     self.expired_timestamp = None;
+                    if self.aged_expired_timestamp == Some(timestamp) {
+                        self.aged_expired_timestamp = None;
+                    }
                     break;
                 }
                 if self
@@ -262,6 +493,9 @@ where
                     .is_partition_tail(packet.header.marker, &packet.payload)
                 {
                     self.expired_timestamp = None;
+                    if self.aged_expired_timestamp == Some(timestamp) {
+                        self.aged_expired_timestamp = None;
+                    }
                 }
                 self.dropped_packets = self.dropped_packets.saturating_add(1);
             }
@@ -275,6 +509,7 @@ where
     /// Flushes all buffers that are already consumed or those buffers
     /// that are too late to consume.
     fn purge_buffers(&mut self, now: Instant) {
+        self.expire_aged_samples(now);
         self.purge_consumed_buffers();
 
         // Once timestamps expire, retire head holes until a packet can be aged again.
@@ -285,12 +520,22 @@ where
                 break;
             }
             let too_old = self.too_old(&self.filled);
+            let over_packets = self
+                .max_buffered_packets
+                .is_some_and(|max| self.buffered_packets > max);
+            let over_bytes = self
+                .max_buffered_bytes
+                .is_some_and(|max| self.buffered_payload_bytes > max);
+            let over_timestamps = self
+                .max_timestamps
+                .is_some_and(|max| self.in_flight.len() > max);
+            let over_limit = over_packets || over_bytes || over_timestamps;
             let expired_hole =
                 purging_expired_timestamp && self.buffer[self.filled.head as usize].is_none();
-            if !too_old && self.filled.count() <= self.max_late && !expired_hole {
+            if !too_old && self.filled.count() <= self.max_late && !over_limit && !expired_hole {
                 break;
             }
-            purging_expired_timestamp |= too_old;
+            purging_expired_timestamp |= too_old || over_limit;
             if self.active.empty() {
                 // refill the active based on the filled packets
                 self.active = self.filled;
@@ -332,29 +577,64 @@ where
             self.filled.head = self.filled.head.wrapping_add(1);
             self.committed_head = true;
         }
+        self.update_head_gap(now);
     }
 
     /// Adds an RTP Packet to self's buffer.
     ///
-    /// Push does not copy the input. If you wish to reuse
-    /// this memory make sure to copy before calling push
-    pub fn push(&mut self, now: Instant, p: Packet) {
+    /// Push does not copy the input unless [`Self::with_max_buffered_bytes`] is set.
+    /// If you wish to reuse this memory otherwise, make sure to copy before calling push.
+    pub fn push(&mut self, now: Instant, mut p: Packet) {
+        self.expire_aged_samples(now);
+        if self.ssrc.is_some_and(|ssrc| p.header.ssrc != ssrc) {
+            return;
+        }
         let sequence_number = p.header.sequence_number;
         // Compare within the RTP half-space, including when the window is
         // empty and its head still points one past the last retired packet.
-        if self.require_tail
-            && self.committed_head
-            && sequence_number.wrapping_sub(self.filled.head) >= 1 << 15
-        {
+        let preserve_head = (self.require_tail || self.aged_out_head) && self.committed_head;
+        if preserve_head && sequence_number.wrapping_sub(self.filled.head) >= 1 << 15 {
             return;
         }
-        self.buffer[sequence_number as usize] = Some(p);
+        let cannot_fit = self.max_buffered_packets == Some(0)
+            || self
+                .max_buffered_bytes
+                .is_some_and(|max| p.payload.len() > max)
+            || (self.max_timestamps == Some(0) && !is_padding(&p));
+        if cannot_fit {
+            if self.filled.empty() && (!preserve_head || sequence_number == self.filled.head) {
+                if !is_padding(&p) {
+                    if self.require_tail
+                        && !self
+                            .depacketizer
+                            .is_partition_tail(p.header.marker, &p.payload)
+                    {
+                        self.expired_timestamp = Some(p.header.timestamp);
+                    }
+                    self.dropped_packets = self.dropped_packets.saturating_add(1);
+                }
+                if preserve_head {
+                    self.filled.head = sequence_number.wrapping_add(1);
+                    self.filled.tail = self.filled.head;
+                }
+            }
+            return;
+        }
+        if self.max_buffered_bytes.is_some() {
+            p.payload = Bytes::copy_from_slice(&p.payload);
+            for ext in &mut p.header.extensions {
+                ext.payload = Bytes::copy_from_slice(&ext.payload);
+            }
+            p.header.csrc.shrink_to_fit();
+            p.header.extensions.shrink_to_fit();
+        }
+        self.store_packet(now, sequence_number, p);
         match self.filled.compare(sequence_number) {
             Comparison::Void => {
                 // After a completed sample, preserve missing sequence numbers
                 // even across an empty window. A marked NAL may be only the
                 // final slice of a multi-packet access unit (RFC 6184 §5.1).
-                if !self.require_tail || !self.committed_head {
+                if !preserve_head {
                     self.filled.head = sequence_number;
                 }
                 self.filled.tail = sequence_number.wrapping_add(1);
@@ -563,6 +843,7 @@ where
                 self.purge_consumed_location(&consume, true);
             }
         }
+        self.update_head_gap(now);
 
         let frames = result.inspect_err(|_| {
             self.dropped_packets = self.dropped_packets.saturating_add(consume.count());
@@ -592,13 +873,55 @@ where
                 prev_dropped_packets: std::mem::take(&mut self.dropped_packets),
                 prev_padding_packets: std::mem::take(&mut self.padding_packets),
             };
-            self.prepared_samples[self.prepared.tail as usize] = Some((sample, metadata));
-            self.prepared.tail = self.prepared.tail.wrapping_add(1);
+            self.enqueue_prepared_sample(sample, metadata);
             timestamp = timestamp.wrapping_add(frame.samples);
         }
         self.last_sample_timestamp = Some(sample_timestamp);
 
         Ok(consume)
+    }
+
+    fn enqueue_prepared_sample(&mut self, mut sample: Sample, metadata: Option<M>) {
+        if let Some(max_samples) = self.max_prepared_samples {
+            if max_samples == 0 {
+                self.dropped_packets = self
+                    .dropped_packets
+                    .saturating_add(sample.prev_dropped_packets);
+                self.padding_packets = self
+                    .padding_packets
+                    .saturating_add(sample.prev_padding_packets);
+                return;
+            }
+            while usize::from(self.prepared.count()) >= max_samples {
+                if let Some((evicted, _)) =
+                    self.prepared_samples[self.prepared.head as usize].take()
+                {
+                    self.prepared.head = self.prepared.head.wrapping_add(1);
+                    if self.prepared.has_data()
+                        && let Some((next, _)) =
+                            self.prepared_samples[self.prepared.head as usize].as_mut()
+                    {
+                        next.prev_dropped_packets = next
+                            .prev_dropped_packets
+                            .saturating_add(evicted.prev_dropped_packets);
+                        next.prev_padding_packets = next
+                            .prev_padding_packets
+                            .saturating_add(evicted.prev_padding_packets);
+                    } else {
+                        sample.prev_dropped_packets = sample
+                            .prev_dropped_packets
+                            .saturating_add(evicted.prev_dropped_packets);
+                        sample.prev_padding_packets = sample
+                            .prev_padding_packets
+                            .saturating_add(evicted.prev_padding_packets);
+                    }
+                } else {
+                    self.prepared.head = self.prepared.head.wrapping_add(1);
+                }
+            }
+        }
+        self.prepared_samples[self.prepared.tail as usize] = Some((sample, metadata));
+        self.prepared.tail = self.prepared.tail.wrapping_add(1);
     }
 
     /// The frames in the packets of one partition, each with the metadata of the packet it
@@ -607,6 +930,22 @@ where
         &mut self,
         consume: &SampleSequenceLocation,
     ) -> Result<Vec<(Frame, Option<M>)>, BuildError> {
+        if let Some(max_bytes) = self.max_sample_payload_bytes {
+            let mut sample_payload_bytes = 0usize;
+            for packet in consume.range(&self.buffer) {
+                let packet = packet.ok_or(BuildError::GapInSegment)?;
+                if is_padding(packet) {
+                    continue;
+                }
+                sample_payload_bytes = sample_payload_bytes
+                    .checked_add(packet.payload.len())
+                    .ok_or(BuildError::DepacketizerFailed)?;
+                if sample_payload_bytes > max_bytes {
+                    return Err(BuildError::DepacketizerFailed);
+                }
+            }
+        }
+
         // For the common single-packet sample (all audio, and any frame that fits one RTP
         // packet) hand back the depacketized `Bytes` directly — it is refcounted, so no copy is
         // needed. Only multi-packet samples require concatenation, and even then
@@ -681,6 +1020,7 @@ where
     ///
     /// One packet can give several samples, so call this until it returns `None`.
     pub fn pop_with_metadata(&mut self, now: Instant) -> Option<(Sample, Option<M>)> {
+        self.expire_aged_samples(now);
         // A packet can also have no frame, and then the next one may have some. The same goes for a
         // sample that was dropped, whose packets are gone.
         while self.prepared.empty()
