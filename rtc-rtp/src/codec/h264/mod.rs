@@ -54,6 +54,8 @@ pub const NALU_REF_IDC_BITMASK: u8 = 0x60;
 pub const FU_START_BITMASK: u8 = 0x80;
 /// FU header end bit: this fragment completes a NAL unit.
 pub const FU_END_BITMASK: u8 = 0x40;
+/// FU header reserved bit, which RFC 6184 section 5.8 sets to 0.
+pub const FU_RESERVED_BITMASK: u8 = 0x20;
 
 /// The STAP-A header byte this payloader emits.
 pub const OUTPUT_STAP_AHEADER: u8 = 0x78;
@@ -253,13 +255,85 @@ pub struct H264Packet {
     /// Whether to emit AVCC length-prefixed output instead of Annex B start codes.
     pub is_avc: bool,
     fua_buffer: Option<BytesMut>,
+    /// Reconstructed `(nal_ref_idc | type)` header of the currently open FU-A unit.
+    fua_header: Option<u8>,
     /// Whether another NAL unit started before the last fragment of one in this sample.
     fragment_lost: bool,
+    /// See [`H264Packet::with_max_access_unit_size`].
+    max_access_unit_size: Option<usize>,
+    /// Bytes charged so far in the current access unit.
+    access_unit_bytes: usize,
+    /// See [`H264Packet::with_strict_fua`].
+    strict_fua: bool,
 }
 
-impl Depacketizer for H264Packet {
-    /// depacketize parses the passed byte slice and stores the result in the H264Packet this method is called upon
-    fn depacketize(&mut self, packet: &Bytes) -> Result<Bytes> {
+impl H264Packet {
+    /// Bounds the total output bytes emitted for one access unit, start codes or 4-byte AVC length
+    /// prefixes included.
+    ///
+    /// Every single-NAL, STAP-A and FU-A append is charged against `max_size` before allocating or
+    /// extending internal buffers, returning [`Error::ErrAccessUnitTooLarge`] when exceeded. The
+    /// counter resets in [`Depacketizer::finish_sample`] and on error.
+    ///
+    /// ```
+    /// use rtc_rtp::codec::h264::H264Packet;
+    ///
+    /// let packet = H264Packet::default().with_max_access_unit_size(73_000);
+    /// ```
+    pub fn with_max_access_unit_size(mut self, max_size: usize) -> Self {
+        self.max_access_unit_size = Some(max_size);
+        self
+    }
+
+    /// Rejects malformed or incomplete FU-A fragment sequences as errors instead of skipping them.
+    ///
+    /// When enabled, FU-A packets must carry payload bytes after the 2-byte FU-A header, leave the
+    /// reserved bit (`0x20`) clear, fragment a single NAL unit type (`1..=23`), never set both `S`
+    /// and `E` on one packet, start only when no FU-A unit is already open, and continue or end an
+    /// open FU-A unit with matching `nal_ref_idc` and NAL type. Single-NAL (`1..=23`) and STAP-A
+    /// (`24`) packets while an FU-A unit is open are also rejected. Open fragment state is cleared
+    /// on error.
+    ///
+    /// ```
+    /// use rtc_rtp::codec::h264::H264Packet;
+    ///
+    /// let packet = H264Packet::default().with_strict_fua(true);
+    /// ```
+    pub fn with_strict_fua(mut self, strict_fua: bool) -> Self {
+        self.strict_fua = strict_fua;
+        self
+    }
+
+    fn prefix_len(&self) -> usize {
+        if self.is_avc {
+            4
+        } else {
+            ANNEXB_NALUSTART_CODE.len()
+        }
+    }
+
+    fn reset_sample_state(&mut self) {
+        self.fua_buffer = None;
+        self.fua_header = None;
+        self.fragment_lost = false;
+        self.access_unit_bytes = 0;
+    }
+
+    fn charge(&mut self, bytes: usize) -> Result<()> {
+        if let Some(max_size) = self.max_access_unit_size {
+            let next = self
+                .access_unit_bytes
+                .checked_add(bytes)
+                .ok_or(Error::ErrAccessUnitTooLarge)?;
+            if next > max_size {
+                return Err(Error::ErrAccessUnitTooLarge);
+            }
+            self.access_unit_bytes = next;
+        }
+        Ok(())
+    }
+
+    fn depacketize_inner(&mut self, packet: &Bytes) -> Result<Bytes> {
         if packet.len() <= 1 {
             return Err(Error::ErrShortPacket);
         }
@@ -274,20 +348,33 @@ impl Depacketizer for H264Packet {
             return Err(Error::ErrShortPacket);
         }
 
-        let mut payload = BytesMut::new();
+        let prefix_len = self.prefix_len();
 
         match nalu_type {
             1..=23 => {
+                if self.strict_fua && self.fua_buffer.is_some() {
+                    return Err(Error::ErrUnfinishedFragment);
+                }
+                let out_len = prefix_len
+                    .checked_add(packet.len())
+                    .ok_or(Error::ErrAccessUnitTooLarge)?;
+                self.charge(out_len)?;
+
+                let mut payload = BytesMut::with_capacity(out_len);
                 if self.is_avc {
                     payload.put_u32(packet.len() as u32);
                 } else {
                     payload.put(&*ANNEXB_NALUSTART_CODE);
                 }
-                payload.put(&*packet.clone());
+                payload.put(packet.as_ref());
                 Ok(payload.freeze())
             }
             STAPA_NALU_TYPE => {
+                if self.strict_fua && self.fua_buffer.is_some() {
+                    return Err(Error::ErrUnfinishedFragment);
+                }
                 let mut curr_offset = STAPA_HEADER_SIZE;
+                let mut out_len = 0usize;
                 while curr_offset < packet.len() {
                     if packet.len() - curr_offset < STAPA_NALU_LENGTH_SIZE {
                         return Err(Error::ErrShortPacket);
@@ -302,58 +389,109 @@ impl Depacketizer for H264Packet {
                             packet.len() - curr_offset,
                         ));
                     }
+                    let entry_len = prefix_len
+                        .checked_add(nalu_size)
+                        .ok_or(Error::ErrAccessUnitTooLarge)?;
+                    out_len = out_len
+                        .checked_add(entry_len)
+                        .ok_or(Error::ErrAccessUnitTooLarge)?;
+                    curr_offset += nalu_size;
+                }
+                self.charge(out_len)?;
 
+                let mut payload = BytesMut::with_capacity(out_len);
+                let mut curr_offset = STAPA_HEADER_SIZE;
+                while curr_offset < packet.len() {
+                    let nalu_size =
+                        ((packet[curr_offset] as usize) << 8) | packet[curr_offset + 1] as usize;
+                    curr_offset += STAPA_NALU_LENGTH_SIZE;
                     if self.is_avc {
                         payload.put_u32(nalu_size as u32);
                     } else {
                         payload.put(&*ANNEXB_NALUSTART_CODE);
                     }
-                    payload.put(&*packet.slice(curr_offset..curr_offset + nalu_size));
+                    payload.put(&packet[curr_offset..curr_offset + nalu_size]);
                     curr_offset += nalu_size;
                 }
 
                 Ok(payload.freeze())
             }
             FUA_NALU_TYPE => {
-                if packet.len() < FUA_HEADER_SIZE {
-                    return Err(Error::ErrShortPacket);
+                let b1 = packet[1];
+                let start = b1 & FU_START_BITMASK != 0;
+                let end = b1 & FU_END_BITMASK != 0;
+                let nalu_ref_idc = b0 & NALU_REF_IDC_BITMASK;
+                let fragmented_nalu_type = b1 & NALU_TYPE_BITMASK;
+                let nal_header = nalu_ref_idc | fragmented_nalu_type;
+
+                if self.strict_fua {
+                    if (start && end)
+                        || (b1 & FU_RESERVED_BITMASK != 0)
+                        || !(1..=23).contains(&fragmented_nalu_type)
+                    {
+                        return Err(Error::ErrH264CorruptedPacket);
+                    }
+                    if start {
+                        if self.fua_buffer.is_some() {
+                            return Err(Error::ErrUnfinishedFragment);
+                        }
+                    } else if self.fua_buffer.is_none() || self.fua_header != Some(nal_header) {
+                        return Err(Error::ErrH264CorruptedPacket);
+                    }
                 }
 
-                if packet[1] & FU_START_BITMASK != 0 {
+                let fragment = &packet[FUA_HEADER_SIZE..];
+                if start {
                     // Fragments of a NAL unit are consecutive (RFC 6184 section 5.8), so the end of
                     // one that is still open is missing.
-                    if self.fua_buffer.replace(BytesMut::new()).is_some() {
+                    if let Some(discarded) = self.fua_buffer.take() {
                         self.fragment_lost = true;
+                        self.access_unit_bytes = self
+                            .access_unit_bytes
+                            .saturating_sub(prefix_len + 1 + discarded.len());
                     }
-                }
-
-                // Without its start, the NAL unit can't be reassembled, and the rest of it is
-                // skipped.
-                let fragment = &packet[FUA_HEADER_SIZE..];
-                if let Some(fua_buffer) = &mut self.fua_buffer {
-                    if fua_buffer.len() + fragment.len() > MAX_REASSEMBLED_UNIT_SIZE {
-                        self.fua_buffer = None;
+                    if fragment.len() > MAX_REASSEMBLED_UNIT_SIZE {
                         return Err(Error::ErrReassembledUnitTooLarge);
                     }
+                    let initial_charge = (prefix_len + 1)
+                        .checked_add(fragment.len())
+                        .ok_or(Error::ErrAccessUnitTooLarge)?;
+                    self.charge(initial_charge)?;
+                    let mut buf = BytesMut::with_capacity(fragment.len());
+                    buf.put(fragment);
+                    self.fua_buffer = Some(buf);
+                    self.fua_header = Some(nal_header);
+                } else if let Some(mut fua_buffer) = self.fua_buffer.take() {
+                    // Without its start, the NAL unit can't be reassembled, and the rest of it is
+                    // skipped when `strict_fua` is off.
+                    if fua_buffer.len() + fragment.len() > MAX_REASSEMBLED_UNIT_SIZE {
+                        self.fua_header = None;
+                        return Err(Error::ErrReassembledUnitTooLarge);
+                    }
+                    if let Err(err) = self.charge(fragment.len()) {
+                        self.fua_header = None;
+                        return Err(err);
+                    }
                     fua_buffer.put(fragment);
+                    self.fua_buffer = Some(fua_buffer);
                 }
 
-                let b1 = packet[1];
-                if b1 & FU_END_BITMASK != 0 {
-                    let nalu_ref_idc = b0 & NALU_REF_IDC_BITMASK;
-                    let fragmented_nalu_type = b1 & NALU_TYPE_BITMASK;
-
+                if end {
+                    self.fua_header = None;
                     if let Some(fua_buffer) = self.fua_buffer.take() {
+                        let out_len = prefix_len + 1 + fua_buffer.len();
+                        let mut payload = BytesMut::with_capacity(out_len);
                         if self.is_avc {
                             payload.put_u32((fua_buffer.len() + 1) as u32);
                         } else {
                             payload.put(&*ANNEXB_NALUSTART_CODE);
                         }
-                        payload.put_u8(nalu_ref_idc | fragmented_nalu_type);
+                        payload.put_u8(nal_header);
                         payload.put(fua_buffer);
+                        Ok(payload.freeze())
+                    } else {
+                        Ok(Bytes::new())
                     }
-
-                    Ok(payload.freeze())
                 } else {
                     Ok(Bytes::new())
                 }
@@ -361,10 +499,23 @@ impl Depacketizer for H264Packet {
             _ => Err(Error::NaluTypeIsNotHandled(nalu_type)),
         }
     }
+}
+
+impl Depacketizer for H264Packet {
+    /// depacketize parses the passed byte slice and stores the result in the H264Packet this method is called upon
+    fn depacketize(&mut self, packet: &Bytes) -> Result<Bytes> {
+        let result = self.depacketize_inner(packet);
+        if result.is_err() && (self.strict_fua || self.max_access_unit_size.is_some()) {
+            self.reset_sample_state();
+        }
+        result
+    }
 
     fn finish_sample(&mut self) -> Result<()> {
         let open = self.fua_buffer.take().is_some();
+        self.fua_header = None;
         let lost = std::mem::take(&mut self.fragment_lost);
+        self.access_unit_bytes = 0;
         if open || lost {
             Err(Error::ErrUnfinishedFragment)
         } else {

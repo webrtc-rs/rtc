@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it ([#371](https://github.com/webrtc-rs/rtc/issues/371)). `H264Packet`, `H265Packet` and
   `Av1Depacketizer` implement it, and `SampleBuilder` calls it after each sample. By default it does
   nothing, so existing implementations need no change.
+- `H264Packet::with_max_access_unit_size` bounds the reconstructed output of an H.264 access unit, and
+  `H264Packet::with_strict_fua` rejects malformed or incomplete FU-A fragment sequences with
+  `Error::ErrAccessUnitTooLarge`, `Error::ErrH264CorruptedPacket` or `Error::ErrUnfinishedFragment`
+  ([#371](https://github.com/webrtc-rs/rtc/issues/371)).
 - `SettingEngine::network_types` and `SettingEngine::lite` tell the owner of the sockets what
   `with_network_types` and `with_lite` were set to
   ([webrtc#1038](https://github.com/webrtc-rs/webrtc/issues/1038)).
