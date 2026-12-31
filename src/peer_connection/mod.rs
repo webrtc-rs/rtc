@@ -2146,10 +2146,20 @@ impl RTCPeerConnection {
         let send_encodings = self.send_encodings_from_track(&track);
         let (track, send_encodings, codec_preferences) =
             self.normalize_sender_track(track, send_encodings)?;
+        let media_engine = &self.media_engine;
+        let registered = media_engine.registered_codecs_by_kind(track.kind());
+        // Until it has a section, a transceiver without codecs of its own can get any.
+        let has_codecs = |transceiver: &RTCRtpTransceiverInternal| {
+            let is_new =
+                transceiver.mid().is_none() && transceiver.get_codec_preferences().is_empty();
+            let codecs = transceiver.wanted_codecs(media_engine);
+            is_new || Self::codecs_of_encodings(&send_encodings, &codecs, registered).is_ok()
+        };
         for (id, transceiver) in self.rtp_transceivers.iter_mut().enumerate() {
             if !transceiver.stopped()
                 && transceiver.kind() == track.kind()
                 && transceiver.sender().is_none()
+                && has_codecs(transceiver)
             {
                 let mut sender =
                     RTCRtpSenderInternal::new(track.kind(), track, vec![], send_encodings);

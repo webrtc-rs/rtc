@@ -523,6 +523,12 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- `add_track` and `add_transceiver_from_track` also take a registered codec if only others were negotiated
+  so far ([webrtc#762](https://github.com/webrtc-rs/webrtc/issues/762)). They failed with
+  `ErrRTPTransceiverCodecUnsupported`, and a track that was added before that negotiation made every
+  `create_offer` fail with `ErrSenderWithNoCodecs`.
+- `add_track` only reuses a transceiver that can have the codec of the track. One that was negotiated for
+  another codec refused every packet of it.
 - When a codec matches several locally registered ones of the same format family — whose fmtp
   lines are mutually compatible, as parameters missing on either side count as matching (e.g.
   opus `minptime=10` and `minptime=10;useinbandfec=1`, or `telephone-event/8000` with and without

@@ -1275,26 +1275,21 @@ impl MediaEngine {
     }
 
     pub(crate) fn get_codecs_by_kind(&self, typ: RtpCodecKind) -> Vec<RTCRtpCodecParameters> {
-        if typ == RtpCodecKind::Video {
-            if self.negotiated_video {
-                self.negotiated_video_codecs.clone()
-            } else {
-                self.video_codecs.clone()
-            }
-        } else if typ == RtpCodecKind::Audio {
-            if self.negotiated_audio {
-                self.negotiated_audio_codecs.clone()
-            } else {
-                self.audio_codecs.clone()
-            }
-        } else if typ == RtpCodecKind::Application {
-            if self.negotiated_application {
-                self.negotiated_application_codecs.clone()
-            } else {
-                self.application_codecs.clone()
-            }
+        self.available_codecs_by_kind(typ).to_vec()
+    }
+
+    /// The negotiated codecs, or the registered ones as long as no section of this kind was.
+    pub(crate) fn available_codecs_by_kind(&self, kind: RtpCodecKind) -> &[RTCRtpCodecParameters] {
+        let is_negotiated = match kind {
+            RtpCodecKind::Audio => self.negotiated_audio,
+            RtpCodecKind::Video => self.negotiated_video,
+            RtpCodecKind::Application => self.negotiated_application,
+            RtpCodecKind::Unspecified => false,
+        };
+        if is_negotiated {
+            self.negotiated_codecs_by_kind(kind)
         } else {
-            vec![]
+            self.registered_codecs_by_kind(kind)
         }
     }
 
