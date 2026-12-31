@@ -627,9 +627,10 @@ fn is_match(
     let (preference, available) = (&preference.rtp_codec, &available.rtp_codec);
     match closeness {
         Closeness::Exact => {
-            let preferred = fmtp::parse(&preference.mime_type, &preference.sdp_fmtp_line);
-            let available_fmtp = fmtp::parse(&available.mime_type, &available.sdp_fmtp_line);
-            is_same_format(preference, available) && preferred.match_fmtp(&*available_fmtp)
+            is_same_format(preference, available)
+                && fmtp::parse(&preference.mime_type, &preference.sdp_fmtp_line).match_fmtp(
+                    &*fmtp::parse(&available.mime_type, &available.sdp_fmtp_line),
+                )
         }
         Closeness::Format => is_same_format(preference, available),
         Closeness::Family => same_format_family(preference, available),
@@ -642,7 +643,10 @@ fn is_match(
 /// being equal. Used as a tie-breaker within a tier, never instead of one.
 fn equal_fmtp(a: &RTCRtpCodecParameters, b: &RTCRtpCodecParameters) -> bool {
     let (a, b) = (&a.rtp_codec, &b.rtp_codec);
-    fmtp::parse(&a.mime_type, &a.sdp_fmtp_line).equal(&*fmtp::parse(&b.mime_type, &b.sdp_fmtp_line))
+    // The usual case, without parsing the parameters.
+    (a.mime_type == b.mime_type && a.sdp_fmtp_line == b.sdp_fmtp_line)
+        || fmtp::parse(&a.mime_type, &a.sdp_fmtp_line)
+            .equal(&*fmtp::parse(&b.mime_type, &b.sdp_fmtp_line))
 }
 
 /// Whether this side's last local description described the candidate's payload type with the

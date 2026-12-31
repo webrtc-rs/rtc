@@ -1183,7 +1183,13 @@ impl RTCPeerConnection {
                 continue;
             };
             codecs[i].clear();
-            let others = codecs.concat();
+            // Most sections have the same few codecs: one of each is enough to compare with.
+            let mut others: Vec<RTCRtpCodecParameters> = vec![];
+            for codec in codecs.iter().flatten() {
+                if !others.contains(codec) {
+                    others.push(codec.clone());
+                }
+            }
             codecs[i] = transceiver.get_codecs(media_engine, role, &others, &reserved);
         }
         codecs
