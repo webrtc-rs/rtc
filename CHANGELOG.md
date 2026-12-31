@@ -543,6 +543,8 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
   preferred when there is one.
 - A full controlled ICE agent follows the nomination of any pair while its selected pair is silent. When the
   address of a browser changed, it stayed on the dead pair until the connection failed.
+- An ICE restart has the whole time to connect, even if it comes while the agent is still checking. The time of the
+  checks before it counted too, so it could fail after a few seconds, or without a single check.
 - A data channel goes on at once when a slow reader catches up. The receive window was full and the peer was not
   told that it had opened again, so nothing arrived for up to a minute, until the next probe of the peer.
 - `restart_ice` leads to `OnNegotiationNeededEvent`, as W3C webrtc-pc specifies, so an application that makes its
