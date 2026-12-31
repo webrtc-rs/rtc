@@ -1060,13 +1060,16 @@ impl MediaEngine {
         let mut exact_matches = vec![];
         let mut partial_matches = vec![];
 
-        // second pass in case there were missed RTX or RED codecs
+        // RTX and RED only match after the codecs that they name. The second pass is for those that
+        // come before them.
+        let mut missed: Vec<&mut RTCRtpCodecParameters> = codecs.iter_mut().collect();
         for _ in 0..2 {
-            for remote_codec in &mut codecs {
+            for remote_codec in std::mem::take(&mut missed) {
                 let (local_codec, match_type) =
                     self.match_remote_codec(remote_codec, typ, &exact_matches, &partial_matches)?;
 
                 if match_type == CodecMatch::None {
+                    missed.push(remote_codec);
                     continue;
                 }
 
