@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SampleBuilder` has opt-in limits on SSRC (`with_ssrc`), buffered packets (`with_max_buffered_packets`),
+  buffered payload bytes (`with_max_buffered_bytes`), payload bytes per sample before depacketizing
+  (`with_max_sample_payload_bytes`), timestamps in flight (`with_max_timestamps`), prepared samples
+  (`with_max_prepared_samples`) and sample age (`with_max_sample_age`)
+  ([#371](https://github.com/webrtc-rs/rtc/issues/371)).
 - `RTCPeerConnectionEvent::OnSelectedCandidatePairChangeEvent` carries the candidate pair that ICE selected,
   and fires again when the selection moves, as `selectedcandidatepairchange` does
   ([#494](https://github.com/webrtc-rs/rtc/issues/494)).
