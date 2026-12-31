@@ -5,6 +5,7 @@ use crate::rtp_transceiver::rtp_sender::rtp_codec_parameters::RTCRtpCodecParamet
 use crate::rtp_transceiver::{PayloadType, fmtp};
 use serde::{Deserialize, Serialize};
 use shared::error::{Error, Result};
+use std::cell::LazyCell;
 use std::fmt;
 
 /// Codec kind identifying the media type.
@@ -259,7 +260,8 @@ pub(crate) fn codec_parameters_fuzzy_search(
         return (RTCRtpCodecParameters::default(), CodecMatch::None);
     }
 
-    let needle_fmtp = fmtp::parse(&needle_rtp_codec.mime_type, &needle_rtp_codec.sdp_fmtp_line);
+    let needle_line = &needle_rtp_codec.sdp_fmtp_line;
+    let needle_fmtp = LazyCell::new(|| fmtp::parse(&needle_rtp_codec.mime_type, needle_line));
 
     // The tiers are nested: an equal match is also a compatible one, and a compatible one is
     // also of the same format family. One pass over the haystack records the first entry of
@@ -277,6 +279,11 @@ pub(crate) fn codec_parameters_fuzzy_search(
         }
         if same_family.is_none() {
             same_family = Some(index);
+        }
+        // The usual case: both sides write most formats the same way.
+        if c.rtp_codec.sdp_fmtp_line == *needle_line {
+            equal = Some(index);
+            break;
         }
         let cfmpt = fmtp::parse(&c.rtp_codec.mime_type, &c.rtp_codec.sdp_fmtp_line);
         if needle_fmtp.equal(&*cfmpt) {
