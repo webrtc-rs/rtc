@@ -3144,6 +3144,39 @@ fn test_failed_agent_stops_and_restart_resumes_connectivity_check_timer() -> Res
     Ok(())
 }
 
+/// A restart begins a new session, so its checks get the whole time to connect, no matter how long
+/// those before it have been running.
+#[test]
+fn test_restart_while_checking_gets_the_whole_time_to_connect() -> Result<()> {
+    let base = Instant::now();
+    let mut agent = agent_with_peer(base, true)?;
+    let time_to_connect = agent.disconnected_timeout + agent.failed_timeout;
+
+    let (ufrag, pwd) = ("remote_ufrag".to_owned(), "remote_pwd".to_owned());
+    agent.start_connectivity_checks(base, Role::Controlling, ufrag, pwd)?;
+    agent.handle_timeout(base)?;
+    assert_eq!(agent.connection_state, ConnectionState::Checking);
+
+    // The answer to the restart comes when the first session would have failed.
+    agent.apply_restart(base + time_to_connect - Duration::from_secs(1), true)?;
+    let answered = base + time_to_connect + Duration::from_secs(1);
+    let (ufrag, pwd) = ("new_ufrag".to_owned(), "new_pwd".to_owned());
+    agent.start_connectivity_checks(answered, Role::Controlling, ufrag, pwd)?;
+    agent.add_remote_candidate(host_candidate("172.17.0.3", 9999)?)?;
+    while agent.poll_write().is_some() {}
+
+    agent.handle_timeout(answered)?;
+    assert_eq!(agent.connection_state, ConnectionState::Checking);
+    assert!(agent.poll_write().is_some(), "the peer gets a check");
+
+    agent.handle_timeout(answered + time_to_connect)?;
+    assert_eq!(agent.connection_state, ConnectionState::Checking);
+    agent.handle_timeout(answered + time_to_connect + Duration::from_secs(1))?;
+    assert_eq!(agent.connection_state, ConnectionState::Failed);
+
+    Ok(())
+}
+
 /// Regression test: connectivity checks for a server-reflexive local candidate
 /// must be tagged with the candidate's base (the bound host socket), not the
 /// NAT-mapped srflx address (RFC 8445 §6.1.2). Drivers that route outbound

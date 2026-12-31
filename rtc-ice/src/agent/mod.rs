@@ -1012,6 +1012,8 @@ impl Agent {
         // for new Agents
         if self.connection_state != ConnectionState::New {
             self.update_connection_state(now, ConnectionState::Checking);
+            // The new checks get the whole time to connect, even if it was `Checking` already.
+            self.last_connection_state = ConnectionState::New;
         }
 
         Ok(())
