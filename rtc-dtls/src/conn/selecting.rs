@@ -51,11 +51,12 @@ impl Selecting {
                     let Ok(stored) = self.fragments.push_content(0, content) else {
                         continue;
                     };
-                    if stored.is_new && stored.last_message_sequence == 0 {
-                        self.undecided.push(record);
-                    }
                     if let Some(message) = self.fragments.pop_message() {
                         return Some(select(&message));
+                    }
+                    // The selected connection reads the whole datagram that completes the ClientHello.
+                    if stored.is_new && stored.last_message_sequence == 0 {
+                        self.undecided.push(record);
                     }
                 }
                 // It ends either version in the same way.

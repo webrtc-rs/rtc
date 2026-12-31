@@ -87,6 +87,8 @@ impl Flight for Flight2 {
                 ));
             }
 
+            state.srtp_protection_profile =
+                super::flight0::negotiate_srtp(cfg, &client_hello.extensions)?;
             Ok(Box::new(Flight4 {}))
         } else {
             Err((

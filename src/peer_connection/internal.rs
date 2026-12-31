@@ -1087,6 +1087,13 @@ impl RTCPeerConnection {
         if self.ice_transport().state() == transport::RTCIceTransportState::New {
             extract_fingerprints(&parsed)?;
         }
+        if parsed
+            .media_descriptions
+            .iter()
+            .any(|media| !media.is_rejected() && !media.is_webrtc_datachannel())
+        {
+            self.dtls_transport().ensure_srtp_supported()?;
+        }
         Ok(Some(parsed))
     }
 
@@ -2062,6 +2069,7 @@ impl RTCPeerConnection {
         local_ice_role: RTCIceRole,
         remote_ice_parameters: RTCIceParameters,
         remote_dtls_parameters: RTCDtlsParameters,
+        srtp_policy: SrtpPolicy,
     ) -> Result<()> {
         // Update ICE role (may change after ICE restart if peer roles swap)
         self.pipeline_context.stats.transport.ice_role = local_ice_role;
@@ -2074,8 +2082,12 @@ impl RTCPeerConnection {
             .start(now, local_ice_role, remote_ice_parameters)?;
 
         // Start the dtls transport
-        self.dtls_transport_mut()
-            .start(local_ice_role, remote_dtls_parameters, client_start)?;
+        self.dtls_transport_mut().start(
+            local_ice_role,
+            remote_dtls_parameters,
+            client_start,
+            srtp_policy,
+        )?;
         match client_start {
             DtlsClientStart::WithIce => sped::start_handshake_with_ice(
                 now,

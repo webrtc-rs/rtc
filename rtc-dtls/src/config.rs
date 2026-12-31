@@ -47,6 +47,7 @@ pub struct ConfigBuilder {
     cipher_suites: Vec<CipherSuiteId>,
     signature_schemes: Vec<SignatureSchemeId>,
     srtp_protection_profiles: Vec<SrtpProtectionProfile>,
+    srtp_policy: SrtpPolicy,
     srtp_profile_selection: SrtpProfileSelection,
     client_auth: ClientAuthType,
     extended_master_secret: ExtendedMasterSecretType,
@@ -77,6 +78,7 @@ impl Default for ConfigBuilder {
             cipher_suites: vec![],
             signature_schemes: vec![],
             srtp_protection_profiles: vec![],
+            srtp_policy: SrtpPolicy::default(),
             srtp_profile_selection: SrtpProfileSelection::default(),
             client_auth: ClientAuthType::default(),
             extended_master_secret: ExtendedMasterSecretType::default(),
@@ -135,14 +137,20 @@ impl ConfigBuilder {
         self
     }
 
-    /// srtp_protection_profiles are the supported protection profiles
-    /// Clients will send this via use_srtp and assert that the server properly responds
-    /// Servers will assert that clients send one of these profiles and will respond as needed
+    /// The profiles the client offers or the server accepts in `use_srtp`.
+    /// An empty list disables SRTP, regardless of [`SrtpPolicy`].
     pub fn with_srtp_protection_profiles(
         mut self,
         srtp_protection_profiles: Vec<SrtpProtectionProfile>,
     ) -> Self {
         self.srtp_protection_profiles = srtp_protection_profiles;
+        self
+    }
+
+    /// Whether a handshake with SRTP profiles configured may complete without
+    /// negotiating one. The default is [`SrtpPolicy::Required`].
+    pub fn with_srtp_policy(mut self, srtp_policy: SrtpPolicy) -> Self {
+        self.srtp_policy = srtp_policy;
         self
     }
 
@@ -400,6 +408,22 @@ pub enum ExtendedMasterSecretType {
     Require = 1,
     /// `DISABLE` (`2`).
     Disable = 2,
+}
+
+/// Whether the client and server must agree on an SRTP protection profile
+/// when [`ConfigBuilder::with_srtp_protection_profiles`] sets a nonempty list.
+#[derive(Debug, Default, PartialEq, Eq, Copy, Clone)]
+#[non_exhaustive]
+pub enum SrtpPolicy {
+    /// Fail the handshake if the peer omits `use_srtp` or there's no common profile.
+    #[default]
+    Required,
+    /// Allow plain DTLS if the peer omits `use_srtp` or the server finds no
+    /// common profile (RFC 5764 section 4.1.1). [`State::srtp_protection_profile`]
+    /// then returns [`SrtpProtectionProfile::Unsupported`].
+    ///
+    /// [`State::srtp_protection_profile`]: crate::state::State::srtp_protection_profile
+    Optional,
 }
 
 /// SrtpProfileSelection declares whose preference order wins when the server
@@ -724,6 +748,7 @@ impl ConfigBuilder {
             local_signature_schemes,
             extended_master_secret: self.extended_master_secret,
             local_srtp_protection_profiles: self.srtp_protection_profiles,
+            srtp_policy: self.srtp_policy,
             srtp_profile_selection: self.srtp_profile_selection,
             server_name,
             client_auth: self.client_auth,
@@ -779,6 +804,7 @@ pub struct HandshakeConfig {
     pub(crate) local_signature_schemes: Vec<SignatureSchemeId>, // Available signature schemes
     pub(crate) extended_master_secret: ExtendedMasterSecretType, // Policy for the Extended Master Support extension
     pub(crate) local_srtp_protection_profiles: Vec<SrtpProtectionProfile>, // Available SRTPProtectionProfiles, if empty no SRTP support
+    pub(crate) srtp_policy: SrtpPolicy, // Whether the handshake may complete without an SRTP profile
     pub(crate) srtp_profile_selection: SrtpProfileSelection, // Whose order wins when intersecting the client's use_srtp offer
     pub(crate) server_name: String,
     pub(crate) client_auth: ClientAuthType, // If we are a client should we request a client certificate
@@ -814,6 +840,7 @@ impl fmt::Debug for HandshakeConfig {
                 "local_srtp_protection_profiles",
                 &self.local_srtp_protection_profiles,
             )
+            .field("srtp_policy", &self.srtp_policy)
             .field("server_name", &self.server_name)
             .field("client_auth", &self.client_auth)
             .field("local_certificates", &self.local_certificates)
@@ -847,6 +874,7 @@ impl HandshakeConfig {
             local_signature_schemes: vec![],
             extended_master_secret: ExtendedMasterSecretType::Disable,
             local_srtp_protection_profiles: vec![],
+            srtp_policy: SrtpPolicy::default(),
             srtp_profile_selection: SrtpProfileSelection::default(),
             server_name: String::new(),
             client_auth: ClientAuthType::NoClientCert,
@@ -863,6 +891,26 @@ impl HandshakeConfig {
             maximum_retransmit_number: DEFAULT_MAXIMUM_RETRANSMIT_NUMBER,
             replay_protection_window: DEFAULT_REPLAY_PROTECTION_WINDOW,
         }
+    }
+
+    pub(crate) fn requires_srtp(&self) -> bool {
+        !self.local_srtp_protection_profiles.is_empty() && self.srtp_policy == SrtpPolicy::Required
+    }
+
+    pub(crate) fn negotiate_srtp(
+        &self,
+        offer: &[SrtpProtectionProfile],
+    ) -> Result<SrtpProtectionProfile> {
+        let profile = crate::select_srtp_profile(
+            self.srtp_profile_selection,
+            offer,
+            &self.local_srtp_protection_profiles,
+        )
+        .unwrap_or(SrtpProtectionProfile::Unsupported);
+        if profile == SrtpProtectionProfile::Unsupported && self.requires_srtp() {
+            return Err(Error::ErrServerNoMatchingSrtpProfile);
+        }
+        Ok(profile)
     }
 
     pub(crate) fn provider(&self) -> &Arc<dyn RTCCryptoProvider> {

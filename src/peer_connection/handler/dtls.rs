@@ -174,6 +174,7 @@ impl<'a> DtlsHandler<'a> {
             SrtpProtectionProfile::Srtp_Aead_Aes_256_Gcm => "SRTP_AEAD_AES_256_GCM",
             SrtpProtectionProfile::Srtp_Aes128_Cm_Hmac_Sha1_80 => "SRTP_AES128_CM_HMAC_SHA1_80",
             SrtpProtectionProfile::Srtp_Aes128_Cm_Hmac_Sha1_32 => "SRTP_AES128_CM_HMAC_SHA1_32",
+            SrtpProtectionProfile::Unsupported => "",
             _ => "Unknown",
         };
         self.stats.transport.srtp_cipher = srtp_cipher.to_string();
@@ -328,13 +329,21 @@ impl<'a>
                                 state.cipher_suite_id().map(|id| id.to_string());
                             version_for_stats = state.version();
 
-                            match DtlsHandler::update_srtp_contexts(
-                                state,
-                                &self.ctx.dtls_transport.replay_protection,
-                                &self.ctx.dtls_transport.crypto_provider,
-                            ) {
+                            let has_srtp = state.srtp_protection_profile()
+                                != SrtpProtectionProfile::Unsupported;
+                            let contexts = if has_srtp {
+                                DtlsHandler::update_srtp_contexts(
+                                    state,
+                                    &self.ctx.dtls_transport.replay_protection,
+                                    &self.ctx.dtls_transport.crypto_provider,
+                                )
+                                .map(|(local, remote)| (Some(local), Some(remote)))
+                            } else {
+                                Ok((None, None))
+                            };
+                            match contexts {
                                 Ok(contexts) => srtp_contexts = Some(contexts),
-                                // Without keys for media, the transport is of no use.
+                                // Without the keys that media needs, the transport is of no use.
                                 Err(err) => {
                                     dtls_endpoint.stop(msg.now, msg.transport.peer_addr);
                                     Self::drain_transmits(dtls_endpoint, &mut self.ctx.write_outs);
@@ -369,8 +378,8 @@ impl<'a>
                 self.ctx.event_outs.push_back(TaggedRTCEventInternal {
                     now: msg.now,
                     event: RTCEventInternal::DTLSHandshakeComplete(
-                        Some(local_srtp_context),
-                        Some(remote_srtp_context),
+                        local_srtp_context,
+                        remote_srtp_context,
                     ),
                 });
             }
@@ -564,7 +573,13 @@ impl<'a> DtlsHandler<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::peer_connection::transport::{RTCTransportId, TransportKind};
+    use crate::peer_connection::transport::dtls::client_start::DtlsClientStart;
+    use crate::peer_connection::transport::{
+        RTCDtlsParameters, RTCDtlsRole, RTCIceRole, RTCTransportId, TransportKind,
+    };
+    use ::dtls::config::SrtpPolicy;
+    use sansio::Protocol;
+    use shared::TransportProtocol;
 
     /// A fixed nonce keeps test ids deterministic while still distinguishing the kinds.
     fn test_transport_id(kind: TransportKind) -> RTCTransportId {
@@ -651,6 +666,107 @@ mod tests {
         );
         // W3C webrtc-stats: the version as four upper case hexadecimal digits.
         assert_eq!(stats.transport.tls_version, "FEFD");
+        Ok(())
+    }
+
+    #[test]
+    fn a_client_without_srtp_fails_only_if_srtp_is_required() -> Result<()> {
+        for policy in [SrtpPolicy::Optional, SrtpPolicy::Required] {
+            let requires_srtp = policy == SrtpPolicy::Required;
+            for version in [DtlsVersion::V1_2, DtlsVersion::V1_3] {
+                let provider = crypto::default_provider().expect("test crypto provider");
+                let mut transport = DtlsTransport::new(
+                    crate::peer_connection::transport::dtls::RTCDtlsTransportConfig {
+                        id: test_transport_id(TransportKind::Dtls),
+                        ice_transport_id: test_transport_id(TransportKind::Ice),
+                        certificates: vec![],
+                        answering_dtls_role: Default::default(),
+                        srtp_protection_profiles: vec![],
+                        srtp_profile_selection: Default::default(),
+                        dtls_cipher_suites: vec![],
+                        dtls_version_range: Some((version, version)),
+                        dtls_named_curves: vec![],
+                        dtls_flight_interval: None,
+                        dtls_maximum_retransmit_number: None,
+                        allow_insecure_verification_algorithm: false,
+                        disable_certificate_fingerprint_verification: true,
+                        replay_protection: Default::default(),
+                        crypto_provider: provider.clone(),
+                    },
+                )?;
+                transport.start(
+                    RTCIceRole::Controlling,
+                    RTCDtlsParameters {
+                        role: RTCDtlsRole::Client,
+                        fingerprints: vec![],
+                    },
+                    DtlsClientStart::OnSelectedPair,
+                    policy,
+                )?;
+                let mut context = DtlsHandlerContext::new(transport);
+                let mut stats = RTCStatsAccumulator::default();
+                let mut server = DtlsHandler::new(&mut context, &mut stats);
+
+                let now = Instant::now();
+                let addr = TransportContext::default().peer_addr;
+                let certificate = ::dtls::crypto::Certificate::generate_self_signed(
+                    vec!["client".to_owned()],
+                    provider.crypto(),
+                )?;
+                let config = ::dtls::config::ConfigBuilder::default()
+                    .with_crypto_provider(provider)
+                    .with_version_range(version, version)
+                    .with_certificates(vec![certificate])
+                    .with_insecure_skip_verify(true)
+                    .with_extended_master_secret(::dtls::config::ExtendedMasterSecretType::Require)
+                    .build(true, None)?;
+                let mut client = Endpoint::new(addr, TransportProtocol::UDP, None);
+                client.connect(now, addr, Arc::new(config), None)?;
+
+                const MAX_HANDSHAKE_ROUNDS: usize = 8;
+                let mut refused = false;
+                for _ in 0..MAX_HANDSHAKE_ROUNDS {
+                    while let Some(packet) = client.poll_transmit() {
+                        server.handle_read(TaggedRTCMessageInternal {
+                            now,
+                            transport: TransportContext::default(),
+                            message: RTCMessageInternal::Dtls(DTLSMessage::Raw(packet.message)),
+                        })?;
+                    }
+                    while let Some(packet) = server.poll_write() {
+                        let RTCMessageInternal::Dtls(DTLSMessage::Raw(message)) = packet.message
+                        else {
+                            panic!("not a DTLS datagram");
+                        };
+                        match client.read(now, addr, None, message) {
+                            Err(Error::ErrAlertFatalOrClose) if requires_srtp => refused = true,
+                            Ok(_) => {}
+                            Err(err) => return Err(err),
+                        }
+                    }
+                    if refused
+                        || server.ctx.dtls_transport.state() == RTCDtlsTransportState::Connected
+                    {
+                        break;
+                    }
+                }
+
+                assert_eq!(refused, requires_srtp, "{version:?}");
+                let expected = if requires_srtp {
+                    RTCDtlsTransportState::Failed
+                } else {
+                    RTCDtlsTransportState::Connected
+                };
+                assert_eq!(server.ctx.dtls_transport.state(), expected, "{version:?}");
+                assert!(server.stats.transport.srtp_cipher.is_empty());
+                let event = server.poll_event().expect("an event").event;
+                match event {
+                    RTCEventInternal::DTLSHandshakeComplete(None, None) => assert!(!requires_srtp),
+                    RTCEventInternal::DTLSFailed => assert!(requires_srtp),
+                    _ => panic!("another event"),
+                }
+            }
+        }
         Ok(())
     }
 }

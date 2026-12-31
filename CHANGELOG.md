@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ConfigBuilder::with_srtp_policy(SrtpPolicy::Optional)` in `rtc-dtls` allows a handshake to
+  complete without a common SRTP profile. With profiles configured, the default
+  (`SrtpPolicy::Required`) makes either side reject a peer that omits `use_srtp`.
+  An empty profile list selects plain DTLS regardless of the policy.
 - `RTCPeerConnectionEvent::OnSelectedCandidatePairChangeEvent` carries the candidate pair that ICE selected,
   and fires again when the selection moves, as `selectedcandidatepairchange` does
   ([#494](https://github.com/webrtc-rs/rtc/issues/494)).
@@ -523,6 +527,10 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- A data channel connects to a peer that declines SRTP by leaving out `use_srtp`, as RFC 5764 §4.1.1
+  allows. Active audio or video sections still require an SRTP offer. If the peer declines it,
+  only the data channel works and `RTCTransportStats::srtp_cipher` is `None`. Without an active
+  data section, the handshake fails.
 - When a codec matches several locally registered ones of the same format family — whose fmtp
   lines are mutually compatible, as parameters missing on either side count as matching (e.g.
   opus `minptime=10` and `minptime=10;useinbandfec=1`, or `telephone-event/8000` with and without

@@ -225,7 +225,7 @@ impl Flight for Flight3 {
                     Some(Error::ErrClientRequiredButNoServerEms),
                 ));
             }
-            if !cfg.local_srtp_protection_profiles.is_empty()
+            if cfg.requires_srtp()
                 && state.srtp_protection_profile == SrtpProtectionProfile::Unsupported
             {
                 return Err((

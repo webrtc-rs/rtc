@@ -21,7 +21,6 @@ use crate::extension::extension_use_srtp::SrtpProtectionProfile;
 use crate::handshake::HandshakeType;
 use crate::record13::cipher_suite::CipherSuite13;
 use crate::record13::keys::{EPOCH_APPLICATION, EPOCH_HANDSHAKE, EPOCH_PLAINTEXT};
-use crate::select_srtp_profile;
 use crate::state::State;
 use crypto::SecretVec;
 use shared::error::Error;
@@ -396,20 +395,14 @@ impl ServerHandshake {
     ) -> StepResult<Vec<RawExtension>> {
         let config = &self.common.config;
         let mut answer = vec![];
-        if let Some(offer) = &extensions.use_srtp {
-            let profile = select_srtp_profile(
-                config.srtp_profile_selection,
-                &offer.profiles,
-                &config.local_srtp_protection_profiles,
-            )
-            .ok()
-            .filter(|profile| *profile != SrtpProtectionProfile::Unsupported)
-            .ok_or_else(|| {
-                Failure::new(
-                    AlertDescription::InsufficientSecurity,
-                    Error::ErrServerNoMatchingSrtpProfile,
-                )
-            })?;
+        let offer = extensions
+            .use_srtp
+            .as_ref()
+            .map_or(&[][..], |offer| offer.profiles.as_slice());
+        let profile = config
+            .negotiate_srtp(offer)
+            .map_err(|err| Failure::new(AlertDescription::InsufficientSecurity, err))?;
+        if profile != SrtpProtectionProfile::Unsupported {
             state.srtp_protection_profile = profile;
             answer.push(extension::use_srtp(&[profile])?);
         }
