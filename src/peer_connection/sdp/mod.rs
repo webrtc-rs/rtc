@@ -1155,7 +1155,8 @@ impl RTCPeerConnection {
             })
             .collect();
 
-        let chooses = |transceiver: &&RTCRtpTransceiverInternal| transceiver.chooses_codecs();
+        let chooses =
+            |transceiver: &&RTCRtpTransceiverInternal| transceiver.chooses_codecs(media_engine);
         // The sections that cannot choose another payload type for a codec.
         let mut bound: Vec<(bool, &mut Vec<RTCRtpCodecParameters>)> = codecs
             .iter_mut()

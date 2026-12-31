@@ -2293,7 +2293,19 @@ impl RTCPeerConnection {
         kind: RtpCodecKind,
         encodings: &[RTCRtpEncodingParameters],
     ) -> Result<Vec<RTCRtpCodecParameters>> {
-        let media_engine_codecs = self.media_engine.get_codecs_by_kind(kind);
+        let available = self.media_engine.available_codecs_by_kind(kind);
+        let registered = self.media_engine.registered_codecs_by_kind(kind);
+        // One that was not negotiated so far can still be offered.
+        Self::codecs_of_encodings(encodings, available, registered)
+            .or_else(|_| Self::codecs_of_encodings(encodings, registered, registered))
+    }
+
+    /// The codecs of `encodings` as they are in `available`, or an error if one is missing there.
+    pub(super) fn codecs_of_encodings(
+        encodings: &[RTCRtpEncodingParameters],
+        available: &[RTCRtpCodecParameters],
+        registered: &[RTCRtpCodecParameters],
+    ) -> Result<Vec<RTCRtpCodecParameters>> {
         let mut codec_preferences = vec![];
 
         for encoding in encodings {
@@ -2302,15 +2314,10 @@ impl RTCPeerConnection {
             };
 
             let codec = if is_audio_red(codec) {
-                find_matching_audio_red(
-                    codec,
-                    &media_engine_codecs,
-                    self.media_engine.registered_codecs_by_kind(kind),
-                )
-                .ok_or(Error::ErrRTPTransceiverCodecUnsupported)?
+                find_matching_audio_red(codec, available, registered)
+                    .ok_or(Error::ErrRTPTransceiverCodecUnsupported)?
             } else {
-                let (codec, match_type) =
-                    codec_parameters_fuzzy_search(codec, &media_engine_codecs);
+                let (codec, match_type) = codec_parameters_fuzzy_search(codec, available);
                 if match_type == CodecMatch::None {
                     return Err(Error::ErrRTPTransceiverCodecUnsupported);
                 }

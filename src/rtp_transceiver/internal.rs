@@ -6,7 +6,8 @@ use crate::rtp_transceiver::rtp_receiver::internal::RTCRtpReceiverInternal;
 use crate::rtp_transceiver::rtp_sender::internal::RTCRtpSenderInternal;
 use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     CodecMatch, codec_parameters_fuzzy_search, find_rtx_payload_type, infer_red_formats,
-    is_audio_red, is_repair_codec,
+    is_audio_red, is_repair_codec, parse_red_payload_types, resolve_red_primary_in_haystack,
+    same_format_family,
 };
 use crate::rtp_transceiver::rtp_sender::{RTCRtpCodecParameters, RtpCodecKind};
 use crate::rtp_transceiver::{PayloadType, RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
@@ -407,7 +408,7 @@ impl RTCRtpTransceiverInternal {
         reserved: &[PayloadType],
     ) -> Vec<RTCRtpCodecParameters> {
         let wanted = self.wanted_codecs(media_engine);
-        if !self.chooses_codecs() {
+        if !self.chooses_codecs(media_engine) {
             return wanted;
         }
         let section = self.supported_remote_codecs(media_engine);
@@ -432,9 +433,12 @@ impl RTCRtpTransceiverInternal {
 
     /// The codecs for this section, but not yet with the payload types that it has for them if
     /// [`chooses_codecs`](Self::chooses_codecs).
-    fn wanted_codecs(&self, media_engine: &MediaEngine) -> Vec<RTCRtpCodecParameters> {
+    pub(crate) fn wanted_codecs(&self, media_engine: &MediaEngine) -> Vec<RTCRtpCodecParameters> {
         if self.preferred_by_application || self.codecs_from_remote {
             self.preferred_codecs.clone()
+        } else if self.has_new_codecs(media_engine) {
+            let registered = media_engine.clone_to();
+            RTCRtpReceiverInternal::get_codecs(&self.preferred_codecs, self.kind(), &registered)
         } else {
             RTCRtpReceiverInternal::get_codecs(&self.preferred_codecs, self.kind(), media_engine)
         }
@@ -442,9 +446,36 @@ impl RTCRtpTransceiverInternal {
 
     /// Whether the codecs have to be matched with what the remote side described in this section,
     /// and can have other payload types if it did not describe them: the application's preferences,
-    /// or, after it reset those, the media engine's codecs.
-    pub(crate) fn chooses_codecs(&self) -> bool {
-        self.preferred_by_application || (!self.codecs_from_remote && self.remote_codecs.is_some())
+    /// or, after it reset those, the media engine's codecs, or a track's new ones.
+    pub(crate) fn chooses_codecs(&self, media_engine: &MediaEngine) -> bool {
+        self.preferred_by_application
+            || (!self.codecs_from_remote && self.remote_codecs.is_some())
+            || self.has_new_codecs(media_engine)
+    }
+
+    /// Whether a track waits to be offered with a codec that was not negotiated so far. The remote
+    /// side can have its payload type for another codec.
+    fn has_new_codecs(&self, media_engine: &MediaEngine) -> bool {
+        let available = media_engine.available_codecs_by_kind(self.kind());
+        let registered = media_engine.registered_codecs_by_kind(self.kind());
+        let is_available = |codec: &RTCRtpCodecParameters| {
+            let codec = &codec.rtp_codec;
+            if is_audio_red(codec) {
+                // If RED was declined, the codecs that it wraps are offered without it.
+                return parse_red_payload_types(&codec.sdp_fmtp_line)
+                    .into_iter()
+                    .flatten()
+                    .any(|pt| {
+                        resolve_red_primary_in_haystack(pt, available, registered).is_some()
+                    });
+            }
+            available
+                .iter()
+                .any(|other| same_format_family(&other.rtp_codec, codec))
+        };
+        !self.preferred_by_application
+            && !self.codecs_from_remote
+            && !self.preferred_codecs.iter().all(is_available)
     }
 
     /// The codecs that keep their payload types in an offer, so that other sections have to go
@@ -455,7 +486,7 @@ impl RTCRtpTransceiverInternal {
         media_engine: &MediaEngine,
     ) -> Vec<RTCRtpCodecParameters> {
         let wanted = self.wanted_codecs(media_engine);
-        if !self.chooses_codecs() {
+        if !self.chooses_codecs(media_engine) {
             return wanted;
         }
         let mut fixed =
