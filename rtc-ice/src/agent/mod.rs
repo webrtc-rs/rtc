@@ -1049,6 +1049,7 @@ impl Agent {
         // Reset before the early returns below so a failed/settled agent does not
         // keep asking `poll_timeout` for an immediate wake-up.
         self.force_candidate_contact = false;
+        let due = self.is_check_due(now);
 
         if self.connection_state == ConnectionState::Failed {
             // The connection is currently failed so don't send any checks
@@ -1078,7 +1079,17 @@ impl Agent {
         self.contact_candidates(now);
 
         self.last_connection_state = self.connection_state;
-        self.last_checking_time = now;
+        // A round that was requested early does not put off the next scheduled one.
+        if due {
+            self.last_checking_time = now;
+        }
+    }
+
+    /// Whether a scheduled round of checks is due, as opposed to one that was only requested, e.g.
+    /// for a new candidate. The first round in a connection state is always due.
+    fn is_check_due(&self, now: Instant) -> bool {
+        self.last_connection_state != self.connection_state
+            || self.last_checking_time + self.get_timeout_interval() <= now
     }
 
     pub(crate) fn update_connection_state(&mut self, now: Instant, new_state: ConnectionState) {
@@ -1167,7 +1178,10 @@ impl Agent {
                 self.get_name(),
             );
         }
-        self.ping_candidates(now, |_| true);
+        // An early round is for the pairs that have not been checked yet. Checking the others too
+        // would use up their `max_binding_requests` within moments when candidates trickle in.
+        let due = self.is_check_due(now);
+        self.ping_candidates(now, |p| due || p.state == CandidatePairState::Waiting);
     }
 
     /// Checks the pairs that the peer has nominated and that are not valid yet. Its nomination was

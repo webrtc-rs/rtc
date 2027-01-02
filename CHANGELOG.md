@@ -523,6 +523,10 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- Remote candidates that trickle in no longer use up the connectivity checks of the earlier ones. Each new
+  candidate had all pairs checked again at once, so with more than `max_binding_requests` candidates the first
+  pairs could fail within moments, and a peer that could be reached only later was never found. The early
+  round is now only for the new pairs, and the others stay on their schedule.
 - When a codec matches several locally registered ones of the same format family — whose fmtp
   lines are mutually compatible, as parameters missing on either side count as matching (e.g.
   opus `minptime=10` and `minptime=10;useinbandfec=1`, or `telephone-event/8000` with and without

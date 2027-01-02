@@ -5099,3 +5099,49 @@ fn srflx_only_mapping_uses_the_host_without_advertising_it() -> Result<()> {
     assert_eq!(a.pending_binding_requests.len(), 1);
     Ok(())
 }
+
+/// Each trickled candidate is checked at once, and that leaves the checks of the earlier ones on
+/// their schedule. With a round of all pairs per candidate, the first pair here would fail within
+/// 180 ms, and a peer that can be reached only later would never be found.
+#[test]
+fn trickled_candidates_do_not_use_up_the_checks_of_earlier_ones() -> Result<()> {
+    for is_controlling in [true, false] {
+        let base = Instant::now();
+        let at = |ms| base + Duration::from_millis(ms);
+        let mut a = Agent::new(
+            base,
+            Arc::new(AgentConfig::default()),
+            test_crypto_provider(),
+        )?;
+        a.add_local_candidate(host_candidate("10.0.0.1", 5000)?)?;
+        let role = if is_controlling {
+            Role::Controlling
+        } else {
+            Role::Controlled
+        };
+        a.start_connectivity_checks(base, role, "peer".into(), "somepassword".into())?;
+        a.handle_timeout(base)?;
+
+        let mut checks_of_first = vec![];
+        for ms in (10..=1000).step_by(10) {
+            let port = 6000 + ms as u16;
+            let is_trickled = ms % 20 == 10 && ms < 300;
+            if is_trickled {
+                a.add_remote_candidate(host_candidate("198.51.100.2", port)?)?;
+            }
+            if a.poll_timeout().is_some_and(|timeout| timeout <= at(ms)) {
+                a.handle_timeout(at(ms))?;
+            }
+            let mut checked = vec![];
+            while let Some(check) = a.poll_write() {
+                checked.push(check.transport.peer_addr.port());
+            }
+            assert!(!is_trickled || checked.contains(&port), "at {ms} ms");
+            if checked.contains(&6010) {
+                checks_of_first.push(ms);
+            }
+        }
+        assert_eq!(checks_of_first, [10, 200, 400, 600, 800, 1000]);
+    }
+    Ok(())
+}
