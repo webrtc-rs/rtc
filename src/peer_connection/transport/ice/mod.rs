@@ -182,9 +182,16 @@ impl IceTransport {
             return Ok(false);
         }
 
+        let id = c.id().to_owned();
         let count = self.agent.remote_candidate_count();
         self.agent.add_remote_candidate(c)?;
-        Ok(self.agent.remote_candidate_count() > count)
+        // One that takes the place of a peer-reflexive candidate does not raise the count.
+        Ok(self.agent.remote_candidate_count() > count
+            || self
+                .agent
+                .get_remote_candidates()
+                .iter()
+                .any(|c| c.id() == id))
     }
 
     pub(crate) fn add_local_candidate(&mut self, c: Candidate) -> Result<bool> {

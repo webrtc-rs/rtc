@@ -728,7 +728,10 @@ impl Agent {
     fn trigger_request_connectivity_check(&mut self, remote_candidates: Vec<Candidate>) -> bool {
         let mut all_added = true;
         for c in remote_candidates {
-            if !self.remote_candidates.iter().any(|cand| cand.equal(&c)) {
+            if let Some(remote_index) = self.find_learned_candidate(&c) {
+                self.replace_learned_candidate(remote_index, c);
+                self.request_connectivity_check();
+            } else if !self.remote_candidates.iter().any(|cand| cand.equal(&c)) {
                 if self.remote_candidates.len() >= MAX_REMOTE_CANDIDATES {
                     warn!(
                         "[{}]: ignoring remote candidate {}: already holding {}",
@@ -755,6 +758,43 @@ impl Agent {
             }
         }
         all_added
+    }
+
+    /// The peer-reflexive remote candidate that `signaled` turns out to be: a check came from its
+    /// address before it was signaled. `None` if that one is in the selected pair, which has no
+    /// wait ahead of it, and which statistics and events have named already.
+    fn find_learned_candidate(&self, signaled: &Candidate) -> Option<usize> {
+        if signaled.candidate_type() == CandidateType::PeerReflexive {
+            return None;
+        }
+        let remote_index = self.remote_candidates.iter().position(|c| {
+            c.candidate_type() == CandidateType::PeerReflexive
+                && c.network_type() == signaled.network_type()
+                && c.addr() == signaled.addr()
+        })?;
+        let selected = self
+            .get_selected_pair()
+            .map(|pair_index| self.candidate_pairs[pair_index].remote_index);
+        (selected != Some(remote_index)).then_some(remote_index)
+    }
+
+    /// Puts the signaled candidate in the place of the peer-reflexive one with the same address.
+    ///
+    /// As a second candidate it would never get a valid pair, since what arrives from the address
+    /// counts for the first one, and that one is nominated only after the longer wait for
+    /// peer-reflexive candidates. The pairs stay as they are, with their checks and nominations.
+    fn replace_learned_candidate(&mut self, remote_index: usize, mut signaled: Candidate) {
+        let learned = &self.remote_candidates[remote_index];
+        signaled.last_sent = learned.last_sent;
+        signaled.last_received = learned.last_received;
+        signaled.last_authenticated = learned.last_authenticated;
+        let priority = signaled.priority();
+        self.remote_candidates[remote_index] = signaled;
+        for pair in &mut self.candidate_pairs {
+            if pair.remote_index == remote_index {
+                pair.remote_priority = priority;
+            }
+        }
     }
 
     /// Sets the credentials of the remote agent.
