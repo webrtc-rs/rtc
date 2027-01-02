@@ -523,6 +523,9 @@ one. `docs/crypto-provider-migration.md` has before/after examples for the crypt
 
 ### Fixed
 
+- A remote candidate that is signaled after a check from its address has arrived takes the place of the
+  peer-reflexive one. It was added next to it and never got a valid pair, so connecting waited for
+  `prflx_acceptance_min_wait` (1 s by default), also on a local network.
 - When a codec matches several locally registered ones of the same format family — whose fmtp
   lines are mutually compatible, as parameters missing on either side count as matching (e.g.
   opus `minptime=10` and `minptime=10;useinbandfec=1`, or `telephone-event/8000` with and without

@@ -182,9 +182,16 @@ impl IceTransport {
             return Ok(false);
         }
 
+        let id = c.id().to_owned();
         let count = self.agent.remote_candidate_count();
         self.agent.add_remote_candidate(c)?;
-        Ok(self.agent.remote_candidate_count() > count)
+        // One that takes the place of a peer-reflexive candidate does not raise the count.
+        Ok(self.agent.remote_candidate_count() > count
+            || self
+                .agent
+                .get_remote_candidates()
+                .iter()
+                .any(|c| c.id() == id))
     }
 
     pub(crate) fn add_local_candidate(&mut self, c: Candidate) -> Result<bool> {
@@ -354,6 +361,35 @@ mod tests {
         let ice_transport = transport();
         assert!(ice_transport.get_selected_candidate_pair().is_none());
         assert!(ice_transport.get_remote_candidates().is_empty());
+    }
+
+    /// Statistics name a remote candidate if the agent took it.
+    #[test]
+    fn a_candidate_that_replaces_a_peer_reflexive_one_is_taken() {
+        use crate::peer_connection::transport::ice::candidate_type::RTCIceCandidateType;
+        use ice::candidate::CandidateConfig;
+        use ice::candidate::candidate_peer_reflexive::CandidatePeerReflexiveConfig;
+
+        let mut ice_transport = transport();
+        let base_config = CandidateConfig::default()
+            .with_network("udp".to_owned())
+            .with_address("192.0.2.1".to_owned())
+            .with_port(5000)
+            .with_component(1);
+        let learned = CandidatePeerReflexiveConfig::default()
+            .with_base_config(base_config)
+            .new_candidate_peer_reflexive()
+            .expect("a peer-reflexive candidate");
+        assert!(ice_transport.add_remote_candidate(learned).unwrap());
+
+        for taken in [true, false] {
+            let signaled = "1 1 udp 2130706431 192.0.2.1 5000 typ host";
+            let signaled = ice::candidate::unmarshal_candidate(signaled).unwrap();
+            assert_eq!(taken, ice_transport.add_remote_candidate(signaled).unwrap());
+            let remotes = ice_transport.get_remote_candidates();
+            assert_eq!(1, remotes.len(), "{remotes:?}");
+            assert_eq!(RTCIceCandidateType::Host, remotes[0].typ);
+        }
     }
 
     /// rtc#410: the agent learns whether its remote is lite, which a controlling agent needs to
