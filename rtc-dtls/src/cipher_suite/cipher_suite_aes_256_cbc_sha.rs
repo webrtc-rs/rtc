@@ -80,18 +80,18 @@ impl CipherSuite for CipherSuiteAes256CbcSha {
         if is_client {
             self.cbc = Some(CryptoCbc::new(
                 provider,
-                &keys.client_write_key,
-                &keys.client_mac_key,
-                &keys.server_write_key,
-                &keys.server_mac_key,
+                keys.client_write_key.as_ref(),
+                keys.client_mac_key.as_ref(),
+                keys.server_write_key.as_ref(),
+                keys.server_mac_key.as_ref(),
             )?);
         } else {
             self.cbc = Some(CryptoCbc::new(
                 provider,
-                &keys.server_write_key,
-                &keys.server_mac_key,
-                &keys.client_write_key,
-                &keys.client_mac_key,
+                keys.server_write_key.as_ref(),
+                keys.server_mac_key.as_ref(),
+                keys.client_write_key.as_ref(),
+                keys.client_mac_key.as_ref(),
             )?);
         }
 

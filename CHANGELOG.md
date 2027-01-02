@@ -1093,6 +1093,9 @@ tables and methodology.
 
 ### Security
 
+- `rtc-dtls` zeroizes the secrets of a DTLS 1.2 handshake before it frees their memory: the pre-shared key that the
+  callback returns, the pre-master secret, the master secret and its copies of the record keys. A pre-shared
+  key could be read from the memory of the process after the connection was closed.
 - `Debug` no longer prints secrets: the keys and salts of `SessionKeys` in `rtc-srtp`, the credential of
   `RTCIceServer`, and so of `RTCConfiguration`, and the passwords of `RTCIceParameters` and of `Url` in
   `rtc-ice`. Logs of an application that printed one of them with an earlier version contain the

@@ -23,6 +23,7 @@ use crate::prf::*;
 use crate::record_layer::record_layer_header::*;
 use crate::record_layer::*;
 use crate::signature_hash_algorithm::*;
+use ::crypto::SecretVec;
 use shared::error::Error;
 
 use crate::extension::renegotiation_info::ExtensionRenegotiationInfo;
@@ -276,7 +277,7 @@ impl Flight4 {
                     let _ = state.remote_random.marshal(&mut writer);
                 }
 
-                let mut pre_master_secret = vec![];
+                let mut pre_master_secret = SecretVec::new(vec![]);
                 if state.is_cipher_suite_psk() {
                     let Some(local_psk_callback) = &cfg.local_psk_callback else {
                         return Err((
@@ -289,7 +290,7 @@ impl Flight4 {
                     };
 
                     let psk = match local_psk_callback(&client_key_exchange.identity_hint) {
-                        Ok(psk) => psk,
+                        Ok(psk) => SecretVec::new(psk),
                         Err(err) => {
                             return Err((
                                 Some(Alert {
@@ -304,7 +305,7 @@ impl Flight4 {
                     state
                         .identity_hint
                         .clone_from(&client_key_exchange.identity_hint);
-                    pre_master_secret = prf_psk_pre_master_secret(&psk);
+                    pre_master_secret = prf_psk_pre_master_secret(psk.as_ref());
                 } else if let Some(local_keypair) = &mut state.local_keypair {
                     let curve = local_keypair.curve;
                     pre_master_secret = match prf_pre_master_secret(
@@ -347,7 +348,7 @@ impl Flight4 {
 
                     state.master_secret = match prf_extended_master_secret(
                         cfg.provider().crypto(),
-                        &pre_master_secret,
+                        pre_master_secret.as_ref(),
                         &session_hash,
                         cipher_suite_hash_func,
                     ) {
@@ -365,7 +366,7 @@ impl Flight4 {
                 } else {
                     state.master_secret = match prf_master_secret(
                         cfg.provider().crypto(),
-                        &pre_master_secret,
+                        pre_master_secret.as_ref(),
                         &client_random,
                         &server_random,
                         cipher_suite_hash_func,
@@ -386,7 +387,7 @@ impl Flight4 {
                 if let Some(cipher_suite) = &mut state.cipher_suite
                     && let Err(err) = cipher_suite.init(
                         cfg.provider().clone(),
-                        &state.master_secret,
+                        state.master_secret.as_ref(),
                         &client_random,
                         &server_random,
                         false,
@@ -538,7 +539,7 @@ impl Flight for Flight4 {
         };
         let expected_verify_data = match prf_verify_data_client(
             cfg.provider().crypto(),
-            &state.master_secret,
+            state.master_secret.as_ref(),
             &transcript,
             hash_func,
         ) {
