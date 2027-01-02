@@ -5099,3 +5099,140 @@ fn srflx_only_mapping_uses_the_host_without_advertising_it() -> Result<()> {
     assert_eq!(a.pending_binding_requests.len(), 1);
     Ok(())
 }
+
+/// With trickle ICE, a check often arrives before the candidate that it was sent from is signaled.
+/// The address is a peer-reflexive candidate until then.
+mod a_candidate_signaled_after_its_first_check {
+    use super::*;
+    use crate::attributes::control::AttrControlled;
+
+    const REMOTE: &str = "192.168.0.3:9000";
+
+    /// A controlling agent that has received a check from `REMOTE`, and checks it in turn.
+    fn agent_checked_by_remote(now: Instant) -> Result<Agent> {
+        let mut agent = controlled_agent(now, false)?;
+        agent.is_controlling = true;
+        let pwd = agent.ufrag_pwd.local_credentials.pwd.clone();
+        let mut check = request_to(&agent, &pwd, Box::new(AttrControlled(1)))?;
+        agent.handle_inbound(now, &mut check, 0, REMOTE.parse()?)?;
+        assert_eq!(
+            vec![CandidateType::PeerReflexive],
+            remote_types(&agent),
+            "the address is not signaled yet"
+        );
+        Ok(agent)
+    }
+
+    fn remote_types(agent: &Agent) -> Vec<CandidateType> {
+        let remotes = agent.get_remote_candidates().iter();
+        remotes.map(|c| c.candidate_type()).collect()
+    }
+
+    fn nominates(agent: &Agent) -> bool {
+        let mut requests = agent.pending_binding_requests.iter();
+        requests.any(|r| r.is_use_candidate)
+    }
+
+    /// The pair is valid and its candidates are host ones, which are nominated without a wait.
+    #[test]
+    fn is_nominated_without_the_wait_for_peer_reflexive_ones() -> Result<()> {
+        let start = Instant::now();
+        let mut agent = agent_checked_by_remote(start)?;
+        let now = start + Duration::from_millis(20);
+        answer_check(&mut agent, now, REMOTE)?;
+
+        agent.add_remote_candidate(host_candidate("192.168.0.3", 9000)?)?;
+        sansio::Protocol::handle_timeout(&mut agent, now)?;
+
+        assert_eq!(vec![CandidateType::Host], remote_types(&agent));
+        assert_eq!(
+            1,
+            agent.candidate_pairs.len(),
+            "{:?}",
+            agent.candidate_pairs
+        );
+        assert!(nominates(&agent), "{:?}", agent.candidate_pairs);
+        Ok(())
+    }
+
+    /// The check that is under way belongs to the same pair.
+    #[test]
+    fn keeps_the_check_of_its_pair() -> Result<()> {
+        let start = Instant::now();
+        let mut agent = agent_checked_by_remote(start)?;
+        agent.add_remote_candidate(host_candidate("192.168.0.3", 9000)?)?;
+
+        let now = start + Duration::from_millis(20);
+        answer_check(&mut agent, now, REMOTE)?;
+        sansio::Protocol::handle_timeout(&mut agent, now)?;
+
+        assert!(nominates(&agent), "{:?}", agent.candidate_pairs);
+        Ok(())
+    }
+
+    /// What was received from the address still counts, and the priority is the signaled one.
+    #[test]
+    fn keeps_what_is_known_of_the_address() -> Result<()> {
+        let now = Instant::now();
+        let mut agent = agent_checked_by_remote(now)?;
+        let signaled = host_candidate("192.168.0.3", 9000)?;
+        let priority = signaled.priority();
+        agent.add_remote_candidate(signaled)?;
+
+        assert!(agent.is_authenticated_remote(REMOTE.parse()?));
+        assert_eq!(
+            1,
+            agent.candidate_pairs.len(),
+            "{:?}",
+            agent.candidate_pairs
+        );
+        assert_eq!(priority, agent.candidate_pairs[0].remote_priority);
+        Ok(())
+    }
+
+    /// A selected pair waits for nothing, and statistics and events have named its candidates.
+    #[test]
+    fn leaves_the_selected_pair_alone() -> Result<()> {
+        let now = Instant::now();
+        let mut agent = controlled_agent(now, false)?;
+        check_from(&mut agent, now, REMOTE, true)?;
+        answer_check(&mut agent, now, REMOTE)?;
+        assert_eq!(1, selection_changes(&mut agent).len());
+
+        agent.add_remote_candidate(host_candidate("192.168.0.3", 9000)?)?;
+
+        let (_, remote) = agent
+            .get_selected_candidate_pair()
+            .expect("a selected pair");
+        assert_eq!(CandidateType::PeerReflexive, remote.candidate_type());
+        assert!(selection_changes(&mut agent).is_empty());
+        Ok(())
+    }
+
+    /// Only a peer-reflexive candidate gives way: two signaled ones may share an address.
+    #[test]
+    fn does_not_replace_a_signaled_one() -> Result<()> {
+        let now = Instant::now();
+        let mut agent = controlled_agent(now, false)?;
+        agent.add_remote_candidate(host_candidate("192.168.0.3", 9000)?)?;
+        let srflx = CandidateServerReflexiveConfig {
+            base_config: CandidateConfig {
+                network: "udp".to_owned(),
+                address: "192.168.0.3".to_owned(),
+                port: 9000,
+                component: 1,
+                ..Default::default()
+            },
+            rel_addr: "10.0.0.3".to_owned(),
+            rel_port: 9000,
+            ..Default::default()
+        }
+        .new_candidate_server_reflexive()?;
+        agent.add_remote_candidate(srflx)?;
+        assert_eq!(
+            vec![CandidateType::Host, CandidateType::ServerReflexive],
+            remote_types(&agent)
+        );
+        Ok(())
+    }
+}
