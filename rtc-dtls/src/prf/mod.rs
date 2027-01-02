@@ -15,15 +15,15 @@ pub(crate) const PRF_KEY_EXPANSION_LABEL: &str = "key expansion";
 pub(crate) const PRF_VERIFY_DATA_CLIENT_LABEL: &str = "client finished";
 pub(crate) const PRF_VERIFY_DATA_SERVER_LABEL: &str = "server finished";
 
-#[derive(PartialEq, Clone)]
+#[derive(Clone)]
 pub(crate) struct EncryptionKeys {
-    pub(crate) master_secret: Vec<u8>,
-    pub(crate) client_mac_key: Vec<u8>,
-    pub(crate) server_mac_key: Vec<u8>,
-    pub(crate) client_write_key: Vec<u8>,
-    pub(crate) server_write_key: Vec<u8>,
-    pub(crate) client_write_iv: Vec<u8>,
-    pub(crate) server_write_iv: Vec<u8>,
+    pub(crate) master_secret: SecretVec,
+    pub(crate) client_mac_key: SecretVec,
+    pub(crate) server_mac_key: SecretVec,
+    pub(crate) client_write_key: SecretVec,
+    pub(crate) server_write_key: SecretVec,
+    pub(crate) client_write_iv: SecretVec,
+    pub(crate) server_write_iv: SecretVec,
 }
 
 /// Prints the lengths only, so that the keys do not end up in a log.
@@ -65,7 +65,7 @@ impl fmt::Display for EncryptionKeys {
 // uint16 with the value N, and the PSK itself.
 //
 // https://tools.ietf.org/html/rfc4279#section-2
-pub(crate) fn prf_psk_pre_master_secret(psk: &[u8]) -> Vec<u8> {
+pub(crate) fn prf_psk_pre_master_secret(psk: &[u8]) -> SecretVec {
     let psk_len = psk.len();
 
     let mut out = vec![0u8; 2 + psk_len + 2];
@@ -75,14 +75,14 @@ pub(crate) fn prf_psk_pre_master_secret(psk: &[u8]) -> Vec<u8> {
     out[..2].copy_from_slice(&be);
     out[2 + psk_len..2 + psk_len + 2].copy_from_slice(&be);
 
-    out
+    SecretVec::new(out)
 }
 
 pub(crate) fn prf_pre_master_secret(
     public_key: &[u8],
     keypair: &mut NamedCurveKeypair,
     curve: NamedCurve,
-) -> Result<Vec<u8>> {
+) -> Result<SecretVec> {
     if keypair.curve != curve {
         return Err(Error::ErrNamedCurveAndPrivateKeyMismatch);
     }
@@ -109,9 +109,9 @@ pub(crate) fn prf_extended_master_secret(
     pre_master_secret: &[u8],
     session_hash: &[u8],
     h: CipherSuiteHash,
-) -> Result<Vec<u8>> {
+) -> Result<SecretVec> {
     let label = PRF_EXTENDED_MASTER_SECRET_LABEL;
-    prf(crypto, h, pre_master_secret, label, &[session_hash], 48).map(SecretVec::into_bytes)
+    prf(crypto, h, pre_master_secret, label, &[session_hash], 48)
 }
 
 pub(crate) fn prf_master_secret(
@@ -120,7 +120,7 @@ pub(crate) fn prf_master_secret(
     client_random: &[u8],
     server_random: &[u8],
     h: CipherSuiteHash,
-) -> Result<Vec<u8>> {
+) -> Result<SecretVec> {
     let seed = [client_random, server_random];
     prf(
         crypto,
@@ -130,7 +130,6 @@ pub(crate) fn prf_master_secret(
         &seed,
         48,
     )
-    .map(SecretVec::into_bytes)
 }
 
 pub(crate) struct EncryptionKeyLengths {
@@ -157,25 +156,25 @@ pub(crate) fn prf_encryption_keys(
     )?;
     let mut key_material = material.as_ref();
 
-    let client_mac_key = key_material[..lengths.mac].to_vec();
+    let client_mac_key = SecretVec::new(key_material[..lengths.mac].to_vec());
     key_material = &key_material[lengths.mac..];
 
-    let server_mac_key = key_material[..lengths.mac].to_vec();
+    let server_mac_key = SecretVec::new(key_material[..lengths.mac].to_vec());
     key_material = &key_material[lengths.mac..];
 
-    let client_write_key = key_material[..lengths.key].to_vec();
+    let client_write_key = SecretVec::new(key_material[..lengths.key].to_vec());
     key_material = &key_material[lengths.key..];
 
-    let server_write_key = key_material[..lengths.key].to_vec();
+    let server_write_key = SecretVec::new(key_material[..lengths.key].to_vec());
     key_material = &key_material[lengths.key..];
 
-    let client_write_iv = key_material[..lengths.iv].to_vec();
+    let client_write_iv = SecretVec::new(key_material[..lengths.iv].to_vec());
     key_material = &key_material[lengths.iv..];
 
-    let server_write_iv = key_material[..lengths.iv].to_vec();
+    let server_write_iv = SecretVec::new(key_material[..lengths.iv].to_vec());
 
     Ok(EncryptionKeys {
-        master_secret: master_secret.to_vec(),
+        master_secret: SecretVec::new(master_secret.to_vec()),
         client_mac_key,
         server_mac_key,
         client_write_key,

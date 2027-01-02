@@ -954,7 +954,8 @@ mod tests {
             .expect("the client is connecting")
             .v12_mut()
             .state
-            .master_secret[0] ^= 1;
+            .master_secret
+            .as_mut()[0] ^= 1;
         assert!(matches!(
             transfer(&mut server, &mut client, server_addr()),
             Err(Error::ErrVerifyDataMismatch)

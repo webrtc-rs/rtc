@@ -80,18 +80,18 @@ impl CipherSuite for CipherSuiteAes128GcmSha256 {
         if is_client {
             self.gcm = Some(CryptoGcm::new(
                 provider,
-                &keys.client_write_key,
-                &keys.client_write_iv,
-                &keys.server_write_key,
-                &keys.server_write_iv,
+                keys.client_write_key.as_ref(),
+                keys.client_write_iv.as_ref(),
+                keys.server_write_key.as_ref(),
+                keys.server_write_iv.as_ref(),
             )?);
         } else {
             self.gcm = Some(CryptoGcm::new(
                 provider,
-                &keys.server_write_key,
-                &keys.server_write_iv,
-                &keys.client_write_key,
-                &keys.client_write_iv,
+                keys.server_write_key.as_ref(),
+                keys.server_write_iv.as_ref(),
+                keys.client_write_key.as_ref(),
+                keys.client_write_iv.as_ref(),
             )?);
         }
 

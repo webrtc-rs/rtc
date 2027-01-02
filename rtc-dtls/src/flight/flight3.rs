@@ -8,6 +8,7 @@ use crate::handshake::handshake_message_server_key_exchange::*;
 use crate::handshake::*;
 use crate::record_layer::record_layer_header::*;
 use crate::record_layer::*;
+use ::crypto::SecretVec;
 use shared::error::Error;
 
 use crate::cipher_suite::cipher_suite_for_id;
@@ -371,7 +372,7 @@ pub(crate) fn handle_server_key_exchange(
 ) -> Result<(), (Option<Alert>, Option<Error>)> {
     if let Some(local_psk_callback) = &cfg.local_psk_callback {
         let psk = match local_psk_callback(&h.identity_hint) {
-            Ok(psk) => psk,
+            Ok(psk) => SecretVec::new(psk),
             Err(err) => {
                 return Err((
                     Some(Alert {
@@ -384,7 +385,7 @@ pub(crate) fn handle_server_key_exchange(
         };
 
         state.identity_hint.clone_from(&h.identity_hint);
-        state.pre_master_secret = prf_psk_pre_master_secret(&psk);
+        state.pre_master_secret = prf_psk_pre_master_secret(psk.as_ref());
     } else {
         // The hybrid of DTLS 1.3 may be in our ClientHello, but it is not for this version.
         if !cfg.local_named_curves.contains(&h.named_curve) {

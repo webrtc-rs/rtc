@@ -25,7 +25,7 @@ pub struct State {
     pub(crate) local_sequence_number: Vec<u64>, // uint48
     pub(crate) local_random: HandshakeRandom,
     pub(crate) remote_random: HandshakeRandom,
-    pub(crate) master_secret: Vec<u8>,
+    pub(crate) master_secret: SecretVec,
     pub(crate) cipher_suite: Option<Box<dyn CipherSuite>>, // nil if a cipher_suite hasn't been chosen
 
     pub(crate) srtp_protection_profile: SrtpProtectionProfile, // Negotiated srtp_protection_profile
@@ -38,7 +38,7 @@ pub struct State {
 
     pub(crate) is_client: bool,
 
-    pub(crate) pre_master_secret: Vec<u8>,
+    pub(crate) pre_master_secret: SecretVec,
     pub(crate) extended_master_secret: bool,
 
     pub(crate) named_curve: NamedCurve,
@@ -133,7 +133,7 @@ impl State {
             local_sequence_number: vec![],
             local_random: HandshakeRandom::default(),
             remote_random: HandshakeRandom::default(),
-            master_secret: vec![],
+            master_secret: SecretVec::new(vec![]),
             cipher_suite: None,
 
             srtp_protection_profile: SrtpProtectionProfile::Unsupported,
@@ -142,7 +142,7 @@ impl State {
 
             is_client,
 
-            pre_master_secret: vec![],
+            pre_master_secret: SecretVec::new(vec![]),
             extended_master_secret: false,
 
             named_curve: NamedCurve::Unsupported,
@@ -201,7 +201,7 @@ impl State {
             local_random,
             remote_random,
             cipher_suite_id,
-            master_secret: self.master_secret.clone(),
+            master_secret: self.master_secret.as_ref().to_vec(),
             sequence_number,
             srtp_protection_profile: self.srtp_protection_profile as u16,
             peer_certificates: self.peer_certificates.clone(),
@@ -232,7 +232,7 @@ impl State {
         self.is_client = serialized.is_client;
 
         // Set master secret
-        self.master_secret.clone_from(&serialized.master_secret);
+        self.master_secret = SecretVec::new(serialized.master_secret.clone());
 
         // Set cipher suite
         self.cipher_suite = Some(cipher_suite_for_id(serialized.cipher_suite_id.into())?);
@@ -272,7 +272,7 @@ impl State {
             if self.is_client {
                 cipher_suite.init(
                     self.crypto_provider.clone(),
-                    &self.master_secret,
+                    self.master_secret.as_ref(),
                     &local_random,
                     &remote_random,
                     true,
@@ -280,7 +280,7 @@ impl State {
             } else {
                 cipher_suite.init(
                     self.crypto_provider.clone(),
-                    &self.master_secret,
+                    self.master_secret.as_ref(),
                     &remote_random,
                     &local_random,
                     false,
@@ -422,7 +422,7 @@ impl State {
             prf(
                 self.crypto_provider.crypto(),
                 cipher_suite.hash_func(),
-                &self.master_secret,
+                self.master_secret.as_ref(),
                 label,
                 &seed,
                 length,
@@ -488,7 +488,7 @@ mod tests {
             state.local_epoch = 1;
             state.local_random = HandshakeRandom::unmarshal(&mut Cursor::new(local_random))?;
             state.remote_random = HandshakeRandom::unmarshal(&mut Cursor::new(remote_random))?;
-            state.master_secret.clone_from(&master_secret);
+            state.master_secret = SecretVec::new(master_secret.clone());
             state.cipher_suite = Some(cipher_suite_for_id(
                 CipherSuiteId::Tls_Ecdhe_Ecdsa_With_Aes_128_Gcm_Sha256,
             )?);

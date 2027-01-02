@@ -13,7 +13,7 @@ fn test_pre_master_secret() -> Result<()> {
         let right_public = right.public_key.clone();
         let left_secret = prf_pre_master_secret(&right_public, &mut left, curve)?;
         let right_secret = prf_pre_master_secret(&left_public, &mut right, curve)?;
-        assert_eq!(left_secret, right_secret);
+        assert_eq!(left_secret.as_ref(), right_secret.as_ref());
         assert!(!left_secret.is_empty());
         assert!(matches!(
             left.complete(&right_public),
@@ -37,7 +37,7 @@ fn test_cross_provider_pre_master_secret() -> Result<()> {
         let right_public = right.public_key.clone();
         let left_secret = prf_pre_master_secret(&right_public, &mut left, curve)?;
         let right_secret = prf_pre_master_secret(&left_public, &mut right, curve)?;
-        assert_eq!(left_secret, right_secret);
+        assert_eq!(left_secret.as_ref(), right_secret.as_ref());
     }
 
     Ok(())
@@ -76,8 +76,9 @@ fn test_master_secret() -> Result<()> {
     )?;
 
     assert_eq!(
-        expected_master_secret, master_secret,
-        "master_secret exp: {expected_master_secret:?} actual: {master_secret:?}"
+        expected_master_secret,
+        master_secret.as_ref(),
+        "master_secret"
     );
 
     Ok(())
@@ -102,21 +103,16 @@ fn test_encryption_keys() -> Result<()> {
         0x37, 0x34, 0x4c,
     ];
 
-    let expected_encryption_keys = EncryptionKeys {
-        master_secret: master_secret.clone(),
-        client_mac_key: vec![],
-        server_mac_key: vec![],
-        client_write_key: vec![
-            0x1b, 0x7d, 0x11, 0x7c, 0x7d, 0x5f, 0x69, 0x0b, 0xc2, 0x63, 0xca, 0xe8, 0xef, 0x60,
-            0xaf, 0x0f,
-        ],
-        server_write_key: vec![
-            0x18, 0x78, 0xac, 0xc2, 0x2a, 0xd8, 0xbd, 0xd8, 0xc6, 0x01, 0xa6, 0x17, 0x12, 0x6f,
-            0x63, 0x54,
-        ],
-        client_write_iv: vec![0x0e, 0xb2, 0x09, 0x06],
-        server_write_iv: vec![0xf7, 0x81, 0xfa, 0xd2],
-    };
+    let client_write_key = [
+        0x1b, 0x7d, 0x11, 0x7c, 0x7d, 0x5f, 0x69, 0x0b, 0xc2, 0x63, 0xca, 0xe8, 0xef, 0x60, 0xaf,
+        0x0f,
+    ];
+    let server_write_key = [
+        0x18, 0x78, 0xac, 0xc2, 0x2a, 0xd8, 0xbd, 0xd8, 0xc6, 0x01, 0xa6, 0x17, 0x12, 0x6f, 0x63,
+        0x54,
+    ];
+    let client_write_iv = [0x0e, 0xb2, 0x09, 0x06];
+    let server_write_iv = [0xf7, 0x81, 0xfa, 0xd2];
 
     let keys = prf_encryption_keys(
         crypto::default_provider().unwrap().crypto(),
@@ -131,24 +127,25 @@ fn test_encryption_keys() -> Result<()> {
         CipherSuiteHash::Sha256,
     )?;
 
-    // `Debug` of the keys does not print them, so compare the fields that can differ first.
-    assert_eq!(
-        expected_encryption_keys.client_write_key,
-        keys.client_write_key
-    );
-    assert_eq!(
-        expected_encryption_keys.server_write_key,
-        keys.server_write_key
-    );
-    assert_eq!(
-        expected_encryption_keys.client_write_iv,
-        keys.client_write_iv
-    );
-    assert_eq!(
-        expected_encryption_keys.server_write_iv,
-        keys.server_write_iv
-    );
-    assert_eq!(expected_encryption_keys, keys);
+    for (name, expected, actual) in [
+        ("master_secret", &master_secret[..], &keys.master_secret),
+        ("client_mac_key", &[], &keys.client_mac_key),
+        ("server_mac_key", &[], &keys.server_mac_key),
+        (
+            "client_write_key",
+            &client_write_key,
+            &keys.client_write_key,
+        ),
+        (
+            "server_write_key",
+            &server_write_key,
+            &keys.server_write_key,
+        ),
+        ("client_write_iv", &client_write_iv, &keys.client_write_iv),
+        ("server_write_iv", &server_write_iv, &keys.server_write_iv),
+    ] {
+        assert_eq!(expected, actual.as_ref(), "{name}");
+    }
 
     Ok(())
 }
@@ -297,13 +294,13 @@ fn test_verify_data() -> Result<()> {
 #[test]
 fn test_encryption_keys_are_not_printed() {
     let keys = EncryptionKeys {
-        master_secret: vec![201; 48],
-        client_mac_key: vec![202; 20],
-        server_mac_key: vec![203; 20],
-        client_write_key: vec![204; 16],
-        server_write_key: vec![205; 16],
-        client_write_iv: vec![206; 4],
-        server_write_iv: vec![207; 4],
+        master_secret: SecretVec::new(vec![201; 48]),
+        client_mac_key: SecretVec::new(vec![202; 20]),
+        server_mac_key: SecretVec::new(vec![203; 20]),
+        client_write_key: SecretVec::new(vec![204; 16]),
+        server_write_key: SecretVec::new(vec![205; 16]),
+        client_write_iv: SecretVec::new(vec![206; 4]),
+        server_write_iv: SecretVec::new(vec![207; 4]),
     };
     for text in [format!("{keys:?}"), format!("{keys}")] {
         for byte in 201..=207 {
